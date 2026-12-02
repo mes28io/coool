@@ -140,9 +140,12 @@ export function readyAttachments(chat: number): { atts: Attachment[]; reading: b
 // ---------- drops in the app (Tauri gives paths) ----------
 
 /** The chat under a point: the closest element marked `data-chat-drop`. */
+/** The chat a drop at (x, y) goes to: the chat column under the pointer, else the chat whose pane it is over (its
+ * header, the Changes / context / browser / device panels beside it), so a file let go anywhere in a chat's pane
+ * attaches to that chat. */
 function chatAt(x: number, y: number): number | null {
-  const el = document.elementFromPoint(x, y)?.closest("[data-chat-drop]");
-  const v = el?.getAttribute("data-chat-drop");
+  const hit = document.elementFromPoint(x, y);
+  const v = hit?.closest("[data-chat-drop]")?.getAttribute("data-chat-drop") ?? hit?.closest("[data-chat-pane]")?.getAttribute("data-chat-pane");
   return v ? Number(v) : null;
 }
 

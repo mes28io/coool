@@ -496,7 +496,7 @@ export function SessionView({
 
   return (
     <BrowserContext.Provider value={openPage}>
-    <div ref={setRoot} className="flex h-full min-w-0 flex-col">
+    <div ref={setRoot} className="flex h-full min-w-0 flex-col" data-chat-pane={chat && mode !== "terminal" ? chat.id : undefined}>
       {/* header */}
       <div className={cx("flex shrink-0 items-center gap-3 border-b border-hairline", compact ? "h-[48px] px-3" : "h-[52px] px-4")}>
         {/* No provider logo here: the model can change mid-chat, so the logo sits on the model chip instead. */}
