@@ -16,6 +16,8 @@ export interface Draft {
   state: "reading" | "ready" | "error";
   att?: Attachment;
   error?: string;
+  /** The dropped or picked file's path (what makes it the same file again). */
+  path?: string;
   /** A local preview for the composer (an object URL or a data URL). */
   thumb?: string;
 }
@@ -95,11 +97,11 @@ export async function addPaths(chat: number, paths: string[]) {
   const names = paths.map((p) => p.split("/").pop() || p);
   const inc: Incoming[] = names.map((n, i) => ({ name: n, size: 0, mime: "", path: paths[i] }));
   // Sizes are unknown until the core looks; count and duplicates are checked now, sizes by the core.
-  const { ok, refused } = admit(live(chat).map((d) => ({ name: d.name, size: 0 })), inc);
+  const { ok, refused } = admit(live(chat).map((d) => ({ name: d.name, size: d.size, path: d.path })), inc);
   for (const r of refused) refuse(chat, names[r.i], 0, "", r.reason);
   const ids = ok.map((i) => {
     const id = nextId();
-    useAttach.getState().put(chat, { id, name: names[i], size: 0, mime: "", state: "reading" });
+    useAttach.getState().put(chat, { id, name: names[i], size: 0, mime: "", state: "reading", path: paths[i] });
     return id;
   });
   if (!ids.length) return;
@@ -164,7 +166,10 @@ async function startDrops() {
   await getCurrentWebview().onDragDropEvent((ev) => {
     const p = ev.payload;
     const set = useAttach.getState().setOver;
-    if (p.type === "leave") return set(null);
+    if (p.type === "leave") {
+      count = 0;
+      return set(null);
+    }
     const pt = "position" in p ? dropPoint(p.position, isMac, window.devicePixelRatio) : null;
     const at = pt ? chatAt(pt.x, pt.y) : null;
     if (p.type === "enter") count = p.paths.length;

@@ -54,6 +54,9 @@ pdf += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(o
 open(sys.argv[1] + "/spec.pdf", "wb").write(pdf)
 ' "$IN"
 printf 'Dropped notes\nCode word: periwinkle-42\n' > "$IN/notes.txt"
+# A same-named file in another folder (both must attach; a folder itself is refused).
+mkdir -p "$IN/more"
+printf 'Other notes\n' > "$IN/more/notes.txt"
 cp "$HERE/readme-shots/standin-claude.py" "$ROOT/bin/claude"
 cp "$HERE/readme-shots/standin-codex.py" "$ROOT/bin/codex"
 chmod +x "$ROOT/bin/claude" "$ROOT/bin/codex"

@@ -62,13 +62,15 @@ export function dropPoint(pos: { x: number; y: number }, mac: boolean, ratio: nu
 }
 
 /** Which of `incoming` can be added next to `have` items; the rest with a plain reason. */
-export function admit(have: { name: string; size: number }[], incoming: Incoming[]): { ok: number[]; refused: { i: number; reason: string }[] } {
+export function admit(have: { name: string; size: number; path?: string }[], incoming: Incoming[]): { ok: number[]; refused: { i: number; reason: string }[] } {
   const ok: number[] = [];
   const refused: { i: number; reason: string }[] = [];
-  const seen = new Set(have.map((h) => `${h.name}\u0000${h.size}`));
+  // A file with a path is the same file only by that path (two `index.ts` from different folders are two files);
+  // one without (pasted) by its name and size.
+  const seen = new Set(have.flatMap((h) => [`${h.name}\u0000${h.size}`, ...(h.path ? [`path\u0000${h.path}`] : [])]));
   let room = MAX_COUNT - have.length;
   incoming.forEach((f, i) => {
-    const id = `${f.name}\u0000${f.size}`;
+    const id = f.path ? `path\u0000${f.path}` : `${f.name}\u0000${f.size}`;
     if (seen.has(id)) return refused.push({ i, reason: "already attached" });
     if (room <= 0) return refused.push({ i, reason: `too many: up to ${MAX_COUNT} per message` });
     if (isImageType(f.mime, f.name) && f.size > MAX_IMAGE_SOURCE) return refused.push({ i, reason: `too large: images up to ${MAX_IMAGE_SOURCE / 1024 / 1024} MB` });

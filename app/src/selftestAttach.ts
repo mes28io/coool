@@ -275,7 +275,35 @@ export function attachScenarios(h: H, models: { claude: string; codex: string })
         return (useAttach.getState().drafts[id] ?? []).map((d) => `${d.name} (${d.att?.kind})`).join(", ");
       });
 
+      await h.step("attach-gestures: same-named files from two folders both attach, the same path twice and a folder are refused, a drag without files shows no veil", async () => {
+        const box = $("[data-chat-drop]")!.getBoundingClientRect();
+        const at = { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+        const before = (useAttach.getState().drafts[id] ?? []).length;
+        const drop = async (paths: string[]) => {
+          await h.invoke("selftest_drag", { kind: "enter", paths, ...at });
+          await h.invoke("selftest_drag", { kind: "over", paths: [], ...at });
+          await h.invoke("selftest_drag", { kind: "drop", paths, ...at });
+        };
+        // Text or a URL dragged from a browser: no paths, so no veil and nothing attached.
+        await h.invoke("selftest_drag", { kind: "enter", paths: [], ...at });
+        await h.invoke("selftest_drag", { kind: "over", paths: [], ...at });
+        await h.sleep(400);
+        if ($("[data-drop-veil]")) throw h.fail("a veil for a drag without files");
+        await h.invoke("selftest_drag", { kind: "leave", paths: [], x: 0, y: 0 });
+        await drop([`${inputs}/notes.txt`, `${inputs}/more/notes.txt`]);
+        await h.waitFor("both notes.txt ready", () => (useAttach.getState().drafts[id] ?? []).filter((d) => d.name === "notes.txt" && d.state === "ready").length === 2, 10_000);
+        await drop([`${inputs}/more/notes.txt`, `${inputs}/more`]);
+        await h.waitFor("the folder refused", () => (useAttach.getState().drafts[id] ?? []).some((d) => d.state === "error" && /folders/.test(d.error ?? "")), 10_000);
+        const now = useAttach.getState().drafts[id] ?? [];
+        if (now.filter((d) => d.name === "notes.txt" && d.state !== "error").length !== 2) throw h.fail(`the same path was added twice: ${JSON.stringify(now.map((d) => [d.name, d.state, d.error]))}`);
+        useAttach.getState().clear(id);
+        return `${before} before; same names by path, duplicate and folder refused`;
+      });
+
       await h.step("attach-gestures: a paste event with an image and a file adds both", async () => {
+        useAttach.getState().clear(id);
+        await addPaths(id, [`${inputs}/shape.png`, `${inputs}/notes.txt`]);
+        await h.waitFor("the tray with both", () => (useAttach.getState().drafts[id] ?? []).length === 2 && (useAttach.getState().drafts[id] ?? []).every((d) => d.state === "ready"), 10_000);
         const ta = $("textarea") as HTMLTextAreaElement;
         const dt = new DataTransfer();
         dt.items.add(await bluePng());
@@ -416,7 +444,7 @@ export function attachScenarios(h: H, models: { claude: string; codex: string })
         useStore.getState().setSheet({ kind: "new" });
         const sheetDrop = () => $("[data-ns-sheet] [data-chat-drop]");
         const draft = Number((await h.waitFor("the sheet", sheetDrop, 5_000)).getAttribute("data-chat-drop"));
-        const r = await roundTrip("sheet", draft, sheetDrop, () => (useAttach.getState().over?.chat === draft ? sheetDrop() : null));
+        const r = await roundTrip("sheet", draft, sheetDrop, () => $("[data-ns-sheet] [data-drop-veil]"));
         await h.shot("attach-native-drop-sheet");
         useAttach.getState().clear(draft);
         useStore.getState().setSheet(null);

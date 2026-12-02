@@ -44,7 +44,7 @@ import { estimateSize } from "../lib/termlite";
 import type { Provider, Session } from "../lib/types";
 import { sessionKey } from "../lib/types";
 import { useStore } from "../store";
-import { AttachButton, AttachTray } from "./Attachments";
+import { AttachButton, AttachTray, DropVeil } from "./Attachments";
 import { Caret, ModeGlyph, ModeMenu, ModelMenu, PERMISSION_MODES } from "./ChatComposer";
 import {
   IArrowDown,
@@ -683,8 +683,9 @@ export function NewSession({ initialCwd, initialProvider, close }: { initialCwd?
       <div className="shrink-0 px-3 pt-3">
         <div
           data-chat-drop={SHEET_DRAFT}
-          className="rounded-[16px] border border-line bg-raised shadow-card transition-[border-color] duration-200 focus-within:border-[color-mix(in_oklab,var(--dim)_45%,var(--border))]"
+          className="relative rounded-[16px] border border-line bg-raised shadow-card transition-[border-color] duration-200 focus-within:border-[color-mix(in_oklab,var(--dim)_45%,var(--border))]"
         >
+          {!terminal && <DropVeil chat={SHEET_DRAFT} provider={provider} compact />}
           <VoiceStrip target={voiceId} compact />
           {!terminal && <AttachTray chat={SHEET_DRAFT} />}
           <textarea

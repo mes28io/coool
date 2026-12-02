@@ -27,6 +27,21 @@ test("admit: limits, duplicates and plain reasons", () => {
   assert.match(m.refused[0].reason, /too many/);
 });
 
+test("admit: dropped files are the same file by path, not by name", () => {
+  // Two index.ts from different folders are two files; the same path again is refused, also before its size is known.
+  const have = [{ name: "index.ts", size: 0, path: "/a/index.ts" }];
+  const r = admit(have, [
+    { name: "index.ts", size: 0, mime: "", path: "/b/index.ts" },
+    { name: "index.ts", size: 0, mime: "", path: "/a/index.ts" },
+    { name: "index.ts", size: 0, mime: "", path: "/c/index.ts" },
+    { name: "index.ts", size: 0, mime: "", path: "/c/index.ts" },
+  ]);
+  assert.deepEqual(r.ok, [0, 2]);
+  assert.deepEqual(r.refused.map((x) => [x.i, x.reason]), [[1, "already attached"], [3, "already attached"]]);
+  // A pasted file (no path) still matches by name and size.
+  assert.deepEqual(admit([{ name: "a.png", size: 10 }], [{ name: "a.png", size: 10, mime: "image/png" }]).ok, []);
+});
+
 test("type labels, tones and sizes", () => {
   assert.equal(typeLabel({ name: "main.rs", mime: "text/plain" }), "RS");
   assert.equal(typeLabel({ name: "notes.markdown", mime: "text/markdown" }), "MARK");

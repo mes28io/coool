@@ -255,7 +255,7 @@ export function AttachTray({ chat }: { chat: number }) {
 }
 
 /** The veil over a chat while files are dragged over it. */
-export function DropVeil({ chat, provider }: { chat: number; provider: string }) {
+export function DropVeil({ chat, provider, compact }: { chat: number; provider: string; compact?: boolean }) {
   const over = useAttach((s) => (s.over?.chat === chat ? s.over.count : 0));
   return (
     <AnimatePresence>
@@ -266,11 +266,11 @@ export function DropVeil({ chat, provider }: { chat: number; provider: string })
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.16 }}
-          className="pointer-events-none absolute inset-0 z-40 p-3"
+          className={cx("pointer-events-none absolute inset-0 z-40", !compact && "p-3")}
           data-drop-veil={over}
         >
-          <div className="flex size-full flex-col items-center justify-center gap-4 rounded-[22px] border-[1.5px] border-dashed border-[color-mix(in_oklab,var(--dim)_55%,transparent)] bg-[color-mix(in_oklab,var(--bg)_78%,transparent)] backdrop-blur-[6px]">
-            <Fan />
+          <div className={cx("flex size-full flex-col items-center justify-center border-[1.5px] border-dashed border-[color-mix(in_oklab,var(--dim)_55%,transparent)] bg-[color-mix(in_oklab,var(--bg)_78%,transparent)] backdrop-blur-[6px]", compact ? "gap-1 rounded-[16px]" : "gap-4 rounded-[22px]")}>
+            {!compact && <Fan />}
             <div className="text-center">
               <div className="text-prose font-medium text-fg">Drop to attach {over === 1 ? "this file" : `${over} files`}</div>
               <div className="mt-0.5 text-small text-faint">Images go to {provider === "claude" ? "Claude" : "Codex"} as images; other files as paths it reads</div>
