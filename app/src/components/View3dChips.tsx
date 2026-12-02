@@ -21,7 +21,7 @@ function Chip({ label, title, onRemove, mark }: { label: string; title: string; 
       data-view3d-chip={mark}
     >
       <ICube size={12} className="shrink-0 text-dim" />
-      <span className="min-w-0 truncate font-mono text-mono-small">{label}</span>
+      <span className="min-w-0 truncate tnum">{label}</span>
       <button type="button" aria-label={`Remove ${label}`} onClick={onRemove} className="flex size-[18px] shrink-0 items-center justify-center rounded-[5px] text-dim hover:bg-hover hover:text-fg" data-view3d-chip-remove={mark}>
         <IClose size={10} />
       </button>
@@ -37,7 +37,7 @@ export function View3dChips({ chat }: { chat: number }) {
   return (
     <AnimatePresence initial={false}>
       {any && (
-        <motion.div key="v3d" initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.2, ease }} className="overflow-hidden" data-view3d-chips={sel.length + pins.length}>
+        <motion.div key="v3d" initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.2, ease }} className="overflow-hidden" data-view3d-chips={(sel.length ? 1 : 0) + pins.length}>
           <div className="flex flex-wrap items-center gap-1.5 px-3.5 pt-3">
             <AnimatePresence initial={false} mode="popLayout">
               {sel.length > 0 && (

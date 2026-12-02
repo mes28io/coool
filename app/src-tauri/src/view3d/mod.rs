@@ -457,10 +457,13 @@ impl Engines {
 
     /// Stops the engine of `project` now (the panel's "Stop engine").
     pub fn stop(self: &Arc<Self>, project: &str) {
-        let (run, p) = {
+        // A new run: the supervisor of the one stopped here must not take its end for a crash.
+        let run = self.next_run.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let p = {
             let mut g = self.engines.lock().unwrap();
             let Some(e) = g.get_mut(project) else { return };
-            (e.run, e.proc.take())
+            e.run = run;
+            e.proc.take()
         };
         if let Some(p) = p {
             p.lock().unwrap().stop();
@@ -720,6 +723,9 @@ mod tests {
         engines.stop(&project);
         assert_eq!(engines.state(&project), EngineState::Stopped);
         assert!(!alive(p2));
+        // Its supervisor doesn't take the stop for a crash.
+        std::thread::sleep(Duration::from_millis(800));
+        assert_eq!(engines.state(&project), EngineState::Stopped);
 
         // Crash after ready.
         let crash = script(&d, "crash", "echo '{\"url\":\"u\",\"mcp_url\":\"m\",\"token\":\"t\",\"pid\":1}'\nsleep 0.3\necho fake crash >&2\nexit 3");

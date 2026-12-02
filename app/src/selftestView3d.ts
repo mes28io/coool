@@ -16,7 +16,7 @@
 
 import { newChat } from "./lib/actions";
 import { useChats } from "./lib/chat";
-import { pageId, useView3d } from "./lib/view3d";
+import { pageId, useView3d, useView3dPicks } from "./lib/view3d";
 import { useStore } from "./store";
 
 export interface View3dKit {
@@ -66,7 +66,7 @@ export function view3dScenarios(k: View3dKit): Record<string, () => Promise<void
   const panel = () => $("[data-view3d-panel]")?.dataset.view3dPanel ?? null;
   const menu = async (label: string) => {
     window.__cooolMenuHeadless = true;
-    $("[data-view3d-menu]")?.click();
+    $("[data-view3d-menu] button")?.click();
     await k.sleep(100);
     const m = window.__cooolMenu;
     if (!m || !m.labels.includes(label)) throw new Error(`no "${label}" in the ⋯ menu: ${m?.labels.join(", ")}`);
@@ -95,7 +95,12 @@ export function view3dScenarios(k: View3dKit): Record<string, () => Promise<void
 
       let page = "";
       await k.step("view3d: the cube opens the panel; the engine starts and its page shows over the panel", async () => {
-        const b = await k.waitFor("the cube button", () => $("[data-view3d-button]"), 10_000);
+        await k.waitFor("the chat on screen", () => $(`[data-chat-timeline="${id}"]`), 30_000);
+        const b = await k.waitFor("the cube button", () => $("[data-view3d-button] button"), 10_000).catch(async (e) => {
+          await k.shot("view3d-no-cube");
+          const titles = [...document.querySelectorAll("button[title]")].map((x) => x.getAttribute("title")).join(" | ");
+          throw new Error(`${e instanceof Error ? e.message : e}; buttons: ${titles.slice(0, 600)}`);
+        });
         b.click();
         await k.waitFor("starting", () => panel() === "starting" || panel() === "live", 5_000);
         await k.waitFor("live", () => panel() === "live", 30_000);
@@ -126,7 +131,13 @@ export function view3dScenarios(k: View3dKit): Record<string, () => Promise<void
 
       await k.step("view3d: selection and a pin in the page become chips above the composer", async () => {
         await v3d("eval", { id: page, js: `window.__fakeDavids.select(["Tree_Pine.012","Rock.003"]); window.__fakeDavids.pin(2.4,-1,0);` });
-        const chips = await k.waitFor("two chips", () => ($("[data-view3d-chips]")?.dataset.view3dChips === "2" ? $("[data-view3d-chips]") : null), 8_000);
+        const chips = await k.waitFor("two chips", () => ($("[data-view3d-chips]")?.dataset.view3dChips === "2" ? $("[data-view3d-chips]") : null), 8_000).catch(async (e) => {
+          // What the page says now, read directly (the panel's reader may have taken the earlier ones).
+          await v3d("eval", { id: page, js: `window.__fakeDavids && window.__fakeDavids.select(["Rock.003"]);` });
+          await k.sleep(300);
+          const direct = await k.invoke("view3d_view_messages", { id: page }).then((m) => JSON.stringify(m), (x) => `error: ${x}`);
+          throw new Error(`${e instanceof Error ? e.message : e}; read directly: ${direct.slice(0, 300)}; picks: ${JSON.stringify(useView3dPicks.getState().byChat)}`);
+        });
         const text = chips.textContent ?? "";
         if (!text.includes("Tree_Pine.012 +1") || !text.includes("① (2.4, −1.0, 0.0)")) throw new Error(`chips read: ${text}`);
         await k.shot("view3d-chips", 600);
@@ -164,8 +175,12 @@ export function view3dScenarios(k: View3dKit): Record<string, () => Promise<void
         const running = (await v3d("running")) as string[];
         if (running.length) throw new Error(`still running: ${running}`);
         await k.shot("view3d-stopped", 400);
-        $("[data-view3d-start]")?.click();
-        await k.waitFor("live again", () => panel() === "live", 30_000);
+        const start = await k.waitFor("Start engine", () => $("[data-view3d-start]"), 5_000);
+        start.click();
+        await k.waitFor("live again", () => panel() === "live", 30_000).catch((e) => {
+          const toasts = useStore.getState().toasts.map((t) => t.text).join(" | ");
+          throw new Error(`${e instanceof Error ? e.message : e}; panel ${panel()}, state ${JSON.stringify(state())}, toasts: ${toasts}`);
+        });
       });
 
       const errorCase = async (mode: string | null, bin: string | null, code: string, shot: string) => {
@@ -199,12 +214,12 @@ export function view3dScenarios(k: View3dKit): Record<string, () => Promise<void
         const st = state();
         const pid = st?.state === "live" ? st.pid : 0;
         const id3 = await k.waitFor("the page", () => pageId(key() ?? ""), 10_000);
-        $("[data-view3d-button]")?.click();
+        $("[data-view3d-button] button")?.click();
         await k.waitFor("the page gone", () => !pageId(key() ?? ""), 5_000);
         await until("its webview closed", async () => (await probe(id3)).hidden === null, 5_000);
         await until("the engine stopped", async () => ((await v3d("running")) as string[]).length === 0, 20_000);
-        const alive = await k.invoke("selftest_keepalive", { action: "alive", pid });
-        if (alive) throw new Error(`engine pid ${pid} still alive`);
+        // Stopping gives it up to 3 s to end on its own before the kill.
+        await until(`engine pid ${pid} gone`, async () => !(await k.invoke("selftest_keepalive", { action: "alive", pid })), 6_000);
         return `pid ${pid} gone`;
       });
     },

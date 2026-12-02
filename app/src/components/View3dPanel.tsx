@@ -76,9 +76,11 @@ export function View3dPanel({ panelKey, chat, cwd, active, onClose }: { panelKey
         </span>
         <StatusDot dot={dot} title={dotTitle} />
         <span className="min-w-0 flex-1" />
-        <IconButton title="More: restart, open in Blender, show the folder, stop" onClick={menu} data-view3d-menu>
-          <IMore size={15} />
-        </IconButton>
+        <span className="contents" data-view3d-menu>
+          <IconButton title="More: restart, open in Blender, show the folder, stop" onClick={menu}>
+            <IMore size={15} />
+          </IconButton>
+        </span>
         <IconButton title="Close" onClick={onClose}>
           <IClose size={14} />
         </IconButton>
@@ -142,6 +144,8 @@ function Surface({ panelKey, chat, url, active, project }: { panelKey: string; c
     let raf = 0;
     let until = 0;
     const measure = () => {
+      // Closing (the panel fades out): never make a page again, only hide one still there.
+      if (!active) return hidePage(panelKey);
       const r = el.getBoundingClientRect();
       const clip = panel?.getBoundingClientRect();
       const inside = !!clip && r.left >= clip.left - 0.5 && r.right <= clip.right + 0.5 && r.top >= clip.top - 0.5 && r.bottom <= clip.bottom + 0.5 && r.width >= 40 && r.height >= 40;

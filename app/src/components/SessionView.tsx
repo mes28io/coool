@@ -591,9 +591,11 @@ export function SessionView({
           </IconButton>
         )}
         {panelKey && cwd && (
-          <IconButton title={view3dOpen ? "Hide the 3D view" : "Show the 3D view: this project in Blender, live (Davids View)"} active={view3dOpen} onClick={on3d} data-view3d-button={view3dOpen ? "open" : "closed"}>
-            <ICube size={18} />
-          </IconButton>
+          <span className="contents" data-view3d-button={view3dOpen ? "open" : "closed"}>
+            <IconButton title={view3dOpen ? "Hide the 3D view" : "Show the 3D view: this project in Blender, live (Davids View)"} active={view3dOpen} onClick={on3d}>
+              <ICube size={18} />
+            </IconButton>
+          </span>
         )}
         {panelKey && cTarget && (changesOpen || (changes.data?.total ?? 0) > 0) && (
           <button
