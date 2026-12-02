@@ -29,6 +29,9 @@ pub struct AgentContext {
     /// The `show` tool (media in the reply), on coool's device server.
     #[serde(default)]
     pub show: bool,
+    /// The 3D panel's `davids` tools (Davids is installed; the core drops it when the chat gets no `davids` server).
+    #[serde(default)]
+    pub view3d: bool,
 }
 
 impl AgentContext {
@@ -38,6 +41,11 @@ impl AgentContext {
         self.iphone = false;
         self.mac = false;
         self.show = false;
+        self
+    }
+    /// Without the `davids` server the agent has no 3D tools.
+    pub fn without_view3d(mut self) -> Self {
+        self.view3d = false;
         self
     }
     fn any_device(&self) -> bool {
@@ -79,6 +87,9 @@ pub fn text(cli: Cli, c: &AgentContext, helpers: bool) -> String {
         }
         s.push_str("\n- `pilot_run`: hand it routine multi-step navigation or forms, with `success` checks; faster than step-by-step calls.");
     }
+    if c.view3d {
+        s.push_str("\n\n3D panel (`davids` tools, while it is open): this project's Blender viewport, live; the person watches, selects and pins there. Change the scene through those tools; `get_view_context` gives \"this\" and \"here\" (their selection and pins, world metres). A 3D change is done only once you have seen it there.");
+    }
     if helpers {
         s.push_str("\n\nHelpers show in the person's Jobs panel; parallel helpers that change files each get their own git worktree.");
     }
@@ -103,7 +114,7 @@ mod tests {
     use crate::ladder::approx_tokens;
 
     fn all() -> AgentContext {
-        AgentContext { browser: true, iphone: true, mac: true, remote: true, show: true }
+        AgentContext { browser: true, iphone: true, mac: true, remote: true, show: true, view3d: true }
     }
 
     #[test]
@@ -114,26 +125,32 @@ mod tests {
         assert!(!bare.contains("`show`"));
         assert!(bare.contains("press Restart (or type /restart continue)") && bare.contains("not \"restart Claude Code\""));
         assert!(text(Cli::Codex, &AgentContext::default(), false).contains("not \"restart Codex\""));
-        for absent in ["Browser panel", "iPhone", "Sandboxed Mac", "pilot_run", "Jobs panel", "phone"] {
+        for absent in ["Browser panel", "iPhone", "Sandboxed Mac", "pilot_run", "Jobs panel", "phone", "3D panel", "davids"] {
             assert!(!bare.contains(absent), "{absent} in {bare}");
         }
         let full = text(Cli::Claude, &all(), true);
-        for present in ["`show` screenshots", "Browser panel", "is done only once you have opened it there", "a project file's path", "iPhone simulator", "Sandboxed Mac", "never to the person's desktop", "pilot_run", "`success`", "Jobs panel", "git worktree", "from their phone", "outcome"] {
+        for present in ["`show` screenshots", "Browser panel", "is done only once you have opened it there", "a project file's path", "iPhone simulator", "Sandboxed Mac", "never to the person's desktop", "pilot_run", "`success`", "Jobs panel", "git worktree", "from their phone", "outcome", "3D panel", "`get_view_context`", "selection and pins", "done only once you have seen it there"] {
             assert!(full.contains(present), "{present} missing");
         }
         // Only the browser: no iPhone or Mac line, the pilot still (it drives the browser too).
         let web = text(Cli::Codex, &AgentContext { browser: true, ..Default::default() }, false);
         assert!(web.contains("Browser panel") && web.contains("pilot_run") && !web.contains("iPhone") && !web.contains("mac_"));
         assert!(web.contains("justification") && !web.contains("`description`"));
-        assert_eq!(all().without_devices(), AgentContext { remote: true, ..Default::default() });
+        assert_eq!(all().without_devices(), AgentContext { remote: true, view3d: true, ..Default::default() });
+        assert!(!all().without_view3d().view3d);
+        // Only the 3D panel: its paragraph, no device list.
+        let d3 = text(Cli::Claude, &AgentContext { view3d: true, ..Default::default() }, false);
+        assert!(d3.contains("3D panel") && !d3.contains("Your own devices"));
     }
 
     #[test]
     fn small() {
         let full = text(Cli::Claude, &all(), true);
         let bare = text(Cli::Claude, &AgentContext::default(), false);
-        // 340 until the `show` sentence (about 15 tokens, only with the device server).
-        assert!(approx_tokens(&full) < 355, "{} tokens", approx_tokens(&full));
+        // 340 until the `show` sentence (about 15 tokens, only with the device server); the 3D paragraph about 70 more
+        // (only while Davids is installed).
+        assert!(approx_tokens(&full) < 435, "{} tokens", approx_tokens(&full));
+        assert!(approx_tokens(&text(Cli::Claude, &all().without_view3d(), true)) < 355);
         assert!(approx_tokens(&bare) < 125, "{} tokens", approx_tokens(&bare));
     }
 
