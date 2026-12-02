@@ -77,6 +77,7 @@ import { mediaScenarios } from "./selftestMedia";
 import { changesScenarios } from "./selftestChanges";
 import { typingScenarios } from "./selftestTyping";
 import { restartScenarios } from "./selftestRestart";
+import { view3dScenarios } from "./selftestView3d";
 import { steerScenarios } from "./selftestSteer";
 import { platformScenarios } from "./selftestPlatform";
 import { historyScenarios } from "./selftestHistory";
@@ -7875,6 +7876,10 @@ scenarios["typing-steady"] = (c: Ctx) => typingScenarios({ dir: c.cfg.dir, log, 
 // `restart` (selftestRestart.ts): a chat's Restart (the offer under a reply asking for it, `/restart` mid-turn), with
 // the stand-in CLIs, in the chat host and inside coool (app/scripts/restart-e2e.sh). No model calls. Not in `all`.
 scenarios.restart = (c: Ctx) => restartScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s), invoke: (cmd, a) => invoke(cmd, a) }).restart();
+
+// `view3d` (selftestView3d.ts): the 3D panel with the stand-in engine and CLI (app/scripts/view3d-e2e.sh): the davids
+// server, the engine's start and stop, the page over the panel, chips, error states. No model, no Blender. Not in `all`.
+scenarios.view3d = (c: Ctx) => view3dScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s), invoke: (cmd, a) => invoke(cmd, a) }).view3d();
 
 // `steer-queue` (selftestSteer.ts): queued and Now notes against the stand-in Claude CLI in queue mode (background
 // tasks whose notifications get turns of their own, a subagent step, a restart), in the chat host and inside coool
