@@ -785,8 +785,10 @@ export const useStore = create<State>((set, get) => ({
       .filter(([c, k]) => st.chatOwner[Number(c)] !== k)
       .map(([c, k]) => [`chat:${c}`, k]);
     const panels = movePanels(st, moves);
-    // The webviews first, so a panel rendering under the new key finds its tabs' views instead of opening new ones.
-    for (const [from, to] of moves) if (panels.browser?.[to] || panels.lastBrowser?.[to]) rekeyListeners.forEach((f) => f(from, to));
+    // The webviews first, so a panel rendering under the new key finds its tabs' views instead of opening new ones. The 3D
+    // panel's page (a `view3d` right panel, nothing in `browser`) goes along too, else its page is closed and made again
+    // and announces its selection and pins a second time (the chips just sent come back).
+    for (const [from, to] of moves) if (panels.browser?.[to] || panels.lastBrowser?.[to] || panels.rightPanel?.[to]) rekeyListeners.forEach((f) => f(from, to));
     set({
       ...panels,
       ready: true,

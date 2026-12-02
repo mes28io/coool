@@ -43,14 +43,28 @@ export function View3dPanel({ panelKey, chat, cwd, active, onClose }: { panelKey
   const state = useView3d((s) => (project ? s.byProject[project] : undefined));
   const [openErr, setOpenErr] = useState<string | null>(null);
   // Showing: the engine is wanted. Hidden, switched or unmounted: let it go (it idles out after a few minutes).
+  // The chat arrives once: a new chat's panel is made before its first message makes it a session. That must not
+  // close the engine's page and make it again (the new page would announce the selection and pins again, and the
+  // chips just sent with the message would come back): the holder follows the chat, the page stays.
+  const opened = useRef<number | null | undefined>(undefined);
   useEffect(() => {
     if (!active || !cwd) return;
+    opened.current = chat;
     openEngine(panelKey, cwd, chat).then(
       () => setOpenErr(null),
       (e) => setOpenErr(msg(e)),
     );
-    return () => closeEngine(panelKey);
-  }, [active, panelKey, cwd, chat]);
+    return () => {
+      opened.current = undefined;
+      closeEngine(panelKey);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `chat` is handled by the effect below
+  }, [active, panelKey, cwd]);
+  useEffect(() => {
+    if (!active || !cwd || opened.current === undefined || opened.current === chat) return;
+    opened.current = chat;
+    void openEngine(panelKey, cwd, chat).catch(() => {});
+  }, [chat, active, panelKey, cwd]);
   const dir = project ?? cwd;
   const name = folderName(dir) || "Project";
   const dot: Dot = openErr ? "error" : !state ? "starting" : state.state;
