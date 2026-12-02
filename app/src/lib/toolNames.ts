@@ -5,11 +5,13 @@
 // `mcp__<server>__<tool>`, Codex `<server>.<tool>`) are read as a person would say them: coool-device's
 // browser, iPhone and Mac tools get verb phrases built from the call's input and, once it ended, the first
 // line of its result ("Clicked "Decline""); any other server reads "<server> · <Tool in words>" with its most
-// telling argument. Typed text is shown only when the result says the field was not a hidden one.
+// telling argument. The 3D panel's `davids` server (Blender driven headless) reads as phrases too ("Built "House_Walls"",
+// "Showed "Tree_Pine.012" +3"), counted as "3D"; its Python code is never shown. Typed text is shown only when the
+// result says the field was not a hidden one.
 //
 // Pure (no React, no store): unit-tested by toolNames.test.ts.
 
-export type ToolFamily = "browser" | "iphone" | "mac" | "pilot" | "mcp" | "tool";
+export type ToolFamily = "browser" | "iphone" | "mac" | "pilot" | "view3d" | "mcp" | "tool";
 
 export interface ToolRow {
   family: ToolFamily;
@@ -55,6 +57,8 @@ export function parseMcp(name: string): { server: string; tool: string } | null 
 }
 
 const isDevice = (server: string) => /^coool[-_]device$/i.test(server);
+/** The 3D panel's server: exactly `davids` (a server that merely contains it, `davids_cloud`, is an ordinary one). */
+const isDavids = (server: string) => /^davids$/i.test(server);
 
 /** "claude_ai_Claude_Docs" -> "Claude Docs"; a connector's uuid -> "connector"; clipped to 16. */
 export function serverLabel(server: string): string {
@@ -336,6 +340,97 @@ function screenRow(t: ToolCallLike, tool: string, i: Record<string, unknown>, ma
   return { ...base, label: `${mac ? "Mac" : "iPhone"} · ${words(tool)}`, detail: genericArg(i) };
 }
 
+/** The names of a `focus` call: `objects` / `names` (lists), `name` / `object` (one), the first quoted plus " +N" for the rest. */
+function focusWhat(i: Record<string, unknown>): string {
+  for (const k of ["objects", "names"]) {
+    const v = i[k];
+    if (Array.isArray(v)) {
+      const names = v.map(str).filter(Boolean);
+      if (names.length) return names.length > 1 ? `${q(names[0])} +${names.length - 1}` : q(names[0]);
+    }
+  }
+  const one = str(i.name) || str(i.object);
+  if (one) return q(one);
+  return str(i.label) ? q(str(i.label)) : "";
+}
+
+/** The 3D panel's tools (the `davids` server): phrases for what Blender is being asked to do; the code of execute_python never shows. */
+function view3dRow(t: ToolCallLike, tool: string, i: Record<string, unknown>): ToolRow {
+  const base = { family: "view3d" as const, group: "3D", raw: t.name };
+  const run = isRunning(t);
+  const bad = failed(t);
+  // The asset finder's tools come with or without a `finder_` prefix.
+  switch (tool.replace(/^finder_/, "")) {
+    case "execute_python": {
+      const label = str(i.label);
+      if (label) return { ...base, label: run ? "Building" : bad ? "Couldn't build" : "Built", detail: q(label) };
+      return { ...base, label: run ? "Running Python in Blender" : bad ? "Python failed in Blender" : "Ran Python in Blender", detail: "" };
+    }
+    case "scene_info":
+      return { ...base, label: run ? "Reading the scene" : "Read the scene", detail: "" };
+    case "get_view_context":
+      return { ...base, label: run ? "Reading selection and pins" : "Read selection and pins", detail: "" };
+    case "focus":
+      return { ...base, label: run ? "Showing" : "Showed", detail: focusWhat(i) };
+    case "restore_version": {
+      const num = str(i.version) || str(i.id);
+      const name = str(i.label) || str(i.name);
+      return { ...base, label: run ? "Restoring version" : bad ? "Couldn't restore version" : "Restored version", detail: num || (name ? q(name) : "") };
+    }
+    case "render": {
+      const kind = str(i.kind) || str(i.mode) || str(i.quality);
+      const what = kind === "preview" ? " a preview" : kind === "final" ? " the final" : kind === "turntable" ? " a turntable" : "";
+      return { ...base, label: `${run ? "Rendering" : "Rendered"}${what}`, detail: clip(str(i.camera), 40) };
+    }
+    case "get_latest_render":
+      return { ...base, label: run ? "Looking at the latest render" : "Looked at the latest render", detail: "" };
+    case "viewport_screenshot":
+      return { ...base, label: run ? "Looking at the viewport" : "Looked at the viewport", detail: "" };
+    case "render_preview":
+      return { ...base, label: run ? "Rendering a preview" : "Rendered a preview", detail: clip(str(i.view) || str(i.camera), 40) };
+    case "undo":
+      return { ...base, label: run ? "Undoing" : "Undid", detail: str(i.label) ? q(str(i.label)) : "" };
+    case "find_assets": {
+      const query = str(i.query);
+      if (!query) return { ...base, label: run ? "Searching assets" : "Searched assets", detail: "" };
+      return { ...base, label: run ? "Searching assets for" : "Searched assets for", detail: q(query) };
+    }
+    case "import_asset": {
+      const id = str(i.id);
+      const source = str(i.source);
+      return { ...base, label: run ? "Importing" : bad ? "Couldn't import" : "Imported", detail: id ? (source ? `${clip(id, 40)} from ${source}` : clip(id, 40)) : source };
+    }
+    case "find_addons":
+      return { ...base, label: run ? "Searching add-ons for" : "Searched add-ons for", detail: str(i.query) ? q(str(i.query)) : "" };
+    case "install_addon": {
+      const url = str(i.url);
+      return { ...base, label: run ? "Installing add-on" : bad ? "Couldn't install add-on" : "Installed add-on", detail: str(i.id) || (url ? shortUrl(url) : "") };
+    }
+    case "find_python_library":
+      return { ...base, label: run ? "Looking up" : "Looked up", detail: str(i.name) };
+    case "install_python_library":
+      return { ...base, label: run ? "Installing" : "Installed", detail: str(i.name) };
+    case "cache_status":
+      return { ...base, label: run ? "Checking the asset cache" : "Checked the asset cache", detail: "" };
+    case "clean_cache":
+      return { ...base, label: run ? "Cleaning the asset cache" : "Cleaned the asset cache", detail: "" };
+    case "davids_critique":
+      return { ...base, label: run ? "Asking the critic" : "The critic reviewed it", detail: "" };
+    case "davids_export_check":
+      return { ...base, label: run ? "Checking the export" : "Checked the export", detail: "" };
+    case "davids_add_human":
+      return { ...base, label: run ? "Adding a human" : "Added a human", detail: "" };
+    case "davids_animate_from_video":
+      return { ...base, label: run ? "Animating from video" : "Animated from video", detail: clip((str(i.video) || str(i.path)).split("/").pop() ?? "", 60) };
+    case "davids_texture_from_photos":
+      return { ...base, label: run ? "Texturing from photos" : "Textured from photos", detail: "" };
+    case "davids_apply_combat_clip":
+      return { ...base, label: run ? "Applying a combat clip" : "Applied a combat clip", detail: str(i.clip) || str(i.name) };
+  }
+  const x = tool.replace(/^davids_/, "");
+  return { ...base, label: `3D · ${words(tool.startsWith("davids_") ? x : tool)}`, detail: genericArg(i) };
+}
+
 /** The most telling argument of a third-party tool call. */
 function genericArg(i: Record<string, unknown>): string {
   // A tool driven by an `action` (a computer-use style "computer" tool): the action says what it did, and its `text`
@@ -393,6 +488,7 @@ export function toolRow(t: ToolCallLike): ToolRow {
     if (tool.startsWith("mac_")) return screenRow(t, tool.slice(4), i, true);
     return screenRow(t, tool, i, false);
   }
+  if (isDavids(server)) return view3dRow(t, tool, i);
   const srv = serverLabel(server);
   const detail = Object.keys(i).length ? genericArg(i) : stripName(t.name, t.summary ?? "");
   return { family: "mcp", label: tool ? `${srv} · ${words(tool)}` : srv, detail, group: srv, raw: t.name };
@@ -411,6 +507,7 @@ export function readableToolNames(text: string): string {
       const rest = m.tool.replace(/^(browser|mac)_/, "");
       return g === "Pilot" ? "Pilot" : `${g} ${words(rest).toLowerCase()}`;
     }
+    if (isDavids(m.server)) return m.tool ? `3D ${words(m.tool).toLowerCase()}` : "3D";
     return m.tool ? `${serverLabel(m.server)} · ${words(m.tool)}` : serverLabel(m.server);
   };
   return text
@@ -445,6 +542,21 @@ const FIRST_KEY: Record<string, string> = {
   pilot_run: "goal",
 };
 
+/** The same for the `davids` server (3D panel), keyed by the tool without a `finder_` prefix; kept apart because coool-device names (`press`, `app`) are bare too. */
+const DAVIDS_FIRST_KEY: Record<string, string> = {
+  focus: "name",
+  render_preview: "view",
+  undo: "label",
+  find_assets: "query",
+  import_asset: "id",
+  find_addons: "query",
+  install_addon: "id",
+  find_python_library: "name",
+  install_python_library: "name",
+  davids_animate_from_video: "video",
+  davids_apply_combat_clip: "clip",
+};
+
 /**
  * A transcript activity line ("mcp__coool-device__browser_navigate · https://…") -> its row. Only the summary's
  * detail is known (the call's first string argument), never the result: typed text is never shown from here.
@@ -460,6 +572,12 @@ export function toolRowFromText(text: string): ToolRow {
     // A type call's summary is the typed text itself: drop it.
     if (/^(browser_)?type$|^mac_type$/.test(tool)) return toolRow({ name, input: {}, ok: true, output: "" });
     const key = FIRST_KEY[tool];
+    return toolRow({ name, input: key && detail ? { [key]: detail } : {}, ok: true, output: "" });
+  }
+  if (isDavids(mcp.server)) {
+    // execute_python's first string is its code: dropped.
+    if (mcp.tool === "execute_python") return toolRow({ name, input: {}, ok: true, output: "" });
+    const key = DAVIDS_FIRST_KEY[mcp.tool.replace(/^finder_/, "")];
     return toolRow({ name, input: key && detail ? { [key]: detail } : {}, ok: true, output: "" });
   }
   return toolRow({ name, summary: text, ok: true });
@@ -488,11 +606,12 @@ export function toolChips(tools: { name: string; agent?: boolean }[], max = 4): 
 export function groupOf(name: string): string {
   const mcp = parseMcp(name);
   if (!mcp) return /^(task|agent)$/i.test(name) ? "Agent" : name;
+  if (isDavids(mcp.server)) return "3D";
   if (isDevice(mcp.server)) return mcp.tool === "pilot_run" ? "Pilot" : mcp.tool.startsWith("browser_") ? "Browser" : mcp.tool.startsWith("mac_") ? "Mac" : "iPhone";
   return serverLabel(mcp.server);
 }
 
-const BASE: Record<string, string> = { Opening: "open", Clicking: "click", Typing: "type", Taking: "take", Reading: "read", Scrolling: "scroll", Waiting: "wait", Doing: "do", Running: "run", Pressing: "press", Tapping: "tap", Swiping: "swipe", Choosing: "choose", Going: "go", Reloading: "reload", Starting: "start", Installing: "install", Quitting: "quit" };
+const BASE: Record<string, string> = { Opening: "open", Clicking: "click", Typing: "type", Taking: "take", Reading: "read", Scrolling: "scroll", Waiting: "wait", Doing: "do", Running: "run", Pressing: "press", Tapping: "tap", Swiping: "swipe", Choosing: "choose", Going: "go", Reloading: "reload", Starting: "start", Installing: "install", Quitting: "quit", Building: "build", Showing: "show", Looking: "look", Rendering: "render", Undoing: "undo", Searching: "search", Importing: "import", Checking: "check", Asking: "ask", Adding: "add", Animating: "animate", Texturing: "texture", Applying: "apply", Cleaning: "clean", Restoring: "restore" };
 
 /**
  * A permission request in words, asked before the call runs: the group, then what it wants to do in the
