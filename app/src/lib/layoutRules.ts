@@ -1,14 +1,14 @@
 // The layout mode's rules (pure, so node can test them; lib/layout.ts applies them to the window).
 //
 // coool has two arrangements. "wide" is the landscape one everything was designed for: the sidebar, the main area,
-// and a session's panels (Jobs, Models, the Browser, the iPhone, the Mac) beside the chat. "stacked" is for a window
+// and a session's panels (Jobs, Models, the Browser, the iPhone, the Mac, 3D) beside the chat. "stacked" is for a window
 // taller than it is wide (a monitor turned to portrait): what sits side by side in "wide" stacks where that reads
 // better. Settings > Appearance > Layout picks Automatic (the default: follows the window's shape), Side by side or
 // Stacked.
 
 export type LayoutPref = "auto" | "wide" | "stacked";
 export type LayoutMode = "wide" | "stacked";
-export type PanelKind = "agents" | "models" | "browser" | "device" | "mac" | "context" | "changes";
+export type PanelKind = "agents" | "models" | "browser" | "device" | "mac" | "view3d" | "context" | "changes";
 export type Axis = "x" | "y";
 
 export const LAYOUT_PREFS: readonly LayoutPref[] = ["auto", "wide", "stacked"];
@@ -38,7 +38,7 @@ export const BESIDE_CHAT_MIN = 420;
 
 /**
  * Where a session's panel goes: "x" beside the chat (to its right), "y" below it. "wide" is always beside. "stacked"
- * puts the landscape panels (Browser, Mac) and Jobs / Models below the chat at the pane's full width; the iPhone,
+ * puts the landscape panels (Browser, Mac, 3D) and Jobs / Models below the chat at the pane's full width; the iPhone,
  * itself portrait, stays beside a chat that keeps `BESIDE_CHAT_MIN` and goes below a narrower one. A pane too short
  * to stack (a short split) keeps its panel beside.
  */
@@ -50,7 +50,7 @@ export function panelAxis(mode: LayoutMode, kind: PanelKind, paneW: number, body
 }
 
 /** Each kind's share of the pane's body height when stacked below the chat, until the person drags the divider. */
-export const STACK_DEFAULT: Record<PanelKind, number> = { browser: 0.56, mac: 0.5, device: 0.56, agents: 0.36, models: 0.42, context: 0.48, changes: 0.55 };
+export const STACK_DEFAULT: Record<PanelKind, number> = { browser: 0.56, mac: 0.5, view3d: 0.55, device: 0.56, agents: 0.36, models: 0.42, context: 0.48, changes: 0.55 };
 const STACK_MIN = 0.15;
 const STACK_MAX = 0.85;
 export const clampFrac = (f: number) => Math.min(STACK_MAX, Math.max(STACK_MIN, f));

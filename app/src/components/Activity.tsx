@@ -17,7 +17,8 @@ import { api } from "../lib/backend";
 import { useClock } from "../lib/clock";
 import { turnTotals } from "../lib/turn";
 import { liveJobs } from "../lib/live";
-import { IAlert, IChevron, ICheck, toolIcon } from "./icons";
+import { IAlert, IChevron, ICheck, ICube, toolIcon } from "./icons";
+import { splitContext } from "../lib/view3dRules";
 import { groupOf, toolRowFromText } from "../lib/toolNames";
 import { agentFill, handoffLine } from "../lib/agentFill";
 import { FillBar, Handoff } from "./AgentFill";
@@ -491,11 +492,23 @@ function PromptBlock({ a }: { a: Activity }) {
 }
 
 /** `unsent`: shown as sent but it never reached the agent (the chat couldn't be opened): drawn dashed and dimmed. */
-export function PromptBubble({ text, stamp, shortened, unsent, attachments, scope }: { text: string; stamp?: string; shortened?: boolean; unsent?: boolean; attachments?: Attachment[]; scope?: string }) {
+export function PromptBubble({ text: sent, stamp, shortened, unsent, attachments, scope }: { text: string; stamp?: string; shortened?: boolean; unsent?: boolean; attachments?: Attachment[]; scope?: string }) {
+  // What the person picked in the 3D panel rode along as a `<view3d …/>` line: shown as its chips, not as text.
+  const { text, chips } = splitContext(sent);
   return (
     <div className="flex flex-col items-end gap-1 pt-1" data-prompt-unsent={unsent || undefined}>
       {!!attachments?.length && <MessageAttachments atts={attachments} scope={scope ?? stamp ?? ""} />}
-      {(text.trim() || !attachments?.length) && <div
+      {chips.length > 0 && (
+        <div className="flex max-w-[86%] flex-wrap justify-end gap-1" data-prompt-view3d={chips.join(" · ")}>
+          {chips.map((c) => (
+            <span key={c} className="inline-flex h-[22px] items-center gap-1 rounded-[7px] bg-[color-mix(in_oklab,var(--dim)_10%,transparent)] px-1.5 text-micro text-dim">
+              <ICube size={11} className="shrink-0" />
+              {c}
+            </span>
+          ))}
+        </div>
+      )}
+      {(text.trim() || (!attachments?.length && !chips.length)) && <div
         className={cx(
           "selectable max-w-[86%] whitespace-pre-wrap break-words rounded-[18px] rounded-br-[6px] border px-4 py-3 text-prose",
           unsent ? "border-dashed border-line bg-transparent text-dim" : "border-hairline bg-raised text-fg shadow-card",

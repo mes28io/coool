@@ -9,6 +9,7 @@ import { GlobeGlyph } from "./MoodGlyph";
 import { BrowserPanel } from "./BrowserPanel";
 import { DevicePanel } from "./DevicePanel";
 import { MAC_UDID, MacPanel } from "./MacPanel";
+import { View3dPanel } from "./View3dPanel";
 import { keysCaptured } from "../lib/macKeys";
 import { answerKeysCovered } from "../lib/answerKeys";
 import { answerPermission, askRestart, chatCall, openChatInTerminal, resumeSession, useRestarting } from "../lib/actions";
@@ -21,7 +22,7 @@ import type { HistoryFolder } from "../lib/history";
 import { TitleInput, useTitleEdit } from "./TitleEdit";
 import type { Provider, Session } from "../lib/types";
 import { sessionKey } from "../lib/types";
-import { BROWSER_CHAT_MIN, BROWSER_MIN, CHANGES_MIN, CONTEXT_MIN, DEVICE_MIN, MAC_MIN, resolveTarget, useStore, type Target, type ViewMode } from "../store";
+import { BROWSER_CHAT_MIN, BROWSER_MIN, CHANGES_MIN, CONTEXT_MIN, DEVICE_MIN, MAC_MIN, VIEW3D_MIN, resolveTarget, useStore, type Target, type ViewMode } from "../store";
 import { liveTime, Timeline, ThinkingRow } from "./Activity";
 import { AgentsButton } from "./AgentsButton";
 import { AgentsBody } from "./AgentsPanel";
@@ -33,7 +34,7 @@ import { useChangeNotes } from "../lib/changeNotes";
 import { ChatComposer } from "./ChatComposer";
 import { ChatTimeline } from "./Chat";
 import { Composer } from "./Composer";
-import { IActivity, IArrowUp, IClose, IContext, IDiff, IMac, IPhone, IRefresh, ITerminal } from "./icons";
+import { IActivity, IArrowUp, IClose, IContext, ICube, IDiff, IMac, IPhone, IRefresh, ITerminal } from "./icons";
 import { MediaContext } from "./Media";
 import { collectMedia } from "../lib/mediaRules";
 import { useChats } from "../lib/chat";
@@ -127,6 +128,7 @@ export function SessionView({
   const browserFits = paneW >= BROWSER_MIN + (axisOf("browser") === "y" ? 0 : BROWSER_CHAT_MIN);
   const deviceFits = paneW >= DEVICE_MIN + (axisOf("device") === "y" ? 0 : BROWSER_CHAT_MIN);
   const macFits = axisOf("mac") === "y" ? paneW >= BROWSER_MIN : paneW >= MAC_MIN + BROWSER_CHAT_MIN;
+  const view3dFits = axisOf("view3d") === "y" ? paneW >= BROWSER_MIN : paneW >= VIEW3D_MIN + BROWSER_CHAT_MIN;
   const changesFits = axisOf("changes") === "y" ? paneW >= BROWSER_MIN : paneW >= CHANGES_MIN + BROWSER_CHAT_MIN;
   // The Context panel: beside a readable chat, or below it at any width.
   const contextFits = axisOf("context") === "y" || paneW >= CONTEXT_MIN + BROWSER_CHAT_MIN;
@@ -169,6 +171,8 @@ export function SessionView({
   const setChangesWidth = useStore((st) => st.setChangesWidth);
   const macWidth = useStore((st) => st.macWidth);
   const setMacWidth = useStore((st) => st.setMacWidth);
+  const view3dWidth = useStore((st) => st.view3dWidth);
+  const setView3dWidth = useStore((st) => st.setView3dWidth);
   const contextWidth = useStore((st) => st.contextWidth);
   const setContextWidth = useStore((st) => st.setContextWidth);
   const showing: RightKind | null =
@@ -178,6 +182,8 @@ export function SessionView({
         ? "device"
         : panelState === "mac" && macFits
           ? "mac"
+          : panelState === "view3d" && view3dFits
+          ? "view3d"
           : panelState === "changes" && changesFits
           ? "changes"
           : panelState === "context" && contextFits
@@ -198,6 +204,7 @@ export function SessionView({
   const browserOpen = showing === "browser";
   const deviceOpen = showing === "device";
   const macOpen = showing === "mac";
+  const view3dOpen = showing === "view3d";
   const changesOpen = showing === "changes";
   const contextOpen = showing === "context";
   // The chat's agent driving its iPhone: the panel shows that device, and opens if no panel is showing (not again in the
@@ -295,6 +302,8 @@ export function SessionView({
         ? Math.max(DEVICE_MIN, Math.min(deviceWidth, paneW - deviceChatMin))
         : k === "mac"
           ? Math.max(MAC_MIN, Math.min(macWidth, paneW - BROWSER_CHAT_MIN))
+          : k === "view3d"
+            ? Math.max(VIEW3D_MIN, Math.min(view3dWidth, paneW - BROWSER_CHAT_MIN))
           : k === "changes"
             ? Math.max(CHANGES_MIN, Math.min(changesWidth, paneW - BROWSER_CHAT_MIN))
           : k === "context"
@@ -307,6 +316,8 @@ export function SessionView({
         ? setDeviceWidth(Math.min(w, paneW - deviceChatMin))
         : k === "mac"
           ? setMacWidth(Math.min(w, paneW - BROWSER_CHAT_MIN))
+          : k === "view3d"
+            ? setView3dWidth(Math.min(w, paneW - BROWSER_CHAT_MIN))
           : k === "changes"
             ? setChangesWidth(Math.min(w, paneW - BROWSER_CHAT_MIN))
           : k === "context"
@@ -349,6 +360,12 @@ export function SessionView({
     if (deviceOpen) return setPanel("closed");
     if (!deviceFits) return useStore.getState().toast(layout === "stacked" ? "Make this pane bigger to show the iPhone with the chat" : "Make this pane wider to show the iPhone beside the chat");
     setPanel("device");
+  };
+  const on3d = () => {
+    if (!panelKey) return;
+    if (view3dOpen) return setPanel("closed");
+    if (!view3dFits) return useStore.getState().toast(layout === "stacked" ? "Make this pane bigger to show the 3D view with the chat" : "Make this pane wider to show the 3D view beside the chat");
+    setPanel("view3d");
   };
   const onContext = () => {
     if (!panelKey) return;
@@ -573,6 +590,11 @@ export function SessionView({
             )}
           </IconButton>
         )}
+        {panelKey && cwd && (
+          <IconButton title={view3dOpen ? "Hide the 3D view" : "Show the 3D view: this project in Blender, live (Davids View)"} active={view3dOpen} onClick={on3d} data-view3d-button={view3dOpen ? "open" : "closed"}>
+            <ICube size={18} />
+          </IconButton>
+        )}
         {panelKey && cTarget && (changesOpen || (changes.data?.total ?? 0) > 0) && (
           <button
             type="button"
@@ -668,7 +690,7 @@ export function SessionView({
           ) : null}
         </div>
         </AttachSource.Provider>
-        {(wide || browserFits || deviceFits || macFits || changesFits || contextFits) && panelKey && (
+        {(wide || browserFits || deviceFits || macFits || view3dFits || changesFits || contextFits) && panelKey && (
           <RightPanel
             which={showing}
             width={panelWidth}
@@ -687,6 +709,8 @@ export function SessionView({
                 <DevicePanel panelKey={panelKey} chat={r.chat} active={active} onClose={() => setPanel("closed")} />
               ) : k === "mac" ? (
                 <MacPanel chat={r.chat} active={active} onClose={() => setPanel("closed")} />
+              ) : k === "view3d" ? (
+                <View3dPanel panelKey={panelKey} chat={r.chat} cwd={ctxCwd} active={active} onClose={() => setPanel("closed")} />
               ) : k === "changes" ? (
                 <ChangesPanel data={changes.full ? changes.data : null} error={changes.error} reload={changes.reload} target={cTarget} scope={changesScope} onScope={setChangesScope} chat={chat ?? null} width={panelAxisNow === "y" ? paneW : panelWidth("changes")} onClose={() => setPanel("closed")} />
               ) : k === "context" ? (

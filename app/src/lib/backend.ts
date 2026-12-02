@@ -310,6 +310,26 @@ export interface Backend extends SettingsBackend, FoldersBackend, HistoryBackend
   /** An agent (chat) called `mac_install`: its Mac panel should open on the download prompt. */
   onMacInstallAsk(cb: (a: { chat: number }) => void): Unlisten;
 
+  // ---- 3D panel (APP_SPEC "3D panel (Davids View)"; app/src-tauri/src/view3d/) ----
+  /** Whether the 3D page shows in a native child webview (Tauri); the browser mock frames a stand-in page instead. */
+  nativeView3d: boolean;
+  /** Panel `key` shows the 3D engine of `project` (for `chat`'s agent): it starts unless it runs. */
+  view3dOpen(key: string, project: string, chat: number | null): Promise<View3dOpened>;
+  /** Panel `key` closed: its project's engine stops a few minutes after its last panel. */
+  view3dClose(key: string): Promise<void>;
+  view3dRestart(project: string): Promise<View3dState>;
+  view3dStop(project: string): Promise<void>;
+  view3dReveal(project: string): Promise<void>;
+  view3dOpenBlender(project: string): Promise<void>;
+  /** An engine's state changed (`project`: the real folder, as `view3dOpen` returned it). */
+  onView3dState(cb: (s: View3dOpened) => void): Unlisten;
+  view3dViewOpen(url: string, theme: "dark" | "light", bounds: BrowserBounds): Promise<string>;
+  view3dViewBounds(id: string, bounds: BrowserBounds): Promise<void>;
+  view3dViewNavigate(id: string, url: string, theme: "dark" | "light"): Promise<void>;
+  view3dViewClose(id: string): Promise<void>;
+  /** What the page posted since the last read (`selection`, `pins`, `stats`, `ready`). */
+  view3dViewMessages(id: string): Promise<View3dMessage[]>;
+
   /** What projects allowed the agents' device tools to do without asking ("Always in this project"; APP_SPEC "Device permissions"). */
   deviceGrants(): Promise<DeviceGrant[]>;
   /** Revokes a device, a site, or (neither) everything a project allowed. */
@@ -317,6 +337,16 @@ export interface Backend extends SettingsBackend, FoldersBackend, HistoryBackend
 }
 
 export type DeviceKind = "browser" | "iphone" | "mac";
+
+/** A 3D engine's state (view3d/mod.rs `EngineState`). */
+export type View3dState =
+  | { state: "starting" }
+  | { state: "live"; url: string; version: string; pid: number; blender_pid: number | null }
+  | { state: "stopped" }
+  | { state: "error"; code: string; message: string; detail: string | null };
+export type View3dOpened = View3dState & { project: string };
+/** A message the 3D page posted: `{ type: "selection", objects }`, `{ type: "pins", pins }`, `{ type: "stats", … }`, `{ type: "ready" }`. */
+export type View3dMessage = { type: string } & Record<string, unknown>;
 export interface DeviceGrant {
   project: string;
   devices: DeviceKind[];
@@ -892,6 +922,19 @@ async function tauriBackend(): Promise<Backend> {
     macNetwork: (mode) => soft("mac_network", { mode: mode ?? null }),
     onMacState: (cb) => sub<Partial<MacStatus>>("mac-state", cb),
     onMacInstallAsk: (cb) => sub<{ chat: number }>("mac-install-ask", cb),
+    nativeView3d: true,
+    view3dOpen: (key, project, chat) => invoke("view3d_open", { key, project, chat }),
+    view3dClose: (key) => soft("view3d_close", { key }),
+    view3dRestart: (project) => invoke("view3d_restart", { project }),
+    view3dStop: (project) => invoke("view3d_stop", { project }),
+    view3dReveal: (project) => invoke("view3d_reveal", { project }),
+    view3dOpenBlender: (project) => invoke("view3d_open_blender", { project }),
+    onView3dState: (cb) => sub<View3dOpened>("view3d-state", cb),
+    view3dViewOpen: (url, theme, bounds) => invoke("view3d_view_open", { url, theme, bounds }),
+    view3dViewBounds: (id, bounds) => invoke("view3d_view_bounds", { id, bounds }),
+    view3dViewNavigate: (id, url, theme) => invoke("view3d_view_navigate", { id, url, theme }),
+    view3dViewClose: (id) => invoke("view3d_view_close", { id }),
+    view3dViewMessages: (id) => invoke("view3d_view_messages", { id }),
     deviceGrants: () => soft("device_grants"),
     deviceGrantsRevoke: (project, device, site) => soft("device_grants_revoke", { project, device: device ?? null, site: site ?? null }),
   };
