@@ -35,6 +35,7 @@ mod remote;
 mod selftest;
 mod trace;
 mod update;
+mod view3d;
 mod voice;
 
 use base64::Engine;
@@ -889,6 +890,7 @@ fn fill_context(app: &AppHandle, c: &mut coool_core::agent_context::AgentContext
     c.show = true;
     c.iphone = *IPHONE.get_or_init(|| device::simctl::unavailable().is_none());
     c.mac = device::vm::unavailable().is_none();
+    c.view3d = view3d::engine_bin().is_ok();
     c.remote = app.try_state::<remote::RemoteState>().is_some_and(|r| {
         let s = r.0.status();
         s.enabled && !s.devices.is_empty()
@@ -2011,6 +2013,14 @@ pub fn ladder_mcp_proxy() -> i32 {
 
 pub const LADDER_MCP_FLAG: &str = ladder::PROXY_FLAG;
 
+/// `coool --coool-davids-mcp`: a chat's `davids` MCP server process (its 3D panel's tools), relaying to the app
+/// (view3d/mcp.rs).
+pub fn davids_mcp_proxy() -> i32 {
+    view3d::mcp::proxy()
+}
+
+pub const DAVIDS_MCP_FLAG: &str = view3d::mcp::PROXY_FLAG;
+
 /// `coool --coool-chat-host <dir>`: the chat host, which owns the CLIs of chats so they outlive the app (APP_SPEC
 /// "Chats that outlive the app"; chathost.rs starts it).
 /// `version`: the version of the app that started it (its bundle's), else this build's.
@@ -2201,6 +2211,7 @@ pub fn run() {
         .manage(core.clone())
         .manage(history_state.clone())
         .manage(devices.clone())
+        .manage(Arc::new(view3d::Engines::default()))
         .manage(chatctx::ContextState::default())
         .manage(Arc::new(voice::Voice::new()))
         .manage(Arc::new(update::Updater::new(core.selftest.is_some())))
@@ -2365,6 +2376,18 @@ pub fn run() {
             artifact::artifact_window,
             artifact::selftest_artifact,
             browser::browser_open,
+            view3d::view3d_open,
+            view3d::view3d_close,
+            view3d::view3d_state,
+            view3d::view3d_restart,
+            view3d::view3d_stop,
+            view3d::view3d_reveal,
+            view3d::view3d_open_blender,
+            view3d::webview::view3d_view_open,
+            view3d::webview::view3d_view_bounds,
+            view3d::webview::view3d_view_navigate,
+            view3d::webview::view3d_view_close,
+            view3d::webview::view3d_view_messages,
             browser::browser_bounds,
             browser::browser_navigate,
             browser::browser_go,
@@ -2424,6 +2447,7 @@ pub fn run() {
             selftest::selftest_mac_tool,
             selftest::selftest_vm_helper,
             selftest::selftest_device_tool,
+            selftest::selftest_view3d,
             selftest::selftest_notify,
             selftest::selftest_notify_click,
             selftest::selftest_notify_post,
@@ -2488,7 +2512,21 @@ pub fn run() {
                 eprintln!("coool: ladder MCP server not started: {e}");
             }
             let lad = c.ladder.clone();
-            c.hub.lock().unwrap().set_chat_mcp(Some(Box::new(move |id, opts| d.mcp.server_for(id, &opts.cwd, opts.provider).into_iter().chain(lad.server_for(id, opts)).collect())));
+            // The 3D panel's engines (view3d/) and the `davids` server for chats, on its own socket too.
+            let engines = app.state::<Arc<view3d::Engines>>().inner().clone();
+            let idle = std::env::var("COOOL_VIEW3D_IDLE_MS").ok().and_then(|v| v.parse().ok()).filter(|_| c.selftest.is_some()).map(std::time::Duration::from_millis);
+            engines.init(&handle, idle);
+            let davids_dir = match &c.selftest {
+                Some(t) => Some(t.dir().join(".coool-davids-mcp")),
+                None => handle.path().app_local_data_dir().ok(),
+            };
+            if let Some(dir) = davids_dir
+                && let Err(e) = view3d::mcp::start(engines.clone(), &dir)
+            {
+                eprintln!("coool: davids MCP relay not started: {e}");
+            }
+            let eng = engines.clone();
+            c.hub.lock().unwrap().set_chat_mcp(Some(Box::new(move |id, opts| d.mcp.server_for(id, &opts.cwd, opts.provider).into_iter().chain(lad.server_for(id, opts)).chain(eng.mcp.server_for(id)).collect())));
             // Chats a chat host kept running while coool was closed (or across an update): taken in again.
             chathost::init(&handle, &c);
             // Voice (APP_SPEC "Voice"): its folder (the self-test's own during a run) and the Fn key watcher.
@@ -2560,6 +2598,9 @@ pub fn run() {
             let devices = handle.state::<Arc<device::Devices>>();
             device::mcp::cleanup(&devices);
             ladder::cleanup(&core);
+            // The 3D engines stop with the app (they also end when coool's end of their stdin closes).
+            view3d::shutdown(handle);
+            view3d::mcp::cleanup(&handle.state::<Arc<view3d::Engines>>());
             handle.state::<Arc<history::HistoryState>>().save();
             devices.shutdown_all();
         }
