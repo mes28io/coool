@@ -10,7 +10,7 @@ import { showMenu } from "../lib/contextMenu";
 import { folderName, homeShort } from "../lib/format";
 import { onOverlays, overlayCovers } from "../lib/overlays";
 import { closeEngine, hidePage, onMessage, openEngine, placePage, readMessages, useView3d } from "../lib/view3d";
-import { errorTitle } from "../lib/view3dRules";
+import { errorHint, errorTitle } from "../lib/view3dRules";
 import { MOCK_VIEW3D_URL, mockViewportDoc } from "../lib/mockView3d";
 import { useStore } from "../store";
 import { Spinner } from "./DevicePanel";
@@ -100,7 +100,7 @@ export function View3dPanel({ panelKey, chat, cwd, active, onClose }: { panelKey
         ) : (
           <Message
             title={errorTitle(state.code)}
-            text={state.message}
+            text={[state.message, errorHint(state.code)].filter(Boolean).join(" ")}
             detail={state.detail}
             code={state.code}
             action={
