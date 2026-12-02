@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { applyMessage, contextLine, EMPTY_PICK, errorTitle, isEmpty, metres, pinChip, pinMark, selectionChip, splitContext, withContext } from "./view3dRules.ts";
+import { applyMessage, contextLine, EMPTY_PICK, errorHint, errorTitle, isEmpty, metres, pinChip, pinMark, selectionChip, splitContext, withContext } from "./view3dRules.ts";
 
 test("selection and pins from the page's messages", () => {
   let p = applyMessage(EMPTY_PICK, { type: "selection", objects: [{ name: "Tree_Pine.012", type: "MESH", dimensions: [2, 2, 6.1] }, { name: "Rock.003" }, { nope: 1 }, "Fence"] });
@@ -53,4 +53,17 @@ test("error headings", () => {
   assert.equal(errorTitle("blender_missing"), "Blender is missing");
   assert.equal(errorTitle("crashed"), "The 3D engine crashed");
   assert.equal(errorTitle("whatever"), "The 3D engine couldn't start");
+});
+
+test("error headings and next steps for the engine's start errors", () => {
+  assert.equal(errorTitle("daemon_missing"), "Davids is missing a file");
+  assert.equal(errorHint("daemon_missing"), "Some of the files Davids needs are missing. Reinstall Davids.");
+  assert.equal(errorTitle("project_error"), "The project folder can't be used");
+  assert.match(errorHint("project_error"), /exists/);
+  assert.equal(errorTitle("port_in_use"), "A connection is busy");
+  assert.match(errorHint("port_in_use"), /Restart the 3D panel/);
+  assert.equal(errorTitle("engine_error"), "The 3D engine failed to start");
+  assert.equal(errorHint("engine_error"), "Restart the 3D panel. The details are in the log.");
+  assert.equal(errorHint("whatever"), "");
+  for (const c of ["daemon_missing", "project_error", "port_in_use", "engine_error"]) assert.doesNotMatch(errorTitle(c) + errorHint(c), /port\b|daemon|commit|branch/i);
 });

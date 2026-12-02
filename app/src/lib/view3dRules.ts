@@ -126,6 +126,22 @@ export function splitContext(text: string): { text: string; chips: string[] } {
   return { text: rest, chips };
 }
 
+/** One plain line under the heading: what to do next ("" for a code with no fixed advice: the engine's own message stands alone). */
+export function errorHint(code: string): string {
+  switch (code) {
+    case "daemon_missing":
+      return "Some of the files Davids needs are missing. Reinstall Davids.";
+    case "project_error":
+      return "The project folder couldn't be opened or written to. Check that it exists and that you can change it.";
+    case "port_in_use":
+      return "Another program is using the connection Davids needs. Restart the 3D panel and it picks a free one.";
+    case "engine_error":
+      return "Restart the 3D panel. The details are in the log.";
+    default:
+      return "";
+  }
+}
+
 /** The panel's plain-language heading for an engine error (the engine's own message goes under it). */
 export function errorTitle(code: string): string {
   switch (code) {
@@ -141,6 +157,14 @@ export function errorTitle(code: string): string {
       return "The 3D engine didn't start";
     case "project_missing":
       return "The project folder is gone";
+    case "daemon_missing":
+      return "Davids is missing a file";
+    case "project_error":
+      return "The project folder can't be used";
+    case "port_in_use":
+      return "A connection is busy";
+    case "engine_error":
+      return "The 3D engine failed to start";
     default:
       return "The 3D engine couldn't start";
   }

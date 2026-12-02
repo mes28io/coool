@@ -57,8 +57,8 @@ export function parseMcp(name: string): { server: string; tool: string } | null 
 }
 
 const isDevice = (server: string) => /^coool[-_]device$/i.test(server);
-/** The 3D panel's server: exactly `davids` (a server that merely contains it, `davids_cloud`, is an ordinary one). */
-const isDavids = (server: string) => /^davids$/i.test(server);
+/** The 3D panel's server: `davids` inside coool, `davids-blender` from the standalone engine (a server that merely contains it, `davids_cloud`, is an ordinary one). */
+const isDavids = (server: string) => /^davids(-blender)?$/i.test(server);
 
 /** "claude_ai_Claude_Docs" -> "Claude Docs"; a connector's uuid -> "connector"; clipped to 16. */
 export function serverLabel(server: string): string {
@@ -115,6 +115,9 @@ const SECRET_KEY = /pass|secret|token|key|auth|cookie|credential|session/i;
 const firstLine = (s: string | undefined) => (s ?? "").split("\n").find((l) => l.trim())?.trim() ?? "";
 const q = (s: string) => `"${clip(s, 40)}"`;
 const str = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
+
+/** A version's id as the owner sees it: the first 7 characters ("3fa2c1d4e5…" -> "3fa2c1d"). */
+const shortSha = (v: unknown) => str(v).trim().slice(0, 7);
 
 /** `button "Decline"` -> `"Decline"`; `element` -> `element`. */
 function quotedOf(what: string): string {
@@ -373,12 +376,50 @@ function view3dRow(t: ToolCallLike, tool: string, i: Record<string, unknown>): T
     case "focus":
       return { ...base, label: run ? "Showing" : "Showed", detail: focusWhat(i) };
     case "restore_version": {
-      const num = str(i.version) || str(i.id);
+      const num = str(i.version) || str(i.id) || shortSha(i.commit);
       const name = str(i.label) || str(i.name);
       return { ...base, label: run ? "Restoring version" : bad ? "Couldn't restore version" : "Restored version", detail: num || (name ? q(name) : "") };
     }
+    case "restore": {
+      const sha = shortSha(i.commit);
+      if (!sha) return { ...base, label: run ? "Restoring an earlier version" : bad ? "Couldn't restore an earlier version" : "Restored an earlier version", detail: "" };
+      return { ...base, label: run ? "Restoring" : bad ? "Couldn't restore" : "Restored", detail: sha };
+    }
+    case "history":
+      return { ...base, label: run ? "Reading the project history" : "Read the project history", detail: "" };
+    case "diff":
+      return { ...base, label: run ? "Comparing versions" : "Compared versions", detail: "" };
+    case "branches":
+      return { ...base, label: run ? "Listing versions" : "Listed versions", detail: "" };
+    case "branch": {
+      const name = str(i.name);
+      if (!name) return { ...base, label: run ? "Starting a new version" : bad ? "Couldn't start a new version" : "Started a new version", detail: "" };
+      return { ...base, label: run ? "Starting version" : bad ? "Couldn't start version" : "Started version", detail: q(name) };
+    }
+    case "switch": {
+      const name = str(i.name);
+      if (!name) return { ...base, label: run ? "Switching version" : bad ? "Couldn't switch version" : "Switched version", detail: "" };
+      return { ...base, label: run ? "Switching to" : bad ? "Couldn't switch to" : "Switched to", detail: q(name) };
+    }
+    case "use_branch_as_main": {
+      const name = str(i.name);
+      if (!name) return { ...base, label: run ? "Making a version the main one" : bad ? "Couldn't make it the main version" : "Made a version the main one", detail: "" };
+      return { ...base, label: run ? "Making" : bad ? "Couldn't make" : "Made", detail: `${q(name)} the main version` };
+    }
+    case "learn": {
+      const rule = str(i.rule);
+      return { ...base, label: run ? "Learning" : "Learned", detail: rule ? q(rule) : "a preference" };
+    }
+    case "forget": {
+      const rule = str(i.rule);
+      return { ...base, label: run ? "Forgetting" : "Forgot", detail: rule ? q(rule) : "a preference" };
+    }
+    case "checkpoint": {
+      const summary = str(i.summary);
+      return { ...base, label: run ? "Saving" : bad ? "Couldn't save" : "Saved", detail: summary ? q(summary) : "the project" };
+    }
     case "render": {
-      const kind = str(i.kind) || str(i.mode) || str(i.quality);
+      const kind = str(i.kind) || str(i.mode) || str(i.quality) || str(i.intent);
       const what = kind === "preview" ? " a preview" : kind === "final" ? " the final" : kind === "turntable" ? " a turntable" : "";
       return { ...base, label: `${run ? "Rendering" : "Rendered"}${what}`, detail: clip(str(i.camera), 40) };
     }
@@ -547,6 +588,14 @@ const DAVIDS_FIRST_KEY: Record<string, string> = {
   focus: "name",
   render_preview: "view",
   undo: "label",
+  restore: "commit",
+  restore_version: "commit",
+  branch: "name",
+  switch: "name",
+  use_branch_as_main: "name",
+  learn: "rule",
+  forget: "rule",
+  checkpoint: "summary",
   find_assets: "query",
   import_asset: "id",
   find_addons: "query",

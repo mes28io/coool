@@ -208,6 +208,30 @@ const V_TABLE: [string, ToolCallLike, string][] = [
   ["texture from photos", done(V("davids_texture_from_photos"), {}, "ok"), "Textured from photos"],
   ["combat clip", done(V("davids_apply_combat_clip"), { clip: "sword_slash" }, "ok"), "Applied a combat clip sword_slash"],
   ["combat clip by name", run(V("davids_apply_combat_clip"), { name: "punch" }), "Applying a combat clip punch"],
+  ["history", run(V("history"), { limit: 10 }), "Reading the project history"],
+  ["history, done", done(V("history"), {}, "ok"), "Read the project history"],
+  ["diff", done(V("diff"), { a: "3fa2c1d", b: "9e8d7c6" }, "ok"), "Compared versions"],
+  ["diff, no args, running", run(V("diff"), {}), "Comparing versions"],
+  ["restore with a commit", done(V("restore"), { commit: "3fa2c1d4e5f6a7b8" }, "ok"), "Restored 3fa2c1d"],
+  ["restore without a commit", done(V("restore"), {}, "ok"), "Restored an earlier version"],
+  ["restore_version by commit", done(V("restore_version"), { commit: "3fa2c1d4e5f6" }, "ok"), "Restored version 3fa2c1d"],
+  ["branch with a name", done(V("branch"), { name: "tall-tower" }, "ok"), 'Started version "tall-tower"'],
+  ["branch without a name", run(V("branch"), {}), "Starting a new version"],
+  ["switch with a name", done(V("switch"), { name: "tall-tower" }, "ok"), 'Switched to "tall-tower"'],
+  ["switch without a name", done(V("switch"), {}, "ok"), "Switched version"],
+  ["branches", done(V("branches"), {}, "ok"), "Listed versions"],
+  ["use_branch_as_main with a name", done(V("use_branch_as_main"), { name: "tall-tower" }, "ok"), 'Made "tall-tower" the main version'],
+  ["use_branch_as_main without a name", done(V("use_branch_as_main"), {}, "ok"), "Made a version the main one"],
+  ["learn with a rule", done(V("learn"), { rule: "I like steep roofs", why: "x", topic: "roofs" }, "ok"), 'Learned "I like steep roofs"'],
+  ["learn without a rule", done(V("learn"), {}, "ok"), "Learned a preference"],
+  ["forget with a rule", done(V("forget"), { rule: "I like steep roofs" }, "ok"), 'Forgot "I like steep roofs"'],
+  ["forget without a rule", run(V("forget"), {}), "Forgetting a preference"],
+  ["checkpoint with a summary", done(V("checkpoint"), { summary: "Steeper darker roof", done: ["a"] }, "ok"), 'Saved "Steeper darker roof"'],
+  ["checkpoint without a summary", done(V("checkpoint"), {}, "ok"), "Saved the project"],
+  ["checkpoint, long summary is clipped", done(V("checkpoint"), { summary: "A".repeat(80) }, "ok"), `Saved "${"A".repeat(39)}…"`],
+  ["render by intent: final", done(V("render"), { intent: "final" }, ""), "Rendered the final"],
+  ["render by intent: turntable", run(V("render"), { intent: "turntable" }), "Rendering a turntable"],
+  ["engine server name reads 3D too", done("mcp__davids-blender__checkpoint", { summary: "Steeper darker roof" }, "ok"), 'Saved "Steeper darker roof"'],
   ["another engine operator", done(V("davids_bake_lights"), { name: "Sun" }, "ok"), "3D · Bake lights Sun"],
   ["any other tool", done(V("set_frame"), { frame: 3, name: "Cube" }, "ok"), "3D · Set frame Cube"],
 ];
@@ -221,6 +245,15 @@ for (const [what, call, want] of V_TABLE) {
     assert.equal(rowText(r), want);
   });
 }
+
+test("3D: davids-blender is the panel's server, davids_cloud stays ordinary", () => {
+  const r = toolRow(done("mcp__davids-blender__checkpoint", { summary: "x" }, "ok"));
+  assert.equal(r.family, "view3d");
+  assert.equal(r.group, "3D");
+  assert.equal(toolRow(run("mcp__davids-blender-cloud__x", {})).family, "mcp");
+  assert.equal(toolRow(run("mcp__davids_cloud__x", {})).family, "mcp");
+  assert.equal(readableToolNames("mcp__davids-blender__history"), "3D history");
+});
 
 test("3D: the code never shows, chips count 3D, only the exact server is the panel", () => {
   assert.ok(!rowText(toolRow(run(V("execute_python"), { code: "import bpy" }))).includes("bpy"));
