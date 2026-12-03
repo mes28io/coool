@@ -1637,6 +1637,8 @@ pub fn selftest_device_tool(core: State<'_, Arc<Core>>, devices: State<'_, Arc<c
 /// - `eval`: `js` in the 3D page `id` (the stand-in engine's test hooks, `window.__fakeDavids`).
 /// - `mode`: the stand-in engine's `FAKE_DAVIDS_MODE` for the engines started from now on (`value` null: none).
 /// - `bin`: the engine's executable from now on (`value` null: the one coool found at launch).
+/// - `judge_ai`: what the 3D judge's stand-in reader says from now on (`COOOL_JUDGE_AI`: `fits`, `unclear`, `harmful`;
+///   `value` null: no reader).
 #[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
 pub fn selftest_view3d(app: AppHandle, core: State<'_, Arc<Core>>, engines: State<'_, Arc<crate::view3d::Engines>>, action: String, chat: Option<usize>, name: Option<String>, args: Option<serde_json::Value>, id: Option<String>, js: Option<String>, value: Option<String>) -> Result<serde_json::Value, String> {
@@ -1691,6 +1693,14 @@ pub fn selftest_view3d(app: AppHandle, core: State<'_, Arc<Core>>, engines: Stat
         }
         "bin" => {
             engines.set_bin(value.map(PathBuf::from));
+            Ok(json!(true))
+        }
+        "judge_ai" => {
+            // SAFETY: the self-test sets it between calls; the judge reads it when a call needs a reading.
+            match value {
+                Some(v) => unsafe { std::env::set_var("COOOL_JUDGE_AI", v) },
+                None => unsafe { std::env::remove_var("COOOL_JUDGE_AI") },
+            }
             Ok(json!(true))
         }
         _ => Err(format!("selftest_view3d: unknown action {action:?}")),

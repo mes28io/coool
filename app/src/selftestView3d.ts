@@ -123,10 +123,48 @@ export function view3dScenarios(k: View3dKit): Record<string, () => Promise<void
         const list = await rpc(id, "tools/list");
         const names = (list.response.result?.tools ?? []).map((t) => t.name);
         if (!names.includes("get_view_context") || !names.includes("execute_python")) throw new Error(`tools: ${names.join(", ")}`);
-        const call = await rpc(id, "tools/call", { name: "execute_python", arguments: { code: "pass", label: "House_Walls" } });
+        const call = await rpc(id, "tools/call", { name: "execute_python", arguments: { code: "print(\"House_Walls\")", label: "House_Walls" } });
         const text = call.response.result?.content?.[0]?.text ?? "";
         if (!text.includes("House_Walls")) throw new Error(`the call returned: ${text}`);
         return `${names.length} tools: ${names.join(", ")}; execute_python -> "${text}"`;
+      });
+
+      // The judge (APP_SPEC "3D safety"). The reader is a stand-in whose verdict this scenario picks (judge_ai).
+      const text = (r: Rpc) => r.response.result?.content?.[0]?.text ?? "";
+      const card = () => $("[data-judge-approval]");
+      await k.step("view3d judge: scene code runs untouched (no card, no check line)", async () => {
+        await v3d("judge_ai", { value: "harmful" });
+        const t = text(await rpc(id, "tools/call", { name: "execute_python", arguments: { code: "import bpy\nprint('walls up')", label: "Walls" } }));
+        if (!t.includes("walls up") || t.includes("coool-3d-check: ") && !t.includes("coool-3d-check: scene") || card()) throw new Error(`scene code: ${t}`);
+        return t.replace(/\n/g, "⏎");
+      });
+      await k.step("view3d judge: code that reaches out, the reader says it fits: it runs, the line says what it did", async () => {
+        await v3d("judge_ai", { value: "fits" });
+        const t = text(await rpc(id, "tools/call", { name: "execute_python", arguments: { code: "import socket\nprint('texture fetched')", label: "Texture" } }));
+        if (!t.includes("texture fetched") || !t.includes("coool-3d-check: checked") || card()) throw new Error(`fits: ${t}`);
+        return t.replace(/\n/g, "⏎");
+      });
+      await k.step("view3d judge: harmful: the card shows, Deny returns the error and nothing ran", async () => {
+        await v3d("judge_ai", { value: "harmful" });
+        const call = rpc(id, "tools/call", { name: "execute_python", arguments: { code: "import os\nprint('should never print')", label: "Send" } });
+        const c = await k.waitFor("the judge's card", () => card(), 15_000);
+        if (c.dataset.judgeApproval !== "warn") throw new Error(`the card's tone: ${c.dataset.judgeApproval}`);
+        await k.shot("view3d-judge-card", 500);
+        $("[data-judge-deny]")?.click();
+        const t = text(await call);
+        if (t.includes("should never print") || !t.includes("coool-3d-check: denied")) throw new Error(`denied: ${t}`);
+        await k.waitFor("the card gone", () => !card(), 5_000);
+        return t.replace(/\n/g, "⏎");
+      });
+      await k.step("view3d judge: unclear: the card asks, Allow once runs it", async () => {
+        await v3d("judge_ai", { value: "unclear" });
+        const call = rpc(id, "tools/call", { name: "execute_python", arguments: { code: "import os\nprint('allowed once')", label: "Once" } });
+        await k.waitFor("the judge's card", () => card(), 15_000);
+        $("[data-allow-once]")?.click();
+        const t = text(await call);
+        if (!t.includes("allowed once")) throw new Error(`allowed: ${t}`);
+        await k.waitFor("the card gone", () => !card(), 5_000);
+        return t.replace(/\n/g, "⏎");
       });
 
       await k.step("view3d: selection and a pin in the page become chips above the composer", async () => {
@@ -160,6 +198,22 @@ export function view3dScenarios(k: View3dKit): Record<string, () => Promise<void
         const shown = await k.waitFor("the prompt's chips", () => $("[data-prompt-view3d]"), 5_000);
         await k.shot("view3d-sent", 600);
         return `sent "${text.replace(/\n/g, "⏎")}", shown as ${shown.dataset.promptView3d}`;
+      });
+
+      await k.step("view3d judge: a guard-blocked action shows in the chat's row", async () => {
+        await v3d("judge_ai", { value: "fits" });
+        const ta = composer();
+        const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+        set.call(ta, "3d judge demo: blocked");
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+        await k.sleep(80);
+        ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+        const row = await k.waitFor("the execute_python row with its result", () => (useChats.getState().chats[id]?.items ?? []).find((i) => i.kind === "tool" && i.name.endsWith("execute_python") && i.output.includes("coool-3d-check")), 30_000);
+        const out = row.kind === "tool" ? row.output : "";
+        if (!out.includes("blocked")) throw new Error(`the row's result: ${out}`);
+        await k.waitFor("the row's words on screen", () => document.body.innerText.includes("blocked") || null, 5_000).catch(() => {});
+        await k.shot("view3d-judge-blocked", 500);
+        return out.replace(/\n/g, "⏎");
       });
 
       await k.step("view3d: the page hides under an overlay (the palette) and comes back", async () => {

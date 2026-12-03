@@ -35,7 +35,7 @@ env -i HOME="$H" USER="${USER:-demo}" LOGNAME="${LOGNAME:-demo}" TMPDIR="${TMPDI
   PATH="$ROOT/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
   COOOL_SELFTEST=view3d COOOL_SELFTEST_DIR="$W" COOOL_SELFTEST_SHOTS="$ROOT/shots" COOOL_SELFTEST_LOG="$LOG" \
   COOOL_SELFTEST_BACKGROUND="${VIEW3D_BACKGROUND:-1}" COOOL_DAVIDS_BIN="$ROOT/bin/davids" COOOL_VIEW3D_IDLE_MS=1500 \
-  FAKE_DAVIDS_LOG="$ROOT/logs/engine.log" \
+  FAKE_DAVIDS_LOG="$ROOT/logs/engine.log" FAKE_DAVIDS_EXEC=1 COOOL_JUDGE_AI="${COOOL_JUDGE_AI:-fits}" \
   "$ROOT/app/$NAME" >> "$ROOT/logs/app.out" 2>&1 &
 APP=$!
 i=0
