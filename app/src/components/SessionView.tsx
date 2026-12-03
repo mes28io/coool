@@ -12,6 +12,7 @@ import { MAC_UDID, MacPanel } from "./MacPanel";
 import { View3dPanel } from "./View3dPanel";
 import { keysCaptured } from "../lib/macKeys";
 import { answerKeysCovered } from "../lib/answerKeys";
+import { judgeAsk } from "../lib/view3dJudge";
 import { answerPermission, askRestart, chatCall, openChatInTerminal, resumeSession, useRestarting } from "../lib/actions";
 import { isLive, useAgentCards, type AgentCardData } from "../lib/agentCards";
 import { cardRoles, useChatCross, useChatTiers } from "./LadderTally";
@@ -460,7 +461,11 @@ export function SessionView({
       const quick = p.remember[0]?.scope === "chat" ? p.remember[0] : null;
       if (e.key === "Enter" && e.shiftKey) {
         if (quick) answerPermission(chat.id, p.requestId, "always", quick);
-      } else if (e.key === "Enter") answerPermission(chat.id, p.requestId, "allow");
+      } else if (e.key === "Enter") {
+          // The 3D safety question is answered with a click: ⌘↵ never allows it.
+          if (judgeAsk(p)) return;
+          answerPermission(chat.id, p.requestId, "allow");
+        }
       else if (e.key === "Backspace" && !inText) answerPermission(chat.id, p.requestId, "deny");
       else return;
       e.preventDefault();

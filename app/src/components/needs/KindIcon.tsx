@@ -1,7 +1,7 @@
 // The needs-tinted square that says what kind of request an item is (list rows and the detail header).
 
 import type { NeedKind } from "../../lib/needs";
-import { IAgent, IFile, IGlobe, IList, IMac, IPencil, IPhone, IPlug, ISpark, ITerminal } from "../icons";
+import { IAgent, ICube, IFile, IGlobe, IList, IMac, IPencil, IPhone, IPlug, ISpark, ITerminal } from "../icons";
 import { cx } from "../primitives";
 
 export function KindIcon({ kind, device, size = 24, className }: { kind: NeedKind; device?: "browser" | "iphone" | "mac"; size?: number; className?: string }) {
@@ -9,6 +9,8 @@ export function KindIcon({ kind, device, size = 24, className }: { kind: NeedKin
   const icon =
     kind === "device" ? (
       device === "iphone" ? <IPhone size={g} /> : device === "mac" ? <IMac size={g} /> : <IGlobe size={g} />
+    ) : kind === "judge" ? (
+      <ICube size={g} />
     ) : kind === "command" || kind === "terminal" ? (
       <ITerminal size={g} />
     ) : kind === "edit" ? (

@@ -14,7 +14,7 @@ import { toolRowFromText } from "../../lib/toolNames";
 import { sessionKey } from "../../lib/types";
 import { useStore } from "../../store";
 import { Prose, StepLine } from "../Activity";
-import { deviceAsk, permDetail, PlanApproval, QuestionCard, RememberRow, stepRow } from "../Chat";
+import { deviceAsk, JudgeCard, permDetail, PlanApproval, QuestionCard, RememberRow, stepRow } from "../Chat";
 import { PERMISSION_MODES } from "../ChatComposer";
 import { IAgent, IBranch, IClock, IFolder, IForward, ILock, ISpark, ITerminal } from "../icons";
 import { editPairs, InlineDiff } from "../InlineDiff";
@@ -67,7 +67,7 @@ export function NeedDetail({ n }: { n: Need }) {
             <LidPaused sessionKey={n.key} request={perm?.requestId ?? ask?.requestId ?? null} />
           </div>
           {/* The "Risky" tag (lib/risk.ts), as on the chat's card; never for device-panel requests, which have their own gate. */}
-          {perm && chat && !deviceAsk(perm) && <RiskTag tool={perm.tool} input={perm.input} cwd={chat.cwd} className="mt-1.5" />}
+          {perm && chat && !deviceAsk(perm) && n.kind !== "judge" && <RiskTag tool={perm.tool} input={perm.input} cwd={chat.cwd} className="mt-1.5" />}
           <Button variant="outline" onClick={goChat} title="Open the chat (↵)" className="h-[30px] px-2.5 text-small" data-needs-open>
             {chat ? "Open chat" : "Open"}
             <IForward size={11} />
@@ -140,6 +140,7 @@ function Request({ n }: { n: Need }) {
 function Permission({ n }: { n: Need }) {
   const perm = n.perm!;
   const chat = n.chat!;
+  if (n.kind === "judge") return <JudgeCard item={perm} chat={chat} />;
   const d = permDetail(perm, chat.cwd);
   const quick = perm.remember[0]?.scope === "chat" ? perm.remember[0] : null;
   return (

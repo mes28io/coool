@@ -323,6 +323,8 @@ export interface Backend extends SettingsBackend, FoldersBackend, HistoryBackend
   view3dOpenBlender(project: string): Promise<void>;
   /** An engine's state changed (`project`: the real folder, as `view3dOpen` returned it). */
   onView3dState(cb: (s: View3dOpened) => void): Unlisten;
+  /** The 3D safety judge blocked something or the person denied it (APP_SPEC "3D safety"). */
+  onView3dJudge(cb: (e: View3dJudgeEvent) => void): Unlisten;
   view3dViewOpen(url: string, theme: "dark" | "light", bounds: BrowserBounds): Promise<string>;
   view3dViewBounds(id: string, bounds: BrowserBounds): Promise<void>;
   view3dViewNavigate(id: string, url: string, theme: "dark" | "light"): Promise<void>;
@@ -344,6 +346,12 @@ export type View3dState =
   | { state: "live"; url: string; version: string; pid: number; blender_pid: number | null }
   | { state: "stopped" }
   | { state: "error"; code: string; message: string; detail: string | null };
+/** `view3d-judge`: what the toast says, for the chat's first block or denial of each kind. */
+export interface View3dJudgeEvent {
+  chat: number;
+  kind: "blocked" | "denied";
+  text: string;
+}
 export type View3dOpened = View3dState & { project: string };
 /** A message the 3D page posted: `{ type: "selection", objects }`, `{ type: "pins", pins }`, `{ type: "stats", … }`, `{ type: "ready" }`. */
 export type View3dMessage = { type: string } & Record<string, unknown>;
@@ -930,6 +938,7 @@ async function tauriBackend(): Promise<Backend> {
     view3dReveal: (project) => invoke("view3d_reveal", { project }),
     view3dOpenBlender: (project) => invoke("view3d_open_blender", { project }),
     onView3dState: (cb) => sub<View3dOpened>("view3d-state", cb),
+    onView3dJudge: (cb) => sub<View3dJudgeEvent>("view3d-judge", cb),
     view3dViewOpen: (url, theme, bounds) => invoke("view3d_view_open", { url, theme, bounds }),
     view3dViewBounds: (id, bounds) => invoke("view3d_view_bounds", { id, bounds }),
     view3dViewNavigate: (id, url, theme) => invoke("view3d_view_navigate", { id, url, theme }),

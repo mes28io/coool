@@ -13,7 +13,8 @@
 
 import { create } from "zustand";
 import { api, type BrowserBounds, type View3dMessage, type View3dState } from "./backend";
-import { onPanelRekey } from "../store";
+import { onPanelRekey, useStore } from "../store";
+import { judgeToastFirst } from "./view3dJudge";
 import { applyMessage, EMPTY_PICK, type View3dPick } from "./view3dRules";
 
 export type Surface = "webview";
@@ -38,6 +39,11 @@ function wire() {
   if (wired) return;
   wired = true;
   api().onView3dState(({ project, ...state }) => useView3d.setState((s) => ({ byProject: { ...s.byProject, [project]: state as View3dState } })));
+  // The judge's block or the person's denial: one toast per chat per kind, the later ones silent.
+  const judged = new Set<string>();
+  api().onView3dJudge((e) => {
+    if (e && typeof e.text === "string" && e.text && judgeToastFirst(judged, e.chat, e.kind)) useStore.getState().toast(e.text, e.kind === "blocked" ? "error" : "info");
+  });
 }
 
 // A new chat's panel moves to its session's key (store.movePanels): its page and project go along.
