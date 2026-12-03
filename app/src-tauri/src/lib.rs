@@ -882,6 +882,18 @@ fn start_chat_with(app: &AppHandle, core: &Core, opts: ChatOptions) -> Res<usize
     Ok(id)
 }
 
+/// Davids installed? Remembered for a few seconds (every chat start asks).
+fn davids_installed() -> bool {
+    static CACHE: std::sync::Mutex<Option<(std::time::Instant, bool)>> = std::sync::Mutex::new(None);
+    let mut c = CACHE.lock().unwrap();
+    if let Some((t, v)) = *c && t.elapsed() < std::time::Duration::from_secs(10) {
+        return v;
+    }
+    let v = view3d::engine_bin().is_ok();
+    *c = Some((std::time::Instant::now(), v));
+    v
+}
+
 /// What a chat about to start really has, for its coool context (APP_SPEC "coool context"): the devices this Mac can
 /// run (the core drops them again when the chat gets no `coool-device` server) and whether a phone is paired.
 fn fill_context(app: &AppHandle, c: &mut coool_core::agent_context::AgentContext) {
@@ -890,7 +902,7 @@ fn fill_context(app: &AppHandle, c: &mut coool_core::agent_context::AgentContext
     c.show = true;
     c.iphone = *IPHONE.get_or_init(|| device::simctl::unavailable().is_none());
     c.mac = device::vm::unavailable().is_none();
-    c.view3d = view3d::engine_bin().is_ok();
+    c.view3d = davids_installed();
     c.remote = app.try_state::<remote::RemoteState>().is_some_and(|r| {
         let s = r.0.status();
         s.enabled && !s.devices.is_empty()
@@ -2514,19 +2526,19 @@ pub fn run() {
             let lad = c.ladder.clone();
             // The 3D panel's engines (view3d/) and the `davids` server for chats, on its own socket too.
             let engines = app.state::<Arc<view3d::Engines>>().inner().clone();
-            let idle = std::env::var("COOOL_VIEW3D_IDLE_MS").ok().and_then(|v| v.parse().ok()).filter(|_| c.selftest.is_some()).map(std::time::Duration::from_millis);
-            engines.init(&handle, idle);
+            // Self-test only: shorter idle and start times.
+            let ms = |k: &str| std::env::var(k).ok().and_then(|v| v.parse().ok()).filter(|_| c.selftest.is_some()).map(std::time::Duration::from_millis);
+            engines.init(&handle, ms("COOOL_VIEW3D_IDLE_MS"), ms("COOOL_VIEW3D_START_MS"));
+            // The `davids` socket is bound when the first chat gets the server (view3d::mcp::ensure), not here.
             let davids_dir = match &c.selftest {
                 Some(t) => Some(t.dir().join(".coool-davids-mcp")),
                 None => handle.path().app_local_data_dir().ok(),
             };
-            if let Some(dir) = davids_dir
-                && let Err(e) = view3d::mcp::start(engines.clone(), &dir)
-            {
-                eprintln!("coool: davids MCP relay not started: {e}");
+            if let Some(dir) = davids_dir {
+                view3d::mcp::set_dir(&engines, dir);
             }
             let eng = engines.clone();
-            c.hub.lock().unwrap().set_chat_mcp(Some(Box::new(move |id, opts| d.mcp.server_for(id, &opts.cwd, opts.provider).into_iter().chain(lad.server_for(id, opts)).chain(eng.mcp.server_for(id)).collect())));
+            c.hub.lock().unwrap().set_chat_mcp(Some(Box::new(move |id, opts| d.mcp.server_for(id, &opts.cwd, opts.provider).into_iter().chain(lad.server_for(id, opts)).chain(eng.mcp.server_for(&eng, id)).collect())));
             // Chats a chat host kept running while coool was closed (or across an update): taken in again.
             chathost::init(&handle, &c);
             // Voice (APP_SPEC "Voice"): its folder (the self-test's own during a run) and the Fn key watcher.

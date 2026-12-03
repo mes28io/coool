@@ -1647,6 +1647,7 @@ pub fn selftest_view3d(app: AppHandle, core: State<'_, Arc<Core>>, engines: Stat
         "running" => Ok(json!(engines.running())),
         "rpc" => {
             let chat = chat.ok_or("rpc needs `chat`")?;
+            crate::view3d::mcp::ensure(engines.inner());
             let sock = engines.mcp.socket().ok_or("the davids socket isn't up")?;
             let mut s = std::os::unix::net::UnixStream::connect(&sock).map_err(|e| e.to_string())?;
             s.set_read_timeout(Some(std::time::Duration::from_secs(30))).map_err(|e| e.to_string())?;

@@ -80,6 +80,43 @@ pub fn parse_line(line: &str) -> Result<Ready, (String, String)> {
     }
 }
 
+/// The longest stdout line looked at while waiting for the ready line (a longer one is noise, skipped whole).
+const MAX_LINE: usize = 64 * 1024;
+
+/// The first stdout line that is a JSON object with `url` or `error` (the engine's ready or start error), skipping
+/// anything else Blender or its add-ons print first (banners, warnings: each handed to `noise`). None at the end of the
+/// output.
+pub fn read_ready_line(rd: &mut impl BufRead, mut noise: impl FnMut(String)) -> Option<String> {
+    loop {
+        let mut buf = Vec::new();
+        let n = rd.by_ref().take(MAX_LINE as u64).read_until(b'\n', &mut buf).ok()?;
+        if n == 0 {
+            return None;
+        }
+        if buf.last() != Some(&b'\n') && n == MAX_LINE {
+            // Too long to be ours: drop the rest of the line.
+            loop {
+                let mut rest = Vec::new();
+                match rd.by_ref().take(MAX_LINE as u64).read_until(b'\n', &mut rest) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) if rest.last() == Some(&b'\n') => break,
+                    Ok(_) => {}
+                }
+            }
+            noise("(a very long line)".into());
+            continue;
+        }
+        let line = String::from_utf8_lossy(&buf).trim().to_string();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('{') && serde_json::from_str::<Value>(&line).is_ok_and(|v| v.is_object() && (v.get("url").is_some() || v.get("error").is_some())) {
+            return Some(line);
+        }
+        noise(line.chars().take(300).collect());
+    }
+}
+
 /// The error for an engine that ended before it was ready, from its exit and the end of its stderr.
 pub fn early_exit(status: Option<i32>, stderr: &str) -> (String, String) {
     if stderr.contains("unrecognized subcommand") && stderr.contains("view") {
@@ -111,6 +148,15 @@ pub fn home_short(p: &Path) -> String {
         Some(r) => format!("~/{}", r.display()),
         None => p.display().to_string(),
     }
+}
+
+/// How long a stopping engine (and its Blender) gets to finish, saving included, before SIGKILL.
+const STOP_GRACE: Duration = Duration::from_secs(6);
+
+/// No process left in group `pg` (negative pid)?
+fn group_gone(pg: i32) -> bool {
+    // SAFETY: signal 0 only checks that the group has a member.
+    unsafe { libc::kill(pg, 0) == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) }
 }
 
 /// A running engine process. Dropping it stops it (and its Blender): stdin closed, SIGTERM to its process group,
@@ -153,11 +199,13 @@ impl Proc {
         let pg = -(self.child.id() as i32);
         // SAFETY: signals to the engine's own process group (it was started as its leader).
         unsafe { libc::kill(pg, libc::SIGTERM) };
-        let until = Instant::now() + Duration::from_secs(3);
+        // The group may outlive its leader (Blender saving the .blend): wait for all of it, up to the grace, and
+        // only then SIGKILL what is left. The leader is reaped first (a zombie keeps its group "alive").
+        let until = Instant::now() + STOP_GRACE;
+        let mut reaped = false;
         while Instant::now() < until {
-            if self.child.try_wait().ok().flatten().is_some() {
-                // The group may outlive its leader for a moment (Blender saving): make sure it goes.
-                unsafe { libc::kill(pg, libc::SIGKILL) };
+            reaped = reaped || self.child.try_wait().ok().flatten().is_some();
+            if reaped && group_gone(pg) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -198,7 +246,11 @@ pub struct Engines {
     holders: Mutex<HashMap<String, Holder>>,
     next_run: std::sync::atomic::AtomicU64,
     idle: OnceLock<Duration>,
+    /// How long the engine may take to be ready (the self-test shortens it).
+    start_timeout: OnceLock<Duration>,
     reaper: OnceLock<()>,
+    /// Wakes the idle reaper (a flag, so a wake-up before it parks is not lost): it sleeps while nothing is idle.
+    wake: Arc<(Mutex<bool>, std::sync::Condvar)>,
     /// The `davids` relay for chats (see [`mcp`]).
     pub mcp: mcp::Relay,
     /// Tests: this executable instead of [`engine_bin`]'s.
@@ -213,9 +265,16 @@ pub struct StateEvent {
 }
 
 impl Engines {
-    pub fn init(&self, app: &AppHandle, idle: Option<Duration>) {
+    pub fn init(&self, app: &AppHandle, idle: Option<Duration>, start_timeout: Option<Duration>) {
         let _ = self.app.set(app.clone());
         let _ = self.idle.set(idle.unwrap_or(IDLE));
+        let _ = self.start_timeout.set(start_timeout.unwrap_or(START_TIMEOUT));
+    }
+
+    fn wake_reaper(&self) {
+        let (m, cv) = &*self.wake;
+        *m.lock().unwrap() = true;
+        cv.notify_all();
     }
 
     fn bin(&self) -> Result<PathBuf, PathBuf> {
@@ -291,12 +350,9 @@ impl Engines {
         {
             self.release(&b.project);
         }
-        let st = self.state(project);
-        let st = match st {
-            EngineState::Starting | EngineState::Live { .. } => st,
-            // Stopped, or an error the person opened the panel again on: (re)start.
-            _ => self.start(project),
-        };
+        // Running or starting: as it is. Stopped, or an error the person opened the panel again on: (re)start. Decided
+        // under the engines lock, so two panels opening at once start one engine.
+        let st = self.launch(project, false);
         let mut chats: Vec<usize> = chat.into_iter().collect();
         chats.extend(before.and_then(|b| b.chat).filter(|c| Some(*c) != chat));
         self.mcp.changed(&chats);
@@ -316,15 +372,24 @@ impl Engines {
         let held = self.holders.lock().unwrap().values().any(|h| h.project == project);
         if !held && let Some(e) = self.engines.lock().unwrap().get_mut(project) {
             e.idle_since = Some(Instant::now());
+            self.wake_reaper();
         }
     }
 
-    /// Starts (or restarts) the engine of `project`.
+    /// Restarts the engine of `project` (an engine still running is stopped first).
     pub fn start(self: &Arc<Self>, project: &str) -> EngineState {
+        self.launch(project, true)
+    }
+
+    /// Starts the engine of `project`. Without `restart`, an engine already starting or live is left as it is (its
+    /// state returned): the check and the start are one step under the engines lock.
+    fn launch(self: &Arc<Self>, project: &str, restart: bool) -> EngineState {
         let run = self.next_run.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-        // An engine still running is stopped first (Restart).
         let old = {
             let mut g = self.engines.lock().unwrap();
+            if !restart && let Some(e) = g.get(project) && matches!(e.state, EngineState::Starting | EngineState::Live { .. }) {
+                return e.state.clone();
+            }
             let held = self.holders.lock().unwrap().values().any(|h| h.project == project);
             let e = g.entry(project.to_string()).or_insert(Engine { run, state: EngineState::Stopped, proc: None, ready: None, idle_since: None });
             e.run = run;
@@ -333,6 +398,7 @@ impl Engines {
             e.idle_since = (!held).then(Instant::now);
             e.proc.take()
         };
+        self.wake_reaper();
         if let Some(p) = old {
             p.lock().unwrap().stop();
         }
@@ -388,20 +454,23 @@ impl Engines {
     /// Waits for the ready line (or an error, or the timeout), then watches the process until it ends.
     fn supervise(self: Arc<Self>, project: &str, run: u64, proc: Arc<Mutex<Proc>>, out: std::process::ChildStdout, tail: Arc<Mutex<std::collections::VecDeque<String>>>) {
         let (tx, rx) = std::sync::mpsc::channel();
+        let noise_tail = tail.clone();
         let _ = std::thread::Builder::new().name("view3d stdout".into()).spawn(move || {
             let mut rd = BufReader::new(out);
-            let mut line = String::new();
-            let first = match rd.read_line(&mut line) {
-                Ok(n) if n > 0 => Some(line.clone()),
-                _ => None,
-            };
+            let first = read_ready_line(&mut rd, |noise| {
+                let mut t = noise_tail.lock().unwrap();
+                if t.len() == TAIL {
+                    t.pop_front();
+                }
+                t.push_back(noise);
+            });
             let _ = tx.send(first);
             // Keep draining, so the engine never blocks on a full pipe.
             let mut sink = Vec::new();
             let _ = rd.read_to_end(&mut sink);
         });
         let stderr_text = |t: &Arc<Mutex<std::collections::VecDeque<String>>>| t.lock().unwrap().iter().cloned().collect::<Vec<_>>().join("\n");
-        let timeout = std::env::var("COOOL_VIEW3D_START_MS").ok().and_then(|v| v.parse().ok()).map(Duration::from_millis).unwrap_or(START_TIMEOUT);
+        let timeout = self.start_timeout.get().copied().unwrap_or(START_TIMEOUT);
         let first = rx.recv_timeout(timeout);
         let current = || self.engines.lock().unwrap().get(project).is_some_and(|e| e.run == run);
         if !current() {
@@ -457,12 +526,26 @@ impl Engines {
 
     /// Stops the engine of `project` now (the panel's "Stop engine").
     pub fn stop(self: &Arc<Self>, project: &str) {
+        self.stop_if(project, None);
+    }
+
+    /// Stops the engine of `project`; with `only_run`, only if it is still that run, still has no panel and is
+    /// still idle (decided under the engines lock: a panel that opened meanwhile keeps its engine).
+    fn stop_if(self: &Arc<Self>, project: &str, only_run: Option<u64>) {
         // A new run: the supervisor of the one stopped here must not take its end for a crash.
         let run = self.next_run.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         let p = {
             let mut g = self.engines.lock().unwrap();
             let Some(e) = g.get_mut(project) else { return };
+            if let Some(r) = only_run {
+                let held = self.holders.lock().unwrap().values().any(|h| h.project == project);
+                if e.run != r || held || e.idle_since.is_none() || e.proc.is_none() {
+                    return;
+                }
+            }
             e.run = run;
+            e.state = EngineState::Stopped;
+            e.ready = None;
             e.proc.take()
         };
         if let Some(p) = p {
@@ -482,29 +565,46 @@ impl Engines {
     /// Engines whose project has had no open panel for [`IDLE`] stop.
     fn reap(self: &Arc<Self>) {
         let idle = self.idle();
-        let due: Vec<String> = self
+        let due: Vec<(String, u64)> = self
             .engines
             .lock()
             .unwrap()
             .iter()
             .filter(|(_, e)| e.proc.is_some() && e.idle_since.is_some_and(|t| t.elapsed() >= idle))
-            .map(|(k, _)| k.clone())
+            .map(|(k, e)| (k.clone(), e.run))
             .collect();
-        for p in due {
-            self.stop(&p);
+        for (p, run) in due {
+            self.stop_if(&p, Some(run));
         }
     }
 
+    /// Time until the first idle engine is due (None: no engine is idle, nothing to wait for).
+    fn next_due(&self) -> Option<Duration> {
+        let idle = self.idle();
+        self.engines.lock().unwrap().values().filter(|e| e.proc.is_some()).filter_map(|e| e.idle_since).map(|t| idle.saturating_sub(t.elapsed())).min()
+    }
+
+    /// The idle reaper: sleeps until an engine's idle time is up, and parks while no engine is idle (woken by
+    /// `release`, `launch` and `Drop`), so nothing runs while no 3D panel is open or all of them are in use.
     fn start_reaper(self: &Arc<Self>) {
         let me = Arc::downgrade(self);
+        let wake = self.wake.clone();
         self.reaper.get_or_init(|| {
             let _ = std::thread::Builder::new().name("view3d idle".into()).spawn(move || {
                 loop {
                     let Some(e) = me.upgrade() else { return };
-                    let tick = (e.idle() / 4).clamp(Duration::from_millis(200), Duration::from_secs(15));
                     e.reap();
+                    let wait = e.next_due().map(|d| d.max(Duration::from_millis(20)));
                     drop(e);
-                    std::thread::sleep(tick);
+                    let (m, cv) = &*wake;
+                    let mut g = m.lock().unwrap();
+                    if !*g {
+                        g = match wait {
+                            Some(d) => cv.wait_timeout(g, d).unwrap().0,
+                            None => cv.wait(g).unwrap(),
+                        };
+                    }
+                    *g = false;
                 }
             });
         });
@@ -518,6 +618,13 @@ impl Engines {
     /// Projects with an engine process, for the self-test.
     pub fn running(&self) -> Vec<String> {
         self.engines.lock().unwrap().iter().filter(|(_, e)| e.proc.is_some()).map(|(k, _)| k.clone()).collect()
+    }
+}
+
+impl Drop for Engines {
+    fn drop(&mut self) {
+        // Lets a parked reaper see the engines are gone and end.
+        self.wake_reaper();
     }
 }
 
@@ -573,6 +680,9 @@ pub fn view3d_stop(engines: State<'_, Arc<Engines>>, project: String) -> Result<
 #[tauri::command(async)]
 pub fn view3d_reveal(project: String) -> Result<(), String> {
     let p = project_key(&project)?;
+    if !Path::new(&p).is_dir() {
+        return Err(format!("The project folder {} isn't there.", home_short(Path::new(&p))));
+    }
     Command::new("open").arg(&p).status().map_err(|e| e.to_string()).map(|_| ())
 }
 
@@ -762,6 +872,112 @@ mod tests {
         let pid = p.child.id();
         drop(p);
         assert!(!alive(pid));
+        engines.stop_all();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn ready_line_skips_noise() {
+        let long = "x".repeat(MAX_LINE * 2 + 5);
+        let out = format!("Blender 4.2\n\nWarning: add-on foo\n{{not json\n{{\"other\":1}}\n{long}\n{{\"url\":\"http://127.0.0.1:1/\",\"mcp_url\":\"m\",\"token\":\"t\"}}\nafter\n");
+        let mut noise = Vec::new();
+        let line = read_ready_line(&mut out.as_bytes(), |n| noise.push(n)).unwrap();
+        assert!(parse_line(&line).is_ok(), "{line}");
+        assert_eq!(noise.len(), 5, "{noise:?}");
+        // An error object counts as the engine's line too; plain noise to the end is none.
+        assert!(read_ready_line(&mut "a\n{\"error\":\"x\"}\n".as_bytes(), |_| {}).unwrap().contains("error"));
+        assert_eq!(read_ready_line(&mut "a\nb".as_bytes(), |_| {}), None);
+    }
+
+    #[test]
+    fn noise_before_the_ready_line_still_starts() {
+        let d = std::env::temp_dir().join(format!("coool-view3d-noise-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let proj = d.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        let project = proj.to_string_lossy().into_owned();
+        let noisy = script(&d, "noisy", "echo 'Blender 4.2 (hash abc)'\necho 'Warning: something' \necho '{\"url\":\"http://127.0.0.1:1/\",\"mcp_url\":\"http://127.0.0.1:1/mcp\",\"token\":\"t\",\"pid\":1}'\ncat > /dev/null");
+        let engines = Arc::new(Engines::default());
+        *engines.bin.lock().unwrap() = Some(noisy);
+        engines.open("a", &project, None);
+        let st = wait_for(&engines, &project, |s| !matches!(s, EngineState::Starting));
+        assert!(matches!(st, EngineState::Live { .. }), "{st:?}");
+        engines.stop_all();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Two chats of one project opening at once start one engine; Restart still replaces it.
+    #[test]
+    fn simultaneous_opens_start_one_engine() {
+        let d = std::env::temp_dir().join(format!("coool-view3d-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let proj = d.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        let project = proj.to_string_lossy().into_owned();
+        let log = d.join("starts.log");
+        let eng = script(&d, "eng", &format!("echo x >> {}\necho '{{\"url\":\"http://127.0.0.1:1/\",\"mcp_url\":\"http://127.0.0.1:1/mcp\",\"token\":\"t\",\"pid\":1}}'\ncat > /dev/null", log.display()));
+        let engines = Arc::new(Engines::default());
+        *engines.bin.lock().unwrap() = Some(eng);
+        let hs: Vec<_> = (0..8)
+            .map(|i| {
+                let (e, p) = (engines.clone(), project.clone());
+                std::thread::spawn(move || e.open(&format!("k{i}"), &p, Some(i)))
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap();
+        }
+        wait_for(&engines, &project, |s| matches!(s, EngineState::Live { .. }));
+        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
+        engines.start(&project);
+        wait_for(&engines, &project, |s| matches!(s, EngineState::Live { .. }));
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 2, "Restart must start again");
+        engines.stop_all();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Stopping waits for the whole group (a "Blender" saving after the leader is gone), not just the leader.
+    #[test]
+    fn stop_waits_for_the_group() {
+        let d = std::env::temp_dir().join(format!("coool-view3d-grace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let marker = d.join("saved");
+        let eng = script(&d, "eng", &format!("trap 'exit 0' TERM\n( trap 'sleep 1; touch {}; exit 0' TERM; while :; do sleep 0.1; done ) &\ncat > /dev/null", marker.display()));
+        let (mut p, _o, _e) = Proc::spawn(&eng, d.to_str().unwrap()).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        p.stop();
+        assert!(marker.exists(), "the group was killed before it finished");
+        drop(p);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The reaper parks while nothing is idle, and a panel that opened in time keeps its engine.
+    #[test]
+    fn reaper_leaves_a_reopened_engine() {
+        let d = std::env::temp_dir().join(format!("coool-view3d-reap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let proj = d.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        let project = proj.to_string_lossy().into_owned();
+        let eng = script(&d, "eng", "echo '{\"url\":\"http://127.0.0.1:1/\",\"mcp_url\":\"http://127.0.0.1:1/mcp\",\"token\":\"t\",\"pid\":1}'\ncat > /dev/null");
+        let engines = Arc::new(Engines::default());
+        let _ = engines.idle.set(Duration::from_millis(200));
+        *engines.bin.lock().unwrap() = Some(eng);
+        engines.open("a", &project, None);
+        wait_for(&engines, &project, |s| matches!(s, EngineState::Live { .. }));
+        assert_eq!(engines.next_due(), None, "held: nothing due");
+        engines.close("a");
+        assert!(engines.next_due().is_some());
+        let run = engines.engines.lock().unwrap().get(&project).unwrap().run;
+        // A panel opens after the reaper decided on this run: the guarded stop does nothing.
+        engines.open("b", &project, None);
+        engines.stop_if(&project, Some(run));
+        assert!(matches!(engines.state(&project), EngineState::Live { .. }));
+        engines.close("b");
+        let st = wait_for(&engines, &project, |s| *s == EngineState::Stopped);
+        assert_eq!(st, EngineState::Stopped);
         engines.stop_all();
         let _ = std::fs::remove_dir_all(&d);
     }

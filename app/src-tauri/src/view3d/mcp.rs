@@ -37,6 +37,10 @@ pub const CLOSED: &str = "The 3D panel isn't open in this chat, so the davids to
 #[derive(Default)]
 pub struct Relay {
     socket: OnceLock<PathBuf>,
+    /// Where the socket goes, and whether it was tried: bound lazily (see [`ensure`]), so a Mac without Davids has
+    /// no socket and no thread.
+    dir: Mutex<Option<PathBuf>>,
+    bound: Mutex<bool>,
     /// token -> chat id
     tokens: Mutex<HashMap<String, usize>>,
     /// Per chat: its CLI's connections that finished `initialize` (for `list_changed`).
@@ -47,9 +51,10 @@ pub struct Relay {
 
 impl Relay {
     /// The MCP server entry for a chat coool is starting: only while Davids is installed and the socket is up.
-    pub fn server_for(&self, chat: usize) -> Option<coool_core::chat::McpServer> {
-        let socket = self.socket.get()?;
+    pub fn server_for(&self, engines: &Arc<Engines>, chat: usize) -> Option<coool_core::chat::McpServer> {
         super::engine_bin().ok()?;
+        ensure(engines);
+        let socket = self.socket.get()?;
         let exe = std::env::current_exe().ok()?;
         let token = crate::device::mcp::random_token();
         self.tokens.lock().unwrap().insert(token.clone(), chat);
@@ -111,6 +116,10 @@ impl Relay {
                 _ => "The 3D engine is stopped. Ask the person to start it from the 3D panel (Try again, or ⋯ > Restart engine).".into(),
             });
         };
+        // The token only goes to the engine's own loopback address, whatever the ready line said.
+        if super::webview::engine_url(&r.mcp_url).is_none() {
+            return Err("The 3D engine gave an MCP address that isn't on this Mac (http on 127.0.0.1), so coool didn't use it. Restart the engine from the 3D panel's ⋯ menu.".into());
+        }
         let mut g = self.clients.lock().unwrap();
         let c = g.entry(project).or_insert_with(|| Arc::new(Client::new(&r.mcp_url, &r.token)));
         if c.url != r.mcp_url {
@@ -120,8 +129,27 @@ impl Relay {
     }
 }
 
+/// Where the `davids` socket goes once something needs it.
+pub fn set_dir(engines: &Engines, dir: PathBuf) {
+    *engines.mcp.dir.lock().unwrap() = Some(dir);
+}
+
+/// Binds the socket and starts serving, once (the first chat that gets the server, or a chat taken in again after a
+/// relaunch). Nothing is bound or running before that.
+pub fn ensure(engines: &Arc<Engines>) {
+    let mut bound = engines.mcp.bound.lock().unwrap();
+    if *bound {
+        return;
+    }
+    let Some(dir) = engines.mcp.dir.lock().unwrap().clone() else { return };
+    *bound = true;
+    if let Err(e) = start(engines.clone(), &dir) {
+        eprintln!("coool: davids MCP relay not started: {e}");
+    }
+}
+
 /// Binds the socket and serves connections on their own threads.
-pub fn start(engines: Arc<Engines>, dir: &Path) -> Result<(), String> {
+fn start(engines: Arc<Engines>, dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let (listener, path) = crate::device::mcp::bind_stable(dir, "davids")?;
     let _ = engines.mcp.socket.set(path);

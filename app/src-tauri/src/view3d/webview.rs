@@ -91,12 +91,15 @@ const DRAIN: &str = r#"(() => {
       try { s = JSON.stringify(d); } catch { return; }
       if (s.length > 65536) return;
       const q = w.__coool3d.q;
-      if (q.length < QUEUE_MAX) q.push(s);
+      // Full: the newest message always stays. The oldest of its own type goes (a selection / pins / stats message
+      // replaces the earlier one), else the oldest of all.
+      if (q.length >= QUEUE_MAX) { const i = q.findIndex((x) => x[0] === d.type); q.splice(i < 0 ? 0 : i, 1); }
+      q.push([d.type, s]);
     });
   }
   const q = w.__coool3d.q;
   w.__coool3d.q = [];
-  return "[" + q.join(",") + "]";
+  return "[" + q.map((x) => x[1]).join(",") + "]";
 })()"#;
 
 fn drain_js() -> String {
@@ -236,6 +239,7 @@ mod tests {
         let m = parse_messages(r#"[{"type":"selection","objects":[]},{"x":1},{"type":3},{"type":"pins","pins":[]}]"#).unwrap();
         assert_eq!(m.len(), 2);
         assert!(parse_messages("nope").is_err());
-        assert!(drain_js().contains("< 200"));
+        // Full queue: the oldest of the same type goes, never the new message.
+        assert!(drain_js().contains(">= 200") && drain_js().contains("q.push([d.type, s])"));
     }
 }
