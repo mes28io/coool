@@ -79,7 +79,7 @@ fn view(app: &AppHandle, id: &str) -> Result<Webview, String> {
 }
 
 /// Installs coool's message listener (once per page) and returns the messages queued since the last read, as JSON.
-const DRAIN: &str = r#"(() => {
+const DRAIN: &str = r##"(() => {
   const w = window;
   if (!w.__coool3d) {
     w.__coool3d = { q: [] };
@@ -97,10 +97,19 @@ const DRAIN: &str = r#"(() => {
       q.push([d.type, s]);
     });
   }
+  if (!w.__coool3d.blender) {
+    // The page's "Open in Blender" asks the engine to run `open -a`, which the wall forbids (it would launch any app
+    // outside the sandbox). The click still reaches the engine (it saves and pauses autosave); coool opens the file.
+    w.__coool3d.blender = true;
+    addEventListener("click", (e) => {
+      const el = e.target && e.target.closest ? e.target.closest("#btnBlender, #mBlender") : null;
+      if (el && e.isTrusted) w.__coool3d.q.push(["open-blender", '{"type":"open-blender"}']);
+    }, true);
+  }
   const q = w.__coool3d.q;
   w.__coool3d.q = [];
   return "[" + q.map((x) => x[1]).join(",") + "]";
-})()"#;
+})()"##;
 
 fn drain_js() -> String {
     DRAIN.replace("QUEUE_MAX", &QUEUE_MAX.to_string())

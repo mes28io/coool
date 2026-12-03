@@ -340,6 +340,8 @@ def _make():
         wroots = [r for r in wroots if r]
         # Programs and scripts that run outside any call: never written, whatever the policy's roots say.
         nowrite = [home + "/.davids/bin"] if home else []
+        # The same list the wall keeps read-only (sent by coool).
+        nowrite += [real(p) for p in (policy.get("nowrite") or []) if p]
         try:
             import bpy
             for kind in ("SCRIPTS", "EXTENSIONS"):

@@ -187,6 +187,12 @@ export const pageId = (key: string) => pages.get(key)?.id ?? null;
 
 /** One page message for `chat`'s pick (and the panel's stats). */
 export function onMessage(key: string, chat: number | null, m: View3dMessage) {
+  if (m.type === "open-blender") {
+    // The wall keeps the engine from launching apps: coool opens the newest .blend itself, once the engine has saved.
+    const project = useView3d.getState().projectOf[key];
+    if (project) setTimeout(() => void api().view3dOpenBlender(project).catch((e) => useStore.getState().toast(e instanceof Error ? e.message : String(e), "error")), 1500);
+    return;
+  }
   if (m.type === "stats") {
     const fps = typeof m.fps === "number" ? m.fps : undefined;
     const triangles = typeof m.triangles === "number" ? m.triangles : undefined;

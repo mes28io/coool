@@ -18,6 +18,7 @@
 
 pub mod judge;
 pub mod mcp;
+pub mod wall;
 pub mod webview;
 
 use serde::Serialize;
@@ -173,9 +174,30 @@ pub struct Proc {
 impl Proc {
     pub fn spawn(bin: &Path, project: &str) -> std::io::Result<(Proc, std::process::ChildStdout, std::process::ChildStderr)> {
         use std::os::unix::process::CommandExt;
-        let mut c = Command::new(bin);
-        c.args(["view", "--project", project, "--json", "--exit-on-stdin-close"])
-            .stdin(Stdio::piped())
+        let args = ["view", "--project", project, "--json", "--exit-on-stdin-close"];
+        // Inside the wall (view3d/wall.rs) unless a self-test turned it off: the engine, Blender and everything they
+        // start run under a sandbox profile made for this start, with an environment that carries no secrets. A
+        // wall that can't be set up is an error, never a silent start without it.
+        let mut c = if wall::is_off() {
+            let mut c = Command::new(bin);
+            c.args(args);
+            c
+        } else {
+            if !Path::new(wall::SANDBOX_EXEC).exists() {
+                return Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("{} is missing", wall::SANDBOX_EXEC)));
+            }
+            let home = dirs::home_dir().ok_or_else(|| std::io::Error::other("no home folder"))?;
+            let spec = wall::Spec::discover(Path::new(project), bin, &home);
+            spec.check().map_err(std::io::Error::other)?;
+            for d in spec.precreate() {
+                let _ = std::fs::create_dir_all(&d);
+            }
+            let (prog, wargs) = wall::wrap(&spec, bin, &args);
+            let mut c = Command::new(prog);
+            c.args(wargs).env_clear().envs(wall::env(std::env::vars_os()));
+            c
+        };
+        c.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .current_dir(project)
@@ -515,7 +537,8 @@ impl Engines {
         let (proc, out, err) = match Proc::spawn(&bin, project) {
             Ok(x) => x,
             Err(e) => {
-                let st = EngineState::Error { code: "start_failed".into(), message: format!("coool couldn't run {}: {e}", home_short(&bin)), detail: None };
+                let message = if wall::is_off() { format!("coool couldn't run {}: {e}", home_short(&bin)) } else { format!("The 3D engine couldn't start inside coool's safety sandbox: {e}") };
+                let st = EngineState::Error { code: "start_failed".into(), message, detail: None };
                 self.set_state(project, run, st.clone(), None);
                 return st;
             }
@@ -585,7 +608,11 @@ impl Engines {
                     None
                 }));
                 let text = stderr_text(&tail);
-                let (code, message) = early_exit(status.flatten(), &text);
+                let (code, mut message) = early_exit(status.flatten(), &text);
+                if code == "start_failed" && !wall::is_off() {
+                    let why = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or(&message).trim().to_string();
+                    message = format!("The 3D engine couldn't start inside coool's safety sandbox: {why}");
+                }
                 proc.lock().unwrap().stop();
                 return self.set_state(project, run, EngineState::Error { code, message, detail: Some(text).filter(|s| !s.is_empty()) }, None);
             }

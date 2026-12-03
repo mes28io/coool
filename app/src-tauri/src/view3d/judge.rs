@@ -110,14 +110,10 @@ pub fn is_secret(abs: &str, home: &str, data_dir: Option<&str>) -> bool {
     false
 }
 
-/// Where a script may write without asking: the project, the temp folders and `~/.davids`.
+/// Where a script may write: the same answer as the wall's (view3d/wall.rs): the project, the temp folders and
+/// `~/.davids`, but not where the engine, Blender or the agent's own instructions are run or read from.
 pub fn write_ok(abs: &str, project: &str, home: &str) -> bool {
-    let inside = |root: &str| {
-        let r = root.trim_end_matches('/');
-        !r.is_empty() && (abs == r || abs.starts_with(&format!("{r}/")))
-    };
-    let tmp = std::env::temp_dir().to_string_lossy().into_owned();
-    inside(project) || inside("/tmp") || inside("/private/tmp") || inside("/var/tmp") || inside(&tmp) || inside(&format!("{}/.davids", home.trim_end_matches('/')))
+    super::wall::write_ok(abs, &super::wall::Spec::light(project, home))
 }
 
 // ------------------------------------------------------------------ the policy sent to the guard
@@ -153,6 +149,8 @@ impl Policy {
             "project": self.project,
             "secret": secret,
             "block_ports": self.block_ports,
+            // Never written, whatever else is allowed: the same places the wall keeps read-only.
+            "nowrite": super::wall::Spec::light(&self.project, &self.home).code_places(),
             "allow": { "net": self.allow.net, "run": self.allow.run, "write": self.allow.write, "read": self.allow.read },
         })
         .to_string()

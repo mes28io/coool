@@ -2621,6 +2621,10 @@ pub fn run() {
             // Self-test only: shorter idle and start times.
             let ms = |k: &str| std::env::var(k).ok().and_then(|v| v.parse().ok()).filter(|_| c.selftest.is_some()).map(std::time::Duration::from_millis);
             engines.init(&handle, ms("COOOL_VIEW3D_IDLE_MS"), ms("COOOL_VIEW3D_START_MS"));
+            // Self-test only (the stand-in engine lives outside the wall's reach): no wall for this run.
+            if c.selftest.is_some() && std::env::var_os(view3d::wall::OFF_ENV).is_some() {
+                view3d::wall::set_off(true);
+            }
             // The `davids` socket is bound when the first chat gets the server (view3d::mcp::ensure), not here.
             let davids_dir = match &c.selftest {
                 Some(t) => Some(t.dir().join(".coool-davids-mcp")),
