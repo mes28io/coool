@@ -1647,6 +1647,7 @@ pub fn selftest_view3d(app: AppHandle, core: State<'_, Arc<Core>>, engines: Stat
     active(&core)?;
     match action.as_str() {
         "running" => Ok(json!(engines.running())),
+        "tools_cached" => Ok(json!(engines.mcp.tools_cached(&engines))),
         "rpc" => {
             let chat = chat.ok_or("rpc needs `chat`")?;
             crate::view3d::mcp::ensure(engines.inner());

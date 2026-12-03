@@ -738,14 +738,13 @@ fn port_of(url: &str) -> Option<u16> {
 
 /// A `tools/call` of chat `chat`, through the judge: returns what `Client::request` returns (the whole JSON-RPC
 /// response), or Err with the text for the agent when the call is not made.
-pub fn guarded_call(engines: &Engines, chat: usize, client: &Client, params: Value, timeout: Duration) -> Result<Value, String> {
+pub fn guarded_call(engines: &Engines, chat: usize, project: &str, client: &Client, params: Value, timeout: Duration) -> Result<Value, String> {
     let j = &engines.judge;
     let name = params["name"].as_str().unwrap_or("").to_string();
-    let project = engines.project_of_chat(chat).unwrap_or_default();
     let home = dirs::home_dir().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default();
     let data_dir = j.host.get().and_then(|h| h.data_dir()).map(|d| d.to_string_lossy().into_owned());
     let agent = j.host.get().map(|h| h.agent(chat)).unwrap_or_else(|| "Claude".into());
-    let ctx = Ctx { project: &project, home: &home, data_dir: data_dir.as_deref(), agent: &agent };
+    let ctx = Ctx { project, home: &home, data_dir: data_dir.as_deref(), agent: &agent };
     if name != "execute_python" {
         let args = &params["arguments"];
         return match check_other(&name, args, &ctx) {
@@ -761,14 +760,14 @@ pub fn guarded_call(engines: &Engines, chat: usize, client: &Client, params: Val
     }
     let code = params["arguments"]["code"].as_str().unwrap_or("").to_string();
     let label = params["arguments"]["label"].as_str().unwrap_or("").to_string();
-    let reading = read::read(&code, Some(&project));
-    let ports: Vec<u16> = engines.ready(&project).map(|r| ports_of(&[&r.url, &r.mcp_url])).unwrap_or_default();
+    let reading = read::read(&code, Some(project));
+    let ports: Vec<u16> = engines.ready(project).map(|r| ports_of(&[&r.url, &r.mcp_url])).unwrap_or_default();
     let mut ai_used: Option<pyjudge::Read> = None;
     let mut asked = None;
     let route = if reading.is_scene() {
         Route::Scene
     } else {
-        let ai = j.read_ai(chat, &reading, &code, &project);
+        let ai = j.read_ai(chat, &reading, &code, project);
         if let AiOutcome::Read(r) = &ai {
             ai_used = Some(r.clone());
         }
@@ -784,7 +783,7 @@ pub fn guarded_call(engines: &Engines, chat: usize, client: &Client, params: Val
                 (policy_for(&needs, &reading, Some(card), &ctx, ports.clone()), Check::Checked(format!("{}, you allowed it", card.does)), "asked")
             }
             Answer::Deny(why) => {
-                record(j, chat, &project, &label, Some(&reading), "asked", ai_used.as_ref(), Some("denied"), &Check::Denied(card.does.clone()), None);
+                record(j, chat, project, &label, Some(&reading), "asked", ai_used.as_ref(), Some("denied"), &Check::Denied(card.does.clone()), None);
                 j.event_denied(chat, card);
                 return Err(denied(card, &why));
             }
@@ -807,7 +806,7 @@ pub fn guarded_call(engines: &Engines, chat: usize, client: &Client, params: Val
             h.note(chat, &format!("coool's 3D guard blocked a script: it {text}. Nothing outside the scene was changed by it."));
             h.event(chat, "blocked", &text);
         }
-        record(j, chat, &project, &label, Some(&reading), route_name, ai_used.as_ref(), asked, &check, report.as_ref());
+        record(j, chat, project, &label, Some(&reading), route_name, ai_used.as_ref(), asked, &check, report.as_ref());
     }
     Ok(resp)
 }

@@ -2,17 +2,17 @@
 // (app/scripts/view3d/fake-davids.py as `davids`) and the stand-in Claude CLI, set up by app/scripts/view3d-e2e.sh. No
 // model, no Blender, no network.
 //
-//   1. A chat gets the `davids` server; while its 3D panel is closed the server lists no tools and a call says what
-//      to do.
-//   2. The header's cube opens the panel: the engine starts (starting, then live), its page shows over the panel's
-//      body as a native webview, the agent's tools are the engine's, and a call reaches it.
+//   1. A chat gets the `davids` server; with its 3D panel closed the server lists the engine's tools (cached from the
+//      engine's own list at start), the same list as with the panel open.
+//   2. The agent's first call with the panel closed starts the engine, opens the panel by itself (the composer keeps
+//      the keyboard), waits for it to be live and succeeds; its page shows over the panel's body.
 //   3. Selecting and pinning in the page become chips above the composer; × removes one; the rest goes with the next
 //      message as its `<view3d …/>` line and shows as chips on the prompt; the composer's chips clear.
 //   4. The page hides under an overlay (the palette) and comes back.
 //   5. ⋯ > Stop engine, Start engine; error states: Blender missing, an old Davids, a crash (Restart), not installed
 //      (the path looked at).
 //   6. Closing the panel destroys the page; the engine stops after the idle time (COOOL_VIEW3D_IDLE_MS), its process
-//      gone.
+//      gone; the next call starts it again and opens the panel; with the engine missing a call says why.
 
 import { newChat } from "./lib/actions";
 import { useChats } from "./lib/chat";
@@ -74,9 +74,33 @@ export function view3dScenarios(k: View3dKit): Record<string, () => Promise<void
   };
 
   return {
+    /** `view3d-cli`: a 3D prompt through the stand-in CLI with the 3D panel closed (works with the real engine too):
+     *  the agent calls a davids tool, the panel opens by itself with the live scene. */
+    async "view3d-cli"() {
+      let id = -1;
+      await k.step("view3d-cli: a 3D prompt with the panel closed; the agent's first davids call opens it by itself", async () => {
+        const before = new Set(Object.keys(useChats.getState().chats).map(Number));
+        const ok = await newChat({ provider: "claude", cwd: k.dir, prompt: "build a small cabin in 3D for my game", model: null, permissionMode: null });
+        if (!ok) throw new Error("couldn't start the chat");
+        id = (await k.waitFor("the new chat", () => {
+          const i = Object.keys(useChats.getState().chats).map(Number).find((x) => !before.has(x));
+          return i === undefined ? null : { i };
+        }, 20_000)).i;
+        await k.waitFor("the chat on screen", () => $(`[data-chat-timeline="${id}"]`), 30_000);
+        await k.waitFor("the panel opening by itself", () => panel() !== null, 60_000);
+        await k.shot("view3d-cli-starting", 300);
+        await k.waitFor("the engine live", () => panel() === "live", 180_000);
+        const page = await k.waitFor("the page's webview", () => pageId(key() ?? ""), 20_000);
+        await until("the page on screen", async () => ((await probe(page)).hidden === false ? true : null), 20_000);
+        const done = await k.waitFor("the agent's reply", () => (useChats.getState().chats[id]?.items ?? []).find((i) => i.kind === "text" && /^Done:/.test(i.text)), 180_000);
+        await k.shot("view3d-cli-live", 6000);
+        return `panel ${panel()}, reply "${done.kind === "text" ? done.text : ""}"`;
+      });
+    },
     async view3d() {
       let id = -1;
-      await k.step("view3d: a chat gets the davids server; no tools while its 3D panel is closed", async () => {
+      let closedList = "";
+      await k.step("view3d: a chat gets the davids server; with the 3D panel closed it lists the engine's tools", async () => {
         const before = new Set(Object.keys(useChats.getState().chats).map(Number));
         const ok = await newChat({ provider: "claude", cwd: k.dir, prompt: "hello", model: null, permissionMode: null });
         if (!ok) throw new Error("couldn't start the chat");
@@ -84,26 +108,32 @@ export function view3dScenarios(k: View3dKit): Record<string, () => Promise<void
           const i = Object.keys(useChats.getState().chats).map(Number).find((x) => !before.has(x));
           return i === undefined ? null : { i };
         }, 20_000)).i;
+        // The first turn ("hello") ends before the 3D steps (a prompt sent while it runs would be queued).
+        await k.waitFor("the first reply", () => (useChats.getState().chats[id]?.items ?? []).some((i) => i.kind === "text" && !i.streaming), 30_000).catch((e) => {
+          const c = useChats.getState().chats[id] as unknown as Record<string, unknown> | undefined;
+          const items = ((c?.items as { kind: string; text?: string; streaming?: boolean }[]) ?? []).map((i) => `${i.kind}${i.streaming ? "~" : ""}:${(i.text ?? "").slice(0, 30)}`);
+          throw new Error(`${e instanceof Error ? e.message : e}; status ${JSON.stringify(c?.status ?? c?.state)}; items ${items.join(" | ")}`);
+        });
+        await until("the engine's own tool list cached", async () => (await v3d("tools_cached")) === true, 30_000);
+        if (panel()) throw new Error(`the panel is open already: ${panel()}`);
+        const t0 = performance.now();
         const list = await rpc(id, "tools/list");
-        if (list.response.result?.tools?.length) throw new Error(`tools while closed: ${JSON.stringify(list.response.result.tools)}`);
-        const call = await rpc(id, "tools/call", { name: "scene_info", arguments: {} });
-        const text = call.response.result?.content?.[0]?.text ?? "";
-        if (!call.response.result?.isError || !/3D panel isn't open/.test(text)) throw new Error(`a call while closed: ${text}`);
-        return "tools/list empty; a call says to open the 3D panel";
+        const ms = Math.round(performance.now() - t0);
+        const names = (list.response.result?.tools ?? []).map((t) => t.name);
+        if (!names.includes("get_view_context") || !names.includes("execute_python")) throw new Error(`tools while closed: ${names.join(", ")}`);
+        closedList = JSON.stringify(list.response.result?.tools);
+        return `${names.length} tools with the panel closed (${ms} ms): ${names.join(", ")}`;
       });
       if (id < 0) return;
 
       let page = "";
-      await k.step("view3d: the cube opens the panel; the engine starts and its page shows over the panel", async () => {
+      await k.step("view3d: the agent's first call opens the panel by itself, starts the engine and succeeds", async () => {
         await k.waitFor("the chat on screen", () => $(`[data-chat-timeline="${id}"]`), 30_000);
-        const b = await k.waitFor("the cube button", () => $("[data-view3d-button] button"), 10_000).catch(async (e) => {
-          await k.shot("view3d-no-cube");
-          const titles = [...document.querySelectorAll("button[title]")].map((x) => x.getAttribute("title")).join(" | ");
-          throw new Error(`${e instanceof Error ? e.message : e}; buttons: ${titles.slice(0, 600)}`);
-        });
-        b.click();
-        await k.waitFor("starting", () => panel() === "starting" || panel() === "live", 5_000);
-        await k.waitFor("live", () => panel() === "live", 30_000);
+        composer().focus();
+        const call = await rpc(id, "tools/call", { name: "execute_python", arguments: { code: "pass", label: "House_Walls" } });
+        const text = call.response.result?.content?.[0]?.text ?? "";
+        if (call.response.result?.isError || !text.includes("House_Walls")) throw new Error(`the call returned: ${text}`);
+        await k.waitFor("the panel open and live", () => panel() === "live", 10_000);
         page = await k.waitFor("the page's webview", () => pageId(key() ?? ""), 10_000);
         const host = await k.waitFor("the page's spot", () => $("[data-view3d-native]"), 5_000);
         const p = await until("the page on screen", async () => {
@@ -113,20 +143,23 @@ export function view3dScenarios(k: View3dKit): Record<string, () => Promise<void
         const r = host.getBoundingClientRect();
         const f = p.frame;
         if (!f || Math.abs(f[0] - r.left) > 2 || Math.abs(f[1] - r.top) > 2 || Math.abs(f[2] - r.width) > 2 || Math.abs(f[3] - r.height) > 2) throw new Error(`page at ${JSON.stringify(f)}, its spot at ${r.left},${r.top} ${r.width}x${r.height}`);
-        const name = $("[data-view3d-project]")?.textContent;
-        await k.shot("view3d-live", 1500);
-        return `live (${page}), header "${name}"`;
+        await k.sleep(300);
+        await k.sleep(400);
+        const focused = document.activeElement?.tagName === "TEXTAREA" && !!document.activeElement.closest(".composer-dock");
+        if (!focused) throw new Error(`the composer lost the keyboard to ${document.activeElement?.tagName}`);
+        await k.shot("view3d-autostart", 1500);
+        return `call -> "${text}"; panel opened by itself, live (${page}); composer still focused`;
       });
       if (!page) return;
 
-      await k.step("view3d: the engine's tools reach the agent once live", async () => {
+      await k.step("view3d: the tool list is the same with the panel open", async () => {
         const list = await rpc(id, "tools/list");
-        const names = (list.response.result?.tools ?? []).map((t) => t.name);
-        if (!names.includes("get_view_context") || !names.includes("execute_python")) throw new Error(`tools: ${names.join(", ")}`);
+        const open = JSON.stringify(list.response.result?.tools);
+        if (open !== closedList) throw new Error(`open ${open.slice(0, 200)} vs closed ${closedList.slice(0, 200)}`);
         const call = await rpc(id, "tools/call", { name: "execute_python", arguments: { code: "print(\"House_Walls\")", label: "House_Walls" } });
         const text = call.response.result?.content?.[0]?.text ?? "";
         if (!text.includes("House_Walls")) throw new Error(`the call returned: ${text}`);
-        return `${names.length} tools: ${names.join(", ")}; execute_python -> "${text}"`;
+        return `${(list.response.result?.tools ?? []).length} tools, identical; execute_python -> "${text}"`;
       });
 
       // The judge (APP_SPEC "3D safety"). The reader is a stand-in whose verdict this scenario picks (judge_ai).
@@ -275,6 +308,28 @@ export function view3dScenarios(k: View3dKit): Record<string, () => Promise<void
         // Stopping gives it up to 3 s to end on its own before the kill.
         await until(`engine pid ${pid} gone`, async () => !(await k.invoke("selftest_keepalive", { action: "alive", pid })), 6_000);
         return `pid ${pid} gone`;
+      });
+
+      await k.step("view3d: after the idle stop, the next call starts the engine again and reopens the panel", async () => {
+        const call = await rpc(id, "tools/call", { name: "execute_python", arguments: { code: "pass", label: "Roof" } });
+        const text = call.response.result?.content?.[0]?.text ?? "";
+        if (call.response.result?.isError || !text.includes("Roof")) throw new Error(`the call returned: ${text}`);
+        await k.waitFor("the panel open and live again", () => panel() === "live", 10_000);
+        return `"${text}", panel ${panel()}`;
+      });
+
+      await k.step("view3d: with the engine missing a call says why", async () => {
+        $("[data-view3d-button] button")?.click();
+        await k.waitFor("the page gone", () => !pageId(key() ?? ""), 5_000);
+        await until("the engine stopped", async () => ((await v3d("running")) as string[]).length === 0, 20_000);
+        await v3d("bin", { value: `${k.dir}/no-such-davids` });
+        const call = await rpc(id, "tools/call", { name: "scene_info", arguments: {} });
+        const text = call.response.result?.content?.[0]?.text ?? "";
+        await v3d("bin", { value: null });
+        if (!call.response.result?.isError || !/couldn't start: Davids isn't installed/.test(text) || !text.includes("no-such-davids")) throw new Error(`the call returned: ${text}`);
+        await k.waitFor("the panel shows the error", () => $('[data-view3d-error="not_installed"]'), 10_000);
+        await k.shot("view3d-autostart-missing", 400);
+        return text.slice(0, 220);
       });
     },
   };

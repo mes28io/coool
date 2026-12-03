@@ -115,7 +115,7 @@ fn adopt(app: &AppHandle, core: &Core, c: &Arc<Client>) {
         devices.mcp.adopt(*id, &e.mcp, &e.opts.cwd, e.opts.provider);
         core.ladder.adopt(*id, &e.opts, &e.mcp, &e.meta, e.started_ms);
         if let Some(v) = app.try_state::<Arc<crate::view3d::Engines>>() {
-            v.mcp.adopt(*id, &e.mcp);
+            v.mcp.adopt(*id, &e.mcp, &e.opts.cwd);
             if e.mcp.iter().any(|m| m.name == crate::view3d::mcp::SERVER_NAME) {
                 crate::view3d::mcp::ensure(v.inner());
             }

@@ -26,6 +26,30 @@ export const useView3d = create<{ byProject: Record<string, View3dState>; projec
   stats: {},
 }));
 
+/** Chats whose agent called a davids tool while their 3D panel was closed: their panel opens (by itself) as soon as
+ *  the chat is on screen. */
+export const useView3dAsks = create<{ chats: Record<number, true> }>(() => ({ chats: {} }));
+
+let asksWired = false;
+/** Listens for the engine's "open this chat's 3D panel" asks (once). */
+export function listenOpenAsks() {
+  if (asksWired) return;
+  asksWired = true;
+  wire();
+  api().onView3dOpenAsk(({ chat }) => useView3dAsks.setState((s) => ({ chats: { ...s.chats, [chat]: true } })));
+}
+
+/** Takes `chat`'s ask (true once). */
+export function takeOpenAsk(chat: number): boolean {
+  if (!useView3dAsks.getState().chats[chat]) return false;
+  useView3dAsks.setState((s) => {
+    const chats = { ...s.chats };
+    delete chats[chat];
+    return { chats };
+  });
+  return true;
+}
+
 /** Each chat's pick, by chat id: chips above its composer, sent with its next prompt. */
 export const useView3dPicks = create<{ byChat: Record<number, View3dPick> }>(() => ({ byChat: {} }));
 
@@ -38,13 +62,18 @@ let wired = false;
 function wire() {
   if (wired) return;
   wired = true;
-  api().onView3dState(({ project, ...state }) => useView3d.setState((s) => ({ byProject: { ...s.byProject, [project]: state as View3dState } })));
+  api().onView3dState(({ project, ...state }) => {
+    stateEvents++;
+    useView3d.setState((s) => ({ byProject: { ...s.byProject, [project]: state as View3dState } }));
+  });
   // The judge's block or the person's denial: one toast per chat per kind, the later ones silent.
   const judged = new Set<string>();
   api().onView3dJudge((e) => {
     if (e && typeof e.text === "string" && e.text && judgeToastFirst(judged, e.chat, e.kind)) useStore.getState().toast(e.text, e.kind === "blocked" ? "error" : "info");
   });
 }
+/** State events seen so far: an `open` answer older than one of them must not overwrite it. */
+let stateEvents = 0;
 
 // A new chat's panel moves to its session's key (store.movePanels): its page and project go along.
 onPanelRekey((from, to) => {
@@ -64,9 +93,13 @@ onPanelRekey((from, to) => {
 /** Panel `key` shows the engine of `cwd` for `chat`'s agent. */
 export async function openEngine(key: string, cwd: string, chat: number | null) {
   wire();
+  const seen = stateEvents;
   const r = await api().view3dOpen(key, cwd, chat);
   const { project, ...state } = r;
-  useView3d.setState((s) => ({ projectOf: { ...s.projectOf, [key]: project }, byProject: { ...s.byProject, [project]: state as View3dState } }));
+  // An engine already starting (an agent's call started it) can go live while this answer is on its way: the event
+  // that said so is newer than this answer.
+  const stale = stateEvents !== seen && !!useView3d.getState().byProject[project];
+  useView3d.setState((s) => ({ projectOf: { ...s.projectOf, [key]: project }, byProject: stale ? s.byProject : { ...s.byProject, [project]: state as View3dState } }));
   return r;
 }
 

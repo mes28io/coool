@@ -325,6 +325,8 @@ export interface Backend extends SettingsBackend, FoldersBackend, HistoryBackend
   onView3dState(cb: (s: View3dOpened) => void): Unlisten;
   /** The 3D safety judge blocked something or the person denied it (APP_SPEC "3D safety"). */
   onView3dJudge(cb: (e: View3dJudgeEvent) => void): Unlisten;
+  /** A chat's agent called a davids tool while its 3D panel was closed: open it (the engine is already starting). */
+  onView3dOpenAsk(cb: (a: { chat: number; project: string }) => void): Unlisten;
   view3dViewOpen(url: string, theme: "dark" | "light", bounds: BrowserBounds): Promise<string>;
   view3dViewBounds(id: string, bounds: BrowserBounds): Promise<void>;
   view3dViewNavigate(id: string, url: string, theme: "dark" | "light"): Promise<void>;
@@ -939,6 +941,7 @@ async function tauriBackend(): Promise<Backend> {
     view3dOpenBlender: (project) => invoke("view3d_open_blender", { project }),
     onView3dState: (cb) => sub<View3dOpened>("view3d-state", cb),
     onView3dJudge: (cb) => sub<View3dJudgeEvent>("view3d-judge", cb),
+    onView3dOpenAsk: (cb) => sub<{ chat: number; project: string }>("view3d-open", cb),
     view3dViewOpen: (url, theme, bounds) => invoke("view3d_view_open", { url, theme, bounds }),
     view3dViewBounds: (id, bounds) => invoke("view3d_view_bounds", { id, bounds }),
     view3dViewNavigate: (id, url, theme) => invoke("view3d_view_navigate", { id, url, theme }),

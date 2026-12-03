@@ -20,6 +20,8 @@ Like the CLI it writes the transcript (<HOME>/.claude/projects/<folder>/<session
 control requests) gets a short, plausible answer. HOME must be the throwaway workspace: run.sh checks that.
 """
 
+from __future__ import annotations  # the sandbox Mac has Python 3.9 (`dict | None` annotations)
+
 import json
 import os
 import sys
@@ -429,6 +431,26 @@ def iphone_turn(prompt, start):
     result(start)
 
 
+def view3d_turn(prompt, start):
+    """A 3D request: the `davids` tools straight away (the 3D panel opens by itself on the first call)."""
+    thinking("A 3D request: I'll build it with the davids tools; the 3D panel opens by itself.")
+    time.sleep(0.4)
+    text("Building it in 3D.")
+    m = Mcp("davids")
+    try:
+        names = [t["name"] for t in m.call_raw("tools/list", {}).get("tools", [])]
+        if "execute_python" not in names:
+            text(f"(no execute_python among the davids tools: {', '.join(names)})")
+        m.tool("execute_python", {"code": "import bpy\nbpy.ops.mesh.primitive_cube_add(size=2)", "label": "Cabin_Walls"})
+        time.sleep(0.6)
+        m.tool("scene_info", {})
+        title("Build a cabin in 3D")
+        text("Done: the cabin's walls are in the scene; the 3D panel shows it live.")
+    finally:
+        m.close()
+    result(start)
+
+
 def mac_turn(prompt, start):
     thinking("TextEdit is enough for plain release notes; I'll write them in the sandbox Mac and read them back.")
     time.sleep(0.6)
@@ -655,6 +677,8 @@ def run_turn(prompt):
             invoices_turn(prompt, start)
         elif "3d judge demo" in low:
             view3d_judge_turn(prompt, start)
+        elif "in 3d" in low or "3d model" in low:
+            view3d_turn(prompt, start)
         elif "browser panel" in low:
             browser_turn(prompt, start)
         elif "on the mac" in low:

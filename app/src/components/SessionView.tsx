@@ -10,6 +10,7 @@ import { BrowserPanel } from "./BrowserPanel";
 import { DevicePanel } from "./DevicePanel";
 import { MAC_UDID, MacPanel } from "./MacPanel";
 import { View3dPanel } from "./View3dPanel";
+import { listenOpenAsks, takeOpenAsk, useView3dAsks } from "../lib/view3d";
 import { keysCaptured } from "../lib/macKeys";
 import { answerKeysCovered } from "../lib/answerKeys";
 import { judgeAsk } from "../lib/view3dJudge";
@@ -273,6 +274,30 @@ export function SessionView({
       clearTimeout(tm);
     };
   }, [chatId, panelKey]);
+  // The chat's agent called a davids tool with the 3D panel closed: the panel opens by itself, as if the person
+  // clicked the cube (the composer keeps the keyboard: the page is made without focus).
+  const view3dAsked = useView3dAsks((s) => (chatId !== null ? !!s.chats[chatId] : false));
+  useEffect(() => listenOpenAsks(), []);
+  useEffect(() => {
+    if (!view3dAsked || chatId === null || !panelKey) return;
+    if (live.current.showing === "view3d") return void takeOpenAsk(chatId);
+    if (!view3dFits) {
+      takeOpenAsk(chatId);
+      return useStore.getState().toast(layout === "stacked" ? "The agent is working in 3D: make this pane bigger to show the 3D view" : "The agent is working in 3D: make this pane wider to show the 3D view", "info");
+    }
+    takeOpenAsk(chatId);
+    const typing = (document.activeElement as HTMLElement | null)?.tagName === "TEXTAREA";
+    setRightPanel(panelKey, "view3d");
+    // The layout change can remount the composer: give the keyboard back to it if nothing else took it.
+    if (typing)
+      for (const ms of [0, 120, 400])
+        setTimeout(() => {
+          const now = document.activeElement;
+          if (now && now !== document.body) return;
+          const tas = [...document.querySelectorAll<HTMLTextAreaElement>(".composer-dock textarea")].filter((t) => t.offsetParent !== null);
+          tas[tas.length - 1]?.focus({ preventScroll: true });
+        }, ms);
+  }, [view3dAsked, chatId, panelKey, view3dFits, layout, setRightPanel]);
   const setPanel = (v: RightKind | "closed") => {
     if (!panelKey) return;
     // Closing the iPhone while its agent is at work: don't pop it open again for this stretch.

@@ -4,7 +4,7 @@ import type { Backend, View3dOpened, View3dState } from "./backend";
 
 type View3d = Pick<
   Backend,
-  "nativeView3d" | "view3dOpen" | "view3dClose" | "view3dRestart" | "view3dStop" | "view3dReveal" | "view3dOpenBlender" | "onView3dState" | "onView3dJudge" | "view3dViewOpen" | "view3dViewBounds" | "view3dViewNavigate" | "view3dViewClose" | "view3dViewMessages"
+  "nativeView3d" | "view3dOpen" | "view3dClose" | "view3dRestart" | "view3dStop" | "view3dReveal" | "view3dOpenBlender" | "onView3dState" | "onView3dJudge" | "onView3dOpenAsk" | "view3dViewOpen" | "view3dViewBounds" | "view3dViewNavigate" | "view3dViewClose" | "view3dViewMessages"
 >;
 
 export const MOCK_VIEW3D_URL = "mock:view3d";
@@ -72,6 +72,9 @@ export function mockView3d(): View3d {
       return () => subs.delete(cb);
     },
     onView3dJudge() {
+      return () => {};
+    },
+    onView3dOpenAsk() {
       return () => {};
     },
     async view3dViewOpen() {

@@ -139,6 +139,8 @@ pub fn view3d_view_open(app: AppHandle, url: String, theme: String, bounds: Boun
     if !bounds.visible {
         let _ = w.hide();
     }
+    // The page never takes the keyboard from the composer (it may open by itself on an agent's call).
+    crate::browser::focus_app(&app);
     Ok(id)
 }
 
