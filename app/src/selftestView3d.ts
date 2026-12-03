@@ -108,6 +108,12 @@ export function view3dScenarios(k: View3dKit): Record<string, () => Promise<void
           const i = Object.keys(useChats.getState().chats).map(Number).find((x) => !before.has(x));
           return i === undefined ? null : { i };
         }, 20_000)).i;
+        // The first turn ("hello") ends before the 3D steps (a prompt sent while it runs would be queued).
+        await k.waitFor("the first reply", () => (useChats.getState().chats[id]?.items ?? []).some((i) => i.kind === "text" && !i.streaming), 30_000).catch((e) => {
+          const c = useChats.getState().chats[id] as unknown as Record<string, unknown> | undefined;
+          const items = ((c?.items as { kind: string; text?: string; streaming?: boolean }[]) ?? []).map((i) => `${i.kind}${i.streaming ? "~" : ""}:${(i.text ?? "").slice(0, 30)}`);
+          throw new Error(`${e instanceof Error ? e.message : e}; status ${JSON.stringify(c?.status ?? c?.state)}; items ${items.join(" | ")}`);
+        });
         await until("the engine's own tool list cached", async () => (await v3d("tools_cached")) === true, 30_000);
         if (panel()) throw new Error(`the panel is open already: ${panel()}`);
         const t0 = performance.now();
@@ -123,8 +129,7 @@ export function view3dScenarios(k: View3dKit): Record<string, () => Promise<void
       let page = "";
       await k.step("view3d: the agent's first call opens the panel by itself, starts the engine and succeeds", async () => {
         await k.waitFor("the chat on screen", () => $(`[data-chat-timeline="${id}"]`), 30_000);
-        const ta = composer();
-        ta.focus();
+        composer().focus();
         const call = await rpc(id, "tools/call", { name: "execute_python", arguments: { code: "pass", label: "House_Walls" } });
         const text = call.response.result?.content?.[0]?.text ?? "";
         if (call.response.result?.isError || !text.includes("House_Walls")) throw new Error(`the call returned: ${text}`);
@@ -139,7 +144,8 @@ export function view3dScenarios(k: View3dKit): Record<string, () => Promise<void
         const f = p.frame;
         if (!f || Math.abs(f[0] - r.left) > 2 || Math.abs(f[1] - r.top) > 2 || Math.abs(f[2] - r.width) > 2 || Math.abs(f[3] - r.height) > 2) throw new Error(`page at ${JSON.stringify(f)}, its spot at ${r.left},${r.top} ${r.width}x${r.height}`);
         await k.sleep(300);
-        const focused = document.activeElement === ta;
+        await k.sleep(400);
+        const focused = document.activeElement?.tagName === "TEXTAREA" && !!document.activeElement.closest(".composer-dock");
         if (!focused) throw new Error(`the composer lost the keyboard to ${document.activeElement?.tagName}`);
         await k.shot("view3d-autostart", 1500);
         return `call -> "${text}"; panel opened by itself, live (${page}); composer still focused`;
@@ -257,7 +263,7 @@ export function view3dScenarios(k: View3dKit): Record<string, () => Promise<void
 
       await k.step("view3d: with the engine missing a call says why", async () => {
         $("[data-view3d-button] button")?.click();
-        await k.waitFor("the panel closed", () => !panel(), 5_000);
+        await k.waitFor("the page gone", () => !pageId(key() ?? ""), 5_000);
         await until("the engine stopped", async () => ((await v3d("running")) as string[]).length === 0, 20_000);
         await v3d("bin", { value: `${k.dir}/no-such-davids` });
         const call = await rpc(id, "tools/call", { name: "scene_info", arguments: {} });

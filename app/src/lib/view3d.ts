@@ -61,8 +61,13 @@ let wired = false;
 function wire() {
   if (wired) return;
   wired = true;
-  api().onView3dState(({ project, ...state }) => useView3d.setState((s) => ({ byProject: { ...s.byProject, [project]: state as View3dState } })));
+  api().onView3dState(({ project, ...state }) => {
+    stateEvents++;
+    useView3d.setState((s) => ({ byProject: { ...s.byProject, [project]: state as View3dState } }));
+  });
 }
+/** State events seen so far: an `open` answer older than one of them must not overwrite it. */
+let stateEvents = 0;
 
 // A new chat's panel moves to its session's key (store.movePanels): its page and project go along.
 onPanelRekey((from, to) => {
@@ -82,9 +87,13 @@ onPanelRekey((from, to) => {
 /** Panel `key` shows the engine of `cwd` for `chat`'s agent. */
 export async function openEngine(key: string, cwd: string, chat: number | null) {
   wire();
+  const seen = stateEvents;
   const r = await api().view3dOpen(key, cwd, chat);
   const { project, ...state } = r;
-  useView3d.setState((s) => ({ projectOf: { ...s.projectOf, [key]: project }, byProject: { ...s.byProject, [project]: state as View3dState } }));
+  // An engine already starting (an agent's call started it) can go live while this answer is on its way: the event
+  // that said so is newer than this answer.
+  const stale = stateEvents !== seen && !!useView3d.getState().byProject[project];
+  useView3d.setState((s) => ({ projectOf: { ...s.projectOf, [key]: project }, byProject: stale ? s.byProject : { ...s.byProject, [project]: state as View3dState } }));
   return r;
 }
 

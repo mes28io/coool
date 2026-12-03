@@ -285,9 +285,17 @@ export function SessionView({
       return useStore.getState().toast(layout === "stacked" ? "The agent is working in 3D: make this pane bigger to show the 3D view" : "The agent is working in 3D: make this pane wider to show the 3D view", "info");
     }
     takeOpenAsk(chatId);
-    const ae = document.activeElement as HTMLElement | null;
+    const typing = (document.activeElement as HTMLElement | null)?.tagName === "TEXTAREA";
     setRightPanel(panelKey, "view3d");
-    if (ae && ae.tagName === "TEXTAREA") requestAnimationFrame(() => ae.focus({ preventScroll: true }));
+    // The layout change can remount the composer: give the keyboard back to it if nothing else took it.
+    if (typing)
+      for (const ms of [0, 120, 400])
+        setTimeout(() => {
+          const now = document.activeElement;
+          if (now && now !== document.body) return;
+          const tas = [...document.querySelectorAll<HTMLTextAreaElement>(".composer-dock textarea")].filter((t) => t.offsetParent !== null);
+          tas[tas.length - 1]?.focus({ preventScroll: true });
+        }, ms);
   }, [view3dAsked, chatId, panelKey, view3dFits, layout, setRightPanel]);
   const setPanel = (v: RightKind | "closed") => {
     if (!panelKey) return;

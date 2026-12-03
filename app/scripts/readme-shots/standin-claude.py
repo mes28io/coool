@@ -20,6 +20,8 @@ Like the CLI it writes the transcript (<HOME>/.claude/projects/<folder>/<session
 control requests) gets a short, plausible answer. HOME must be the throwaway workspace: run.sh checks that.
 """
 
+from __future__ import annotations  # the sandbox Mac has Python 3.9 (`dict | None` annotations)
+
 import json
 import os
 import sys
