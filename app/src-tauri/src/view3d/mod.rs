@@ -174,7 +174,7 @@ pub struct Proc {
 impl Proc {
     pub fn spawn(bin: &Path, project: &str) -> std::io::Result<(Proc, std::process::ChildStdout, std::process::ChildStderr)> {
         use std::os::unix::process::CommandExt;
-        let args = ["view", "--project", project, "--json", "--exit-on-stdin-close"];
+        let mut args = vec!["view", "--project", project, "--json", "--exit-on-stdin-close"];
         // Inside the wall (view3d/wall.rs) unless a self-test turned it off: the engine, Blender and everything they
         // start run under a sandbox profile made for this start, with an environment that carries no secrets. A
         // wall that can't be set up is an error, never a silent start without it.
@@ -187,6 +187,15 @@ impl Proc {
                 return Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("{} is missing", wall::SANDBOX_EXEC)));
             }
             let home = dirs::home_dir().ok_or_else(|| std::io::Error::other("no home folder"))?;
+            // The agent's tools come through coool, not through a `.mcp.json` the engine writes (a file an agent later
+            // reads and runs servers from, which a script in the engine must not be able to write).
+            args.push("--no-mcp-json");
+            // The project's git is settled here, outside the wall (see `wall::prepare_repo`), then the wall takes
+            // `.git/config`, the hooks and the attributes away from the engine.
+            let git = wall::find_git();
+            if let Some(g) = &git {
+                wall::prepare_repo(&wall::canonical(Path::new(project)), g).map_err(|e| std::io::Error::other(format!("the project's git history couldn't be set up: {e}")))?;
+            }
             let spec = wall::Spec::discover(Path::new(project), bin, &home);
             spec.check().map_err(std::io::Error::other)?;
             for d in spec.precreate() {
@@ -194,7 +203,15 @@ impl Proc {
             }
             let (prog, wargs) = wall::wrap(&spec, bin, &args);
             let mut c = Command::new(prog);
-            c.args(wargs).env_clear().envs(wall::env(std::env::vars_os()));
+            let mut env = wall::env(std::env::vars_os());
+            if let Some(g) = &git {
+                let shim = wall::git_shim()?;
+                env.retain(|(k, _)| k != "PATH");
+                let old = std::env::var_os("PATH").unwrap_or_default();
+                env.push(("PATH".into(), std::env::join_paths(std::iter::once(shim).chain(std::env::split_paths(&old))).map_err(std::io::Error::other)?));
+                env.push(("COOOL_REAL_GIT".into(), g.as_os_str().to_os_string()));
+            }
+            c.args(wargs).env_clear().envs(env);
             c
         };
         c.stdin(Stdio::piped())

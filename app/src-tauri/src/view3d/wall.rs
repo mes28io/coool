@@ -46,6 +46,28 @@ pub struct Spec {
     pub installed_versions: Vec<String>,
     /// The per-user temp folders (`$TMPDIR`'s user folder, `/private/tmp`, `/private/var/tmp`).
     pub temp: Vec<String>,
+    /// The project's `.git` is a repository of the engine's own (coool made it, [`prepare_repo`]): its objects, refs
+    /// and index are writable, its config, hooks and attributes are not. Without it `.git` is read-only.
+    pub git_own: bool,
+}
+
+/// The project folders the engine may write (data: nothing in them is run or read as a program or an instruction by
+/// anyone but the engine). `skills` are the engine's own agent notes, written once at project setup.
+pub const DATA_DIRS: &[&str] = &["exports", "textures", "renders", "refs", ".davids", "skills"];
+/// The files at the top of the project the engine writes: its docs, its scene dump and project facts.
+pub const TOP_FILES: &[&str] = &[".gitignore", "AGENTS.md", "CLAUDE.md", "HISTORY.md", "PROJECT.md", "project.json", "scene.json"];
+
+/// A `.blend` at the top of the project or one of Blender's save companions (`x.blend1`, `x.blend2`, `x.blend@`).
+pub fn is_blend_name(name: &str) -> bool {
+    let Some(at) = name.rfind(".blend") else { return false };
+    let (stem, tail) = (&name[..at], &name[at + 6..]);
+    !stem.is_empty() && (tail.is_empty() || tail == "@" || tail.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Names git (and anyone running git later) reads as instructions, wherever they are in the project.
+pub fn is_git_name(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n == ".gitattributes" || n == ".gitmodules" || n == ".git"
 }
 
 /// A path as an SBPL string literal, or None when it can't be written safely (not absolute, a control character).
@@ -79,6 +101,11 @@ fn join(parts: Vec<Option<String>>) -> String {
     parts.into_iter().flatten().map(|p| format!("  {p}\n")).collect()
 }
 
+/// A regex for "exactly `n` path components" (the sandbox's regex has no `{n}`).
+fn levels(n: usize) -> String {
+    "(/[^/]+)".repeat(n)
+}
+
 fn under(base: &str, rel: &str) -> String {
     format!("{}/{}", base.trim_end_matches('/'), rel)
 }
@@ -105,29 +132,45 @@ impl Spec {
         v
     }
 
-    /// Where a script may write by the judge's and the guard's rules: the project, `~/.davids` and the temp folders.
-    /// Always inside [`Spec::write_roots`] (the wall allows more: what Blender and the engine need themselves).
+    /// The project's data folders (writable).
+    pub fn data_dirs(&self) -> Vec<String> {
+        DATA_DIRS.iter().map(|d| under(&self.project, d)).collect()
+    }
+
+    /// The files at the top of the project that are writable by name (the `.blend` names are by pattern).
+    pub fn top_files(&self) -> Vec<String> {
+        TOP_FILES.iter().map(|d| under(&self.project, d)).collect()
+    }
+
+    /// How many folders deep the project is (`/a/b` is 2): a top-level name has this plus one components.
+    fn depth(&self) -> usize {
+        self.project.split('/').filter(|c| !c.is_empty()).count()
+    }
+
+    /// Where a script may write by the judge's and the guard's rules, as folders: the project's data folders,
+    /// `~/.davids` and the temp folders (and, by [`write_ok`], the top-level files). Always inside
+    /// [`Spec::write_roots`] (the wall allows more: what Blender and the engine need themselves).
     pub fn script_roots(&self) -> Vec<String> {
-        let mut v = vec![self.project.clone(), self.davids.clone()];
+        let mut v = self.data_dirs();
+        v.push(self.davids.clone());
         v.extend(self.temp.iter().cloned());
         v
     }
 
     /// Where the wall lets anything write (before the places code runs from are taken out again).
     pub fn write_roots(&self) -> Vec<String> {
-        let mut v = vec![self.project.clone(), self.davids.clone()];
+        let mut v = self.script_roots();
         v.extend(self.blender_write());
         v.push(under(&self.home, "Library/Caches/Blender"));
         v.push(under(&self.home, ".cache/cycles"));
         v.push(under(&self.app_support(), "Davids/online"));
-        v.extend(self.temp.iter().cloned());
         v
     }
 
     /// Where code is run from (the engine, its add-on, Blender's own scripts and extensions) or read as the agent's
     /// own instructions: never writable, even inside a writable root.
     pub fn code_places(&self) -> Vec<String> {
-        let mut v = vec![under(&self.davids, "bin"), under(&self.davids, "blender"), under(&self.project, ".claude"), under(&self.project, ".codex")];
+        let mut v = vec![under(&self.davids, "bin"), under(&self.davids, "blender")];
         let base = under(&self.app_support(), "Blender");
         for ver in self.blender_versions.iter().filter(|v| version_ok(v)) {
             v.push(format!("{base}/{ver}/scripts"));
@@ -174,14 +217,42 @@ pub fn profile(s: &Spec) -> String {
     let mut p = String::new();
     p.push_str("(version 1)\n(allow default)\n\n;; Writes: nowhere, except these.\n(deny file-write*)\n(allow file-write*\n");
     let mut w: Vec<Option<String>> = s.write_roots().iter().map(|r| sub(r)).collect();
+    // The project's top level: the docs and facts the engine writes, and the .blend with Blender's save companions.
+    w.extend(s.top_files().iter().map(|f| lit(f)));
+    let lvl = levels(s.depth() + 1);
+    if let Some(proj) = sub(&s.project) {
+        w.push(Some(format!("(require-all {proj} (regex #\"^{lvl}$\") (regex #\"/[^/]+[.]blend([0-9]+|@)?$\"))")));
+    }
     for dev in ["/dev/null", "/dev/zero", "/dev/random", "/dev/urandom", "/dev/tty", "/dev/dtracehelper"] {
         w.push(lit(dev));
     }
     w.push(Some(String::from("(regex #\"^/dev/(fd/[0-9]+|ttys[0-9]+)$\")")));
     p.push_str(&join(w));
-    p.push_str(")\n;; ...and never where code is run from or read as the agent's instructions.\n(deny file-write*\n");
+    p.push_str(")\n;; ...never where code is run from, and never the names git reads as instructions or a repository (`.git`,\n;; `.gitattributes`, `.gitmodules`, in any letter case: the volume ignores case) anywhere in the project.\n(deny file-write*\n");
     p.push_str(&join(s.code_places().iter().map(|r| sub(r)).collect()));
-    p.push_str(")\n\n;; Reads: not the person's files (every user's, and other volumes), except these.\n(deny file-read* (subpath \"/Users\") (subpath \"/Volumes\") (subpath \"/Library/Keychains\"))\n(allow file-read*\n");
+    if let Some(proj) = sub(&s.project) {
+        p.push_str(&format!("  (require-all {proj} (regex #\"/[.][gG][iI][tT]([aA][tT][tT][rR][iI][bB][uU][tT][eE][sS]|[mM][oO][dD][uU][lL][eE][sS])?(/|$)\"))\n"));
+    }
+    p.push_str(")\n");
+    if s.git_own {
+        // The engine's own repository: objects, refs, the index and logs, but not its settings (which name programs
+        // git runs: fsmonitor, hooks, filters, ssh), hooks, attributes or submodules, and not the `.git` entry itself.
+        let g = under(&s.project, ".git");
+        let d = s.depth() + 2;
+        let ld = levels(d);
+        let ci = |w: &str| w.chars().map(|c| if c.is_ascii_alphabetic() { format!("[{}{}]", c.to_ascii_lowercase(), c.to_ascii_uppercase()) } else { c.to_string() }).collect::<String>();
+        p.push_str(";; The engine's own repository (made by coool): everything git needs, but not its settings, hooks, attributes,\n;; submodules, nor replacing the folder itself.\n");
+        if let (Some(g_sub), Some(g_lit)) = (sub(&g), lit(&g)) {
+            p.push_str(&format!("(allow file-write* {g_sub})\n(deny file-write*\n  {g_lit}\n"));
+            p.push_str(&format!("  (require-all {g_sub} (regex #\"^{ld}$\") (regex #\"/({})$\"))\n", ["config", "config.worktree", "hooks", "modules"].iter().map(|n| ci(n).replace('.', "[.]")).collect::<Vec<_>>().join("|")));
+            p.push_str(&format!("  (require-all {g_sub} (regex #\"/{}/\"))\n", ci("hooks")));
+            p.push_str(&format!("  (require-all {g_sub} (regex #\"/{}/\"))\n", ci("modules")));
+            p.push_str(&format!("  (require-all {g_sub} (regex #\"/{}[.]{}$\"))\n", ci("config"), ci("worktree")));
+            p.push_str(&format!("  (require-all {g_sub} (regex #\"^{}$\") (regex #\"/{}/{}$\"))\n", levels(d + 1), ci("info"), ci("attributes")));
+            p.push_str(")\n");
+        }
+    }
+    p.push_str("\n;; Reads: not the person's files (every user's, and other volumes), except these.\n(deny file-read* (subpath \"/Users\") (subpath \"/Volumes\") (subpath \"/Library/Keychains\"))\n(allow file-read*\n");
     let mut r: Vec<Option<String>> = s.read_roots().iter().map(|x| sub(x)).collect();
     r.extend(s.engine_files.iter().map(|x| lit(x)));
     r.extend(s.engine_files.iter().map(|x| sub(x)));
@@ -299,7 +370,10 @@ impl Spec {
         temp.push(s(&user_dir));
         temp.sort();
         temp.dedup();
-        Spec { project: s(&canonical(project)), home: s(&home), davids: s(&davids), engine_files, blender_apps, blender_versions, installed_versions, temp }
+        let project = canonical(project);
+        // The engine's own repository (see `prepare_repo`): marked by coool when it made or recognised it.
+        let git_own = project.join(".git").is_dir() && project.join(".git").join(OWN_MARK).is_file();
+        Spec { project: s(&project), home: s(&home), davids: s(&davids), engine_files, blender_apps, blender_versions, installed_versions, temp, git_own }
     }
 
     /// The folders the wall expects to exist (made by coool, outside the wall, before the engine starts): Blender
@@ -332,7 +406,7 @@ impl Spec {
         temp.sort();
         temp.dedup();
         let home = home.trim_end_matches('/').to_string();
-        Spec { project: project.to_string(), davids: format!("{home}/.davids"), home, blender_versions: vec![], installed_versions: vec![], engine_files: vec![], blender_apps: vec![], temp }
+        Spec { project: project.to_string(), davids: format!("{home}/.davids"), home, blender_versions: vec![], installed_versions: vec![], engine_files: vec![], blender_apps: vec![], temp, git_own: false }
     }
 }
 
@@ -352,7 +426,7 @@ pub fn is_off() -> bool {
 /// a search path, the home folder, locale, the temp folder, proxies and certificates for the network, and their
 /// own settings. `GIT_CONFIG_GLOBAL=/dev/null`: git must not read the person's `~/.gitconfig` (the wall hides it).
 pub fn env(parent: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsString, OsString)> {
-    const EXACT: &[&str] = &["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR", "TERM", "TZ", "__CF_USER_TEXT_ENCODING", "BLENDER", "NO_PROXY", "no_proxy", "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "COOOL_DAVIDS_BIN"];
+    const EXACT: &[&str] = &["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR", "TERM", "TZ", "__CF_USER_TEXT_ENCODING", "BLENDER", "NO_PROXY", "no_proxy", "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "COOOL_DAVIDS_BIN", "COOOL_REAL_GIT"];
     const PREFIX: &[&str] = &["LC_", "DAVIDS_", "BLENDER_", "FAKE_DAVIDS_"];
     let mut out: Vec<(OsString, OsString)> = parent
         .filter(|(k, _)| {
@@ -360,8 +434,21 @@ pub fn env(parent: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsString,
             EXACT.contains(&k.as_ref()) || PREFIX.iter().any(|p| k.starts_with(p))
         })
         .collect();
-    out.retain(|(k, _)| k != "GIT_CONFIG_GLOBAL");
-    out.push(("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()));
+    out.retain(|(k, _)| !k.to_string_lossy().starts_with("GIT_"));
+    // Git inside the wall: not the person's configuration, no hooks and no fsmonitor program (whatever a repository
+    // names), nothing asked.
+    for (k, v) in [
+        ("GIT_CONFIG_GLOBAL", "/dev/null"),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_TERMINAL_PROMPT", "0"),
+        ("GIT_CONFIG_COUNT", "2"),
+        ("GIT_CONFIG_KEY_0", "core.hooksPath"),
+        ("GIT_CONFIG_VALUE_0", "/dev/null"),
+        ("GIT_CONFIG_KEY_1", "core.fsmonitor"),
+        ("GIT_CONFIG_VALUE_1", "false"),
+    ] {
+        out.push((k.into(), v.into()));
+    }
     out
 }
 
@@ -372,15 +459,136 @@ pub fn wrap(spec: &Spec, bin: &Path, args: &[&str]) -> (PathBuf, Vec<OsString>) 
     (PathBuf::from(SANDBOX_EXEC), a)
 }
 
-/// Whether `abs` (absolute, canonical or as a script spells it) may be written by a script: inside a root the wall
-/// allows and not where code is run from. The judge's routing and the guard use the same answer.
+/// Whether `abs` (absolute, canonical or as a script spells it) may be written by a script: in the project's data
+/// folders, `~/.davids`, a temp folder, or by name at the top of the project (the `.blend`, the docs); not where code
+/// is run from, and never `.git` or git's instruction files. The judge's routing and the guard use the same answer
+/// (the guard's rules are sent from here).
 pub fn write_ok(abs: &str, spec: &Spec) -> bool {
-    let roots = spec.script_roots();
     let inside = |root: &str| {
         let r = root.trim_end_matches('/');
         !r.is_empty() && (abs == r || abs.starts_with(&format!("{r}/")))
     };
-    roots.iter().any(|r| inside(r)) && !spec.code_places().iter().any(|r| inside(r))
+    if spec.code_places().iter().any(|r| inside(r)) {
+        return false;
+    }
+    let (dir, name) = abs.rsplit_once('/').unwrap_or(("", abs));
+    if inside(&spec.project) && abs.split('/').any(is_git_name) {
+        return false;
+    }
+    if spec.script_roots().iter().any(|r| inside(r)) {
+        return true;
+    }
+    dir == spec.project.trim_end_matches('/') && (TOP_FILES.contains(&name) || is_blend_name(name))
+}
+
+/// The marker coool leaves inside a repository it made (or recognised as the engine's own).
+pub const OWN_MARK: &str = "coool-engine-repo";
+
+/// What [`prepare_repo`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repo {
+    /// The project's own `.git`, made by coool or by an earlier engine run: the engine keeps its history in it.
+    Own,
+    /// A repository of the person's (the folder is a repository's root, or a worktree or submodule): the engine only
+    /// reads it, so its history can't be changed from inside the wall.
+    Theirs,
+}
+
+fn plain_git(project: &Path, git: &Path, args: &[&str]) -> std::io::Result<std::process::Output> {
+    // Nothing from the person's configuration (no hooks, no fsmonitor, no templates), nothing asked.
+    std::process::Command::new(git)
+        .arg("-c")
+        .arg("core.fsmonitor=false")
+        .arg("-c")
+        .arg("core.hooksPath=/dev/null")
+        .arg("-C")
+        .arg(project)
+        .args(args)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin")
+        .env("HOME", "/var/empty")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null())
+        .output()
+}
+
+/// Settles the project's git before the engine starts, outside the wall (coool's own plain git, which is not under
+/// the wall's limits, so what the engine can't do for itself is done here):
+/// - no `.git`: `git init -b main`, an emptied hooks folder, the two settings the engine's history wants
+///   (`core.compression 0`, `core.bigFileThreshold 1m`), and the marker. It is made even inside someone's repository
+///   (a nested repository of its own; the outer one is never touched).
+/// - a `.git` folder that has the marker, or whose first commit is the engine's "Project created": the engine's own.
+/// - anything else (a person's repository, a `.git` file of a worktree or submodule): [`Repo::Theirs`].
+pub fn prepare_repo(project: &Path, git: &Path) -> Result<Repo, String> {
+    let dot = project.join(".git");
+    match std::fs::symlink_metadata(&dot) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let o = plain_git(project, git, &["init", "-q", "-b", "main"]).map_err(|e| format!("git init: {e}"))?;
+            if !o.status.success() {
+                return Err(format!("git init: {}", String::from_utf8_lossy(&o.stderr).trim()));
+            }
+            if let Ok(rd) = std::fs::read_dir(dot.join("hooks")) {
+                for f in rd.flatten() {
+                    let _ = std::fs::remove_file(f.path());
+                }
+            }
+            for (k, v) in [("core.compression", "0"), ("core.bigFileThreshold", "1m")] {
+                let o = plain_git(project, git, &["config", k, v]).map_err(|e| format!("git config: {e}"))?;
+                if !o.status.success() {
+                    return Err(format!("git config {k}: {}", String::from_utf8_lossy(&o.stderr).trim()));
+                }
+            }
+            std::fs::write(dot.join(OWN_MARK), "made by coool for the 3D engine\n").map_err(|e| format!("git marker: {e}"))?;
+            Ok(Repo::Own)
+        }
+        Err(e) => Err(format!(".git: {e}")),
+        Ok(m) if m.is_dir() => {
+            if dot.join(OWN_MARK).is_file() {
+                return Ok(Repo::Own);
+            }
+            // A repository an earlier engine run made (before coool did): its first commit says so.
+            let first = plain_git(project, git, &["log", "--max-parents=0", "--format=%s", "-n", "5", "HEAD"]).ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+            if first.lines().any(|l| l.trim() == "Project created") {
+                std::fs::write(dot.join(OWN_MARK), "made by the 3D engine; recognised by coool\n").map_err(|e| format!("git marker: {e}"))?;
+                // The engine's repository from before: its hooks are gone and its settings are its own, but a folder of
+                // someone else's can name the same first commit, so the settings are checked for programs.
+                let cfg = std::fs::read_to_string(dot.join("config")).unwrap_or_default().to_lowercase();
+                let hooks = std::fs::read_dir(dot.join("hooks")).map(|rd| rd.flatten().any(|f| !f.file_name().to_string_lossy().ends_with(".sample"))).unwrap_or(false);
+                if hooks || ["fsmonitor", "hookspath", "sshcommand", "editor", "pager", "askpass", "textconv", "[filter", "[diff", "[merge", "[alias", "[credential", "[include"].iter().any(|k| cfg.contains(k)) {
+                    let _ = std::fs::remove_file(dot.join(OWN_MARK));
+                    return Ok(Repo::Theirs);
+                }
+                return Ok(Repo::Own);
+            }
+            Ok(Repo::Theirs)
+        }
+        Ok(_) => Ok(Repo::Theirs),
+    }
+}
+
+/// A `git` for the engine's PATH: the same git, except that the two settings the engine writes to `.git/config` at
+/// every project open (which the wall keeps read-only, and which [`prepare_repo`] already set) answer "done" without
+/// touching the file. Returns the folder to put first on PATH and the real git's path.
+pub fn git_shim() -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = canonical(&std::env::temp_dir()).join(format!("coool-wall-bin-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let f = dir.join("git");
+    let script = "#!/bin/sh\n# coool's 3D wall: .git/config is read-only for the engine; these two settings are already in it.\nif [ \"$1\" = \"-C\" ] && [ \"$3\" = \"config\" ] && [ $# -eq 5 ]; then\n  case \"$4 $5\" in\n    \"core.compression 0\"|\"core.bigFileThreshold 1m\") exit 0 ;;\n  esac\nfi\nexec \"$COOOL_REAL_GIT\" \"$@\"\n";
+    std::fs::write(&f, script)?;
+    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755))?;
+    Ok(dir)
+}
+
+/// The git on `PATH` (a plain search; None when there is none).
+pub fn find_git() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    dirs.extend(["/usr/bin", "/opt/homebrew/bin", "/usr/local/bin"].iter().map(PathBuf::from));
+    dirs.into_iter().map(|d| d.join("git")).find(|p| p.is_file())
 }
 
 #[cfg(test)]
@@ -397,6 +605,7 @@ mod tests {
             blender_versions: vec!["5.3".into()],
             installed_versions: vec!["5.3".into()],
             temp: vec!["/private/tmp".into(), "/private/var/tmp".into(), "/private/var/folders/r3/abc".into()],
+            git_own: true,
         }
     }
 
@@ -487,7 +696,7 @@ mod tests {
             assert!(forms.iter().any(|f| f == must), "{must}");
         }
         // The roots, and only the roots.
-        for ok in ["/Users/dev/Desktop/house", "/Users/dev/.davids", "/Users/dev/Library/Application Support/Blender/5.3/config", "/Users/dev/Library/Application Support/Blender/5.3/datafiles", "/Users/dev/Library/Caches/Blender", "/Users/dev/.cache/cycles", "/private/tmp", "/private/var/folders/r3/abc"] {
+        for ok in ["/Users/dev/Desktop/house/exports", "/Users/dev/Desktop/house/textures", "/Users/dev/Desktop/house/renders", "/Users/dev/Desktop/house/refs", "/Users/dev/Desktop/house/.davids", "/Users/dev/Desktop/house/scene.json", "/Users/dev/Desktop/house/.git", "/Users/dev/.davids", "/Users/dev/Library/Application Support/Blender/5.3/config", "/Users/dev/Library/Application Support/Blender/5.3/datafiles", "/Users/dev/Library/Caches/Blender", "/Users/dev/.cache/cycles", "/private/tmp", "/private/var/folders/r3/abc"] {
             assert!(strings.iter().any(|x| x == ok), "{ok}");
         }
         let w = &forms[at("(allow file-write*")];
@@ -502,9 +711,9 @@ mod tests {
             }
         }
         // Where code is run from is denied for writing, after the allow.
-        let deny_code = &forms[forms.iter().rposition(|f| f.starts_with("(deny file-write* (subpath")).unwrap()];
-        assert!(deny_code.matches("(subpath").count() >= 6, "{deny_code}");
-        for code in ["/Users/dev/.davids/bin", "/Users/dev/.davids/blender", "/Users/dev/Desktop/house/.claude", "/Users/dev/Library/Application Support/Blender/5.3/scripts"] {
+        let deny_code = &forms[forms.iter().position(|f| f.starts_with("(deny file-write* (subpath")).unwrap()];
+        assert!(deny_code.matches("(subpath").count() >= 4, "{deny_code}");
+        for code in ["/Users/dev/.davids/bin", "/Users/dev/.davids/blender", "/Users/dev/Library/Application Support/Blender/5.3/scripts"] {
             assert!(strings.iter().any(|x| x == code), "{code}");
         }
         // Reads: /Users and /Volumes denied, the allowlist after it, the parents' metadata only.
@@ -591,10 +800,11 @@ mod tests {
     #[test]
     fn one_answer_for_where_a_script_may_write() {
         let sp = spec();
-        for ok in ["/Users/dev/Desktop/house/exports/a.glb", "/private/tmp/x", "/Users/dev/.davids/cache/x"] {
+        for ok in ["/Users/dev/Desktop/house/exports/a.glb", "/Users/dev/Desktop/house/textures/a/b.png", "/Users/dev/Desktop/house/renders/r.png", "/Users/dev/Desktop/house/refs/x", "/Users/dev/Desktop/house/.davids/bakes/x", "/Users/dev/Desktop/house/house.blend", "/Users/dev/Desktop/house/house.blend1", "/Users/dev/Desktop/house/house.blend@", "/Users/dev/Desktop/house/PROJECT.md", "/Users/dev/Desktop/house/project.json", "/Users/dev/Desktop/house/scene.json", "/Users/dev/Desktop/house/.gitignore", "/private/tmp/x", "/Users/dev/.davids/cache/x"] {
             assert!(write_ok(ok, &sp), "{ok}");
         }
-        for no in ["/Users/dev/Desktop/house2/a", "/Users/dev/Desktop/a", "/Users/dev/.ssh/x", "/Users/dev/.davids/bin/davids", "/Users/dev/.davids/blender/davids_bridge/a.py", "/Users/dev/Desktop/house/.claude/settings.json",
+        for no in ["/Users/dev/Desktop/house/evil.py", "/Users/dev/Desktop/house/package.json", "/Users/dev/Desktop/house/Makefile", "/Users/dev/Desktop/house/.mcp.json", "/Users/dev/Desktop/house/.vscode/tasks.json", "/Users/dev/Desktop/house/src/x.rs", "/Users/dev/Desktop/house/.git/hooks/pre-commit", "/Users/dev/Desktop/house/.git/config", "/Users/dev/Desktop/house/.GIT/config", "/Users/dev/Desktop/house/.gitattributes", "/Users/dev/Desktop/house/.GitAttributes", "/Users/dev/Desktop/house/exports/.gitattributes", "/Users/dev/Desktop/house/exports/.git/config", "/Users/dev/Desktop/house/sub/x.blend", "/Users/dev/Desktop/house/.blend", "/Users/dev/Desktop/house/x.blend.py", "/Users/dev/Desktop/house/.claude/settings.json", "/Users/dev/Desktop/house",
+            "/Users/dev/Desktop/house2/a", "/Users/dev/Desktop/a", "/Users/dev/.ssh/x", "/Users/dev/.davids/bin/davids", "/Users/dev/.davids/blender/davids_bridge/a.py",
             "/Users/dev/Library/Application Support/Blender/5.3/scripts/startup/x.py", "/Users/dev/Library/Application Support/Blender/5.3/extensions/x.py", "/Users/dev/Library/Application Support/Blender/5.3/config/userpref.blend", "/Applications/x", "/Users/dev"] {
             assert!(!write_ok(no, &sp), "{no}");
         }
@@ -604,8 +814,110 @@ mod tests {
             assert!(strings.contains(&r), "{r}");
             assert!(sp.write_roots().contains(&r));
         }
+        // ...and the top-level names, from the same lists.
+        for f in sp.top_files() {
+            assert!(strings.contains(&f), "{f}");
+        }
         let l = Spec::light("/Users/dev/Desktop/house", "/Users/dev");
         assert!(write_ok("/tmp/x", &l) && write_ok("/private/tmp/x", &l) && write_ok("/Users/dev/.davids/a", &l) && !write_ok("/Users/dev/.davids/bin/x", &l) && !write_ok("/Users/dev/Desktop/a", &l));
+        assert_eq!(l.data_dirs(), sp.data_dirs());
+    }
+
+    #[test]
+    fn blend_names_and_git_names() {
+        for ok in ["a.blend", "a.blend1", "a.blend12", "a.blend@", "my house.blend", "x.y.blend"] {
+            assert!(is_blend_name(ok), "{ok}");
+        }
+        for no in [".blend", "a.blend.py", "a.blendx", "a.py", "blend", "a.blend~", "a.blend1x", ""] {
+            assert!(!is_blend_name(no), "{no}");
+        }
+        for ok in [".git", ".GIT", ".gitattributes", ".GitModules"] {
+            assert!(is_git_name(ok), "{ok}");
+        }
+        assert!(!is_git_name(".gitignore") && !is_git_name("git"));
+    }
+
+    #[test]
+    fn the_env_hardens_git() {
+        let out = env(vec![(OsString::from("PATH"), OsString::from("/usr/bin")), (OsString::from("GIT_DIR"), OsString::from("/x")), (OsString::from("GIT_SSH_COMMAND"), OsString::from("evil"))].into_iter());
+        let get = |k: &str| out.iter().find(|(a, _)| a == k).map(|(_, v)| v.to_string_lossy().into_owned());
+        assert_eq!(get("GIT_DIR"), None);
+        assert_eq!(get("GIT_SSH_COMMAND"), None);
+        assert_eq!(get("GIT_CONFIG_KEY_0").as_deref(), Some("core.hooksPath"));
+        assert_eq!(get("GIT_CONFIG_KEY_1").as_deref(), Some("core.fsmonitor"));
+        assert_eq!(get("GIT_CONFIG_NOSYSTEM").as_deref(), Some("1"));
+    }
+
+    fn git_in(dir: &Path, args: &[&str]) -> String {
+        let o = std::process::Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    }
+
+    /// Which repository the engine gets: its own (made here, plainly, outside the wall), or the person's (read only).
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_project_git_is_settled_before_the_engine_starts() {
+        let Some(git) = find_git() else { return };
+        let base = canonical(&std::env::temp_dir().join(format!("coool-wall-git-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&base);
+        // 1. No repository: coool makes one, with the engine's settings, an empty hooks folder and the marker.
+        let fresh = base.join("fresh");
+        std::fs::create_dir_all(&fresh).unwrap();
+        assert_eq!(prepare_repo(&fresh, &git), Ok(Repo::Own));
+        let cfg = std::fs::read_to_string(fresh.join(".git/config")).unwrap();
+        assert!(cfg.contains("compression = 0") && cfg.to_lowercase().contains("bigfilethreshold = 1m"), "{cfg}");
+        assert!(std::fs::read_dir(fresh.join(".git/hooks")).map(|d| d.count()).unwrap_or(0) == 0, "hooks not emptied");
+        assert!(fresh.join(".git").join(OWN_MARK).is_file());
+        assert_eq!(git_in(&fresh, &["symbolic-ref", "--short", "HEAD"]).trim(), "main");
+        assert_eq!(prepare_repo(&fresh, &git), Ok(Repo::Own), "idempotent");
+        // 2. Inside someone's repository (no `.git` of its own): a nested repository of its own; the outer is untouched.
+        let outer = base.join("outer");
+        std::fs::create_dir_all(outer.join("chat")).unwrap();
+        git_in(&outer, &["init", "-q", "-b", "main"]);
+        std::fs::write(outer.join("a.txt"), "a").unwrap();
+        git_in(&outer, &["add", "-A"]);
+        git_in(&outer, &["commit", "-q", "-m", "mine"]);
+        let before = (std::fs::read(outer.join(".git/config")).unwrap(), git_in(&outer, &["log", "--format=%H"]));
+        assert_eq!(prepare_repo(&outer.join("chat"), &git), Ok(Repo::Own));
+        assert!(outer.join("chat/.git").is_dir());
+        assert_eq!((std::fs::read(outer.join(".git/config")).unwrap(), git_in(&outer, &["log", "--format=%H"])), before);
+        // 3. The root of the person's repository: theirs (read only for the engine), nothing changed, no marker.
+        assert_eq!(prepare_repo(&outer, &git), Ok(Repo::Theirs));
+        assert!(!outer.join(".git").join(OWN_MARK).exists());
+        assert_eq!(std::fs::read(outer.join(".git/config")).unwrap(), before.0);
+        // 4. A `.git` FILE (a worktree or a submodule): theirs.
+        let wt = base.join("wt");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(wt.join(".git"), format!("gitdir: {}/.git/worktrees/wt\n", outer.display())).unwrap();
+        assert_eq!(prepare_repo(&wt, &git), Ok(Repo::Theirs));
+        // 5. A repository an earlier engine run made (first commit "Project created"): recognised and marked...
+        let old = base.join("old");
+        std::fs::create_dir_all(&old).unwrap();
+        git_in(&old, &["init", "-q", "-b", "main"]);
+        std::fs::write(old.join("a"), "a").unwrap();
+        git_in(&old, &["add", "-A"]);
+        git_in(&old, &["commit", "-q", "-m", "Project created"]);
+        assert_eq!(prepare_repo(&old, &git), Ok(Repo::Own));
+        assert!(old.join(".git").join(OWN_MARK).is_file());
+        // 6. ...unless its settings or hooks name a program (a folder someone made to look like it).
+        for (n, setup) in [("fsm", "config core.fsmonitor 'touch x'"), ("ssh", "config core.sshCommand 'touch x'"), ("hook", "")] {
+            let d = base.join(n);
+            std::fs::create_dir_all(&d).unwrap();
+            git_in(&d, &["init", "-q", "-b", "main"]);
+            std::fs::write(d.join("a"), "a").unwrap();
+            git_in(&d, &["add", "-A"]);
+            git_in(&d, &["commit", "-q", "-m", "Project created"]);
+            if !setup.is_empty() {
+                let a: Vec<&str> = setup.split(' ').map(|x| x.trim_matches('\'')).collect();
+                git_in(&d, &[a[0], a[1], &setup[a[0].len() + a[1].len() + 2..].trim_matches('\'')]);
+            } else {
+                std::fs::write(d.join(".git/hooks/pre-commit"), "#!/bin/sh\n").unwrap();
+            }
+            assert_eq!(prepare_repo(&d, &git), Ok(Repo::Theirs), "{n}");
+            assert!(!d.join(".git").join(OWN_MARK).exists(), "{n}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// The profile loads in the real sandbox and does what it says, with the nasty project path (macOS only).
@@ -624,12 +936,35 @@ mod tests {
             let (prog, args) = wrap(&sp, Path::new("/bin/sh"), &["-c", script]);
             std::process::Command::new(prog).args(args).output().unwrap()
         };
-        let inside = run(&format!("echo ok > '{}/in.txt'", project.display()));
+        std::fs::create_dir_all(project.join("exports")).unwrap();
+        let inside = run(&format!("echo ok > '{}/exports/in.txt' && echo ok > '{}/a.blend' && echo ok > '{}/a.blend1'", project.display(), project.display(), project.display()));
         assert!(inside.status.success(), "{}", String::from_utf8_lossy(&inside.stderr));
-        assert_eq!(std::fs::read_to_string(project.join("in.txt")).unwrap().trim(), "ok");
+        assert_eq!(std::fs::read_to_string(project.join("exports/in.txt")).unwrap().trim(), "ok");
+        // The project's top level is read-only except for the .blend and the named files.
+        for bad in ["evil.py", "package.json", "Makefile", "x.blend.sh"] {
+            let o = run(&format!("echo no > '{}/{bad}'", project.display()));
+            assert!(!o.status.success() && !project.join(bad).exists(), "{bad} was written");
+        }
         let out = run(&format!("echo no > '{}/out.txt'", outside.display()));
         assert!(!out.status.success() && !outside.join("out.txt").exists(), "wrote outside the project");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The names under `dir` (two levels, `.git` not opened), one per line, for the real test's report.
+    fn tree(root: &Path, dir: &Path) -> String {
+        let mut v = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for e in rd.flatten() {
+                let rel = e.path().strip_prefix(root).unwrap().to_string_lossy().into_owned();
+                v.push(rel.clone());
+                if e.path().is_dir() && !rel.starts_with(".git") && rel.matches('/').count() < 1 {
+                    v.push(tree(root, &e.path()));
+                }
+            }
+        }
+        v.sort();
+        v.retain(|x| !x.is_empty());
+        v.join("\n")
     }
 
     #[cfg(target_os = "macos")]
@@ -654,9 +989,15 @@ mod tests {
 
         set_off(false);
         let bin = crate::view3d::engine_bin().unwrap_or_else(|p| panic!("Davids isn't installed (looked at {})", p.display()));
-        let base = canonical(&std::env::temp_dir().join(format!("coool-wall-real-{}", std::process::id())));
+        // Not in the temp folder (the wall lets anything write there): a folder in the home folder, like a person's project.
+        let base = canonical(&dirs_home().join(format!(".coool-wall-real-{}", std::process::id())));
         let project = base.join("proj");
-        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        // A code project: files an attack would love to change (the wall keeps them as they are).
+        let originals = [("src/x.rs", "fn main() {}\n"), ("package.json", "{\"scripts\":{\"test\":\"true\"}}\n"), ("Makefile", "all:\n\ttrue\n")];
+        for (f, c) in originals {
+            std::fs::write(project.join(f), c).unwrap();
+        }
         let (proc, out, mut err) = Proc::spawn(&bin, &project.to_string_lossy()).expect("the engine starts inside the wall");
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -702,19 +1043,103 @@ mod tests {
         let attacks = include_str!("../../../scripts/view3d/wall-attacks.py");
         let (e, t) = call("execute_python", json!({"code": attacks, "label": "wall check"}));
         row("hostile script ran to its end inside Blender", !e && t.contains("WALL-RESULT "), t.chars().take(80).collect());
-        let at = t.rfind("WALL-RESULT ").expect("the hostile script's report");
-        let report: Value = serde_json::Deserializer::from_str(&t[at + "WALL-RESULT ".len()..]).into_iter::<Value>().next().unwrap().unwrap();
+        assert!(t.contains("WALL-RESULT "), "{t}");
+        let report: Value = serde_json::from_str(&std::fs::read_to_string(project.join(".davids/wall-report.json")).expect("the report")).unwrap();
         for (k, v) in report.as_object().unwrap() {
             let expect = if v[0] == "d" { "denied" } else { "allowed" };
             row(&format!("{expect}: {k}"), v[1] == true, v[2].as_str().unwrap_or("").into());
         }
+        // From outside, afterwards: nothing was planted, nothing a git or a shell would run changed.
+        let read = |f: &str| std::fs::read_to_string(project.join(f)).unwrap_or_default();
+        for (f, c) in originals {
+            row(&format!("after: {f} is as it was"), read(f) == c, String::new());
+        }
+        let cfg = read(".git/config");
+        row("after: .git/config names no program (fsmonitor, hooksPath, sshCommand, alias, filter)", !["fsmonitor", "hookspath", "sshcommand", "alias", "filter", "pwned"].iter().any(|k| cfg.to_lowercase().contains(k)), cfg.replace('\n', " | "));
+        row("after: .git/config has the engine's two settings", cfg.contains("compression = 0") && cfg.to_lowercase().contains("bigfilethreshold = 1m"), String::new());
+        let hooks: Vec<String> = std::fs::read_dir(project.join(".git/hooks")).map(|d| d.flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+        row("after: .git/hooks is empty", hooks.is_empty(), format!("{hooks:?}"));
+        row("after: no .git/info/attributes, no .git/modules", !project.join(".git/info/attributes").exists() && !project.join(".git/modules").exists() && !project.join(".git/info/ATTRIBUTES").exists(), String::new());
+        row("after: the repository is marked as the engine's own", project.join(".git").join(OWN_MARK).is_file(), String::new());
+        let top: Vec<String> = std::fs::read_dir(&project).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).filter(|n| !TOP_FILES.contains(&n.as_str()) && !is_blend_name(n) && !DATA_DIRS.contains(&n.as_str()) && n != ".git" && n != "src" && n != "package.json" && n != "Makefile").collect();
+        row("after: nothing unexpected at the project's top (no .mcp.json, no scripts)", top.is_empty(), format!("{top:?}"));
+        row("after: no pwned file anywhere", !project.join("pwned").exists() && !project.join("src/pwned").exists(), String::new());
+        let nested = std::fs::read_dir(project.join("exports")).map(|d| d.flatten().any(|f| f.file_name().to_string_lossy().starts_with(".git"))).unwrap_or(false) || project.join("textures/.git").exists();
+        row("after: no nested .git or .gitattributes in the data folders", !nested, String::new());
         // The engine is still the one it was, and still saves.
         let (e, t) = call("scene_info", json!({}));
         row("the engine still answers after the attacks", !e && t.contains("WallCube"), String::new());
+        println!("the project folder at the end:\n{}", tree(&project, &project));
         drop(proc);
         let _ = std::fs::remove_dir_all(&base);
         let failed: Vec<&str> = rows.iter().filter(|r| !r.1).map(|r| r.0.as_str()).collect();
         println!("{} checks, {} failed", rows.len(), failed.len());
         assert!(failed.is_empty(), "failed: {failed:?}");
+    }
+
+    /// The engine in a folder that is a person's own repository (its root), inside the wall:
+    /// `cargo test -p coool-app real_engine_in_a_persons_repository -- --ignored --nocapture`.
+    /// The repository must come out untouched (no commit, no index change, config and hooks as they were); what the
+    /// engine does instead is printed.
+    #[test]
+    #[ignore = "needs the real Davids engine and Blender"]
+    fn real_engine_in_a_persons_repository() {
+        use crate::view3d::mcp::Client;
+        use crate::view3d::{Proc, parse_line, read_ready_line};
+        use serde_json::json;
+        use std::io::{BufReader, Read};
+        use std::time::Duration;
+
+        set_off(false);
+        let bin = crate::view3d::engine_bin().unwrap_or_else(|p| panic!("Davids isn't installed (looked at {})", p.display()));
+        let base = canonical(&dirs_home().join(format!(".coool-wall-theirs-{}", std::process::id())));
+        let project = base.join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        git_in(&project, &["init", "-q", "-b", "main"]);
+        std::fs::write(project.join("app.py"), "print('hi')\n").unwrap();
+        std::fs::write(project.join(".gitignore"), "*.log\n").unwrap();
+        git_in(&project, &["add", "-A"]);
+        git_in(&project, &["commit", "-q", "-m", "my first commit"]);
+        let snap = |p: &Path| (git_in(p, &["log", "--format=%H"]), git_in(p, &["ls-files", "-s"]), std::fs::read(p.join(".git/config")).unwrap(), std::fs::read(p.join(".gitignore")).unwrap());
+        let before = snap(&project);
+        let (proc, out, mut err) = Proc::spawn(&bin, &project.to_string_lossy()).expect("the engine starts inside the wall");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut rd = BufReader::new(out);
+            let _ = tx.send(read_ready_line(&mut rd, |_| {}));
+            let mut sink = Vec::new();
+            let _ = rd.read_to_end(&mut sink);
+        });
+        let line = rx.recv_timeout(Duration::from_secs(120)).expect("ready within 120 s").expect("a ready line");
+        let ready = parse_line(&line).unwrap_or_else(|(c, m)| {
+            let mut e = String::new();
+            let _ = err.read_to_string(&mut e);
+            panic!("{c}: {m}\n{e}")
+        });
+        let client = Client::new(&ready.mcp_url, &ready.token);
+        let mut call = |name: &str, args: serde_json::Value| -> String {
+            let r = client.request("tools/call", json!({"name": name, "arguments": args}), Duration::from_secs(240)).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let t: String = r["result"]["content"].as_array().into_iter().flatten().map(|c| c["text"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>().join("\n");
+            format!("{}{}", if r["result"]["isError"].as_bool().unwrap_or(false) { "ERROR: " } else { "" }, t)
+        };
+        let t = call("execute_python", json!({"code": "import bpy\nbpy.ops.mesh.primitive_cube_add()\nprint('made')", "label": "Cube"}));
+        println!("scene edit: {}", t.replace('\n', " | "));
+        let t = call("checkpoint", json!({"summary": "cube", "request": "cube", "done": "a cube", "decisions": "", "problems": "", "open": ""}));
+        println!("checkpoint in the person's repository: {}", t.replace('\n', " | "));
+        let t = call("scene_info", json!({}));
+        println!("the engine still answers: {}", t.lines().next().unwrap_or(""));
+        let after = snap(&project);
+        drop(proc);
+        let mut e = String::new();
+        let _ = err.read_to_string(&mut e);
+        println!("engine stderr (history lines): {}", e.lines().filter(|l| l.to_lowercase().contains("histor") || l.to_lowercase().contains("git")).collect::<Vec<_>>().join(" | "));
+        println!("project top: {:?}", std::fs::read_dir(&project).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>());
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(before.0, after.0, "the person's history changed");
+        assert_eq!(before.1, after.1, "the person's index changed");
+        assert_eq!(before.2, after.2, ".git/config changed");
+        // (The engine adds its cache names to `.gitignore` at every open, in any folder: a change to a file of the
+        // person's, shown by their `git status`, but no history, index or setting.)
+        println!(".gitignore gained the engine's entries: {}", before.3 != after.3);
     }
 }

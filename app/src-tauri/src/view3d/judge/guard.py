@@ -108,10 +108,27 @@ def _make():
         for r in st["nowrite"]:
             if inside(r, path):
                 return False
+        top = st["wtop"]
+        if top and inside(top, path):
+            # In the project: never `.git` or git's instruction files, wherever (the same as the wall).
+            if any(c in (".git", ".gitattributes", ".gitmodules") for c in path[len(top):].split(sep)):
+                return False
         for r in st["wroots"]:
             if inside(r, path):
                 return True
+        if top and path.rpartition(sep)[0] == top:
+            name = path.rpartition(sep)[2]
+            if name in st["wfiles"] or is_blend_name(name):
+                return True
         return False
+
+    def is_blend_name(name):
+        """A .blend at the top of the project or one of Blender's save companions (the same as the wall's)."""
+        at = name.rfind(".blend")
+        if at <= 0:
+            return False
+        tail = name[at + 6:]
+        return tail == "" or tail == "@" or tail.isdigit()
 
     def is_pyc(path):
         """Python's own bytecode cache (an import tries to write it; a refusal there is silent and harmless)."""
@@ -295,7 +312,7 @@ def _make():
                 # as something the script tried (the import system does this by itself and carries on).
                 if is_pyc(r):
                     return ("quiet", "write Python's bytecode cache")
-                return ("write", "write " + shown(p, st["home"]) + " (outside the project)")
+                return ("write", "write " + shown(p, st["home"]) + " (outside the project's 3D folders: exports, textures, renders, refs)")
         return None
 
     CLOSED = ("subprocess.", "os.system", "os.exec", "os.posix_spawn", "os.spawn", "os.fork", "pty.", "socket.", "ctypes.", "urllib.", "http.client.",
@@ -333,7 +350,8 @@ def _make():
         home = low(policy.get("home") or "")
         project = real(policy["project"]) if policy.get("project") else None
         al = policy.get("allow") or {}
-        wroots = [project] if project else []
+        # The project's data folders (sent by coool, the same list the wall has), not the whole project.
+        wroots = [real(p) for p in (policy.get("wdirs") or []) if p]
         wroots += [real(p) for p in blender_roots + temp_roots + list(al.get("write") or []) if p and p != "*"]
         if home:
             wroots.append(home + "/.davids")
@@ -356,6 +374,8 @@ def _make():
             "wroots": wroots,
             "rroots": [r for r in (real(p) for p in al.get("read") or []) if r],
             "secret": [r for r in (real(p) for p in policy.get("secret") or []) if r],
+            "wtop": project,
+            "wfiles": [n.lower() for n in (policy.get("wfiles") or [])],
             "write_any": "*" in (al.get("write") or []),
             "block_ports": set(int(p) for p in policy.get("block_ports") or []),
             "allow": {"net": bool(al.get("net")), "run": set(str(p).lower() for p in al.get("run") or [])},

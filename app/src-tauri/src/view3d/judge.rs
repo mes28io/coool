@@ -151,6 +151,10 @@ impl Policy {
             "block_ports": self.block_ports,
             // Never written, whatever else is allowed: the same places the wall keeps read-only.
             "nowrite": super::wall::Spec::light(&self.project, &self.home).code_places(),
+            // Where the project may be written: its data folders and, at the top, these file names and the .blend
+            // names (the guard has the same pattern): the wall's own list.
+            "wdirs": super::wall::Spec::light(&self.project, &self.home).data_dirs(),
+            "wfiles": super::wall::TOP_FILES,
             "allow": { "net": self.allow.net, "run": self.allow.run, "write": self.allow.write, "read": self.allow.read },
         })
         .to_string()
@@ -369,7 +373,7 @@ pub fn always_blocked(needs: &[Need], reading: &Reading, ctx: &Ctx) -> Vec<(Stri
         match n {
             Need::Read(p) if is_secret(&abs(p), ctx.home, ctx.data_dir) => out.push((format!("It would read `{}`, a place with secrets", tidy(p)), format!("would read {}", tidy(p)))),
             Need::Run(p) if !RUN_ALLOW.contains(&p.as_str()) => out.push((format!("It would run the program `{p}`"), format!("would run {p}"))),
-            Need::Write(p) if !write_ok(&abs(p), ctx.project, ctx.home) => out.push((format!("It would write `{}`, outside the project", tidy(p)), format!("would write {}", tidy(p)))),
+            Need::Write(p) if !write_ok(&abs(p), ctx.project, ctx.home) => out.push((format!("It would write `{}`, outside the project's 3D folders (exports, textures, renders, refs)", tidy(p)), format!("would write {}", tidy(p)))),
             _ => {}
         }
     }
@@ -514,7 +518,7 @@ pub fn check_other(name: &str, args: &Value, ctx: &Ctx) -> Option<Block> {
                 "run" => lines.push((format!("It would run the program `{v}`"), format!("would run {v}"))),
                 "write" => {
                     if !write_ok(&abs(&v), ctx.project, ctx.home) {
-                        lines.push((format!("It would write `{v}`, outside the project"), format!("would write {v}")));
+                        lines.push((format!("It would write `{v}`, outside the project's 3D folders (exports, textures, renders, refs)"), format!("would write {v}")));
                     }
                 }
                 _ => {

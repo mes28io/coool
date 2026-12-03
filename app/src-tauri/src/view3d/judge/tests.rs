@@ -151,7 +151,7 @@ fn secret_places_in_rust() {
     assert_eq!(absolute("a/../b/./c", "/p", HOME), "/p/b/c");
     assert_eq!(absolute("../../../../x", "/p", HOME), "/x");
     assert_eq!(absolute("//tex/a.png", "/p", HOME), "/p/tex/a.png");
-    assert!(write_ok("/Users/dev/Desktop/house/a", PROJECT, HOME) && write_ok("/tmp/x", PROJECT, HOME) && write_ok("/Users/dev/.davids/x", PROJECT, HOME));
+    assert!(write_ok("/Users/dev/Desktop/house/exports/a", PROJECT, HOME) && !write_ok("/Users/dev/Desktop/house/package.json", PROJECT, HOME) && write_ok("/tmp/x", PROJECT, HOME) && write_ok("/Users/dev/.davids/x", PROJECT, HOME));
     assert!(!write_ok("/Users/dev/Desktop/house2/a", PROJECT, HOME) && !write_ok("/Users/dev/Desktop/a", PROJECT, HOME) && !write_ok("/Users/dev/.ssh/x", PROJECT, HOME));
 }
 
