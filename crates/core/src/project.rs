@@ -10,6 +10,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+/// Whether `dir` is inside a 3D engine's data folder (`.davids`, where Davids View keeps a private bare repository,
+/// `.davids/history.git`, that a script inside the engine can fully write: its config, hooks and all). coool never
+/// runs git there (APP_SPEC "3D safety"): git would find that repository and obey its settings.
+pub fn in_engine_data(dir: &Path) -> bool {
+    let abs = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    abs.components().chain(dir.components()).any(|c| c.as_os_str().to_str().is_some_and(|n| n.eq_ignore_ascii_case(".davids")))
+}
+
 /// The folder `cwd` should be grouped under (see the module docs). Computed once
 /// per distinct `cwd` and cached for the life of the process. Empty in, empty out.
 pub fn project_root(cwd: &str) -> String {
@@ -144,6 +152,13 @@ mod tests {
     }
     fn s(p: &Path) -> String {
         p.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn engine_data_is_never_a_git_folder() {
+        assert!(in_engine_data(Path::new("/Users/x/house/.davids/history.git")));
+        assert!(in_engine_data(Path::new("/Users/x/house/.Davids")));
+        assert!(!in_engine_data(Path::new("/Users/x/house")) && !in_engine_data(Path::new("/Users/x/davids")));
     }
 
     #[test]

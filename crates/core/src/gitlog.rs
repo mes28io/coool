@@ -104,6 +104,9 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
     if !READ_ONLY.contains(sub) {
         bail!("git {sub} is not a read-only command");
     }
+    if crate::project::in_engine_data(dir) {
+        bail!("coool doesn't run git inside a 3D engine's data folder (.davids)");
+    }
     SPAWNS.fetch_add(1, Ordering::Relaxed);
     #[cfg(test)]
     MINE.with(|m| m.set(m.get() + 1));

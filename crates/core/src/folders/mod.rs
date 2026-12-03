@@ -499,6 +499,9 @@ pub fn git_init(dir: &Path) -> Result<(), String> {
 
 /// Runs git (no optional locks, no fsmonitor program, nothing asked of the person) with a deadline.
 fn git(dir: &Path, args: &[&str], within: Duration) -> Result<String, String> {
+    if crate::project::in_engine_data(dir) {
+        return Err("coool doesn't run git inside a 3D engine's data folder (.davids)".into());
+    }
     let mut c = Command::new("git");
     c.arg("-c").arg("core.fsmonitor=false").arg("-C").arg(dir).args(args);
     c.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());

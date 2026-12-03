@@ -91,6 +91,9 @@ pub fn is_agent_path(path: &str) -> bool {
 
 /// Runs git with stdin closed and optional locks off. Ok(stdout) on exit 0, else Err(first stderr line).
 fn git(dir: Option<&Path>, args: &[&str]) -> Result<String, String> {
+    if dir.is_some_and(coool_core::project::in_engine_data) {
+        return Err("coool doesn't run git inside a 3D engine's data folder (.davids)".into());
+    }
     let mut c = Command::new("git");
     // A folder from someone else can name a program in `core.fsmonitor`, which git would run.
     c.args(["-c", "core.fsmonitor=false"]);
