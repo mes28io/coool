@@ -22,6 +22,8 @@ Test modes, one at a time, in FAKE_DAVIDS_MODE (FAKE_DAVIDS_DELAY seconds, defau
     no_blender  error "blender_missing", exit 2          old     like a davids with no `view` command (clap error)
     slow        wait before the ready line               crash   exit 1 after the ready line, child killed first
     silent      never print the ready line
+FAKE_DAVIDS_EXEC=1 makes execute_python really run the code, as the real engine's `run_python` does (a `bpy` stand-in, print()
+captured, one undo-less step, the same error text), so the judge's wrapper and runtime guard can be tested end to end.
 FAKE_DAVIDS_LOG=<file> gets one line per event: "start <pid> <project>", "ready <pid> <url>", "stop <pid> <reason>"
 (reason: stdin, sigterm, sigint, crash), so a test can check nothing was left behind.
 """
@@ -45,6 +47,7 @@ VERSION = "0.0.0-fake"
 MODE = os.environ.get("FAKE_DAVIDS_MODE", "")
 SSE = os.environ.get("FAKE_DAVIDS_SSE") == "1"
 LOG_PATH = os.environ.get("FAKE_DAVIDS_LOG")
+EXEC = os.environ.get("FAKE_DAVIDS_EXEC") == "1"
 USAGE = "usage: davids --version | davids view --project <dir> --json --exit-on-stdin-close\n"
 
 # The three objects of the fake scene (name, type, size in metres).
@@ -243,6 +246,38 @@ def text_result(text, is_error=False):
     return out
 
 
+def run_python(code, label):
+    """Like the real engine's run_python (blender/davids_bridge/chat_tools.py), minus Blender."""
+    import contextlib
+    import io
+    import traceback
+    import types
+    bpy = sys.modules.get("bpy")
+    if bpy is None:
+        bpy = types.ModuleType("bpy")
+        bpy.data = types.SimpleNamespace(objects=OBJECTS, filepath="")
+        bpy.context = types.SimpleNamespace(scene=types.SimpleNamespace())
+        bpy.ops = types.SimpleNamespace()
+        sys.modules["bpy"] = bpy
+    ns = {"bpy": bpy, "C": bpy.context, "D": bpy.data, "__name__": "__davids_chat__"}
+    out = io.StringIO()
+    err = None
+    with contextlib.redirect_stdout(out):
+        try:
+            exec(compile(code, "<%s>" % (label or "execute_python"), "exec"), ns)
+        except Exception:
+            err = traceback.format_exc(limit=6)
+    lines = []
+    printed = out.getvalue()
+    if printed.strip():
+        lines.append(printed[-6000:].rstrip())
+    if err:
+        tb = err.strip().splitlines()
+        lines.append("ERROR (fix the code and call again; changes before the error were kept):\n" + "\n".join(tb[-6:]))
+        return text_result("\n".join(lines), True)
+    return text_result("\n".join(lines) if lines else "ok (no output; print() what you want to see)")
+
+
 def call_tool(name, args):
     if name == "scene_info":
         lines = ["Scene: %d objects" % len(OBJECTS)]
@@ -252,6 +287,8 @@ def call_tool(name, args):
     if name == "execute_python":
         if not isinstance(args.get("code"), str):
             return text_result("execute_python needs a 'code' string (and optionally a 'label').", True)
+        if EXEC:
+            return run_python(args["code"], (args.get("label") or "").strip() or "Davids chat")
         return text_result("ran: %s" % (args.get("label") or "code"))
     if name == "focus":
         return text_result("focused: %s" % ", ".join(str(n) for n in args.get("objects") or []))

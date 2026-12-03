@@ -14,6 +14,7 @@
 //!
 //! Nothing runs while no 3D panel is open: no engine, no poll, no thread beyond the relay's idle socket.
 
+pub mod judge;
 pub mod mcp;
 pub mod webview;
 
@@ -253,6 +254,8 @@ pub struct Engines {
     wake: Arc<(Mutex<bool>, std::sync::Condvar)>,
     /// The `davids` relay for chats (see [`mcp`]).
     pub mcp: mcp::Relay,
+    /// What stands between the agent's tool calls and the Mac (see [`judge`]).
+    pub judge: judge::Judge,
     /// Tests: this executable instead of [`engine_bin`]'s.
     bin: Mutex<Option<PathBuf>>,
 }

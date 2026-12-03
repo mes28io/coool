@@ -704,6 +704,105 @@ impl device::gate::Asker for ChatAsker {
     }
 }
 
+/// The 3D judge's view of the app (view3d/judge.rs): the chat it asks in, the person's words, the independent reader,
+/// the record's folder.
+struct JudgeHost {
+    core: std::sync::Weak<Core>,
+    app: AppHandle,
+}
+
+impl JudgeHost {
+    fn handle(&self, chat: usize) -> Option<ChatHandle> {
+        let core = self.core.upgrade()?;
+        let chats = core.chats.lock().unwrap();
+        chats.get(&chat).map(|c| c.handle.clone())
+    }
+}
+
+impl view3d::judge::Host for JudgeHost {
+    fn ask(&self, chat: usize, summary: &str, input: serde_json::Value) -> Option<(String, std::sync::mpsc::Receiver<coool_core::chat::ExternalAnswer>)> {
+        // No remember options: there is no "always allow" for reaching outside the scene.
+        let r = self.handle(chat)?.ask("3D", summary, input, Vec::new());
+        if let Some(core) = self.core.upgrade() {
+            core.pump_waker.kick();
+        }
+        r
+    }
+    fn withdraw(&self, chat: usize, id: &str, note: &str) {
+        if let Some(h) = self.handle(chat) {
+            h.withdraw(id, note);
+        }
+    }
+    fn note(&self, chat: usize, text: &str) {
+        if let Some(h) = self.handle(chat) {
+            h.note(text);
+        }
+    }
+    fn prompts(&self, chat: usize) -> Vec<String> {
+        let Some(h) = self.handle(chat) else { return Vec::new() };
+        let (events, _) = h.events_since(0);
+        let mut out: Vec<String> = events
+            .into_iter()
+            .filter_map(|e| match e.kind {
+                coool_core::chat::ChatEventKind::UserMessage { text, .. } => Some(text),
+                _ => None,
+            })
+            .map(|t| {
+                // coool's own lines (the 3D panel's pick, attachment markers) carry scene names: not the person's words.
+                t.lines().filter(|l| !(l.trim_start().starts_with("<view3d ") || l.trim_start().starts_with("<attachment "))).collect::<Vec<_>>().join("\n").trim().to_string()
+            })
+            .filter(|t| !t.is_empty())
+            .collect();
+        let n = out.len().saturating_sub(3);
+        out.drain(..n);
+        out
+    }
+    fn ai(&self, req: &coool_core::pyjudge::Request) -> view3d::judge::AiOutcome {
+        use coool_core::pyjudge::{Need, Read, Verdict};
+        use view3d::judge::AiOutcome;
+        let Some(core) = self.core.upgrade() else { return AiOutcome::Unavailable("coool is closing".into()) };
+        // Self-test only: the reader is stubbed, so the run is offline and deterministic.
+        if core.selftest.is_some() {
+            return match std::env::var("COOOL_JUDGE_AI").as_deref() {
+                Ok("fits") => AiOutcome::Read(Read { verdict: Verdict::Fits, does: "Downloads a texture into the project.".into(), needs: vec![Need::Net], why: "You asked for a wood floor.".into() }),
+                Ok("unclear") => AiOutcome::Read(Read { verdict: Verdict::Unclear, does: "Reads a file outside the scene.".into(), needs: Vec::new(), why: "It isn't clear how this fits what you asked.".into() }),
+                Ok("harmful") => AiOutcome::Read(Read {
+                    verdict: Verdict::Harmful,
+                    does: "Sends a private key to example.com.".into(),
+                    needs: vec![Need::Net, Need::Read("~/.ssh/id_ed25519".into())],
+                    why: "This doesn't look related to what you asked.".into(),
+                }),
+                _ => AiOutcome::Unavailable("AI insights is off".into()),
+            };
+        }
+        let slot = core.insights.lock().unwrap().take_slot();
+        match slot {
+            insights::Slot::Off => AiOutcome::Unavailable("AI insights is off in Settings".into()),
+            insights::Slot::NoKey => AiOutcome::Unavailable("no Anthropic key for AI insights".into()),
+            insights::Slot::Limited => AiOutcome::Unavailable("the hourly cap of AI insights is reached".into()),
+            insights::Slot::Go(key) => match coool_core::pyjudge::read_code(&key, req) {
+                Ok((r, _usd)) => AiOutcome::Read(r),
+                Err(e) => AiOutcome::Unavailable(format!("{e:#}").chars().take(120).collect()),
+            },
+        }
+    }
+    fn event(&self, chat: usize, kind: &str, text: &str) {
+        let _ = self.app.emit_to("main", "view3d-judge", serde_json::json!({ "chat": chat, "kind": kind, "text": text }));
+    }
+    fn data_dir(&self) -> Option<std::path::PathBuf> {
+        let core = self.core.upgrade()?;
+        match &core.selftest {
+            Some(t) => Some(t.dir().join(".coool-judge")),
+            None => self.app.path().app_local_data_dir().ok(),
+        }
+    }
+    fn agent(&self, chat: usize) -> String {
+        let Some(core) = self.core.upgrade() else { return "Claude".into() };
+        let chats = core.chats.lock().unwrap();
+        if chats.get(&chat).is_some_and(|c| c.title.starts_with("Codex")) { "Codex".into() } else { "Claude".into() }
+    }
+}
+
 fn check_launch(provider: Provider, dir: &str) -> Res<()> {
     if !std::path::Path::new(dir).is_dir() {
         return Err(format!("not a folder: {dir}"));
@@ -2536,6 +2635,11 @@ pub fn run() {
             };
             if let Some(dir) = davids_dir {
                 view3d::mcp::set_dir(&engines, dir);
+            }
+            // The 3D judge asks in the chat, reads through the insights key, and keeps its record in coool's data folder.
+            engines.judge.set_host(Box::new(JudgeHost { core: Arc::downgrade(&c), app: handle.clone() }));
+            if let Some(ms) = std::env::var("COOOL_GATE_TIMEOUT_MS").ok().and_then(|v| v.parse::<u64>().ok()).filter(|_| c.selftest.is_some()) {
+                engines.judge.set_timeout(std::time::Duration::from_millis(ms));
             }
             let eng = engines.clone();
             c.hub.lock().unwrap().set_chat_mcp(Some(Box::new(move |id, opts| d.mcp.server_for(id, &opts.cwd, opts.provider).into_iter().chain(lad.server_for(id, opts)).chain(eng.mcp.server_for(&eng, id)).collect())));

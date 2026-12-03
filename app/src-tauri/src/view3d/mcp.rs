@@ -63,8 +63,8 @@ impl Relay {
             command: exe.to_string_lossy().into_owned(),
             args: vec![PROXY_FLAG.into()],
             env: vec![(SOCKET_ENV.into(), socket.to_string_lossy().into_owned()), (TOKEN_ENV.into(), token)],
-            // The person watches every change live and can undo it in Blender; the CLI's own prompt for each
-            // scene edit would be noise (and Codex's an elicitation coool can't answer).
+            // The CLI's own prompt stays off (it would be noise for every scene edit, and Codex's an elicitation
+            // coool can't answer): the 3D judge (judge.rs) is the check, for every call, whatever the chat's mode.
             allow_all: true,
             tool_timeout_sec: Some(CALL_TIMEOUT.as_secs()),
         })
@@ -238,7 +238,8 @@ pub fn handle(engines: &Engines, chat: usize, m: &Value) -> Option<Value> {
             }
         }
         "tools/call" => {
-            let r = engines.mcp.client(engines, chat).and_then(|c| c.request("tools/call", m["params"].clone(), CALL_TIMEOUT));
+            // Every call goes through the 3D judge first (judge.rs, APP_SPEC "3D safety").
+            let r = engines.mcp.client(engines, chat).and_then(|c| super::judge::guarded_call(engines, chat, &c, m["params"].clone(), CALL_TIMEOUT));
             match r {
                 Ok(r) if r.get("result").is_some() => ok(r["result"].clone()),
                 Ok(r) => Some(json!({"jsonrpc":"2.0","id":id,"error":r.get("error").cloned().unwrap_or(json!({"code":-32603,"message":"the 3D engine gave no result"}))})),
