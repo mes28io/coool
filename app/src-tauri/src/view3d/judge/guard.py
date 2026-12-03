@@ -34,7 +34,8 @@ def _make():
     blender_roots = []
     try:
         import bpy
-        for kind in ("CONFIG", "DATAFILES", "SCRIPTS", "EXTENSIONS", "CACHE"):
+        # Not SCRIPTS or EXTENSIONS: Python put there runs at Blender's next start, outside any call.
+        for kind in ("CONFIG", "DATAFILES", "CACHE"):
             try:
                 d = bpy.utils.user_resource(kind)
                 if d:
@@ -104,14 +105,18 @@ def _make():
             return True
         if st["write_any"]:
             return not is_secret(path, st) or read_allowed(path, st)
+        for r in st["nowrite"]:
+            if inside(r, path):
+                return False
         for r in st["wroots"]:
             if inside(r, path):
                 return True
-        # Python's own bytecode cache (an import writes it).
-        d, _, name = path.rpartition(sep)
-        if d.endswith(sep + "__pycache__") and (".cpython-" in name or ".pyc" in name) and ".pyc" in name:
-            return True
         return False
+
+    def is_pyc(path):
+        """Python's own bytecode cache (an import tries to write it; a refusal there is silent and harmless)."""
+        d, _, name = path.rpartition(sep)
+        return d.endswith(sep + "__pycache__") and ".pyc" in name
 
     def read_allowed(path, st):
         for r in st["rroots"]:
@@ -286,8 +291,15 @@ def _make():
             if r is None:
                 continue
             if not write_ok(r, st):
+                # Bytecode planted in another folder's cache would run later, unguarded: refused, but not counted
+                # as something the script tried (the import system does this by itself and carries on).
+                if is_pyc(r):
+                    return ("quiet", "write Python's bytecode cache")
                 return ("write", "write " + shown(p, st["home"]) + " (outside the project)")
         return None
+
+    CLOSED = ("subprocess.", "os.system", "os.exec", "os.posix_spawn", "os.spawn", "os.fork", "pty.", "socket.", "ctypes.", "urllib.", "http.client.",
+              "smtplib.", "ftplib.", "webbrowser.")
 
     def hook(event, args):
         tid = get_ident()
@@ -304,9 +316,13 @@ def _make():
         try:
             hit = judge(event, args, st)
         except Exception:
-            hit = None  # the guard's own failure never stops a scene
+            # The guard's own failure never stops a scene, but what it could not judge among the ways out of it
+            # (a program, the network, native code) does not happen.
+            hit = ("code", "do something the guard could not check (" + event + ")") if event.startswith(CLOSED) else None
         finally:
             busy.discard(tid)
+        if hit is not None and hit[0] == "quiet":
+            raise PermissionError("coool's 3D guard: " + hit[1] + " is not allowed here")
         if hit is not None:
             if len(st["blocked"]) < 30:
                 st["blocked"].append({"k": hit[0], "w": hit[1][:200]})
@@ -322,7 +338,18 @@ def _make():
         if home:
             wroots.append(home + "/.davids")
         wroots = [r for r in wroots if r]
+        # Programs and scripts that run outside any call: never written, whatever the policy's roots say.
+        nowrite = [home + "/.davids/bin"] if home else []
+        try:
+            import bpy
+            for kind in ("SCRIPTS", "EXTENSIONS"):
+                d = bpy.utils.user_resource(kind)
+                if d:
+                    nowrite.append(real(d))
+        except Exception:
+            pass
         return {
+            "nowrite": [r for r in nowrite if r],
             "home": home,
             "wroots": wroots,
             "rroots": [r for r in (real(p) for p in al.get("read") or []) if r],

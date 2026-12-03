@@ -184,6 +184,16 @@ const REACH_NAMES: &[(&str, Cap)] = &[
     ("timers", Cap::Persist),
     ("msgbus", Cap::Persist),
     ("driver_namespace", Cap::Code),
+    // A driver's expression is Python that Blender runs later, outside the call (and outside the guard).
+    ("driver", Cap::Code),
+    ("expression", Cap::Code),
+    // A text block Blender runs when the file opens.
+    ("use_module", Cap::Code),
+    ("execfile", Cap::Code),
+    ("load_scripts", Cap::Code),
+    ("load_scripts_extensions", Cap::Code),
+    ("modules_from_path", Cap::Code),
+    ("_bpy", Cap::Code),
     ("driver_add", Cap::Code),
     ("drivers", Cap::Code),
     ("draw_handler_add", Cap::Persist),
