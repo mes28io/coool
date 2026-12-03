@@ -348,10 +348,10 @@ export type View3dState =
   | { state: "live"; url: string; version: string; pid: number; blender_pid: number | null }
   | { state: "stopped" }
   | { state: "error"; code: string; message: string; detail: string | null };
-/** `view3d-judge`: what the toast says, for the chat's first block or denial of each kind. */
+/** `view3d-judge`: what the toast says, for the chat's first block. */
 export interface View3dJudgeEvent {
   chat: number;
-  kind: "blocked" | "denied";
+  kind: "blocked";
   text: string;
 }
 export type View3dOpened = View3dState & { project: string };

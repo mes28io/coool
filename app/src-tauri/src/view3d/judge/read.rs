@@ -102,9 +102,6 @@ impl Reading {
     pub fn is_scene(&self) -> bool {
         self.class == Class::Scene
     }
-    pub fn caps(&self) -> BTreeSet<Cap> {
-        self.findings.iter().map(|f| f.cap).collect()
-    }
 }
 
 pub fn hash_of(code: &str) -> String {

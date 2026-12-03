@@ -7,7 +7,6 @@
 import { overlayRef } from "../../lib/overlays";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { judgeAsk } from "../../lib/view3dJudge";
 import { answerPermission } from "../../lib/actions";
 import { answerKeysCovered } from "../../lib/answerKeys";
 import { pendingPermission, useChats } from "../../lib/chat";
@@ -92,8 +91,6 @@ export function NeedsPage() {
         if (e.key === "Enter" && e.shiftKey) {
           if (quick) answerPermission(chat.id, p.requestId, "always", quick);
         } else if (e.key === "Enter") {
-          // The 3D safety question is answered with a click: ⌘↵ never allows it.
-          if (judgeAsk(p)) return;
           answerPermission(chat.id, p.requestId, "allow");
         }
         else if (e.key === "Backspace" && !typing) answerPermission(chat.id, p.requestId, "deny");

@@ -164,8 +164,8 @@ export function view3dScenarios(k: View3dKit): Record<string, () => Promise<void
 
       // The judge (APP_SPEC "3D safety"). The reader is a stand-in whose verdict this scenario picks (judge_ai).
       const text = (r: Rpc) => r.response.result?.content?.[0]?.text ?? "";
-      const card = () => $("[data-judge-approval]");
-      await k.step("view3d judge: scene code runs untouched (no card, no check line)", async () => {
+      const card = () => $("[data-judge-approval], [data-judge-deny]");
+      await k.step("view3d judge: scene code runs untouched (no question, scene verdict only)", async () => {
         await v3d("judge_ai", { value: "harmful" });
         const t = text(await rpc(id, "tools/call", { name: "execute_python", arguments: { code: "import bpy\nprint('walls up')", label: "Walls" } }));
         if (!t.includes("walls up") || t.includes("coool-3d-check: ") && !t.includes("coool-3d-check: scene") || card()) throw new Error(`scene code: ${t}`);
@@ -177,28 +177,17 @@ export function view3dScenarios(k: View3dKit): Record<string, () => Promise<void
         if (!t.includes("texture fetched") || !t.includes("coool-3d-check: checked") || card()) throw new Error(`fits: ${t}`);
         return t.replace(/\n/g, "⏎");
       });
-      await k.step("view3d judge: harmful: the card shows, Deny returns the error and nothing ran", async () => {
-        await v3d("judge_ai", { value: "harmful" });
-        const call = rpc(id, "tools/call", { name: "execute_python", arguments: { code: "import os\nprint('should never print')", label: "Send" } });
-        const c = await k.waitFor("the judge's card", () => card(), 15_000);
-        if (c.dataset.judgeApproval !== "warn") throw new Error(`the card's tone: ${c.dataset.judgeApproval}`);
-        await k.shot("view3d-judge-card", 500);
-        $("[data-judge-deny]")?.click();
-        const t = text(await call);
-        if (t.includes("should never print") || !t.includes("coool-3d-check: denied")) throw new Error(`denied: ${t}`);
-        await k.waitFor("the card gone", () => !card(), 5_000);
-        return t.replace(/\n/g, "⏎");
-      });
-      await k.step("view3d judge: unclear: the card asks, Allow once runs it", async () => {
-        await v3d("judge_ai", { value: "unclear" });
-        const call = rpc(id, "tools/call", { name: "execute_python", arguments: { code: "import os\nprint('allowed once')", label: "Once" } });
-        await k.waitFor("the judge's card", () => card(), 15_000);
-        $("[data-allow-once]")?.click();
-        const t = text(await call);
-        if (!t.includes("allowed once")) throw new Error(`allowed: ${t}`);
-        await k.waitFor("the card gone", () => !card(), 5_000);
-        return t.replace(/\n/g, "⏎");
-      });
+      // Nobody is asked: a script that doesn't pass is blocked at once, with the reason for the agent and a verdict line.
+      for (const [verdict, label, why] of [["harmful", "Send", "judged it harmful"], ["unclear", "Once", "couldn't tell"], ["off", "Off", "couldn't get an independent reading"]] as const) {
+        await k.step(`view3d judge: ${verdict === "off" ? "no reading" : verdict}: blocked at once, nothing ran, no card, the agent reads why`, async () => {
+          await v3d("judge_ai", verdict === "off" ? {} : { value: verdict });
+          const r = await rpc(id, "tools/call", { name: "execute_python", arguments: { code: "import os\nprint('should never print')", label } });
+          const t = text(r);
+          if (r.response.result?.isError !== true || t.includes("should never print") || !t.includes("coool's 3D safety check didn't allow this script") || !t.includes(why) || !t.includes("coool-3d-check: blocked")) throw new Error(`${verdict}: ${t}`);
+          if (card()) throw new Error("a card showed: nobody is asked any more");
+          return t.replace(/\n/g, "⏎");
+        });
+      }
 
       await k.step("view3d: selection and a pin in the page become chips above the composer", async () => {
         await v3d("eval", { id: page, js: `window.__fakeDavids.select(["Tree_Pine.012","Rock.003"]); window.__fakeDavids.pin(2.4,-1,0);` });

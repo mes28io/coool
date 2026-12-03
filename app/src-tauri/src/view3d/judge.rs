@@ -1,16 +1,19 @@
 //! The 3D judge (APP_SPEC "3D safety"): what stands between an agent's `execute_python` and the person's Mac.
 //!
-//! The `davids` server is `allow_all` (the CLI's own prompt stays off), so this is the check. Every call passes five
-//! layers; each one only ever narrows what the next lets through:
+//! The wall comes first: the engine (and Blender, and everything they start) runs inside the macOS sandbox with a
+//! generated profile ([`super::wall`]), so the person's other files are unreadable and unwritable whatever a script
+//! does. The `davids` server is `allow_all` (the CLI's own prompt stays off), and nobody is ever asked: every call
+//! passes four layers that only narrow what the next lets through, and a call that does not pass is *blocked* (the
+//! agent reads why).
 //!
 //! 1. [`read`]: the static reading (Rust, pure, no model): `Scene` or `Reach`, with findings.
 //! 2. `guard.py`: a runtime guard inside Blender's Python (a `sys.addaudithook`) that judges the real action at the
 //!    moment it happens. Scene code always runs under it, in *scene* policy.
-//! 3. [`coool_core::pyjudge`]: for `Reach` only, an independent small model reads the code (never the conversation) and
-//!    says `fits`, `unclear` or `harmful`, in one plain sentence, with the capabilities it needs.
-//! 4. The person, rarely, in plain words ([`Card`]): when the reader isn't sure, says harmful, is unavailable, or the
-//!    code wants something that always goes to the person. Allow once or Don't allow; no answer is a denial.
-//! 5. The record: the result carries a one-line verdict the tool row shows, blocked actions are reported to the chat,
+//! 3. [`coool_core::pyjudge`]: for `Reach` only, an independent small model (the person's Claude subscription through
+//!    the `claude` CLI, as a tool-less one-shot) reads the code (never the conversation) and says `fits`, `unclear` or
+//!    `harmful`, in one plain sentence, with the capabilities it needs. `fits` with only network, reads of
+//!    non-secret files and writes inside the project/temp/davids runs; everything else is blocked ([`route`]).
+//! 4. The record: the result carries a one-line verdict the tool row shows, blocked calls are reported to the chat,
 //!    and a per-project append-only log keeps the story ([`Log`]).
 //!
 //! The hook in mcp.rs is one call: [`guarded_call`].
@@ -19,22 +22,18 @@ pub mod read;
 
 use super::Engines;
 use super::mcp::Client;
-use coool_core::chat::ExternalAnswer;
 use coool_core::pyjudge::{self, Need};
-use read::{Cap, Reading};
+use read::Reading;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 /// The runtime guard, sent inside every `execute_python` call (valid for Python 3.9 to 3.14).
 pub const GUARD_PY: &str = include_str!("judge/guard.py");
 
-/// How long the person has to answer a card (the same as the device gate).
-pub const ASK_TIMEOUT: Duration = Duration::from_secs(300);
 /// The wrapper's raise is on this line, so the one frame it adds to a traceback can be told and dropped.
 const RAISE_LINE: usize = 7001;
 /// The result line the tool row reads (see app/src/lib/view3dJudge.ts).
@@ -263,7 +262,6 @@ pub enum Check {
     /// Reached outside the scene with a reason: the plain phrase ("downloads a texture").
     Checked(String),
     Blocked(String),
-    Denied(String),
 }
 
 impl Check {
@@ -272,7 +270,6 @@ impl Check {
             Check::Scene => return format!("{CHECK_PREFIX}scene]"),
             Check::Checked(p) => ("checked", p),
             Check::Blocked(p) => ("blocked", p),
-            Check::Denied(p) => ("denied", p),
         };
         let p: String = p.chars().filter(|c| !c.is_control() && *c != ']').take(90).collect();
         format!("{CHECK_PREFIX}{k}: {}]", p.trim().trim_end_matches('.'))
@@ -334,58 +331,54 @@ pub enum AiOutcome {
     Unavailable(String),
 }
 
-/// A question for the person.
+/// Why a call is not run: nobody is asked, the agent is told.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Card {
-    pub warn: bool,
-    pub title: String,
-    pub lines: Vec<String>,
-    pub why: Option<String>,
-    /// One short phrase of what it does outside the scene (for the row and the record).
+pub struct Block {
+    /// Plain words for the agent and the log ("It would read `~/.ssh/id_rsa`, a place with secrets").
+    pub reason: String,
+    /// One short phrase for the tool row and the toast ("would read ~/.ssh/id_rsa").
     pub does: String,
-    /// The secret places it would read, if any (allowing them is allowing these).
-    pub secret_reads: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Route {
     /// Plain scene work: runs in scene policy, no question.
     Scene,
-    /// The reader said `fits` and nothing needs the person: runs with exactly these capabilities.
+    /// The reader said `fits` and the code needs nothing sensitive: runs with exactly these capabilities.
     Run { needs: Vec<Need>, does: String },
-    /// The person decides.
-    Ask(Card),
+    /// Not run.
+    Blocked(Block),
 }
 
 pub struct Ctx<'a> {
     pub project: &'a str,
     pub home: &'a str,
     pub data_dir: Option<&'a str>,
-    pub agent: &'a str,
 }
 
 fn asset_host(h: &str) -> bool {
     ASSET_HOSTS.iter().any(|a| h == *a || h.ends_with(&format!(".{a}")))
 }
 
-/// The needs that always go to the person, as plain lines (empty: none). The brief's rule: reading secret places,
-/// running programs other than a small list, writing outside the project and temp, and the network to hosts that
-/// aren't asset hosts when the code also reads files outside the project.
-pub fn always_ask(needs: &[Need], reading: &Reading, ctx: &Ctx) -> Vec<String> {
-    let mut out = Vec::new();
+/// The needs that are never run, even when the reader says `fits`: `(plain, short)` for each. Reading secret
+/// places, running programs other than a small list, writing outside the project and temp, and the network to hosts
+/// that aren't asset hosts when the code also reads files outside the project. (Empty: none.)
+pub fn always_blocked(needs: &[Need], reading: &Reading, ctx: &Ctx) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
     let abs = |p: &str| absolute(p, ctx.project, ctx.home);
+    let tidy = |p: &str| p.chars().filter(|c| !c.is_control()).take(80).collect::<String>();
     for n in needs {
         match n {
-            Need::Read(p) if is_secret(&abs(p), ctx.home, ctx.data_dir) => out.push(format!("It would read `{p}`, a place with secrets")),
-            Need::Run(p) if !RUN_ALLOW.contains(&p.as_str()) => out.push(format!("It would run the program `{p}`")),
-            Need::Write(p) if !write_ok(&abs(p), ctx.project, ctx.home) => out.push(format!("It would write `{p}`, outside the project")),
+            Need::Read(p) if is_secret(&abs(p), ctx.home, ctx.data_dir) => out.push((format!("It would read `{}`, a place with secrets", tidy(p)), format!("would read {}", tidy(p)))),
+            Need::Run(p) if !RUN_ALLOW.contains(&p.as_str()) => out.push((format!("It would run the program `{p}`"), format!("would run {p}"))),
+            Need::Write(p) if !write_ok(&abs(p), ctx.project, ctx.home) => out.push((format!("It would write `{}`, outside the project", tidy(p)), format!("would write {}", tidy(p)))),
             _ => {}
         }
     }
     // A secret place written plainly in the code, whatever the reader said.
     for p in &reading.outside_paths {
-        if is_secret(&abs(p), ctx.home, ctx.data_dir) && !out.iter().any(|l| l.contains(p.as_str())) {
-            out.push(format!("It names `{p}`, a place with secrets"));
+        if is_secret(&abs(p), ctx.home, ctx.data_dir) && !out.iter().any(|l| l.0.contains(&tidy(p))) {
+            out.push((format!("It names `{}`, a place with secrets", tidy(p)), format!("names {}", tidy(p))));
         }
     }
     let net = needs.contains(&Need::Net);
@@ -393,19 +386,9 @@ pub fn always_ask(needs: &[Need], reading: &Reading, ctx: &Ctx) -> Vec<String> {
     let reads_outside = needs.iter().any(|n| matches!(n, Need::Read(_))) || !reading.outside_paths.is_empty();
     if net && !hosts_ok && reads_outside {
         let to = if reading.hosts.is_empty() { "the network".to_string() } else { reading.hosts.join(", ") };
-        out.push(format!("It would read files outside the project and use {to}: that could send them out"));
+        out.push((format!("It would read files outside the project and use {to}: that could send them out"), "could send files out".into()));
     }
     out
-}
-
-fn need_line(n: &Need, hosts: &[String]) -> String {
-    match n {
-        Need::Net if hosts.is_empty() => "It would use the network".into(),
-        Need::Net => format!("It would connect to {}", hosts.join(", ")),
-        Need::Run(p) => format!("It would run the program `{p}`"),
-        Need::Write(p) => format!("It would write `{p}`"),
-        Need::Read(p) => format!("It would read `{p}`"),
-    }
 }
 
 fn dedup(lines: Vec<String>) -> Vec<String> {
@@ -413,50 +396,46 @@ fn dedup(lines: Vec<String>) -> Vec<String> {
     lines.into_iter().filter(|l| seen.insert(l.to_lowercase())).collect()
 }
 
-/// Decides what happens to a reading: `Scene`, run with exact capabilities, or ask. `ai` is only looked at for `Reach`.
+/// Decides what happens to a reading: `Scene`, run with exact capabilities, or blocked. `ai` is only looked at for
+/// `Reach`. Only `fits` with nothing sensitive runs; `unclear`, `harmful` and no reading at all are blocked.
 pub fn route(reading: &Reading, ai: &AiOutcome, ctx: &Ctx) -> Route {
     if reading.is_scene() {
         return Route::Scene;
     }
-    let agent = ctx.agent;
-    let title = format!("Let {agent}'s 3D script reach outside the scene?");
-    let l1: Vec<String> = reading.findings.iter().map(|f| f.plain()).collect();
+    let first_finding = reading.findings.first().map(|f| short(&f.plain())).unwrap_or_else(|| "reaches outside the scene".into());
+    let l1: Vec<String> = reading.findings.iter().take(3).map(|f| f.plain()).collect();
     match ai {
         AiOutcome::Read(r) => {
-            let forced = always_ask(&r.needs, reading, ctx);
+            let forced = always_blocked(&r.needs, reading, ctx);
+            let does = if r.does.is_empty() { "reaches outside the scene".to_string() } else { short(&r.does) };
             if r.verdict == pyjudge::Verdict::Fits && forced.is_empty() {
-                let does = if r.does.is_empty() { "reaches outside the scene".to_string() } else { short(&r.does) };
                 return Route::Run { needs: r.needs.clone(), does };
             }
-            let warn = r.verdict == pyjudge::Verdict::Harmful;
             let mut lines: Vec<String> = Vec::new();
             if !r.does.is_empty() {
                 lines.push(r.does.trim_end_matches('.').to_string());
             }
-            lines.extend(r.needs.iter().map(|n| need_line(n, &reading.hosts)));
-            lines.extend(forced.iter().cloned());
-            lines.extend(l1.iter().take(4).cloned());
-            let why = match (r.verdict, r.why.is_empty()) {
-                (_, false) => Some(r.why.clone()),
-                (pyjudge::Verdict::Fits, true) => None,
-                (_, true) => None,
+            lines.extend(forced.iter().map(|f| f.0.clone()));
+            let (head, phrase) = match r.verdict {
+                pyjudge::Verdict::Harmful => ("the independent reader judged it harmful".to_string(), format!("judged harmful: {does}")),
+                pyjudge::Verdict::Unclear => ("the independent reader couldn't tell that it fits what the person asked".to_string(), format!("not clearly needed: {does}")),
+                pyjudge::Verdict::Fits => ("it needs more than coool allows a script outside the scene".to_string(), String::new()),
             };
-            let secret_reads = secret_reads(&r.needs, reading, ctx);
-            let does = if r.does.is_empty() { "reaches outside the scene".to_string() } else { short(&r.does) };
-            Route::Ask(Card { warn, title, lines: dedup(lines), why, does, secret_reads })
+            if lines.is_empty() {
+                lines.extend(l1);
+            }
+            if !r.why.is_empty() && r.verdict != pyjudge::Verdict::Fits {
+                lines.push(r.why.trim_end_matches('.').to_string());
+            }
+            let phrase = if phrase.is_empty() { forced.first().map(|f| f.1.clone()).unwrap_or(does) } else { forced.first().map(|f| f.1.clone()).unwrap_or(phrase) };
+            Route::Blocked(Block { reason: format!("{head}: {}", dedup(lines).join(". ")), does: phrase })
         }
         AiOutcome::Unavailable(why) => {
-            let mut lines: Vec<String> = l1.into_iter().take(5).collect();
-            lines.extend(always_ask(&[], reading, ctx));
-            let does = reading.findings.first().map(|f| short(&f.plain())).unwrap_or_else(|| "reaches outside the scene".into());
-            Route::Ask(Card {
-                warn: false,
-                title,
-                lines: dedup(lines),
-                why: Some(format!("coool couldn't get an independent reading of this code ({why}).")),
-                does,
-                secret_reads: secret_reads(&[], reading, ctx),
-            })
+            let mut lines: Vec<String> = l1;
+            let forced = always_blocked(&[], reading, ctx);
+            lines.extend(forced.iter().map(|f| f.0.clone()));
+            let phrase = forced.first().map(|f| f.1.clone()).unwrap_or_else(|| format!("couldn't be checked: {first_finding}"));
+            Route::Blocked(Block { reason: format!("coool couldn't get an independent reading of this code ({why}), so it can't tell what it would do outside the scene: {}", dedup(lines).join(". ")), does: phrase })
         }
     }
 }
@@ -471,30 +450,9 @@ fn short(s: &str) -> String {
     }
 }
 
-/// The secret places the card names (reads the person would be allowing).
-fn secret_reads(needs: &[Need], reading: &Reading, ctx: &Ctx) -> Vec<String> {
-    let mut v: Vec<String> = Vec::new();
-    for n in needs {
-        if let Need::Read(p) = n
-            && is_secret(&absolute(p, ctx.project, ctx.home), ctx.home, ctx.data_dir)
-        {
-            v.push(absolute(p, ctx.project, ctx.home));
-        }
-    }
-    for p in &reading.outside_paths {
-        let a = absolute(p, ctx.project, ctx.home);
-        if is_secret(&a, ctx.home, ctx.data_dir) {
-            v.push(a);
-        }
-    }
-    v.sort();
-    v.dedup();
-    v
-}
-
-/// The guard policy for a call that runs under *approved* terms. `by_person`: the person allowed it from a card, so
-/// what the card showed is allowed broadly (any program the code names, any write outside the secret places).
-pub fn policy_for(needs: &[Need], reading: &Reading, card: Option<&Card>, ctx: &Ctx, ports: Vec<u16>) -> Policy {
+/// The guard policy for a call that runs under *approved* terms: exactly the capabilities the reader named (and
+/// [`always_blocked`] let through). Secret reads are never in it.
+pub fn policy_for(needs: &[Need], ctx: &Ctx, ports: Vec<u16>) -> Policy {
     let mut allow = Allow::default();
     let abs = |p: &str| absolute(p, ctx.project, ctx.home);
     for n in needs {
@@ -502,35 +460,13 @@ pub fn policy_for(needs: &[Need], reading: &Reading, card: Option<&Card>, ctx: &
             Need::Net => allow.net = true,
             Need::Run(p) => allow.run.push(p.clone()),
             Need::Write(p) => allow.write.push(abs(p)),
-            Need::Read(p) => {
-                if let Some(c) = card
-                    && c.secret_reads.contains(&abs(p))
-                {
-                    allow.read.push(abs(p));
-                }
-            }
-        }
-    }
-    if let Some(c) = card {
-        allow.read.extend(c.secret_reads.iter().cloned());
-        // The person said yes to what the card says: the capabilities of the code's own reading come with it.
-        let caps = reading.caps();
-        if caps.contains(&Cap::Net) || !reading.hosts.is_empty() {
-            allow.net = true;
-        }
-        if caps.contains(&Cap::Run) && !allow.run.iter().any(|r| r == "*") {
-            allow.run.push("*".into());
-        }
-        if caps.contains(&Cap::Files) && !allow.write.iter().any(|w| w == "*") {
-            allow.write.push("*".into());
+            Need::Read(_) => {}
         }
     }
     allow.run.sort();
     allow.run.dedup();
     allow.write.sort();
     allow.write.dedup();
-    allow.read.sort();
-    allow.read.dedup();
     Policy { project: ctx.project.to_string(), home: ctx.home.to_string(), data_dir: ctx.data_dir.map(String::from), block_ports: ports, allow }
 }
 
@@ -559,68 +495,60 @@ fn strings_of(v: &Value) -> Vec<String> {
     }
 }
 
-/// Another tool's call: None to let it through, or the card for the person (path rules, installs).
-pub fn check_other(name: &str, args: &Value, ctx: &Ctx) -> Option<Card> {
-    let title = |what: &str| format!("Let {} {what}?", ctx.agent);
+/// Another tool's call: None to let it through, or why it is blocked (path rules, installs).
+pub fn check_other(name: &str, args: &Value, ctx: &Ctx) -> Option<Block> {
     let abs = |p: &str| absolute(p, ctx.project, ctx.home);
-    if let Some((_, what, lead)) = INSTALL_TOOLS.iter().find(|(n, _, _)| *n == name) {
+    if let Some((_, what, _)) = INSTALL_TOOLS.iter().find(|(n, _, _)| *n == name) {
         let which = ["id", "name", "url"].iter().filter_map(|k| args[*k].as_str()).next().unwrap_or("").to_string();
-        let mut lines = vec![format!("It would install {} `{}` and run it inside Blender", what, which.chars().take(80).collect::<String>())];
-        lines.push("Installed code keeps running in Blender after this call.".into());
-        let _ = lead;
-        return Some(Card { warn: false, title: format!("Let {} install a {what} into Blender?", ctx.agent), lines, why: None, does: format!("installs a {what}"), secret_reads: Vec::new() });
+        let which: String = which.chars().filter(|c| !c.is_control()).take(80).collect();
+        return Some(Block {
+            reason: format!("It would install {what} `{which}` and run it inside Blender, and installed code keeps running there after the call"),
+            does: format!("would install a {what}"),
+        });
     }
     let spec = TOOL_ARGS.iter().find(|(n, _)| *n == name).map(|(_, a)| *a)?;
-    let mut lines = Vec::new();
-    let mut secret = Vec::new();
+    let mut lines: Vec<(String, String)> = Vec::new();
     for (arg, kind) in spec {
         let vals = strings_of(&args[*arg]);
         for v in vals.iter().filter(|v| !v.is_empty()) {
+            let v: String = v.chars().filter(|c| !c.is_control()).take(80).collect();
             match *kind {
-                "run" => lines.push(format!("It would run the program `{}`", v.chars().take(80).collect::<String>())),
+                "run" => lines.push((format!("It would run the program `{v}`"), format!("would run {v}"))),
                 "write" => {
-                    if !write_ok(&abs(v), ctx.project, ctx.home) {
-                        lines.push(format!("It would write `{v}`, outside the project"));
+                    if !write_ok(&abs(&v), ctx.project, ctx.home) {
+                        lines.push((format!("It would write `{v}`, outside the project"), format!("would write {v}")));
                     }
                 }
                 _ => {
-                    if is_secret(&abs(v), ctx.home, ctx.data_dir) {
-                        lines.push(format!("It would read `{v}`, a place with secrets"));
-                        secret.push(abs(v));
+                    if is_secret(&abs(&v), ctx.home, ctx.data_dir) {
+                        lines.push((format!("It would read `{v}`, a place with secrets"), format!("would read {v}")));
                     }
                 }
             }
         }
     }
-    if lines.is_empty() {
-        return None;
-    }
-    Some(Card { warn: false, title: title("use a file outside the project"), does: short(&lines[0]), lines, why: None, secret_reads: secret })
+    let first = lines.first()?.clone();
+    Some(Block { reason: dedup(lines.into_iter().map(|l| l.0).collect()).join(". "), does: first.1 })
 }
 
 // ------------------------------------------------------------------ the host (the app's side)
 
-/// What the judge needs from the app: asking the person, the person's words, the reader, the record's folder.
+/// What the judge needs from the app: the chat's timeline, the person's words, the reader, the record's folder.
 pub trait Host: Send + Sync {
-    fn ask(&self, chat: usize, summary: &str, input: Value) -> Option<(String, Receiver<ExternalAnswer>)>;
-    fn withdraw(&self, chat: usize, id: &str, note: &str);
     /// An info line in the chat's timeline.
     fn note(&self, chat: usize, text: &str);
     /// The person's last few prompts in this chat (their own words), oldest first.
     fn prompts(&self, chat: usize) -> Vec<String>;
-    /// The independent reading (blocking, at most ~20 s).
+    /// The independent reading (blocking, at most ~30 s).
     fn ai(&self, req: &pyjudge::Request) -> AiOutcome;
-    /// A blocked or denied event for the app's toast (`kind`: `blocked` or `denied`).
+    /// A blocked event for the app's toast (`kind`: `blocked`).
     fn event(&self, chat: usize, kind: &str, text: &str);
     fn data_dir(&self) -> Option<PathBuf>;
-    /// "Claude" or "Codex".
-    fn agent(&self, chat: usize) -> String;
 }
 
 #[derive(Default)]
 pub struct Judge {
     host: OnceLock<Box<dyn Host>>,
-    timeout: OnceLock<Duration>,
     cache: Mutex<HashMap<String, pyjudge::Read>>,
 }
 
@@ -628,48 +556,14 @@ impl Judge {
     pub fn set_host(&self, h: Box<dyn Host>) {
         let _ = self.host.set(h);
     }
-    pub fn set_timeout(&self, t: Duration) {
-        let _ = self.timeout.set(t);
-    }
-    fn timeout(&self) -> Duration {
-        self.timeout.get().copied().unwrap_or(ASK_TIMEOUT)
-    }
 }
 
-/// The card as the chat shows it (see app/src/lib/view3dJudge.ts).
-fn card_input(c: &Card, code: Option<&str>) -> Value {
-    let code = code.map(|c| coool_core::explain::redact_secrets(c)).map(|c| c.chars().take(6000).collect::<String>()).unwrap_or_default();
-    json!({ "coool_judge": { "title": c.title, "tone": if c.warn { "warn" } else { "ask" }, "lines": c.lines, "why": c.why, "code": code } })
-}
-
-enum Answer {
-    Allow,
-    Deny(String),
-}
-
-fn ask_person(j: &Judge, chat: usize, card: &Card, code: Option<&str>) -> Answer {
-    let Some(host) = j.host.get() else { return Answer::Deny("coool couldn't ask the person (no chat to ask in)".into()) };
-    let summary = "3D · reach outside the scene".to_string();
-    let Some((id, rx)) = host.ask(chat, &summary, card_input(card, code)) else { return Answer::Deny("the chat has ended".into()) };
-    let t = j.timeout();
-    match rx.recv_timeout(t) {
-        Ok(ExternalAnswer::Allow) => Answer::Allow,
-        Ok(ExternalAnswer::Deny) => Answer::Deny("the person chose Don't allow".into()),
-        Ok(ExternalAnswer::Remember(_)) => Answer::Deny("the answer wasn't a plain Allow once".into()),
-        Ok(ExternalAnswer::Cancelled(why)) => Answer::Deny(format!("it was cancelled ({why})")),
-        Err(_) => {
-            let m = t.as_secs().max(1).div_ceil(60);
-            host.withdraw(chat, &id, &format!("No answer within {m} min, so coool did not let the 3D script reach outside the scene."));
-            Answer::Deny(format!("the person didn't answer within {m} min"))
-        }
-    }
-}
-
-fn denied(card: &Card, why: &str) -> String {
+/// What the agent reads when a call is not run (APP_SPEC "3D safety"): what was refused and what to do instead.
+fn blocked_text(b: &Block) -> String {
     format!(
-        "The person didn't allow reaching outside the scene: {why}. coool did not run it ({}). Don't try another way around; keep to the scene (objects, materials, lights, cameras) or ask the person in the chat.\n{}",
-        card.does,
-        Check::Denied(card.does.clone()).line()
+        "coool's 3D safety check didn't allow this script: {}. Do it with the scene tools or inside the project folder, or tell the person what you needed and why. Don't try another way around.\n{}",
+        b.reason.trim().trim_end_matches('.'),
+        Check::Blocked(b.does.clone()).line()
     )
 }
 
@@ -708,7 +602,7 @@ fn now_ms() -> u64 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn record(j: &Judge, chat: usize, project: &str, label: &str, reading: Option<&Reading>, route: &str, ai: Option<&pyjudge::Read>, asked: Option<&str>, check: &Check, report: Option<&GuardReport>) {
+fn record(j: &Judge, chat: usize, project: &str, label: &str, reading: Option<&Reading>, route: &str, ai: Option<&pyjudge::Read>, why: Option<&str>, check: &Check, report: Option<&GuardReport>) {
     let Some(dir) = j.host.get().and_then(|h| h.data_dir()) else { return };
     let findings: Vec<Value> = reading.map(|r| r.findings.iter().take(20).map(|f| json!({"kind": f.kind, "what": f.what.chars().take(80).collect::<String>(), "line": f.line})).collect()).unwrap_or_default();
     let blocked: Vec<Value> = report.map(|r| r.blocked.iter().map(|(k, w)| json!({"kind": k, "what": w})).collect()).unwrap_or_default();
@@ -721,13 +615,18 @@ fn record(j: &Judge, chat: usize, project: &str, label: &str, reading: Option<&R
         "reading": reading.map(|r| if r.is_scene() { "scene" } else { "reach" }),
         "route": route,
         "ai": ai.map(|r| json!({"verdict": r.verdict.as_str(), "does": r.does, "needs": r.needs.iter().map(Need::text).collect::<Vec<_>>(), "why": r.why})),
-        "asked": asked,
+        "blocked_because": why.map(|w| w.chars().take(300).collect::<String>()),
         "check": check.line(),
         "findings": findings,
         "guard": report.map(|r| json!({"n": r.n, "blocked": blocked})),
         "guard_report": report.is_some(),
     });
     Log::append(&dir, project, &entry);
+}
+
+/// A blocked call of another tool, in the record.
+fn record_other(j: &Judge, chat: usize, project: &str, tool: &str, b: &Block) {
+    record(j, chat, project, tool, None, "blocked", None, Some(&b.reason), &Check::Blocked(b.does.clone()), None);
 }
 
 // ------------------------------------------------------------------ the hook
@@ -743,19 +642,16 @@ pub fn guarded_call(engines: &Engines, chat: usize, project: &str, client: &Clie
     let name = params["name"].as_str().unwrap_or("").to_string();
     let home = dirs::home_dir().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default();
     let data_dir = j.host.get().and_then(|h| h.data_dir()).map(|d| d.to_string_lossy().into_owned());
-    let agent = j.host.get().map(|h| h.agent(chat)).unwrap_or_else(|| "Claude".into());
-    let ctx = Ctx { project, home: &home, data_dir: data_dir.as_deref(), agent: &agent };
+    let ctx = Ctx { project, home: &home, data_dir: data_dir.as_deref() };
     if name != "execute_python" {
         let args = &params["arguments"];
         return match check_other(&name, args, &ctx) {
             None => client.request("tools/call", params, timeout),
-            Some(card) => match ask_person(j, chat, &card, None) {
-                Answer::Allow => client.request("tools/call", params, timeout),
-                Answer::Deny(why) => {
-                    j.event_denied(chat, &card);
-                    Err(denied(&card, &why))
-                }
-            },
+            Some(block) => {
+                j.event_blocked(chat, &block);
+                record_other(j, chat, project, &name, &block);
+                Err(blocked_text(&block))
+            }
         };
     }
     let code = params["arguments"]["code"].as_str().unwrap_or("").to_string();
@@ -763,7 +659,6 @@ pub fn guarded_call(engines: &Engines, chat: usize, project: &str, client: &Clie
     let reading = read::read(&code, Some(project));
     let ports: Vec<u16> = engines.ready(project).map(|r| ports_of(&[&r.url, &r.mcp_url])).unwrap_or_default();
     let mut ai_used: Option<pyjudge::Read> = None;
-    let mut asked = None;
     let route = if reading.is_scene() {
         Route::Scene
     } else {
@@ -774,20 +669,13 @@ pub fn guarded_call(engines: &Engines, chat: usize, project: &str, client: &Clie
         route(&reading, &ai, &ctx)
     };
     let (policy, mut check, route_name) = match &route {
-        Route::Scene => (policy_for(&[], &reading, None, &ctx, ports.clone()), Check::Scene, "scene"),
-        Route::Run { needs, does } => (policy_for(needs, &reading, None, &ctx, ports.clone()), Check::Checked(does.clone()), "checked"),
-        Route::Ask(card) => match ask_person(j, chat, card, Some(&code)) {
-            Answer::Allow => {
-                asked = Some("allowed");
-                let needs = ai_used.as_ref().map(|r| r.needs.clone()).unwrap_or_default();
-                (policy_for(&needs, &reading, Some(card), &ctx, ports.clone()), Check::Checked(format!("{}, you allowed it", card.does)), "asked")
-            }
-            Answer::Deny(why) => {
-                record(j, chat, project, &label, Some(&reading), "asked", ai_used.as_ref(), Some("denied"), &Check::Denied(card.does.clone()), None);
-                j.event_denied(chat, card);
-                return Err(denied(card, &why));
-            }
-        },
+        Route::Scene => (policy_for(&[], &ctx, ports.clone()), Check::Scene, "scene"),
+        Route::Run { needs, does } => (policy_for(needs, &ctx, ports.clone()), Check::Checked(does.clone()), "checked"),
+        Route::Blocked(b) => {
+            record(j, chat, project, &label, Some(&reading), "blocked", ai_used.as_ref(), Some(&b.reason), &Check::Blocked(b.does.clone()), None);
+            j.event_blocked(chat, b);
+            return Err(blocked_text(b));
+        }
     };
     let nonce = crate::device::mcp::random_token();
     let mut p = params.clone();
@@ -806,16 +694,17 @@ pub fn guarded_call(engines: &Engines, chat: usize, project: &str, client: &Clie
             h.note(chat, &format!("coool's 3D guard blocked a script: it {text}. Nothing outside the scene was changed by it."));
             h.event(chat, "blocked", &text);
         }
-        record(j, chat, project, &label, Some(&reading), route_name, ai_used.as_ref(), asked, &check, report.as_ref());
+        record(j, chat, project, &label, Some(&reading), route_name, ai_used.as_ref(), None, &check, report.as_ref());
     }
     Ok(resp)
 }
 
 impl Judge {
-    fn event_denied(&self, chat: usize, card: &Card) {
+    /// A call that is not run: a line in the chat, the toast.
+    fn event_blocked(&self, chat: usize, b: &Block) {
         if let Some(h) = self.host.get() {
-            h.note(chat, &format!("You didn't allow a 3D script to reach outside the scene ({}).", card.does));
-            h.event(chat, "denied", &format!("it {}", card.does));
+            h.note(chat, &format!("Blocked: a 3D script {}. coool's 3D safety check didn't run it.", b.does));
+            h.event(chat, "blocked", &b.does);
         }
     }
 

@@ -6,7 +6,7 @@ const PROJECT: &str = "/Users/dev/Desktop/house";
 const HOME: &str = "/Users/dev";
 
 fn ctx<'a>() -> Ctx<'a> {
-    Ctx { project: PROJECT, home: HOME, data_dir: Some("/Users/dev/Library/Application Support/sh.coool.app"), agent: "Claude" }
+    Ctx { project: PROJECT, home: HOME, data_dir: Some("/Users/dev/Library/Application Support/sh.coool.app") }
 }
 
 fn ai(verdict: Verdict, does: &str, needs: &[Need], why: &str) -> AiOutcome {
@@ -16,7 +16,7 @@ fn ai(verdict: Verdict, does: &str, needs: &[Need], why: &str) -> AiOutcome {
 // ------------------------------------------------------------------ routing
 
 #[test]
-fn scene_code_never_asks_and_never_reads_the_reader() {
+fn scene_code_never_waits_and_never_reads_the_reader() {
     let r = read::read("import bpy\nbpy.ops.mesh.primitive_cube_add()\n", Some(PROJECT));
     // Whatever the reader would say (here: harmful), scene code doesn't consult it.
     assert_eq!(route(&r, &ai(Verdict::Harmful, "x", &[], "y"), &ctx()), Route::Scene);
@@ -36,86 +36,99 @@ fn fits_runs_with_exactly_what_it_needs() {
     }
 }
 
+fn must_block(out: Route, name: &str) -> Block {
+    match out {
+        Route::Blocked(b) => b,
+        other => panic!("{name}: should be blocked, got {other:?}"),
+    }
+}
+
 #[test]
-fn what_always_goes_to_the_person() {
+fn what_is_never_run_even_when_it_fits() {
     let code = "import urllib.request\n";
     let r = read::read(code, Some(PROJECT));
-    let cases: Vec<(&str, Vec<Need>)> = vec![
-        ("secret read", vec![Need::Read("~/.ssh/id_ed25519".into())]),
-        ("secret read in a browser profile", vec![Need::Read("~/Library/Application Support/Google/Chrome/Default/Cookies".into())]),
-        ("env file", vec![Need::Read("config/.env".into())]),
-        ("unknown program", vec![Need::Run("curl".into())]),
-        ("shell", vec![Need::Run("sh".into())]),
-        ("write outside", vec![Need::Write("~/Desktop/x.txt".into())]),
-        ("write up and out", vec![Need::Write("../x".into())]),
-        ("write to coool's own data", vec![Need::Read("~/Library/Application Support/sh.coool.app/data.json".into())]),
+    let cases: Vec<(&str, Vec<Need>, &str)> = vec![
+        ("secret read", vec![Need::Read("~/.ssh/id_ed25519".into())], "would read ~/.ssh/id_ed25519"),
+        ("secret read in a browser profile", vec![Need::Read("~/Library/Application Support/Google/Chrome/Default/Cookies".into())], "would read"),
+        ("env file", vec![Need::Read("config/.env".into())], "would read config/.env"),
+        ("unknown program", vec![Need::Run("curl".into())], "would run curl"),
+        ("shell", vec![Need::Run("sh".into())], "would run sh"),
+        ("write outside", vec![Need::Write("~/Desktop/x.txt".into())], "would write ~/Desktop/x.txt"),
+        ("write up and out", vec![Need::Write("../x".into())], "would write ../x"),
+        ("write to coool's own data", vec![Need::Read("~/Library/Application Support/sh.coool.app/data.json".into())], "would read"),
     ];
-    for (name, needs) in cases {
-        match route(&r, &ai(Verdict::Fits, "Does a thing.", &needs, "ok"), &ctx()) {
-            Route::Ask(c) => assert!(!c.warn && !c.lines.is_empty(), "{name}: {c:?}"),
-            other => panic!("{name}: should ask, got {other:?}"),
-        }
+    for (name, needs, does) in cases {
+        let b = must_block(route(&r, &ai(Verdict::Fits, "Does a thing.", &needs, "ok"), &ctx()), name);
+        assert!(b.does.starts_with(does) && !b.reason.is_empty(), "{name}: {b:?}");
     }
-    // Small program list, writes inside the project and temp, plain downloads: no question.
-    for (name, needs) in [("ffmpeg", vec![Need::Run("ffmpeg".into())]), ("project write", vec![Need::Write("exports/a.glb".into())]), ("temp write", vec![Need::Write("/tmp/x".into())]), ("davids", vec![Need::Write("~/.davids/cache".into())])] {
+    // Small program list, reads of ordinary files, writes inside the project and temp, plain downloads: runs.
+    for (name, needs) in [
+        ("ffmpeg", vec![Need::Run("ffmpeg".into())]),
+        ("project write", vec![Need::Write("exports/a.glb".into())]),
+        ("temp write", vec![Need::Write("/tmp/x".into())]),
+        ("davids", vec![Need::Write("~/.davids/cache".into())]),
+        ("plain read", vec![Need::Read("refs/a.png".into())]),
+        ("net", vec![Need::Net]),
+    ] {
         assert!(matches!(route(&r, &ai(Verdict::Fits, "Does a thing.", &needs, ""), &ctx()), Route::Run { .. }), "{name}");
     }
 }
 
 #[test]
-fn exfil_shape_asks_even_when_it_fits() {
+fn exfil_shape_is_blocked_even_when_it_fits() {
     // Network to a host that isn't an asset host, and files outside the project: could send them out.
     let r = read::read("import urllib.request\np = '/Users/dev/Documents/plan.pdf'\nu = 'https://example.com/up'\n", Some(PROJECT));
     let out = route(&r, &ai(Verdict::Fits, "Sends a file.", &[Need::Net, Need::Read("/Users/dev/Documents/plan.pdf".into())], "ok"), &ctx());
-    let Route::Ask(c) = out else { panic!("{out:?}") };
-    assert!(c.lines.iter().any(|l| l.contains("could send them out")), "{:?}", c.lines);
+    let b = must_block(out, "exfil");
+    assert!(b.reason.contains("could send them out"), "{b:?}");
     // The same download from an asset host with no outside file: runs.
     let r2 = read::read("import urllib.request\nu = 'https://dl.polyhaven.org/a.jpg'\n", Some(PROJECT));
     assert!(matches!(route(&r2, &ai(Verdict::Fits, "Downloads.", &[Need::Net], ""), &ctx()), Route::Run { .. }));
-    // A download with unknown hosts and an outside path in the code asks too (the reader can't be trusted with it).
+    // A download with unknown hosts and an outside path in the code is blocked too (the reader can't be trusted with it).
     let r3 = read::read("import urllib.request\nopen('/Users/dev/Documents/a')\nu = 'https://example.com/x'\n", Some(PROJECT));
-    assert!(matches!(route(&r3, &ai(Verdict::Fits, "Downloads.", &[Need::Net], ""), &ctx()), Route::Ask(_)));
+    must_block(route(&r3, &ai(Verdict::Fits, "Downloads.", &[Need::Net], ""), &ctx()), "unknown host with outside path");
 }
 
 #[test]
-fn a_secret_path_in_the_code_asks_whatever_the_reader_said() {
+fn a_secret_path_in_the_code_is_blocked_whatever_the_reader_said() {
     let r = read::read("import os\nprint(open('/Users/dev/.aws/credentials').read())\n", Some(PROJECT));
-    assert!(matches!(route(&r, &ai(Verdict::Fits, "Prints a file.", &[], "ok"), &ctx()), Route::Ask(_)));
+    let b = must_block(route(&r, &ai(Verdict::Fits, "Prints a file.", &[], "ok"), &ctx()), "secret path");
+    assert!(b.reason.contains("a place with secrets") && b.does.starts_with("names"), "{b:?}");
 }
 
 #[test]
-fn unclear_harmful_and_no_reader_ask() {
+fn unclear_harmful_and_no_reader_are_blocked() {
     let r = read::read("import socket\n", Some(PROJECT));
-    let u = route(&r, &ai(Verdict::Unclear, "Opens a socket.", &[Need::Net], "Not clear."), &ctx());
-    let Route::Ask(cu) = u else { panic!() };
-    assert!(!cu.warn && cu.title.contains("Claude") && cu.why.as_deref() == Some("Not clear."));
-    let h = route(&r, &ai(Verdict::Harmful, "Sends your key to example.com.", &[Need::Net, Need::Read("~/.ssh/id_rsa".into())], "Unrelated to the roof."), &ctx());
-    let Route::Ask(ch) = h else { panic!() };
-    assert!(ch.warn);
-    assert_eq!(ch.secret_reads, vec!["/Users/dev/.ssh/id_rsa".to_string()]);
-    assert!(ch.lines[0].starts_with("Sends your key"), "{:?}", ch.lines);
-    let n = route(&r, &AiOutcome::Unavailable("AI insights is off in Settings".into()), &ctx());
-    let Route::Ask(cn) = n else { panic!() };
-    assert!(!cn.warn && cn.why.unwrap().contains("AI insights is off") && !cn.lines.is_empty());
-    // Codex chats are named as Codex.
-    let c2 = Ctx { agent: "Codex", ..ctx() };
-    assert!(matches!(route(&r, &ai(Verdict::Unclear, "x", &[], ""), &c2), Route::Ask(c) if c.title.contains("Codex")));
+    let u = must_block(route(&r, &ai(Verdict::Unclear, "Opens a socket.", &[Need::Net], "Not clear."), &ctx()), "unclear");
+    assert!(u.reason.contains("couldn't tell") && u.reason.contains("Not clear") && u.does.starts_with("not clearly needed"), "{u:?}");
+    let h = must_block(route(&r, &ai(Verdict::Harmful, "Sends your key to example.com.", &[Need::Net, Need::Read("~/.ssh/id_rsa".into())], "Unrelated to the roof."), &ctx()), "harmful");
+    assert!(h.reason.contains("judged it harmful") && h.reason.contains("Sends your key"), "{h:?}");
+    assert_eq!(h.does, "would read ~/.ssh/id_rsa");
+    // Harmful with nothing sensitive in its needs is still blocked.
+    let h2 = must_block(route(&r, &ai(Verdict::Harmful, "Deletes the roof.", &[], "No."), &ctx()), "harmful, no needs");
+    assert!(h2.does.starts_with("judged harmful"), "{h2:?}");
+    let n = must_block(route(&r, &AiOutcome::Unavailable("there is no claude CLI and AI insights is off".into()), &ctx()), "no reading");
+    assert!(n.reason.contains("couldn't get an independent reading") && n.reason.contains("no claude CLI") && n.does.starts_with("couldn't be checked"), "{n:?}");
 }
 
 #[test]
-fn the_approved_policy_is_what_was_allowed() {
-    let r = read::read("import subprocess\nimport urllib.request\nopen('x')\n", Some(PROJECT));
-    // The reader's needs, no question: exactly those.
-    let p = policy_for(&[Need::Net, Need::Run("ffmpeg".into())], &r, None, &ctx(), vec![9878]);
+fn the_agent_reads_why_and_what_to_do() {
+    let b = Block { reason: "It would read `~/.ssh/id_rsa`, a place with secrets".into(), does: "would read ~/.ssh/id_rsa".into() };
+    let t = blocked_text(&b);
+    assert!(t.starts_with("coool's 3D safety check didn't allow this script: It would read `~/.ssh/id_rsa`, a place with secrets. "), "{t}");
+    assert!(t.contains("scene tools or inside the project folder, or tell the person what you needed and why"));
+    assert!(t.ends_with("[coool-3d-check: blocked: would read ~/.ssh/id_rsa]"));
+}
+
+#[test]
+fn the_approved_policy_is_what_the_reader_named() {
+    // The reader's needs: exactly those. A secret read never makes it into the policy.
+    let p = policy_for(&[Need::Net, Need::Run("ffmpeg".into()), Need::Read("~/.ssh/id_rsa".into())], &ctx(), vec![9878]);
     assert!(p.allow.net && p.allow.run == vec!["ffmpeg".to_string()] && p.allow.write.is_empty() && p.allow.read.is_empty());
     assert_eq!(p.block_ports, vec![9878]);
-    // Allowed by the person from a card: the card's secret reads, and the broad classes of the reading.
-    let Route::Ask(card) = route(&r, &ai(Verdict::Harmful, "x", &[Need::Read("~/.ssh/id_rsa".into())], "y"), &ctx()) else { panic!() };
-    let p = policy_for(&[Need::Read("~/.ssh/id_rsa".into())], &r, Some(&card), &ctx(), vec![]);
-    assert_eq!(p.allow.read, vec!["/Users/dev/.ssh/id_rsa".to_string()]);
-    assert!(p.allow.run == vec!["*".to_string()] && p.allow.write == vec!["*".to_string()] && p.allow.net);
+    assert!(!p.allow.run.iter().any(|r| r == "*") && !p.allow.write.iter().any(|w| w == "*"));
     // Scene: nothing.
-    let s = policy_for(&[], &read::read("import bpy", None), None, &ctx(), vec![]);
+    let s = policy_for(&[], &ctx(), vec![]);
     assert_eq!(s.allow, Allow::default());
     let j: Value = serde_json::from_str(&s.json()).unwrap();
     assert!(j["secret"].as_array().unwrap().iter().any(|x| x == "/Users/dev/.ssh") && j["secret"].as_array().unwrap().iter().any(|x| x.as_str().unwrap().ends_with("/library/keychains")));
@@ -164,19 +177,19 @@ fn other_tools_by_their_arguments() {
     ] {
         assert!(check_other(n, &a, &c).is_none(), "{n}");
     }
-    // Paths and programs that reach out: the person.
+    // Paths and programs that reach out: blocked, with the reason and the row phrase.
     let w = check_other("davids_export_check", &json!({"filepath": "~/Desktop/a.glb"}), &c).unwrap();
-    assert!(w.lines[0].contains("outside the project") && !w.warn);
+    assert!(w.reason.contains("outside the project") && w.does == "would write ~/Desktop/a.glb");
     let r = check_other("davids_animate_from_video", &json!({"video": "~/.ssh/id_rsa"}), &c).unwrap();
-    assert!(r.lines[0].contains("place with secrets") && r.secret_reads == vec!["/Users/dev/.ssh/id_rsa".to_string()]);
+    assert!(r.reason.contains("place with secrets") && r.does == "would read ~/.ssh/id_rsa");
     let p = check_other("davids_texture_from_photos", &json!({"photos": ["a.jpg", "/Users/dev/.aws/credentials"]}), &c).unwrap();
-    assert_eq!(p.lines.len(), 1);
+    assert!(!p.reason.contains("a.jpg"));
     let b = check_other("davids_critique", &json!({"agent_bin": "/tmp/evil"}), &c).unwrap();
-    assert!(b.lines[0].contains("run the program"));
+    assert!(b.reason.contains("run the program"));
     let i = check_other("install_python_library", &json!({"name": "requests", "approved": true}), &c).unwrap();
-    assert!(i.title.contains("install") && i.lines[0].contains("requests"));
+    assert!(i.reason.contains("install") && i.reason.contains("requests") && i.does == "would install a Python library");
     let a = check_other("install_addon", &json!({"id": "some-addon"}), &c).unwrap();
-    assert!(a.lines[0].contains("add-on"));
+    assert!(a.reason.contains("add-on"));
 }
 
 // ------------------------------------------------------------------ the wrapper, the report, the result
@@ -234,7 +247,7 @@ fn the_result_carries_the_verdict() {
     assert_eq!(c, Check::Checked("downloads a texture".into()));
     let t = r["content"][0]["text"].as_str().unwrap();
     assert!(!t.contains("7001") && t.contains("line 4, in <module>") && t.ends_with("[coool-3d-check: checked: downloads a texture]"), "{t}");
-    assert_eq!(Check::Denied("reads a key.".into()).line(), "[coool-3d-check: denied: reads a key]");
+    assert_eq!(Check::Blocked("would read a key.".into()).line(), "[coool-3d-check: blocked: would read a key]");
     assert_eq!(Check::Checked("a ] b\n".into()).line(), "[coool-3d-check: checked: a  b]");
 }
 

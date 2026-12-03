@@ -371,10 +371,7 @@ function view3dRow(t: ToolCallLike, tool: string, i: Record<string, unknown>): T
       // The judge's verdict (lib/view3dJudge.ts) from the check line at the end of the result; the code never shows.
       const check = run ? null : parseJudgeCheck(t.output);
       const verdict = check ? judgeWords(check) : "";
-      if (check && (check.kind === "blocked" || check.kind === "denied")) {
-        const head = check.kind === "blocked" ? "Blocked" : "Not allowed";
-        return { ...base, soft: check.kind === "denied", label: head, detail: label ? `${q(label)} · ${verdict}` : verdict };
-      }
+      if (check && check.kind === "blocked") return { ...base, label: "Blocked", detail: label ? `${q(label)} · ${verdict}` : verdict };
       if (label) return { ...base, label: run ? "Building" : bad ? "Couldn't build" : "Built", detail: verdict ? `${q(label)} · ${verdict}` : q(label) };
       if (verdict) return { ...base, label: bad ? "Python failed in Blender" : "Ran Python", detail: verdict };
       return { ...base, label: run ? "Running Python in Blender" : bad ? "Python failed in Blender" : "Ran Python in Blender", detail: "" };

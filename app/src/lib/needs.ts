@@ -5,19 +5,16 @@
 import type { ChatItem } from "./chat";
 import type { Activity, Session } from "./types";
 import { patchFiles } from "./patch.ts";
-import { judgeAsk } from "./view3dJudge.ts";
 
 type Tool = Extract<ChatItem, { kind: "tool" }>;
 
 /** What a request is, in the page's terms (picks the icon, the payload view and the words). */
-export type NeedKind = "command" | "edit" | "write" | "fetch" | "device" | "judge" | "plan" | "tool" | "question" | "terminal" | "job" | "insight";
+export type NeedKind = "command" | "edit" | "write" | "fetch" | "device" | "plan" | "tool" | "question" | "terminal" | "job" | "insight";
 
 /** The kind of a permission request, from its tool and input. */
 export function permKind(tool: string, input: unknown): NeedKind {
   const i = (input ?? {}) as Record<string, unknown>;
   if (i.coool_device && typeof i.coool_device === "object") return "device";
-  // The 3D safety judge's question (APP_SPEC "3D safety"): its own kind, never read as the plain tool it asks under.
-  if (judgeAsk({ input })) return "judge";
   if (tool === "ExitPlanMode") return "plan";
   // Codex's apply_patch (lib/patch.ts): shown as diffs, like an Edit.
   if (/^(edit|multiedit)$/i.test(tool) || patchFiles(input)) return "edit";

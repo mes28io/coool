@@ -10,7 +10,7 @@ import { restartOffer } from "../lib/restartRules";
 import { type Chat, type ChatItem, chatTitle, useChats } from "../lib/chat";
 import { clockTime, fmtElapsed, folderName, homeShort, shortDetail, stripToolName } from "../lib/format";
 import { permissionWhat, rowText, toolChips, toolRow, type ToolRow } from "../lib/toolNames";
-import { judgeAsk, stripJudgeCheck } from "../lib/view3dJudge";
+import { stripJudgeCheck } from "../lib/view3dJudge";
 import { patchFiles, patchLead, patchPairs } from "../lib/patch";
 import { agentFill, fillModel, handoffLine, taskPrompt } from "../lib/agentFill";
 import { FillBar, Handoff } from "./AgentFill";
@@ -49,7 +49,7 @@ import { RiskTag } from "./RiskTag";
 import { LaterBar, useFolded, useQuestionLater } from "./QuestionLater";
 import { digitPick, isTyping, keyQuestion } from "../lib/questionKeys";
 import { NoteBubble } from "./SteerStrip";
-import { IAlert, IChevron, ICheck, IClose, ICube, IDiff, IFile, IGlobe, IMac, IPhone, IRefresh, IReturn, ITerminal } from "./icons";
+import { IAlert, IChevron, ICheck, IClose, IDiff, IFile, IGlobe, IMac, IPhone, IRefresh, IReturn, ITerminal } from "./icons";
 import { PERMISSION_MODES } from "./ChatComposer";
 import { ModelTag } from "./Models";
 import { Button, cx, ease, JumpToBottom, Kbd, LiveClock, ProviderMark, StatusDot, TokenCount } from "./primitives";
@@ -1141,8 +1141,6 @@ export const deviceAsk = (p: Pick<Perm, "input">): DeviceAsk | null => {
 export function permDetail(p: Perm, cwd: string): { lead: string; body: string; full?: string; note?: string } {
   const dev = deviceAsk(p);
   if (dev) return { lead: dev.lead, body: dev.body, note: dev.note ?? undefined };
-  const judge = judgeAsk(p);
-  if (judge) return { lead: "run a 3D script that reaches outside the scene", body: judge.title, note: judge.why ?? undefined };
   const i = (p.input ?? {}) as Record<string, unknown>;
   if (typeof i.command === "string")
     return {
@@ -1221,97 +1219,8 @@ export function RememberRow({ option, quick, onPick }: { option: RememberOption;
   );
 }
 
-/**
- * The 3D safety judge's question (APP_SPEC "3D safety"): plain sentences about what the script would do, the
- * independent reader's one sentence, the code only behind a toggle. "Don't allow" is the focused button; there is no
- * "always": the request carries no remember options and ⌘↵ never allows it.
- */
-export function JudgeCard({ item, chat }: { item: Perm; chat: Chat }) {
-  const j = judgeAsk(item);
-  const [code, setCode] = useState(false);
-  const card = useRef<HTMLDivElement | null>(null);
-  const open = item.answer === null && chat.running;
-  useEffect(() => {
-    if (open) card.current?.querySelector<HTMLElement>("[data-judge-deny]")?.focus({ preventScroll: true });
-  }, [open]);
-  if (!j) return null;
-  const warn = j.tone === "warn";
-  const tint = warn ? "var(--error)" : "var(--status-needs)";
-  return (
-    <AnimatePresence mode="wait" initial={false}>
-      {open ? (
-        <motion.div
-          key="ask"
-          initial={{ opacity: 0, y: 8, scale: 0.99 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, scale: 0.985, transition: { duration: 0.14 } }}
-          transition={{ type: "spring", stiffness: 420, damping: 32 }}
-          className={cx("rounded-[14px] border bg-raised shadow-card", !warn && "attn-card")}
-          style={{ borderColor: `color-mix(in oklab, ${tint} ${warn ? 55 : 30}%, var(--border))` }}
-          ref={card}
-          data-approval={item.requestId}
-          data-judge-approval={j.tone}
-        >
-          <div className="flex items-start gap-2 px-3.5 pb-1.5 pt-3.5">
-            <span className={cx("mt-px flex size-[24px] shrink-0 items-center justify-center rounded-[6px]", warn ? "text-err-text" : "text-needs-text")} style={{ background: `color-mix(in oklab, ${tint} 16%, transparent)` }}>
-              {warn ? <IAlert size={15} /> : <ICube size={15} />}
-            </span>
-            <span className={cx("min-w-0 flex-1 text-title font-semibold tracking-[-0.01em]", warn ? "text-err-text" : "text-fg")} data-judge-title>
-              {j.title}
-            </span>
-          </div>
-          <div className="px-3.5">
-            {j.lines.length > 0 && (
-              <ul className="flex flex-col gap-1 text-base text-fg/90" data-judge-lines>
-                {j.lines.map((l, i) => (
-                  <li key={i} className="flex gap-2">
-                    <span className="mt-[9px] size-[4px] shrink-0 rounded-full bg-dim" aria-hidden />
-                    <span className="min-w-0 break-words">
-                      <Ticks text={l} />
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {j.why && (
-              <div className={cx("mt-2 rounded-[8px] border px-2.5 py-1.5 text-small", warn ? "text-err-text" : "text-dim")} style={{ borderColor: `color-mix(in oklab, ${tint} 30%, var(--border))`, background: `color-mix(in oklab, ${tint} 7%, transparent)` }} data-judge-why>
-                <Ticks text={j.why} />
-              </div>
-            )}
-            {j.code && (
-              <div className="mt-2">
-                <button type="button" onClick={() => setCode(!code)} aria-expanded={code} className="flex items-center gap-1 text-small text-dim hover:text-fg" data-judge-code-toggle>
-                  <FoldChevron open={code} />
-                  {code ? "Hide the code" : "Show the code"}
-                </button>
-                {code && <RedactedPre className="selectable mt-1.5 max-h-[220px] overflow-auto whitespace-pre-wrap break-all rounded-[8px] border border-hairline bg-bg px-3 py-2 font-mono text-mono-small text-fg/90" text={j.code} />}
-              </div>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-2 px-3.5 pb-3.5 pt-2.5">
-            <Button variant="primary" onClick={() => answerPermission(chat.id, item.requestId, "deny")} data-deny data-judge-deny>
-              Don't allow
-            </Button>
-            <Button variant="ghost" onClick={() => answerPermission(chat.id, item.requestId, "allow")} title="Allow this script once" data-allow-once>
-              Allow once
-            </Button>
-            <span className="ml-auto text-small text-faint">The turn is paused until you answer</span>
-          </div>
-        </motion.div>
-      ) : (
-        <motion.div key="done" initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.22, ease }} className="flex min-w-0 items-center gap-2 px-1 text-small" data-approval-done={item.answer ?? ""}>
-          {item.answer === "deny" ? <IClose size={14} className="shrink-0 text-err-text" /> : <ICheck size={14} className="shrink-0 text-accent-text" />}
-          <span className={cx("shrink-0 font-medium", item.answer === "deny" ? "text-err-text/90" : "text-accent-text")}>{item.answer === "deny" ? "Not allowed" : "Allowed once"}</span>
-          <span className="min-w-0 truncate text-dim">· {j.title}</span>
-        </motion.div>
-      )}
-    </AnimatePresence>
-  );
-}
-
 function Approval({ item, chat }: { item: Perm; chat: Chat }) {
   if (item.tool === "ExitPlanMode") return <PlanApproval item={item} chat={chat} />;
-  if (judgeAsk(item)) return <JudgeCard item={item} chat={chat} />;
   const d = permDetail(item, chat.cwd);
   const dev = deviceAsk(item);
   const who = chat.provider === "claude" ? "Claude" : "Codex";

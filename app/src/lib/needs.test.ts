@@ -30,8 +30,6 @@ test("permKind: commands, edits, writes, pages, devices, plans and other tools",
   assert.equal(permKind("Write", { file_path: "/a", content: "x" }), "write");
   assert.equal(permKind("WebFetch", { url: "https://a.dev" }), "fetch");
   assert.equal(permKind("Browser", { coool_device: { device: "browser", lead: "use the Browser" } }), "device");
-  assert.equal(permKind("3D", { coool_judge: { title: "Let it?", tone: "ask", lines: [], why: null, code: "x" } }), "judge");
-  assert.equal(permKind("3D", { coool_judge: {} }), "tool");
   assert.equal(permKind("ExitPlanMode", { plan: "# x" }), "plan");
   assert.equal(permKind("mcp__github__create_pull_request", { title: "x" }), "tool");
 });

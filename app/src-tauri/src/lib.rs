@@ -704,7 +704,7 @@ impl device::gate::Asker for ChatAsker {
     }
 }
 
-/// The 3D judge's view of the app (view3d/judge.rs): the chat it asks in, the person's words, the independent reader,
+/// The 3D judge's view of the app (view3d/judge.rs): the chat's timeline, the person's words, the independent reader,
 /// the record's folder.
 struct JudgeHost {
     core: std::sync::Weak<Core>,
@@ -720,19 +720,6 @@ impl JudgeHost {
 }
 
 impl view3d::judge::Host for JudgeHost {
-    fn ask(&self, chat: usize, summary: &str, input: serde_json::Value) -> Option<(String, std::sync::mpsc::Receiver<coool_core::chat::ExternalAnswer>)> {
-        // No remember options: there is no "always allow" for reaching outside the scene.
-        let r = self.handle(chat)?.ask("3D", summary, input, Vec::new());
-        if let Some(core) = self.core.upgrade() {
-            core.pump_waker.kick();
-        }
-        r
-    }
-    fn withdraw(&self, chat: usize, id: &str, note: &str) {
-        if let Some(h) = self.handle(chat) {
-            h.withdraw(id, note);
-        }
-    }
     fn note(&self, chat: usize, text: &str) {
         if let Some(h) = self.handle(chat) {
             h.note(text);
@@ -775,15 +762,26 @@ impl view3d::judge::Host for JudgeHost {
                 _ => AiOutcome::Unavailable("AI insights is off".into()),
             };
         }
+        // The person's own Claude subscription: a tool-less one-shot of the installed `claude` CLI.
+        let mut cli_err = None;
+        if let Some(claude) = env::which("claude") {
+            match coool_core::pyjudge::read_code_cli(&claude.to_string_lossy(), req) {
+                Ok(r) => return AiOutcome::Read(r),
+                Err(e) => cli_err = Some(format!("{e:#}").chars().take(120).collect::<String>()),
+            }
+        }
+        // No `claude` (a Codex-only person), or it couldn't answer: the insights key when it is enabled.
         let slot = core.insights.lock().unwrap().take_slot();
         match slot {
-            insights::Slot::Off => AiOutcome::Unavailable("AI insights is off in Settings".into()),
-            insights::Slot::NoKey => AiOutcome::Unavailable("no Anthropic key for AI insights".into()),
-            insights::Slot::Limited => AiOutcome::Unavailable("the hourly cap of AI insights is reached".into()),
             insights::Slot::Go(key) => match coool_core::pyjudge::read_code(&key, req) {
                 Ok((r, _usd)) => AiOutcome::Read(r),
-                Err(e) => AiOutcome::Unavailable(format!("{e:#}").chars().take(120).collect()),
+                Err(e) => AiOutcome::Unavailable(cli_err.unwrap_or_else(|| format!("{e:#}").chars().take(120).collect())),
             },
+            other => AiOutcome::Unavailable(cli_err.unwrap_or_else(|| match other {
+                insights::Slot::Off => "there is no claude CLI and AI insights is off".into(),
+                insights::Slot::NoKey => "there is no claude CLI and no Anthropic key for AI insights".into(),
+                _ => "there is no claude CLI and the hourly cap of AI insights is reached".into(),
+            })),
         }
     }
     fn event(&self, chat: usize, kind: &str, text: &str) {
@@ -795,11 +793,6 @@ impl view3d::judge::Host for JudgeHost {
             Some(t) => Some(t.dir().join(".coool-judge")),
             None => self.app.path().app_local_data_dir().ok(),
         }
-    }
-    fn agent(&self, chat: usize) -> String {
-        let Some(core) = self.core.upgrade() else { return "Claude".into() };
-        let chats = core.chats.lock().unwrap();
-        if chats.get(&chat).is_some_and(|c| c.title.starts_with("Codex")) { "Codex".into() } else { "Claude".into() }
     }
 }
 
@@ -2636,11 +2629,8 @@ pub fn run() {
             if let Some(dir) = davids_dir {
                 view3d::mcp::set_dir(&engines, dir);
             }
-            // The 3D judge asks in the chat, reads through the insights key, and keeps its record in coool's data folder.
+            // The 3D judge never asks: it reads through the person's `claude` CLI (the insights key as a fallback) and keeps its record in coool's data folder.
             engines.judge.set_host(Box::new(JudgeHost { core: Arc::downgrade(&c), app: handle.clone() }));
-            if let Some(ms) = std::env::var("COOOL_GATE_TIMEOUT_MS").ok().and_then(|v| v.parse::<u64>().ok()).filter(|_| c.selftest.is_some()) {
-                engines.judge.set_timeout(std::time::Duration::from_millis(ms));
-            }
             let eng = engines.clone();
             c.hub.lock().unwrap().set_chat_mcp(Some(Box::new(move |id, opts| d.mcp.server_for(id, &opts.cwd, opts.provider).into_iter().chain(lad.server_for(id, opts)).chain(eng.mcp.server_for(&eng, id, &opts.cwd)).collect())));
             // Chats a chat host kept running while coool was closed (or across an update): taken in again.
