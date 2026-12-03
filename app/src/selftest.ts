@@ -7880,6 +7880,7 @@ scenarios.restart = (c: Ctx) => restartScenarios({ dir: c.cfg.dir, log, sleep, w
 // `view3d` (selftestView3d.ts): the 3D panel with the stand-in engine and CLI (app/scripts/view3d-e2e.sh): the davids
 // server, the engine's start and stop, the page over the panel, chips, error states. No model, no Blender. Not in `all`.
 scenarios.view3d = (c: Ctx) => view3dScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s), invoke: (cmd, a) => invoke(cmd, a) }).view3d();
+scenarios["view3d-cli"] = (c: Ctx) => view3dScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s), invoke: (cmd, a) => invoke(cmd, a) })["view3d-cli"]();
 
 // `steer-queue` (selftestSteer.ts): queued and Now notes against the stand-in Claude CLI in queue mode (background
 // tasks whose notifications get turns of their own, a subagent step, a restart), in the chat host and inside coool

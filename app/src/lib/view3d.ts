@@ -25,6 +25,30 @@ export const useView3d = create<{ byProject: Record<string, View3dState>; projec
   stats: {},
 }));
 
+/** Chats whose agent called a davids tool while their 3D panel was closed: their panel opens (by itself) as soon as
+ *  the chat is on screen. */
+export const useView3dAsks = create<{ chats: Record<number, true> }>(() => ({ chats: {} }));
+
+let asksWired = false;
+/** Listens for the engine's "open this chat's 3D panel" asks (once). */
+export function listenOpenAsks() {
+  if (asksWired) return;
+  asksWired = true;
+  wire();
+  api().onView3dOpenAsk(({ chat }) => useView3dAsks.setState((s) => ({ chats: { ...s.chats, [chat]: true } })));
+}
+
+/** Takes `chat`'s ask (true once). */
+export function takeOpenAsk(chat: number): boolean {
+  if (!useView3dAsks.getState().chats[chat]) return false;
+  useView3dAsks.setState((s) => {
+    const chats = { ...s.chats };
+    delete chats[chat];
+    return { chats };
+  });
+  return true;
+}
+
 /** Each chat's pick, by chat id: chips above its composer, sent with its next prompt. */
 export const useView3dPicks = create<{ byChat: Record<number, View3dPick> }>(() => ({ byChat: {} }));
 

@@ -8,11 +8,13 @@
 //!   and [`Proc`]'s drop closes stdin, then SIGTERMs and finally SIGKILLs the group.
 //! - [`webview`]: the page (`url?embed=1&theme=…`) in a native child webview without browser chrome; its
 //!   `selection` / `pins` / `stats` messages are read for the composer's chips.
-//! - [`mcp`]: the `davids` MCP server each chat gets (a stdio relay like `coool-device`'s), live while that chat's 3D
-//!   panel is open: it forwards to the engine's own MCP server (streamable HTTP, bearer token) and tells the CLI when
-//!   the tool list changes.
+//! - [`mcp`]: the `davids` MCP server each chat gets (a stdio relay like `coool-device`'s) while Davids is installed:
+//!   it always lists the engine's tools (cached per engine build), and the first call starts the chat's engine and
+//!   opens its 3D panel by itself ([`Engines::ensure_for_agent`]), then forwards to the engine's own MCP server
+//!   (streamable HTTP, bearer token).
 //!
-//! Nothing runs while no 3D panel is open: no engine, no poll, no thread beyond the relay's idle socket.
+//! Nothing runs while no 3D panel is open and no agent called a 3D tool: no engine, no poll, no thread beyond the
+//! relay's idle socket (and, once per engine build, a short engine run that lists its tools).
 
 pub mod mcp;
 pub mod webview;
@@ -181,6 +183,8 @@ struct Engine {
     ready: Option<Ready>,
     /// Since when no panel holds it.
     idle_since: Option<Instant>,
+    /// The agent's last davids tool call (the engine also stays [`IDLE`] after it).
+    last_call: Option<Instant>,
 }
 
 /// One open 3D panel: its project and the chat whose agent gets the tools (none for a session outside coool).
@@ -203,6 +207,8 @@ pub struct Engines {
     pub mcp: mcp::Relay,
     /// Tests: this executable instead of [`engine_bin`]'s.
     bin: Mutex<Option<PathBuf>>,
+    /// Chats whose panel an agent's call asked to open (the self-test and tests read it).
+    pub asked_open: Mutex<Vec<usize>>,
 }
 
 #[derive(Serialize, Clone)]
@@ -218,7 +224,7 @@ impl Engines {
         let _ = self.idle.set(idle.unwrap_or(IDLE));
     }
 
-    fn bin(&self) -> Result<PathBuf, PathBuf> {
+    pub(crate) fn bin(&self) -> Result<PathBuf, PathBuf> {
         match self.bin.lock().unwrap().clone() {
             Some(p) if is_executable(&p) => Ok(p),
             Some(p) => Err(p),
@@ -228,6 +234,64 @@ impl Engines {
 
     fn idle(&self) -> Duration {
         self.idle.get().copied().unwrap_or(IDLE)
+    }
+
+    /// Ask the window to open `chat`'s 3D panel (the agent called a davids tool while it was closed).
+    fn ask_open(&self, chat: usize, project: &str) {
+        self.asked_open.lock().unwrap().push(chat);
+        if let Some(app) = self.app.get() {
+            let _ = app.emit_to("main", "view3d-open", serde_json::json!({ "chat": chat, "project": project }));
+        }
+    }
+
+    /// The agent of `chat` calls a davids tool: its project's engine runs (started now if it doesn't, with the chat's
+    /// 3D panel opened by itself, as if the person clicked the cube) and is live when this returns. Err: a sentence
+    /// for the agent.
+    pub fn ensure_for_agent(self: &Arc<Self>, chat: usize, project: &str) -> Result<Ready, String> {
+        self.start_reaper();
+        if let Some(e) = self.engines.lock().unwrap().get_mut(project) {
+            e.last_call = Some(Instant::now());
+        }
+        if self.project_of_chat(chat).is_none() {
+            self.ask_open(chat, project);
+        }
+        if let Some(r) = self.ready(project) {
+            return Ok(r);
+        }
+        if !matches!(self.state(project), EngineState::Starting) {
+            self.start(project);
+        }
+        if let Some(e) = self.engines.lock().unwrap().get_mut(project) {
+            e.last_call = Some(Instant::now());
+        }
+        let wait = std::env::var("COOOL_VIEW3D_START_MS").ok().and_then(|v| v.parse().ok()).map(Duration::from_millis).unwrap_or(START_TIMEOUT) + Duration::from_secs(5);
+        let until = Instant::now() + wait;
+        loop {
+            match self.state(project) {
+                EngineState::Live { .. } => {
+                    if let Some(r) = self.ready(project) {
+                        return Ok(r);
+                    }
+                }
+                EngineState::Error { message, detail, .. } => {
+                    let hint = detail.filter(|d| d.contains("looked for")).map(|d| format!(" {d}")).unwrap_or_default();
+                    return Err(format!("The 3D engine couldn't start: {message}{hint} Tell the person; they can retry from the 3D panel (Try again)."));
+                }
+                EngineState::Stopped => return Err("The 3D engine was stopped while starting (the person pressed Stop engine). Ask before starting it again.".into()),
+                EngineState::Starting => {}
+            }
+            if Instant::now() > until {
+                return Err(format!("The 3D engine didn't start within {} s. Tell the person; the 3D panel shows what it is doing.", wait.as_secs()));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// A davids tool call ended: the idle clock starts again from now.
+    pub fn agent_called(&self, project: &str) {
+        if let Some(e) = self.engines.lock().unwrap().get_mut(project) {
+            e.last_call = Some(Instant::now());
+        }
     }
 
     fn emit(&self, project: &str, state: &EngineState) {
@@ -326,7 +390,7 @@ impl Engines {
         let old = {
             let mut g = self.engines.lock().unwrap();
             let held = self.holders.lock().unwrap().values().any(|h| h.project == project);
-            let e = g.entry(project.to_string()).or_insert(Engine { run, state: EngineState::Stopped, proc: None, ready: None, idle_since: None });
+            let e = g.entry(project.to_string()).or_insert(Engine { run, state: EngineState::Stopped, proc: None, ready: None, idle_since: None, last_call: None });
             e.run = run;
             e.state = EngineState::Starting;
             e.ready = None;
@@ -436,6 +500,11 @@ impl Engines {
         };
         let st = EngineState::Live { url: ready.url.clone(), version: ready.version.clone(), pid: ready.pid, blender_pid: ready.blender_pid };
         self.mcp.engine_started(project);
+        // The tool list every chat gets is this engine's own (kept on disk per engine build).
+        if let Ok(bin) = self.bin() {
+            let (me, r) = (self.clone(), ready.clone());
+            let _ = std::thread::Builder::new().name("view3d tools".into()).spawn(move || me.mcp.refresh_tools(&bin, &r, &me));
+        }
         self.set_state(project, run, st, Some(ready));
         loop {
             std::thread::sleep(Duration::from_millis(500));
@@ -479,7 +548,7 @@ impl Engines {
         }
     }
 
-    /// Engines whose project has had no open panel for [`IDLE`] stop.
+    /// Engines whose project has had no open panel and no agent call for [`IDLE`] stop.
     fn reap(self: &Arc<Self>) {
         let idle = self.idle();
         let due: Vec<String> = self
@@ -487,7 +556,7 @@ impl Engines {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(_, e)| e.proc.is_some() && e.idle_since.is_some_and(|t| t.elapsed() >= idle))
+            .filter(|(_, e)| e.proc.is_some() && e.idle_since.is_some_and(|t| t.elapsed() >= idle) && e.last_call.is_none_or(|t| t.elapsed() >= idle))
             .map(|(k, _)| k.clone())
             .collect();
         for p in due {
@@ -515,6 +584,11 @@ impl Engines {
         *self.bin.lock().unwrap() = p;
     }
 
+    /// All chats with a `davids` server (their CLIs are told when the cached tool list changes).
+    pub fn all_chats(&self) -> Vec<usize> {
+        self.mcp.chats()
+    }
+
     /// Projects with an engine process, for the self-test.
     pub fn running(&self) -> Vec<String> {
         self.engines.lock().unwrap().iter().filter(|(_, e)| e.proc.is_some()).map(|(k, _)| k.clone()).collect()
@@ -522,7 +596,7 @@ impl Engines {
 }
 
 /// The folder the panel is for: the chat's own, with symlinks resolved (one engine per real folder).
-fn project_key(project: &str) -> Result<String, String> {
+pub fn project_key(project: &str) -> Result<String, String> {
     let p = project.trim();
     if p.is_empty() || !p.starts_with('/') {
         return Err("the 3D panel needs the chat's project folder (an absolute path)".into());

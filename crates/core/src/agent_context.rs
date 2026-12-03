@@ -88,7 +88,7 @@ pub fn text(cli: Cli, c: &AgentContext, helpers: bool) -> String {
         s.push_str("\n- `pilot_run`: hand it routine multi-step navigation or forms, with `success` checks; faster than step-by-step calls.");
     }
     if c.view3d {
-        s.push_str("\n\n3D panel (`davids` tools, while it is open): this project's Blender viewport, live; the person watches, selects and pins there. Change the scene through those tools; `get_view_context` gives \"this\" and \"here\" (their selection and pins, world metres). A 3D change is done only once you have seen it there.");
+        s.push_str("\n\n3D (`davids` tools): for any 3D request (a model, scene, asset, animation, render, \"make a … for my game/app\") use them directly; the first call opens the 3D panel by itself (the person watches, selects, pins: `get_view_context`). Follow the project's PROJECT.md, HISTORY.md, skills/. A 3D change is done once seen there.");
     }
     if helpers {
         s.push_str("\n\nHelpers show in the person's Jobs panel; parallel helpers that change files each get their own git worktree.");
@@ -129,7 +129,7 @@ mod tests {
             assert!(!bare.contains(absent), "{absent} in {bare}");
         }
         let full = text(Cli::Claude, &all(), true);
-        for present in ["`show` screenshots", "Browser panel", "is done only once you have opened it there", "a project file's path", "iPhone simulator", "Sandboxed Mac", "never to the person's desktop", "pilot_run", "`success`", "Jobs panel", "git worktree", "from their phone", "outcome", "3D panel", "`get_view_context`", "selection and pins", "done only once you have seen it there"] {
+        for present in ["`show` screenshots", "Browser panel", "is done only once you have opened it there", "a project file's path", "iPhone simulator", "Sandboxed Mac", "never to the person's desktop", "pilot_run", "`success`", "Jobs panel", "git worktree", "from their phone", "outcome", "3D (`davids` tools)", "any 3D request", "use them directly", "opens the 3D panel by itself", "`get_view_context`", "PROJECT.md, HISTORY.md, skills/", "done once seen there"] {
             assert!(full.contains(present), "{present} missing");
         }
         // Only the browser: no iPhone or Mac line, the pilot still (it drives the browser too).
@@ -140,7 +140,7 @@ mod tests {
         assert!(!all().without_view3d().view3d);
         // Only the 3D panel: its paragraph, no device list.
         let d3 = text(Cli::Claude, &AgentContext { view3d: true, ..Default::default() }, false);
-        assert!(d3.contains("3D panel") && !d3.contains("Your own devices"));
+        assert!(d3.contains("3D panel") && d3.contains("game/app") && !d3.contains("Your own devices"));
     }
 
     #[test]

@@ -6,10 +6,13 @@
 //! `tools/list` and `tools/call` to the engine of the chat's project (streamable HTTP at the engine's `mcp_url`, with
 //! `Authorization: Bearer <token>`; the token never leaves coool).
 //!
-//! The tools exist only while the chat's 3D panel is open and its engine is live: otherwise `tools/list` is empty and
-//! a call gets an error saying what to do. The server announces `tools.listChanged` and sends
-//! `notifications/tools/list_changed` to the chat's CLI whenever that flips, so the agent gets the tools when the
-//! panel opens, without a restart (a CLI that ignores the notification sees them after Restart).
+//! The tool list is the same in every chat and never depends on the panel: the engine's own `tools/list`, cached on
+//! disk per engine build (`davids-tools.json` in coool's socket folder; filled by a short engine run when coool starts
+//! with a new Davids, refreshed whenever an engine goes live), else the snapshot built into coool. So nothing waits
+//! on `list_changed` or a restart: the agent has the tools from its first turn. The first call starts the chat's
+//! engine and opens its 3D panel by itself ([`Engines::ensure_for_agent`]); the call returns once the engine is live
+//! (or with a sentence saying why it can't start). The server still sends `notifications/tools/list_changed` when the
+//! cached list changes (a new Davids).
 
 use super::Engines;
 use serde_json::{Value, json};
@@ -17,7 +20,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -29,10 +32,13 @@ const TOKEN_ENV: &str = "COOOL_DAVIDS_TOKEN";
 const CALL_TIMEOUT: Duration = Duration::from_secs(900);
 const QUICK_TIMEOUT: Duration = Duration::from_secs(20);
 
-pub const INSTRUCTIONS: &str = "Davids View: the 3D panel beside this chat shows Blender's viewport of this project, live; the person watches it and selects or pins things there. Change the scene with these tools. `get_view_context` returns what \"this\" and \"here\" mean (their selection and pins, in world metres). A change is done only once you have seen it in the viewport.";
+pub const INSTRUCTIONS: &str = "Davids View: Blender as this project's 3D engine. Use these tools directly for any 3D request; the first call starts the engine and opens the 3D panel beside this chat by itself (no need to ask). The person watches the viewport live and selects or pins things there: `get_view_context` returns what \"this\" and \"here\" mean (their selection and pins, in world metres). A change is done only once you have seen it in the viewport.";
 
-/// What a call gets while the chat's 3D panel is closed.
-pub const CLOSED: &str = "The 3D panel isn't open in this chat, so the davids tools are off. Ask the person to open it (the cube button in the chat's header); the tools come back once its engine is live.";
+/// What a call gets when coool doesn't know the chat's project folder.
+pub const NO_PROJECT: &str = "This chat has no project folder, so the 3D engine has nowhere to keep the scene. Ask the person to open the chat in a project folder.";
+
+/// The engine's tools as of this build of coool (until the engine's own list is cached).
+const BUILTIN_TOOLS: &str = include_str!("davids-tools.json");
 
 #[derive(Default)]
 pub struct Relay {
@@ -43,16 +49,30 @@ pub struct Relay {
     conns: Mutex<HashMap<usize, Vec<Arc<Mutex<UnixStream>>>>>,
     /// Per project: the client of its live engine.
     clients: Mutex<HashMap<String, Arc<Client>>>,
+    /// Per chat: its project folder (where its engine runs when the agent calls a tool).
+    cwds: Mutex<HashMap<usize, String>>,
+    /// The engine's `tools/list` result and the engine build it came from (see [`stamp`]).
+    tools: Mutex<Option<(String, Value)>>,
+    cache: OnceLock<PathBuf>,
+    filling: AtomicBool,
+}
+
+/// What identifies an engine build: its path, size and modification time.
+pub fn stamp(bin: &Path) -> String {
+    let m = std::fs::metadata(bin).ok();
+    let mtime = m.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    format!("{}|{}|{mtime}", bin.display(), m.map_or(0, |m| m.len()))
 }
 
 impl Relay {
     /// The MCP server entry for a chat coool is starting: only while Davids is installed and the socket is up.
-    pub fn server_for(&self, chat: usize) -> Option<coool_core::chat::McpServer> {
+    pub fn server_for(&self, chat: usize, cwd: &str) -> Option<coool_core::chat::McpServer> {
         let socket = self.socket.get()?;
         super::engine_bin().ok()?;
         let exe = std::env::current_exe().ok()?;
         let token = crate::device::mcp::random_token();
         self.tokens.lock().unwrap().insert(token.clone(), chat);
+        self.cwds.lock().unwrap().insert(chat, cwd.to_string());
         Some(coool_core::chat::McpServer {
             name: SERVER_NAME.into(),
             command: exe.to_string_lossy().into_owned(),
@@ -66,10 +86,116 @@ impl Relay {
     }
 
     /// A hosted chat taken in again after a relaunch: its proxy's token names it again.
-    pub fn adopt(&self, chat: usize, mcp: &[coool_core::chat::McpServer]) {
+    pub fn adopt(&self, chat: usize, mcp: &[coool_core::chat::McpServer], cwd: &str) {
+        self.cwds.lock().unwrap().insert(chat, cwd.to_string());
         if let Some(t) = mcp.iter().find(|m| m.name == SERVER_NAME).and_then(|m| m.env.iter().find(|(k, _)| k == TOKEN_ENV)).map(|(_, v)| v.clone()) {
             self.tokens.lock().unwrap().insert(t, chat);
         }
+    }
+
+    /// Every chat with a `davids` server.
+    pub fn chats(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = self.tokens.lock().unwrap().values().copied().collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    /// Sets a chat's project folder (tests).
+    #[cfg(test)]
+    pub fn set_cwd(&self, chat: usize, cwd: &str) {
+        self.cwds.lock().unwrap().insert(chat, cwd.to_string());
+    }
+
+    /// The `tools/list` result every chat gets: the cached list of the installed engine build, else the built-in one.
+    pub fn tools_result(&self, engines: &Engines) -> Value {
+        let current = engines.bin().ok().map(|b| stamp(&b));
+        if let Some((st, v)) = self.tools.lock().unwrap().as_ref()
+            && current.as_deref().is_none_or(|c| c == st)
+        {
+            return v.clone();
+        }
+        serde_json::from_str(BUILTIN_TOOLS).unwrap_or_else(|_| json!({ "tools": [] }))
+    }
+
+    /// Is the cached list the installed engine's own (not the built-in snapshot)?
+    pub fn tools_cached(&self, engines: &Engines) -> bool {
+        let current = engines.bin().ok().map(|b| stamp(&b));
+        self.tools.lock().unwrap().as_ref().is_some_and(|(st, _)| current.as_deref() == Some(st.as_str()))
+    }
+
+    fn store_tools(&self, engines: &Engines, st: String, v: Value) {
+        if v["tools"].as_array().is_none_or(Vec::is_empty) {
+            return;
+        }
+        let changed = {
+            let mut g = self.tools.lock().unwrap();
+            let changed = g.as_ref().is_none_or(|(_, old)| *old != v);
+            *g = Some((st.clone(), v.clone()));
+            changed
+        };
+        if let Some(p) = self.cache.get() {
+            let tmp = p.with_extension("json.tmp");
+            if std::fs::write(&tmp, json!({ "engine": st, "result": v }).to_string()).is_ok() {
+                let _ = std::fs::rename(&tmp, p);
+            }
+        }
+        if changed {
+            self.changed(&engines.all_chats());
+        }
+    }
+
+    /// A live engine's own tool list becomes the cached one.
+    pub fn refresh_tools(&self, bin: &Path, ready: &super::Ready, engines: &Engines) {
+        let c = Client::new(&ready.mcp_url, &ready.token);
+        if let Ok(r) = c.request("tools/list", json!({}), QUICK_TIMEOUT)
+            && let Some(v) = r.get("result")
+        {
+            self.store_tools(engines, stamp(bin), v.clone());
+        }
+    }
+
+    /// No cached list for the installed engine build: run it once (a throwaway project) to read its tools.
+    fn fill_cache(engines: Arc<Engines>) {
+        if engines.mcp.tools_cached(&engines) || engines.mcp.filling.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let _ = std::thread::Builder::new().name("davids tools".into()).spawn(move || {
+            let r = (|| -> Result<(), String> {
+                let bin = engines.bin().map_err(|p| format!("no engine at {}", p.display()))?;
+                let dir = std::env::temp_dir().join(format!("coool-davids-tools-{}", std::process::id()));
+                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                let (proc, out, _err) = super::Proc::spawn(&bin, &dir.to_string_lossy()).map_err(|e| e.to_string())?;
+                let (tx, rx) = std::sync::mpsc::channel();
+                let _ = std::thread::Builder::new().name("davids tools out".into()).spawn(move || {
+                    let mut rd = BufReader::new(out);
+                    let mut line = String::new();
+                    let _ = rd.read_line(&mut line);
+                    let _ = tx.send(line);
+                    let mut sink = Vec::new();
+                    let _ = rd.read_to_end(&mut sink);
+                });
+                let line = rx.recv_timeout(Duration::from_secs(90)).map_err(|_| "the engine didn't start".to_string())?;
+                let ready = super::parse_line(&line).map_err(|(_, m)| m)?;
+                engines.mcp.refresh_tools(&bin, &ready, &engines);
+                drop(proc);
+                let _ = std::fs::remove_dir_all(&dir);
+                Ok(())
+            })();
+            if let Err(e) = r {
+                eprintln!("davids: couldn't read the engine's tool list ({e}); the built-in list stays");
+            }
+            engines.mcp.filling.store(false, Ordering::SeqCst);
+        });
+    }
+
+    /// The project folder of `chat`'s engine: its open panel's, else the chat's own folder.
+    fn project_for(&self, engines: &Engines, chat: usize) -> Result<String, String> {
+        if let Some(p) = engines.project_of_chat(chat) {
+            return Ok(p);
+        }
+        let cwd = self.cwds.lock().unwrap().get(&chat).cloned().ok_or(NO_PROJECT)?;
+        super::project_key(&cwd).map_err(|_| NO_PROJECT.to_string())
     }
 
     /// Registers a token for a chat without a CLI (the self-test's scripted client).
@@ -102,21 +228,13 @@ impl Relay {
         }
     }
 
-    fn client(&self, engines: &Engines, chat: usize) -> Result<Arc<Client>, String> {
-        let project = engines.project_of_chat(chat).ok_or(CLOSED)?;
-        let Some(r) = engines.ready(&project) else {
-            return Err(match engines.state(&project) {
-                super::EngineState::Starting => "The 3D engine is still starting (Blender takes a few seconds). Try again in a moment.".into(),
-                super::EngineState::Error { message, .. } => format!("The 3D engine isn't running: {message} The person can restart it from the 3D panel's ⋯ menu."),
-                _ => "The 3D engine is stopped. Ask the person to start it from the 3D panel (Try again, or ⋯ > Restart engine).".into(),
-            });
-        };
+    fn client(&self, project: &str, r: &super::Ready) -> Arc<Client> {
         let mut g = self.clients.lock().unwrap();
-        let c = g.entry(project).or_insert_with(|| Arc::new(Client::new(&r.mcp_url, &r.token)));
+        let c = g.entry(project.to_string()).or_insert_with(|| Arc::new(Client::new(&r.mcp_url, &r.token)));
         if c.url != r.mcp_url {
             *c = Arc::new(Client::new(&r.mcp_url, &r.token));
         }
-        Ok(c.clone())
+        c.clone()
     }
 }
 
@@ -125,6 +243,17 @@ pub fn start(engines: Arc<Engines>, dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let (listener, path) = crate::device::mcp::bind_stable(dir, "davids")?;
     let _ = engines.mcp.socket.set(path);
+    // The tool list: the one cached for the installed engine build, else (once) read from the engine itself.
+    let cache = dir.join("davids-tools.json");
+    if let Ok(v) = std::fs::read_to_string(&cache).map(|t| serde_json::from_str::<Value>(&t).unwrap_or_default())
+        && let (Some(st), Some(r)) = (v["engine"].as_str(), v.get("result"))
+    {
+        *engines.mcp.tools.lock().unwrap() = Some((st.to_string(), r.clone()));
+    }
+    let _ = engines.mcp.cache.set(cache);
+    if super::engine_bin().is_ok() {
+        Relay::fill_cache(engines.clone());
+    }
     std::thread::Builder::new()
         .name("davids mcp".into())
         .spawn(move || {
@@ -190,7 +319,7 @@ fn serve(engines: Arc<Engines>, conn: UnixStream) {
 }
 
 /// One JSON-RPC message from chat `chat`'s CLI; None for notifications.
-pub fn handle(engines: &Engines, chat: usize, m: &Value) -> Option<Value> {
+pub fn handle(engines: &Arc<Engines>, chat: usize, m: &Value) -> Option<Value> {
     let method = m["method"].as_str().unwrap_or("");
     let id = m.get("id").filter(|i| !i.is_null()).cloned()?;
     let ok = |result: Value| Some(json!({"jsonrpc":"2.0","id":id,"result":result}));
@@ -202,15 +331,15 @@ pub fn handle(engines: &Engines, chat: usize, m: &Value) -> Option<Value> {
             "instructions": INSTRUCTIONS,
         })),
         "ping" => ok(json!({})),
-        "tools/list" => {
-            let tools = engines.mcp.client(engines, chat).and_then(|c| c.request("tools/list", m["params"].clone(), QUICK_TIMEOUT));
-            match tools {
-                Ok(r) if r.get("result").is_some() => ok(r["result"].clone()),
-                _ => ok(json!({ "tools": [] })),
-            }
-        }
+        // The same list whether the 3D panel is open or not, answered at once.
+        "tools/list" => ok(engines.mcp.tools_result(engines)),
         "tools/call" => {
-            let r = engines.mcp.client(engines, chat).and_then(|c| c.request("tools/call", m["params"].clone(), CALL_TIMEOUT));
+            let r = engines.mcp.project_for(engines, chat).and_then(|project| {
+                let ready = engines.ensure_for_agent(chat, &project)?;
+                let r = engines.mcp.client(&project, &ready).request("tools/call", m["params"].clone(), CALL_TIMEOUT);
+                engines.agent_called(&project);
+                r
+            });
             match r {
                 Ok(r) if r.get("result").is_some() => ok(r["result"].clone()),
                 Ok(r) => Some(json!({"jsonrpc":"2.0","id":id,"error":r.get("error").cloned().unwrap_or(json!({"code":-32603,"message":"the 3D engine gave no result"}))})),
@@ -347,6 +476,7 @@ fn read_sse(r: impl Read, want: u64) -> Option<Value> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::EngineState;
     use super::*;
 
     #[test]
@@ -361,21 +491,40 @@ mod tests {
         assert!(read_json("<html>".as_bytes(), 1).is_err());
     }
 
-    /// Closed panel: an empty tool list, calls say what to do; initialize announces list changes.
+    /// Closed panel or none: the same tool list (the built-in one until an engine was read), at once; a call without a
+    /// project or without Davids says why in a sentence.
     #[test]
-    fn closed_panel_has_no_tools() {
-        let e = Engines::default();
+    fn tools_are_listed_whatever_the_panel() {
+        let e = Arc::new(Engines::default());
+        *e.bin.lock().unwrap() = Some(PathBuf::from("/nonexistent/davids"));
         let init = handle(&e, 1, &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}})).unwrap();
         assert_eq!(init["result"]["capabilities"]["tools"]["listChanged"], true);
         assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
-        assert!(init["result"]["instructions"].as_str().unwrap().contains("get_view_context"));
+        let ins = init["result"]["instructions"].as_str().unwrap();
+        assert!(ins.contains("get_view_context") && ins.contains("opens the 3D panel"), "{ins}");
+        let t0 = std::time::Instant::now();
         let list = handle(&e, 1, &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
-        assert_eq!(list["result"]["tools"], json!([]));
-        let call = handle(&e, 1, &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"scene_info","arguments":{}}})).unwrap();
-        assert_eq!(call["result"]["isError"], true);
-        assert_eq!(call["result"]["content"][0]["text"], CLOSED);
+        assert!(t0.elapsed() < Duration::from_millis(200));
+        let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+        for n in ["get_view_context", "execute_python", "scene_info", "render", "checkpoint"] {
+            assert!(names.contains(&n), "{n} missing from {names:?}");
+        }
+        let call = |chat| handle(&e, chat, &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"scene_info","arguments":{}}})).unwrap();
+        let r = call(1);
+        assert_eq!(r["result"]["isError"], true);
+        assert_eq!(r["result"]["content"][0]["text"], NO_PROJECT);
+        // A project, but the engine binary is missing: the start error, with where coool looked.
+        let d = std::env::temp_dir().join(format!("coool-view3d-nobin-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        e.mcp.set_cwd(2, &d.to_string_lossy());
+        let r = call(2);
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(r["result"]["isError"], true);
+        assert!(text.starts_with("The 3D engine couldn't start: Davids isn't installed") && text.contains("nonexistent"), "{text}");
+        assert_eq!(*e.asked_open.lock().unwrap(), vec![2]);
         assert!(handle(&e, 1, &json!({"jsonrpc":"2.0","method":"notifications/initialized"})).is_none());
         assert_eq!(handle(&e, 1, &json!({"jsonrpc":"2.0","id":4,"method":"resources/list"})).unwrap()["error"]["code"], -32601);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// The client against a tiny HTTP server playing an engine: bearer token, session header, JSON and SSE answers.
@@ -436,11 +585,12 @@ mod tests {
         assert!(bad.request("tools/list", json!({}), QUICK_TIMEOUT).unwrap_err().contains("token"));
     }
 
-    /// The whole path with the stand-in engine (app/scripts/view3d/fake-davids.py): the panel opens for a chat, the
-    /// chat's CLI is told its tools changed, lists the engine's tools through the relay and calls one; the panel
-    /// closes, the tools go. Skipped without python3.
+    /// The whole path with the stand-in engine (app/scripts/view3d/fake-davids.py), the panel CLOSED: the chat's first
+    /// call starts the engine, asks for the panel and succeeds; the list becomes the engine's own (and is the same with
+    /// the panel open); after the idle time without panel or call the engine stops, and the next call starts it again.
+    /// Skipped without python3.
     #[test]
-    fn relay_to_the_stand_in_engine() {
+    fn first_call_starts_the_engine() {
         let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/view3d/fake-davids.py");
         if std::process::Command::new("python3").arg("--version").output().is_err() || !fake.exists() {
             eprintln!("skipped: no python3 or no fake-davids.py");
@@ -449,41 +599,52 @@ mod tests {
         let d = std::env::temp_dir().join(format!("coool-view3d-relay-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let project = d.to_string_lossy().into_owned();
+        let project = std::fs::canonicalize(&d).unwrap().to_string_lossy().into_owned();
         let e = Arc::new(Engines::default());
-        *e.bin.lock().unwrap() = Some(fake);
-        let (cli, ours) = UnixStream::pair().unwrap();
-        e.mcp.conns.lock().unwrap().entry(7).or_default().push(Arc::new(Mutex::new(ours)));
-        e.open("chat:7", &project, Some(7));
-        let mut live = false;
-        for _ in 0..200 {
-            if e.ready(&project).is_some() {
-                live = true;
+        let _ = e.idle.set(Duration::from_millis(600));
+        *e.bin.lock().unwrap() = Some(fake.clone());
+        let _ = e.mcp.cache.set(d.join("davids-tools.json"));
+        e.mcp.set_cwd(7, &d.to_string_lossy());
+        let call = |id: u64| handle(&e, 7, &json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"execute_python","arguments":{"code":"pass","label":"House_Walls"}}})).unwrap();
+        assert!(e.ready(&project).is_none());
+        let r = call(1);
+        assert!(r["result"]["content"][0]["text"].as_str().unwrap_or("").contains("House_Walls"), "{r}");
+        let EngineState::Live { pid: p1, .. } = e.state(&project) else { panic!("not live: {:?}", e.state(&project)) };
+        assert_eq!(*e.asked_open.lock().unwrap(), vec![7], "the panel was not asked to open");
+        // The engine's own list is cached (on disk too) once it is live.
+        for _ in 0..100 {
+            if e.mcp.tools_cached(&e) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert!(live, "not live: {:?}", e.state(&project));
-        // Told twice (opened, then live): each a list_changed notification.
-        cli.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        let mut rd = BufReader::new(cli.try_clone().unwrap());
-        let mut line = String::new();
-        rd.read_line(&mut line).unwrap();
-        assert!(line.contains("notifications/tools/list_changed"), "{line}");
-        let list = handle(&e, 7, &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).unwrap();
-        let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-        assert!(names.contains(&"get_view_context") && names.contains(&"scene_info"), "{names:?}");
-        let call = handle(&e, 7, &json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"execute_python","arguments":{"code":"pass","label":"House_Walls"}}})).unwrap();
-        assert!(call["result"]["content"][0]["text"].as_str().unwrap_or("").contains("House_Walls"), "{call}");
-        // Another chat of the project without the panel: no tools.
-        assert_eq!(handle(&e, 8, &json!({"jsonrpc":"2.0","id":3,"method":"tools/list"})).unwrap()["result"]["tools"], json!([]));
+        assert!(e.mcp.tools_cached(&e) && d.join("davids-tools.json").exists());
+        let list = |id: u64| handle(&e, 7, &json!({"jsonrpc":"2.0","id":id,"method":"tools/list"})).unwrap()["result"].clone();
+        let closed = list(2);
+        e.open("chat:7", &project, Some(7));
+        assert_eq!(list(3), closed, "the list changed with the panel open");
         e.close("chat:7");
-        assert_eq!(handle(&e, 7, &json!({"jsonrpc":"2.0","id":4,"method":"tools/list"})).unwrap()["result"]["tools"], json!([]));
-        let super::super::EngineState::Live { pid, .. } = e.state(&project) else { panic!("not live") };
+        assert_eq!(list(4), closed, "the list changed with the panel closed again");
+        // A later call goes straight through to the running engine.
+        assert!(call(5)["result"]["content"][0]["text"].as_str().unwrap_or("").contains("House_Walls"));
+        // Idle: no panel, no call for the idle time: stopped. The next call starts it again.
+        let mut stopped = false;
+        for _ in 0..80 {
+            if e.state(&project) == EngineState::Stopped {
+                stopped = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(stopped, "not stopped after the idle time: {:?}", e.state(&project));
+        let r = call(6);
+        assert!(r["result"]["content"][0]["text"].as_str().unwrap_or("").contains("House_Walls"), "{r}");
+        let EngineState::Live { pid: p2, .. } = e.state(&project) else { panic!("not live again") };
+        assert_ne!(p1, p2);
         e.stop_all();
         std::thread::sleep(Duration::from_millis(200));
         // SAFETY: signal 0 only checks that the process exists.
-        assert!(unsafe { libc::kill(pid as i32, 0) } != 0, "the stand-in engine is still running");
+        assert!(unsafe { libc::kill(p2 as i32, 0) } != 0, "the stand-in engine is still running");
         let _ = std::fs::remove_dir_all(&d);
     }
 }
