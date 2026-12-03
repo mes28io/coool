@@ -130,7 +130,7 @@ export function view3dScenarios(k: View3dKit): Record<string, () => Promise<void
       await k.step("view3d: the agent's first call opens the panel by itself, starts the engine and succeeds", async () => {
         await k.waitFor("the chat on screen", () => $(`[data-chat-timeline="${id}"]`), 30_000);
         composer().focus();
-        const call = await rpc(id, "tools/call", { name: "execute_python", arguments: { code: "pass", label: "House_Walls" } });
+        const call = await rpc(id, "tools/call", { name: "execute_python", arguments: { code: "print('House_Walls')", label: "House_Walls" } });
         const text = call.response.result?.content?.[0]?.text ?? "";
         if (call.response.result?.isError || !text.includes("House_Walls")) throw new Error(`the call returned: ${text}`);
         await k.waitFor("the panel open and live", () => panel() === "live", 10_000);
@@ -181,7 +181,7 @@ export function view3dScenarios(k: View3dKit): Record<string, () => Promise<void
       for (const [verdict, label, why] of [["harmful", "Send", "judged it harmful"], ["unclear", "Once", "couldn't tell"], ["off", "Off", "couldn't get an independent reading"]] as const) {
         await k.step(`view3d judge: ${verdict === "off" ? "no reading" : verdict}: blocked at once, nothing ran, no card, the agent reads why`, async () => {
           await v3d("judge_ai", verdict === "off" ? {} : { value: verdict });
-          const r = await rpc(id, "tools/call", { name: "execute_python", arguments: { code: "import os\nprint('should never print')", label } });
+          const r = await rpc(id, "tools/call", { name: "execute_python", arguments: { code: `import os\nprint('should never print')  # ${label}: its own code, so no cached reading answers for it`, label } });
           const t = text(r);
           if (r.response.result?.isError !== true || t.includes("should never print") || !t.includes("coool's 3D safety check didn't allow this script") || !t.includes(why) || !t.includes("coool-3d-check: blocked")) throw new Error(`${verdict}: ${t}`);
           if (card()) throw new Error("a card showed: nobody is asked any more");
@@ -300,7 +300,7 @@ export function view3dScenarios(k: View3dKit): Record<string, () => Promise<void
       });
 
       await k.step("view3d: after the idle stop, the next call starts the engine again and reopens the panel", async () => {
-        const call = await rpc(id, "tools/call", { name: "execute_python", arguments: { code: "pass", label: "Roof" } });
+        const call = await rpc(id, "tools/call", { name: "execute_python", arguments: { code: "print('Roof')", label: "Roof" } });
         const text = call.response.result?.content?.[0]?.text ?? "";
         if (call.response.result?.isError || !text.includes("Roof")) throw new Error(`the call returned: ${text}`);
         await k.waitFor("the panel open and live again", () => panel() === "live", 10_000);
