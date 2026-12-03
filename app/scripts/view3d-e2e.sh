@@ -27,6 +27,11 @@ cp "$HERE/readme-shots/standin-claude.py" "$ROOT/bin/claude"
 cp "$HERE/readme-shots/standin-codex.py" "$ROOT/bin/codex"
 cp "$HERE/view3d/fake-davids.py" "$ROOT/bin/davids"
 chmod +x "$ROOT/bin/claude" "$ROOT/bin/codex" "$ROOT/bin/davids"
+# The engine's add-on as coool reads it (the stock CLAUDE.md / AGENTS.md text and a stock skill), in the throwaway home.
+A="$H/.davids/blender/davids_bridge"
+mkdir -p "$A/templates" "$A/skills/blender-modelling"
+printf '# {name}\n\nThis folder is a 3D project made with Davids (Blender). Treat it like a code project.\n\n<!-- davids-docs 3 -->\n' > "$A/templates/AGENTS.md"
+printf -- '---\nname: blender-modelling\ndescription: Use when modelling.\n---\n# Modelling\n' > "$A/skills/blender-modelling/SKILL.md"
 cp "$BIN" "$ROOT/app/$NAME"
 rm -rf "$HOME/Library/WebKit/$NAME" "$HOME/Library/Caches/$NAME"
 

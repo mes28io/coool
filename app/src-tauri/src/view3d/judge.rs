@@ -154,7 +154,7 @@ impl Policy {
             // Where the project may be written: its data folders and, at the top, these file names and the .blend
             // names (the guard has the same pattern): the wall's own list.
             "wdirs": super::wall::Spec::light(&self.project, &self.home).data_dirs(),
-            "wfiles": super::wall::TOP_FILES,
+            "wfiles": super::wall::Spec::light(&self.project, &self.home).top_names(),
             "allow": { "net": self.allow.net, "run": self.allow.run, "write": self.allow.write, "read": self.allow.read },
         })
         .to_string()
@@ -543,7 +543,7 @@ pub trait Host: Send + Sync {
     fn prompts(&self, chat: usize) -> Vec<String>;
     /// The independent reading (blocking, at most ~30 s).
     fn ai(&self, req: &pyjudge::Request) -> AiOutcome;
-    /// A blocked event for the app's toast (`kind`: `blocked`).
+    /// An event for the app's toast (`kind`: `blocked`, `rule_saved`, `rule_removed`).
     fn event(&self, chat: usize, kind: &str, text: &str);
     fn data_dir(&self) -> Option<PathBuf>;
 }
@@ -624,6 +624,19 @@ fn record(j: &Judge, chat: usize, project: &str, label: &str, reading: Option<&R
         "guard_report": report.is_some(),
     });
     Log::append(&dir, project, &entry);
+}
+
+impl Judge {
+    /// A `learn` / `forget` hand-off (mcp.rs `handoff`): in the record, and a toast (`kind`, text) when given.
+    pub fn record_handoff(&self, chat: usize, project: &str, tool: &str, handoff: Value, toast: Option<(&str, &str)>) {
+        let Some(h) = self.host.get() else { return };
+        if let Some(dir) = h.data_dir() {
+            Log::append(&dir, project, &json!({"t": now_ms(), "chat": chat, "label": tool, "route": "handoff", "handoff": handoff}));
+        }
+        if let Some((kind, text)) = toast {
+            h.event(chat, kind, text);
+        }
+    }
 }
 
 /// A blocked call of another tool, in the record.
