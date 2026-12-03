@@ -351,7 +351,8 @@ export type View3dState =
 /** `view3d-judge`: what the toast says, for the chat's first block. */
 export interface View3dJudgeEvent {
   chat: number;
-  kind: "blocked";
+  /** `blocked` (an error toast), `rule_saved` / `rule_removed` (the owner's 3D rules, an info toast). */
+  kind: "blocked" | "rule_saved" | "rule_removed";
   text: string;
 }
 export type View3dOpened = View3dState & { project: string };

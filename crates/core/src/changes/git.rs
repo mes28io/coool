@@ -23,6 +23,9 @@ pub struct GitInfo {
 pub static SPAWNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn run(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Result<(bool, String, String)> {
+    if crate::project::in_engine_data(dir) {
+        bail!("coool doesn't run git inside a 3D engine's data folder (.davids)");
+    }
     SPAWNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut c = Command::new("git");
     // A folder's own config can name a program in `core.fsmonitor`, which `git status` would run (a project's

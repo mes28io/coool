@@ -1696,6 +1696,16 @@ pub fn selftest_view3d(app: AppHandle, core: State<'_, Arc<Core>>, engines: Stat
             engines.set_bin(value.map(PathBuf::from));
             Ok(json!(true))
         }
+        "file" => {
+            // A file of the self-test's folder (the chat's project): whether it is there and its text.
+            let rel = value.ok_or("file needs `value`")?;
+            if rel.starts_with('/') || rel.split('/').any(|c| c == "..") {
+                return Err("file: a relative path inside the self-test folder".into());
+            }
+            let dir = core.selftest.as_ref().map(|t| t.dir()).ok_or("no self-test")?;
+            let p = dir.join(&rel);
+            Ok(json!({ "exists": std::fs::symlink_metadata(&p).is_ok(), "text": std::fs::read_to_string(&p).ok() }))
+        }
         "judge_ai" => {
             // SAFETY: the self-test sets it between calls; the judge reads it when a call needs a reading.
             match value {

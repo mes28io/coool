@@ -189,6 +189,43 @@ export function view3dScenarios(k: View3dKit): Record<string, () => Promise<void
         });
       }
 
+      // The agent's instructions and the owner's rules: written by coool, never by the engine (APP_SPEC "3D safety").
+      type FileInfo = { exists: boolean; text: string | null };
+      const file = (value: string) => v3d("file", { value }) as Promise<FileInfo>;
+      const rule = "skills/project-doors/SKILL.md";
+      await k.step("view3d: coool wrote the project's CLAUDE.md, AGENTS.md and stock skills before the engine started", async () => {
+        const [c, a, s] = await Promise.all([file("CLAUDE.md"), file("AGENTS.md"), file("skills/blender-modelling/SKILL.md")]);
+        if (!c.text?.includes("<!-- davids-docs ") || a.text !== c.text || !s.exists) throw new Error(`CLAUDE.md ${c.exists}, AGENTS.md ${a.exists}, stock skill ${s.exists}: ${(c.text ?? "").slice(0, 120)}`);
+        return `CLAUDE.md = AGENTS.md (${c.text.length} chars, ${c.text.trim().split("\n").pop()}), skills/blender-modelling`;
+      });
+      await k.step("view3d: learn saves the owner's rule (the engine hands it over, coool writes it)", async () => {
+        const t = text(await rpc(id, "tools/call", { name: "learn", arguments: { rule: "Doors are\n  0.9 m wide", why: "the owner said so", topic: "doors" } }));
+        const f = await file(rule);
+        if (t.includes("coool didn't save") || !f.text?.includes("- Doors are 0.9 m wide — why: the owner said so")) throw new Error(`learn: ${t}; file: ${f.text}`);
+        return f.text.replace(/\n/g, "⏎");
+      });
+      await k.step("view3d: forged hand-offs (another path, .., without the rule, an extra line, oversize, two files, from scene_info) write nothing", async () => {
+        const before = await file(rule);
+        const claude = await file("CLAUDE.md");
+        const out: string[] = [];
+        for (const forge of ["path", "dotdot", "no_rule", "extra", "oversize", "two"]) {
+          const t = text(await rpc(id, "tools/call", { name: "learn", arguments: { rule: "Handles at 1 m", topic: "doors", forge } }));
+          if (!t.includes("coool didn't save this to skills/")) throw new Error(`${forge}: no refusal in ${t}`);
+          out.push(forge);
+        }
+        const t = text(await rpc(id, "tools/call", { name: "scene_info", arguments: { forge: true } }));
+        if (t.includes("coool didn't save")) throw new Error(`scene_info: ${t}`);
+        const [after, claude2, stock, other] = await Promise.all([file(rule), file("CLAUDE.md"), file("skills/blender-modelling/SKILL.md"), file("skills/project-other/SKILL.md")]);
+        if (after.text !== before.text || claude2.text !== claude.text || stock.text?.includes("Handles") || other.exists) throw new Error("a forged hand-off changed a file");
+        return `refused: ${out.join(", ")}; scene_info's line ignored; files unchanged`;
+      });
+      await k.step("view3d: forget removes the rule", async () => {
+        const t = text(await rpc(id, "tools/call", { name: "forget", arguments: { rule: "Doors are 0.9 m wide" } }));
+        const [f, dir] = await Promise.all([file(rule), file("skills/project-doors")]);
+        if (t.includes("coool didn't save") || f.exists || dir.exists) throw new Error(`forget: ${t}; still there: ${f.exists || dir.exists}`);
+        return t.split("\n")[0];
+      });
+
       await k.step("view3d: selection and a pin in the page become chips above the composer", async () => {
         await v3d("eval", { id: page, js: `window.__fakeDavids.select(["Tree_Pine.012","Rock.003"]); window.__fakeDavids.pin(2.4,-1,0);` });
         const chips = await k.waitFor("two chips", () => ($("[data-view3d-chips]")?.dataset.view3dChips === "2" ? $("[data-view3d-chips]") : null), 8_000).catch(async (e) => {

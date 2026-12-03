@@ -622,6 +622,9 @@ fn child_ladder(l: &Launched, plan: &budget::SpawnPlan, parent: usize) -> Ladder
 
 /// `git worktree add` of the caller's repository into coool's helper folder, on a new branch.
 fn make_worktree(st: &State, cwd: &str, chat: usize, n: usize) -> Result<(String, String), String> {
+    if coool_core::project::in_engine_data(Path::new(cwd)) {
+        return Err("spawn: coool doesn't run git inside a 3D engine's data folder (.davids)".into());
+    }
     let top = run(Command::new("git").args(["-C", cwd, "rev-parse", "--show-toplevel"]), Duration::from_secs(10)).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).ok_or("spawn: `worktree` needs the project to be a git repository")?;
     let base = st.dir.get().cloned().ok_or("coool-ladder: no data folder")?.join("helpers");
     let name = Path::new(&top).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "project".into());

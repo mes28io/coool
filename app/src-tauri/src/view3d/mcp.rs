@@ -170,7 +170,9 @@ impl Relay {
                 let bin = engines.bin().map_err(|p| format!("no engine at {}", p.display()))?;
                 let dir = std::env::temp_dir().join(format!("coool-davids-tools-{}", std::process::id()));
                 std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                let spawned = super::Proc::spawn(&bin, &dir.to_string_lossy()).map_err(|e| e.to_string());
+                // The same engine start and flags as the panel's (inside the wall), without stock instructions: the folder
+                // is thrown away after the tool list is read.
+                let spawned = super::Proc::spawn_with(&bin, &dir.to_string_lossy(), false).map_err(|e| e.to_string());
                 let r = spawned.and_then(|(proc, out, _err)| {
                     // `proc` stops the engine (stdin closed, then its group) whichever way this ends.
                     let (tx, rx) = std::sync::mpsc::channel();
@@ -371,7 +373,12 @@ pub fn handle(engines: &Arc<Engines>, chat: usize, m: &Value) -> Option<Value> {
                 let _busy = engines.call_guard(&project);
                 let ready = engines.ensure_for_agent(chat, &project)?;
                 let client = engines.mcp.client(&project, &ready)?;
-                super::judge::guarded_call(engines, chat, &project, &client, m["params"].clone(), CALL_TIMEOUT)
+                let mut r = super::judge::guarded_call(engines, chat, &project, &client, m["params"].clone(), CALL_TIMEOUT)?;
+                // `learn` / `forget`: the rule file the engine handed over, checked and written by coool (handoff.rs).
+                if let Some(result) = r.get_mut("result") {
+                    handoff(engines, chat, &project, &m["params"], result);
+                }
+                Ok(r)
             });
             match r {
                 Ok(r) if r.get("result").is_some() => ok(r["result"].clone()),
@@ -381,6 +388,28 @@ pub fn handle(engines: &Arc<Engines>, chat: usize, m: &Value) -> Option<Value> {
         }
         _ => Some(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":format!("method not found: {method}")}})),
     }
+}
+
+/// The hand-off of a `learn` / `forget` result (see [`super::handoff`]), applied outside the wall, recorded in the
+/// project's 3D safety log, with a toast. A hand-off line in any other tool's result is never applied (only logged).
+pub fn handoff(engines: &Engines, chat: usize, project: &str, params: &Value, result: &mut Value) {
+    let tool = params["name"].as_str().unwrap_or("");
+    let out = super::handoff::process(Path::new(project), tool, &params["arguments"], result);
+    let (entry, toast) = match &out {
+        super::handoff::Outcome::None if tool != "learn" && tool != "forget" && super::handoff::find_line(result).is_some() => (json!({"op": "ignored", "why": "a hand-off from a tool that isn't learn or forget"}), None),
+        super::handoff::Outcome::None => return,
+        super::handoff::Outcome::Applied(op) => {
+            let (o, t) = match op {
+                super::handoff::Op::Write { .. } if tool == "forget" => ("write", ("rule_removed", "3D rule removed")),
+                super::handoff::Op::Write { .. } => ("write", ("rule_saved", "3D rule saved")),
+                super::handoff::Op::Delete { .. } => ("delete", ("rule_removed", "3D rule removed")),
+            };
+            (json!({"op": o, "path": op.rel(), "ok": true}), Some(t))
+        }
+        super::handoff::Outcome::Refused { why, path } => (json!({"op": "refused", "path": path, "ok": false, "why": why}), Some(("blocked", "3D rule not saved: the engine's hand-off didn't pass coool's check"))),
+    };
+    eprintln!("davids: {tool} hand-off in {}: {entry}", super::home_short(Path::new(project)));
+    engines.judge.record_handoff(chat, project, tool, entry, toast);
 }
 
 // ---- the client of an engine's MCP server (streamable HTTP) ----
@@ -616,6 +645,66 @@ mod tests {
         assert_eq!(s, vec!["initialize auth=true session=false", "notifications/initialized auth=true session=true", "tools/list auth=true session=true", "tools/call auth=true session=true"]);
         let bad = Client::new(&format!("http://127.0.0.1:{port}/mcp"), "nope");
         assert!(bad.request("tools/list", json!({}), QUICK_TIMEOUT).unwrap_err().contains("token"));
+    }
+
+    /// `learn` / `forget` through the relay with the stand-in engine: the rule file is written by coool (the engine
+    /// only hands it over), removed by `forget`; forged hand-offs (another path, `..`, without the rule, an extra
+    /// instruction, oversize, two files, a stock skill's delete, from scene_info) write nothing. Skipped without python3.
+    #[test]
+    fn learn_and_forget_through_the_relay() {
+        let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/view3d/fake-davids.py");
+        if std::process::Command::new("python3").arg("--version").output().is_err() || !fake.exists() {
+            eprintln!("skipped: no python3 or no fake-davids.py");
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("coool-view3d-learn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let project = std::fs::canonicalize(&d).unwrap();
+        let e = Arc::new(Engines::default());
+        *e.bin.lock().unwrap() = Some(fake.clone());
+        e.mcp.set_cwd(3, &d.to_string_lossy());
+        let call = |name: &str, args: Value| {
+            let r = handle(&e, 3, &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}})).unwrap();
+            r["result"]["content"][0]["text"].as_str().unwrap_or("").to_string()
+        };
+        let file = project.join("skills/project-doors/SKILL.md");
+        let t = call("learn", json!({"rule": "Doors are\n 0.9 m wide", "why": "the owner said so", "topic": "Doors"}));
+        assert!(t.contains("host_write") && !t.contains("coool didn't save"), "{t}");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("- Doors are 0.9 m wide — why: the owner said so"), "{text}");
+        let stock = project.join("skills/blender-modelling");
+        let snapshot = || {
+            let mut m = std::collections::BTreeMap::new();
+            for f in std::fs::read_dir(project.join("skills")).unwrap().flatten() {
+                m.insert(f.file_name(), std::fs::read_to_string(f.path().join("SKILL.md")).ok());
+            }
+            (m, project.join("CLAUDE.md").exists())
+        };
+        let before = snapshot();
+        for forge in ["path", "dotdot", "no_rule", "extra", "oversize", "two"] {
+            let t = call("learn", json!({"rule": "Handles at 1 m", "topic": "doors", "forge": forge}));
+            assert!(t.contains("coool didn't save this to skills/"), "{forge}: {t}");
+            assert_eq!(snapshot(), before, "{forge} changed something");
+        }
+        let t = call("scene_info", json!({"forge": true}));
+        assert!(t.contains("host_write") && !t.contains("coool didn't save"), "{t}");
+        assert_eq!(snapshot(), before, "a hand-off from scene_info was applied");
+        std::fs::create_dir_all(&stock).unwrap();
+        std::fs::write(stock.join("SKILL.md"), "stock").unwrap();
+        let t = call("forget", json!({"rule": "Doors are 0.9 m wide", "forge": "stock_delete"}));
+        assert!(t.contains("coool didn't save") && stock.join("SKILL.md").is_file(), "{t}");
+        // A second rule, then forget it (a write), then the last (a delete).
+        call("learn", json!({"rule": "Handles at 1 m", "topic": "doors"}));
+        assert!(std::fs::read_to_string(&file).unwrap().contains("- Handles at 1 m"));
+        let t = call("forget", json!({"rule": "handles"}));
+        assert!(!t.contains("coool didn't save"), "{t}");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("Handles") && text.contains("Doors are 0.9 m wide"), "{text}");
+        call("forget", json!({"rule": "Doors are 0.9 m wide"}));
+        assert!(!project.join("skills/project-doors").exists() && stock.join("SKILL.md").is_file());
+        e.stop_all();
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// The whole path with the stand-in engine (app/scripts/view3d/fake-davids.py), the panel CLOSED: the chat's first

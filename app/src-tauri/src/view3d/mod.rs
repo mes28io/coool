@@ -16,6 +16,8 @@
 //! Nothing runs while no 3D panel is open and no agent called a 3D tool: no engine, no poll, no thread beyond the
 //! relay's idle socket (and, once per engine build, a short engine run that lists its tools).
 
+pub mod docs;
+pub mod handoff;
 pub mod judge;
 pub mod mcp;
 pub mod wall;
@@ -49,7 +51,8 @@ pub enum EngineState {
     Starting,
     Live { url: String, version: String, pid: u32, blender_pid: Option<u32> },
     Stopped,
-    /// `code`: `not_installed`, `too_old`, `blender_missing`, `crashed`, `start_failed`, `timeout`, or one the engine sent.
+    /// `code`: `not_installed`, `too_old`, `blender_missing`, `crashed`, `start_failed`, `setup_failed`, `timeout`, or one
+    /// the engine sent.
     Error { code: String, message: String, detail: Option<String> },
 }
 
@@ -90,7 +93,13 @@ const MAX_LINE: usize = 64 * 1024;
 /// The first stdout line that is a JSON object with `url` or `error` (the engine's ready or start error), skipping
 /// anything else Blender or its add-ons print first (banners, warnings: each handed to `noise`). None at the end of the
 /// output.
-pub fn read_ready_line(rd: &mut impl BufRead, mut noise: impl FnMut(String)) -> Option<String> {
+pub fn read_ready_line(rd: &mut impl BufRead, noise: impl FnMut(String)) -> Option<String> {
+    next_json_line(rd, noise, |v| v.get("url").is_some() || v.get("error").is_some())
+}
+
+/// The next stdout line that is a JSON object `want` accepts; anything else (a line too long to be the engine's
+/// included) goes to `noise`. None at the end of the output.
+pub fn next_json_line(rd: &mut impl BufRead, mut noise: impl FnMut(String), want: impl Fn(&Value) -> bool) -> Option<String> {
     loop {
         let mut buf = Vec::new();
         let n = rd.by_ref().take(MAX_LINE as u64).read_until(b'\n', &mut buf).ok()?;
@@ -114,10 +123,21 @@ pub fn read_ready_line(rd: &mut impl BufRead, mut noise: impl FnMut(String)) -> 
         if line.is_empty() {
             continue;
         }
-        if line.starts_with('{') && serde_json::from_str::<Value>(&line).is_ok_and(|v| v.is_object() && (v.get("url").is_some() || v.get("error").is_some())) {
+        if line.starts_with('{') && serde_json::from_str::<Value>(&line).is_ok_and(|v| v.is_object() && want(&v)) {
             return Some(line);
         }
         noise(line.chars().take(300).collect());
+    }
+}
+
+/// The engine's line after ready (`--events`): `setup_done` (Ok: where its history lives, `own` / `private` /
+/// `off`) or `setup_failed` (Err: its sentence).
+pub fn parse_event(line: &str) -> Option<Result<String, String>> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    match v["event"].as_str()? {
+        "setup_done" => Some(Ok(v["history"].as_str().unwrap_or("?").to_string())),
+        "setup_failed" => Some(Err(v["error"].as_str().unwrap_or("the project setup failed").chars().take(500).collect())),
+        _ => None,
     }
 }
 
@@ -154,6 +174,13 @@ pub fn home_short(p: &Path) -> String {
     }
 }
 
+/// What coool did to a project's instructions before the engine started, in coool's log (nothing when nothing changed).
+fn log_docs(project: &Path, r: &docs::Report) {
+    if !r.wrote.is_empty() || !r.left.is_empty() {
+        eprintln!("view3d: {} instructions: wrote {:?}; left {:?}", home_short(project), r.wrote, r.left);
+    }
+}
+
 /// How long a stopping engine (and its Blender) gets to finish, saving included, before SIGKILL.
 const STOP_GRACE: Duration = Duration::from_secs(6);
 
@@ -171,14 +198,70 @@ pub struct Proc {
     stopped: bool,
 }
 
+/// The flags coool starts every engine with (APP_SPEC "3D safety"): JSON lines on stdout with the setup event after
+/// the ready line, no `CLAUDE.md` / `AGENTS.md` / `skills/` from the engine (coool writes them, [`docs`]), no
+/// `.mcp.json` (the tools come through coool), no `open -a` (coool opens Blender itself), and the end of the engine
+/// when coool's end of its stdin closes.
+pub const VIEW_FLAGS: &[&str] = &["--json", "--events", "--no-docs", "--no-mcp-json", "--no-open", "--exit-on-stdin-close"];
+
+/// The flag an engine too old for coool lacks (the others came with it or before).
+const NEEDED_FLAG: &str = "--no-docs";
+
+/// What an engine too old for coool's command line says.
+pub const TOO_OLD: &str = "This Davids engine is too old for coool's 3D panel (its `davids view` has no --no-docs). Update the Davids engine, then try again.";
+
+/// Whether the engine at `bin` knows [`VIEW_FLAGS`] (its `view --help` names `--no-docs`), asked once per engine build
+/// ([`mcp::stamp`]). Err: [`TOO_OLD`], or why it couldn't be asked.
+pub fn engine_supports(bin: &Path) -> std::io::Result<()> {
+    static SEEN: Mutex<Option<HashMap<String, bool>>> = Mutex::new(None);
+    let st = mcp::stamp(bin);
+    if let Some(ok) = SEEN.lock().unwrap().as_ref().and_then(|m| m.get(&st).copied()) {
+        return if ok { Ok(()) } else { Err(std::io::Error::new(std::io::ErrorKind::Unsupported, TOO_OLD)) };
+    }
+    // `--help` only prints (clap): no Blender, no project. Bounded, so a stuck binary can't hold a start.
+    let mut c = Command::new(bin).args(["view", "--help"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let mut out = c.stdout.take().expect("piped stdout");
+    let mut err = c.stderr.take().expect("piped stderr");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        let _ = out.by_ref().take(1 << 20).read_to_end(&mut a);
+        let _ = err.by_ref().take(1 << 20).read_to_end(&mut b);
+        let _ = tx.send((a, b));
+    });
+    let got = rx.recv_timeout(Duration::from_secs(15));
+    let _ = c.kill();
+    let _ = c.wait();
+    let (a, b) = got.map_err(|_| std::io::Error::other("the engine didn't answer `davids view --help` within 15 s"))?;
+    let text = format!("{}{}", String::from_utf8_lossy(&a), String::from_utf8_lossy(&b));
+    let ok = text.contains(NEEDED_FLAG);
+    SEEN.lock().unwrap().get_or_insert_with(HashMap::new).insert(st, ok);
+    if ok { Ok(()) } else { Err(std::io::Error::new(std::io::ErrorKind::Unsupported, TOO_OLD)) }
+}
+
 impl Proc {
+    /// Starts the engine for `project` the way the 3D panel uses it: the project's git settled and its stock
+    /// instructions written (outside the wall), then the engine inside the wall.
     pub fn spawn(bin: &Path, project: &str) -> std::io::Result<(Proc, std::process::ChildStdout, std::process::ChildStderr)> {
+        Self::spawn_with(bin, project, true)
+    }
+
+    /// [`Proc::spawn`]; without `docs`, no stock instructions are written (the throwaway run that reads the tool list).
+    pub fn spawn_with(bin: &Path, project: &str, docs: bool) -> std::io::Result<(Proc, std::process::ChildStdout, std::process::ChildStderr)> {
         use std::os::unix::process::CommandExt;
-        let mut args = vec!["view", "--project", project, "--json", "--exit-on-stdin-close"];
+        // One command line; an engine without it is too old (no second way to start an older one).
+        engine_supports(bin)?;
+        let mut args = vec!["view", "--project", project];
+        args.extend(VIEW_FLAGS);
+        let home = dirs::home_dir().ok_or_else(|| std::io::Error::other("no home folder"))?;
+        let canon = wall::canonical(Path::new(project));
         // Inside the wall (view3d/wall.rs) unless a self-test turned it off: the engine, Blender and everything they
         // start run under a sandbox profile made for this start, with an environment that carries no secrets. A
         // wall that can't be set up is an error, never a silent start without it.
         let mut c = if wall::is_off() {
+            if docs {
+                log_docs(&canon, &docs::prepare(&canon, &docs::addon_dir(bin, &home)));
+            }
             let mut c = Command::new(bin);
             c.args(args);
             c
@@ -186,17 +269,16 @@ impl Proc {
             if !Path::new(wall::SANDBOX_EXEC).exists() {
                 return Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("{} is missing", wall::SANDBOX_EXEC)));
             }
-            let home = dirs::home_dir().ok_or_else(|| std::io::Error::other("no home folder"))?;
-            // The agent's tools come through coool, not through a `.mcp.json` the engine writes (a file an agent later
-            // reads and runs servers from, which a script in the engine must not be able to write).
-            args.push("--no-mcp-json");
             // The project's git is settled here, outside the wall (see `wall::prepare_repo`), then the wall takes
-            // `.git/config`, the hooks and the attributes away from the engine.
-            let git = wall::find_git();
-            if let Some(g) = &git {
-                wall::prepare_repo(&wall::canonical(Path::new(project)), g).map_err(|e| std::io::Error::other(format!("the project's git history couldn't be set up: {e}")))?;
+            // `.git/config`, the hooks and the attributes away from the engine. A person's repository stays theirs:
+            // the engine keeps its history in `.davids/history.git` there.
+            if let Some(g) = wall::find_git() {
+                wall::prepare_repo(&canon, &g).map_err(|e| std::io::Error::other(format!("the project's git history couldn't be set up: {e}")))?;
             }
-            wall::prepare_notes(&wall::canonical(Path::new(project)));
+            // The agent's instructions, written by coool (the wall never lets the engine write them).
+            if docs {
+                log_docs(&canon, &docs::prepare(&canon, &docs::addon_dir(bin, &home)));
+            }
             let spec = wall::Spec::discover(Path::new(project), bin, &home);
             spec.check().map_err(std::io::Error::other)?;
             for d in spec.precreate() {
@@ -204,15 +286,7 @@ impl Proc {
             }
             let (prog, wargs) = wall::wrap(&spec, bin, &args);
             let mut c = Command::new(prog);
-            let mut env = wall::env(std::env::vars_os());
-            if let Some(g) = &git {
-                let shim = wall::git_shim()?;
-                env.retain(|(k, _)| k != "PATH");
-                let old = std::env::var_os("PATH").unwrap_or_default();
-                env.push(("PATH".into(), std::env::join_paths(std::iter::once(shim).chain(std::env::split_paths(&old))).map_err(std::io::Error::other)?));
-                env.push(("COOOL_REAL_GIT".into(), g.as_os_str().to_os_string()));
-            }
-            c.args(wargs).env_clear().envs(env);
+            c.args(wargs).env_clear().envs(wall::env(std::env::vars_os()));
             c
         };
         c.stdin(Stdio::piped())
@@ -554,6 +628,11 @@ impl Engines {
         }
         let (proc, out, err) = match Proc::spawn(&bin, project) {
             Ok(x) => x,
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
+                let st = EngineState::Error { code: "too_old".into(), message: e.to_string(), detail: Some(format!("coool ran {} view --help, which doesn't list --no-docs.", home_short(&bin))) };
+                self.set_state(project, run, st.clone(), None);
+                return st;
+            }
             Err(e) => {
                 let message = if wall::is_off() { format!("coool couldn't run {}: {e}", home_short(&bin)) } else { format!("The 3D engine couldn't start inside coool's safety sandbox: {e}") };
                 let st = EngineState::Error { code: "start_failed".into(), message, detail: None };
@@ -587,20 +666,26 @@ impl Engines {
     /// Waits for the ready line (or an error, or the timeout), then watches the process until it ends.
     fn supervise(self: Arc<Self>, project: &str, run: u64, proc: Arc<Mutex<Proc>>, out: std::process::ChildStdout, tail: Arc<Mutex<std::collections::VecDeque<String>>>) {
         let (tx, rx) = std::sync::mpsc::channel();
+        let (ev_tx, ev_rx) = std::sync::mpsc::channel::<Result<String, String>>();
         let noise_tail = tail.clone();
         let _ = std::thread::Builder::new().name("view3d stdout".into()).spawn(move || {
             let mut rd = BufReader::new(out);
-            let first = read_ready_line(&mut rd, |noise| {
+            let push = |noise: String| {
                 let mut t = noise_tail.lock().unwrap();
                 if t.len() == TAIL {
                     t.pop_front();
                 }
                 t.push_back(noise);
-            });
+            };
+            let first = read_ready_line(&mut rd, push);
             let _ = tx.send(first);
-            // Keep draining, so the engine never blocks on a full pipe.
-            let mut sink = Vec::new();
-            let _ = rd.read_to_end(&mut sink);
+            // Keep draining to the end, so the engine never blocks on a full pipe; the setup event (`--events`) is
+            // handed to the supervisor, everything else dropped.
+            while let Some(line) = next_json_line(&mut rd, |_| {}, |v| v.get("event").is_some()) {
+                if let Some(ev) = parse_event(&line) {
+                    let _ = ev_tx.send(ev);
+                }
+            }
         });
         let stderr_text = |t: &Arc<Mutex<std::collections::VecDeque<String>>>| t.lock().unwrap().iter().cloned().collect::<Vec<_>>().join("\n");
         let timeout = self.start_timeout.get().copied().unwrap_or(START_TIMEOUT);
@@ -652,6 +737,17 @@ impl Engines {
             std::thread::sleep(Duration::from_millis(500));
             if !current() {
                 return;
+            }
+            // The project's setup, once, after ready: done (the record says where its history lives) or failed (the
+            // engine's error state, as a start failure would be).
+            match ev_rx.try_recv() {
+                Ok(Ok(history)) => eprintln!("view3d: {} set up (history: {history})", home_short(Path::new(project))),
+                Ok(Err(why)) => {
+                    proc.lock().unwrap().stop();
+                    let message = format!("The 3D engine couldn't set up the project: {why}");
+                    return self.set_state(project, run, EngineState::Error { code: "setup_failed".into(), message, detail: Some(stderr_text(&tail)).filter(|s| !s.is_empty()) }, None);
+                }
+                Err(_) => {}
             }
             let ended = proc.lock().unwrap().exited();
             if let Some(code) = ended {
@@ -905,11 +1001,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// A stand-in engine as a shell script: prints `line`, then waits for stdin to close (or, `exit`, ends).
+    /// A stand-in engine as a shell script: prints `line`, then waits for stdin to close (or, `exit`, ends). Its
+    /// `view --help` names coool's flags (unless the body plays an old Davids, which has no `view`).
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let p = dir.join(name);
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let help = if body.contains("unrecognized") || body.contains("--help") { "" } else { "[ \"$2\" = --help ] && { echo '  --json --events --no-docs --no-mcp-json --no-open --exit-on-stdin-close'; exit 0; }\n" };
+        std::fs::write(&p, format!("#!/bin/sh\n{help}{body}\n")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p
     }
@@ -1027,6 +1125,57 @@ mod tests {
         let pid = p.child.id();
         drop(p);
         assert!(!alive(pid));
+        engines.stop_all();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// After ready: the setup event is read (a failure is the engine's error state, the engine stopped), and output
+    /// that goes on and on never blocks the engine; an engine whose `view --help` lacks the flags is too old.
+    #[test]
+    fn events_after_ready_and_too_old() {
+        let d = std::env::temp_dir().join(format!("coool-view3d-events-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let proj = d.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        let project = proj.to_string_lossy().into_owned();
+        let ready = r#"echo '{"url":"http://127.0.0.1:1/","mcp_url":"http://127.0.0.1:1/mcp","token":"t","pid":'$$'}'"#;
+        // 2 MB after ready (a pipe holds 64 KB), then a mark, then the setup event.
+        let mark = d.join("past-the-output");
+        let chatty = script(&d, "chatty", &format!("{ready}\nhead -c 2000000 /dev/zero | tr '\\0' 'x' | fold -w 100\ntouch {}\necho '{{\"event\":\"setup_done\",\"project\":\"p\",\"history\":\"private\",\"docs\":false}}'\ncat > /dev/null", mark.display()));
+        let engines = Arc::new(Engines::default());
+        *engines.bin.lock().unwrap() = Some(chatty);
+        engines.open("a", &project, None);
+        assert!(matches!(wait_for(&engines, &project, |s| !matches!(s, EngineState::Starting)), EngineState::Live { .. }));
+        for _ in 0..100 {
+            if mark.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(mark.exists(), "the engine blocked on its stdout");
+        std::thread::sleep(Duration::from_millis(700));
+        assert!(matches!(engines.state(&project), EngineState::Live { .. }), "setup_done changes nothing");
+        // setup_failed: the error state, with the engine's sentence; the process is stopped.
+        let failing = script(&d, "failing", &format!("{ready}\necho '{{\"event\":\"setup_failed\",\"error\":\"Blender exited\"}}'\ncat > /dev/null"));
+        *engines.bin.lock().unwrap() = Some(failing);
+        engines.start(&project);
+        let st = wait_for(&engines, &project, |s| matches!(s, EngineState::Error { .. }));
+        let EngineState::Error { code, message, .. } = st else { panic!("{st:?}") };
+        assert_eq!(code, "setup_failed");
+        assert!(message.contains("Blender exited"), "{message}");
+        assert!(engines.running().is_empty());
+        // An engine whose `view --help` lacks --no-docs: too old, said plainly, nothing started.
+        let log = d.join("started");
+        let old = script(&d, "old-flags", &format!("if [ \"$2\" = --help ]; then echo '  --json --exit-on-stdin-close'; exit 0; fi\ntouch {}\n{ready}\ncat > /dev/null", log.display()));
+        *engines.bin.lock().unwrap() = Some(old.clone());
+        let st = engines.start(&project);
+        let EngineState::Error { code, message, .. } = st else { panic!("{st:?}") };
+        assert_eq!((code.as_str(), message.as_str()), ("too_old", TOO_OLD));
+        assert!(message.contains("Update the Davids engine"));
+        assert!(!log.exists(), "an old engine was started");
+        assert!(engine_supports(&old).is_err(), "the answer is kept per build");
+        assert_eq!(parse_event(r#"{"event":"setup_done","history":"own"}"#), Some(Ok("own".into())));
+        assert_eq!(parse_event(r#"{"event":"other"}"#), None);
         engines.stop_all();
         let _ = std::fs::remove_dir_all(&d);
     }
