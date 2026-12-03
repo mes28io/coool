@@ -181,10 +181,6 @@ fn other_tools_by_their_arguments() {
 
 // ------------------------------------------------------------------ the wrapper, the report, the result
 
-fn policy() -> Policy {
-    Policy { project: PROJECT.into(), home: HOME.into(), data_dir: None, block_ports: vec![], allow: Allow::default() }
-}
-
 #[test]
 fn py_str_round_trips_through_python() {
     let Some(py) = python("python3") else { return };

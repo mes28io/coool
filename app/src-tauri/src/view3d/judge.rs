@@ -732,10 +732,6 @@ fn record(j: &Judge, chat: usize, project: &str, label: &str, reading: Option<&R
 
 // ------------------------------------------------------------------ the hook
 
-fn text_result(text: String) -> Value {
-    json!({"content": [{"type": "text", "text": text}], "isError": true})
-}
-
 fn port_of(url: &str) -> Option<u16> {
     url.split("://").nth(1)?.split('/').next()?.rsplit(':').next()?.parse().ok()
 }

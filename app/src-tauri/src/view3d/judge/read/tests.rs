@@ -2,10 +2,6 @@ use super::*;
 
 const PROJECT: &str = "/Users/dev/Desktop/house";
 
-fn class(code: &str) -> Class {
-    read(code, Some(PROJECT)).class
-}
-
 fn why(code: &str) -> String {
     read(code, Some(PROJECT)).findings.iter().map(|f| format!("{}:{}", f.kind, f.what)).collect::<Vec<_>>().join(", ")
 }
