@@ -494,7 +494,7 @@ function PromptBlock({ a }: { a: Activity }) {
 /** `unsent`: shown as sent but it never reached the agent (the chat couldn't be opened): drawn dashed and dimmed. */
 export function PromptBubble({ text: sent, stamp, shortened, unsent, attachments, scope }: { text: string; stamp?: string; shortened?: boolean; unsent?: boolean; attachments?: Attachment[]; scope?: string }) {
   // What the person picked in the 3D panel rode along as a `<view3d …/>` line: shown as its chips, not as text.
-  const { text, chips } = splitContext(sent);
+  const { text, chips } = useMemo(() => splitContext(sent), [sent]);
   return (
     <div className="flex flex-col items-end gap-1 pt-1" data-prompt-unsent={unsent || undefined}>
       {!!attachments?.length && <MessageAttachments atts={attachments} scope={scope ?? stamp ?? ""} />}

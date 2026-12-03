@@ -252,7 +252,10 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
     // What the person picked in the 3D panel goes with this message (not with a slash command), then the chips clear.
     const pick = t.startsWith("/") ? undefined : useView3dPicks.getState().byChat[chat.id];
     const out = withContext(t, pick ?? EMPTY_PICK);
-    if (pick && out !== t) clearPick(chat.id);
+    // The chips clear once the message went (a refused or failed send keeps them), unless the pick changed meanwhile.
+    const sentOk = () => {
+      if (pick && out !== t && useView3dPicks.getState().byChat[chat.id] === pick) clearPick(chat.id);
+    };
     if (atts.length) {
       // While a turn runs, they go with a steering note (both CLIs take images mid-turn); else a message of their own.
       if (working && (chat.pendingPermission || chat.pendingQuestion)) return;
@@ -263,7 +266,7 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
       useAttach.getState().clear(chat.id);
       const sent = working ? steer(chat, out, now, atts) : chatCall(chat.id, () => api().chatSend(chat.id, out, atts));
       void sent.then((ok) => {
-        if (ok) return;
+        if (ok) return sentOk();
         // Not sent: the attachments come back to the composer.
         for (const d of kept) useAttach.getState().put(chat.id, d);
       });
@@ -275,12 +278,12 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
       if (chat.pendingPermission || chat.pendingQuestion) return;
       noteSent(voiceId, t);
       setText("");
-      void steer(chat, out, now);
+      void steer(chat, out, now).then((ok) => ok && sentOk());
       return;
     }
     noteSent(voiceId, t);
     setText("");
-    void chatCall(chat.id, () => api().chatSend(chat.id, out));
+    void chatCall(chat.id, () => api().chatSend(chat.id, out)).then((ok) => ok && sentOk());
   };
   sendRef.current = () => send();
 

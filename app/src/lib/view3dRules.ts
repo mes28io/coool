@@ -79,7 +79,10 @@ export function selectionChip(sel: View3dObject[]): string {
 /** A pin's chip: "① (2.4, −1.0, 0.0)". */
 export const pinChip = (p: View3dPin) => `${pinMark(p.n)} (${p.position.map(metres).join(", ")})`;
 
-const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+/** A name from the scene is data, not a line of the prompt: control characters and line separators become spaces. */
+// eslint-disable-next-line no-control-regex
+const flat = (s: string) => s.replace(/[\x00-\x1f\x7f\u0085\u2028\u2029]/g, " ");
+const esc = (s: string) => flat(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const unesc = (s: string) => s.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 const plain = (v: number) => (Math.round(v * 100) / 100).toString();
 
@@ -90,8 +93,9 @@ const plain = (v: number) => (Math.round(v * 100) / 100).toString();
 export function contextLine(p: View3dPick): string {
   if (isEmpty(p)) return "";
   const sel = p.selection.map((o) => {
-    const bits = [o.type, o.dimensions ? `${o.dimensions.map(plain).join(" × ")} m` : ""].filter(Boolean);
-    return bits.length ? `${o.name} (${bits.join(", ")})` : o.name;
+    const name = flat(o.name);
+    const bits = [o.type && flat(o.type), o.dimensions ? `${o.dimensions.map(plain).join(" × ")} m` : ""].filter(Boolean);
+    return bits.length ? `${name} (${bits.join(", ")})` : name;
   });
   const pins = p.pins.map((x) => `${x.n} at (${x.position.map(plain).join(", ")}) m`);
   return `<view3d${sel.length ? ` selection="${esc(sel.join(", "))}"` : ""}${pins.length ? ` pins="${esc(pins.join("; "))}"` : ""}/>`;
@@ -105,13 +109,17 @@ export function withContext(text: string, p: View3dPick): string {
   return t ? `${t}\n\n${line}` : line;
 }
 
+const ATTACHMENT = /^<attachment [^\n]*\/>$/;
 const LINE = /^<view3d( selection="([^"]*)")?( pins="([^"]*)")?\/>$/;
 
 /** A prompt as sent back to the person's text and the chips its 3D line names (for the prompt bubble). */
 export function splitContext(text: string): { text: string; chips: string[] } {
   const lines = text.split("\n");
-  const i = lines.findIndex((l) => LINE.test(l.trim()));
-  if (i < 0) return { text, chips: [] };
+  // Only coool's own line counts: the last matching one, the whole text or after a blank line, with nothing after it
+  // but attachment marker lines. The same line typed by the person elsewhere in the text stays text.
+  let i = -1;
+  for (let k = lines.length - 1; k >= 0; k--) if (LINE.test(lines[k].trim())) { i = k; break; }
+  if (i < 0 || (i > 0 && lines[i - 1].trim() !== "") || !lines.slice(i + 1).every((l) => !l.trim() || ATTACHMENT.test(l.trim()))) return { text, chips: [] };
   const m = LINE.exec(lines[i].trim())!;
   const chips: string[] = [];
   const sel = m[2] ? unesc(m[2]).split(/, (?![^(]*\))/).map((s) => s.replace(/ \(.*\)$/, "")) : [];
