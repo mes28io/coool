@@ -16,6 +16,7 @@ pub mod claude;
 pub mod codex;
 pub mod hub;
 pub mod insights;
+pub mod pyjudge;
 pub mod agent_context;
 pub mod ladder;
 pub mod lanes;

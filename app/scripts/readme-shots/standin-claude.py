@@ -20,6 +20,8 @@ Like the CLI it writes the transcript (<HOME>/.claude/projects/<folder>/<session
 control requests) gets a short, plausible answer. HOME must be the throwaway workspace: run.sh checks that.
 """
 
+from __future__ import annotations  # the sandbox Mac has Python 3.9 (`dict | None` annotations)
+
 import json
 import os
 import sys
@@ -303,10 +305,11 @@ def fanout_turn(prompt, start):
 # chat (--mcp-config), as the real CLI would: the tools act for real and their results stream into the chat.
 
 class Mcp:
-    def __init__(self):
+    def __init__(self, server="coool-device"):
         if not MCP_CONFIG:
             raise RuntimeError("no --mcp-config")
-        srv = MCP_CONFIG["mcpServers"]["coool-device"]
+        self.server = server
+        srv = MCP_CONFIG["mcpServers"][server]
         import subprocess
         self.p = subprocess.Popen([srv["command"], *srv.get("args", [])], env={**os.environ, **srv.get("env", {})}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.n = 0
@@ -327,9 +330,9 @@ class Mcp:
                 return v.get("result") or {"content": [{"type": "text", "text": json.dumps(v.get("error"))}], "isError": True}
 
     def tool(self, name, args):
-        """A step in the chat (mcp__coool-device__<name>) whose result is the tool's real answer."""
+        """A step in the chat (mcp__<server>__<name>) whose result is the tool's real answer."""
         tid = f"toolu_{uuid.uuid4().hex[:24]}"
-        assistant([{"type": "tool_use", "id": tid, "name": f"mcp__coool-device__{name}", "input": args}], ctx=30_000)
+        assistant([{"type": "tool_use", "id": tid, "name": f"mcp__{self.server}__{name}", "input": args}], ctx=30_000)
         r = self.call_raw("tools/call", {"name": name, "arguments": args})
         txt = "\n".join(c.get("text", "") for c in r.get("content", []) if c.get("type") == "text")
         tool_result(tid, txt, error=bool(r.get("isError")))
@@ -350,6 +353,30 @@ def element(page, role, name, exact=False):
         if (role is None or m.group(2) == role) and (m.group(3) == name if exact else name.lower() in m.group(3).lower()):
             return m.group(1)
     return None
+
+
+# The 3D judge's scenario (selftestView3d.ts): the chat's agent calls the `davids` server's execute_python, as the real
+# CLI would, and what comes back (the verdict, an error, a blocked action) streams into the chat as a tool row.
+JUDGE_CASES = {
+    "scene": ("House_Walls", "import bpy\nprint('walls up')\n"),
+    "fits": ("Wood_Floor", "import socket\nprint('texture fetched')\n"),
+    "harmful": ("Roof", "import os\nprint('should never print')\n"),
+    "blocked": ("Floor", "import subprocess\ntry:\n    subprocess.run(['true'])\nexcept PermissionError:\n    print('kept to the scene')\n"),
+}
+
+
+def view3d_judge_turn(prompt, start):
+    import re
+    kind = (re.search(r"3d judge demo: (\w+)", prompt.lower()) or [None, "scene"])[1]
+    label, code = JUDGE_CASES.get(kind, JUDGE_CASES["scene"])
+    text("I'll change the scene.")
+    m = Mcp("davids")
+    try:
+        txt = m.tool("execute_python", {"code": code, "label": label})
+        text("Done." if "ERROR" not in txt and "didn't allow" not in txt else "That wasn't allowed, so I stopped there.")
+    finally:
+        m.close()
+    result(start)
 
 
 def browser_turn(prompt, start):
@@ -399,6 +426,26 @@ def iphone_turn(prompt, start):
         import re
         v = re.search(r'"iOS Version"\s+value=([^\s(]+)', scr) or re.search(r"iOS Version\D+([\d.]+)", scr)
         text(f"iOS version: {v.group(1) if v else 'shown on the About screen'}")
+    finally:
+        m.close()
+    result(start)
+
+
+def view3d_turn(prompt, start):
+    """A 3D request: the `davids` tools straight away (the 3D panel opens by itself on the first call)."""
+    thinking("A 3D request: I'll build it with the davids tools; the 3D panel opens by itself.")
+    time.sleep(0.4)
+    text("Building it in 3D.")
+    m = Mcp("davids")
+    try:
+        names = [t["name"] for t in m.call_raw("tools/list", {}).get("tools", [])]
+        if "execute_python" not in names:
+            text(f"(no execute_python among the davids tools: {', '.join(names)})")
+        m.tool("execute_python", {"code": "import bpy\nbpy.ops.mesh.primitive_cube_add(size=2)", "label": "Cabin_Walls"})
+        time.sleep(0.6)
+        m.tool("scene_info", {})
+        title("Build a cabin in 3D")
+        text("Done: the cabin's walls are in the scene; the 3D panel shows it live.")
     finally:
         m.close()
     result(start)
@@ -628,6 +675,10 @@ def run_turn(prompt):
             long_reply_turn(prompt, start)
         elif "march" in low:
             invoices_turn(prompt, start)
+        elif "3d judge demo" in low:
+            view3d_judge_turn(prompt, start)
+        elif "in 3d" in low or "3d model" in low:
+            view3d_turn(prompt, start)
         elif "browser panel" in low:
             browser_turn(prompt, start)
         elif "on the mac" in low:

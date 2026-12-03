@@ -10,6 +10,10 @@ import { shortTitle } from "./format";
 import { isStopReason } from "./stopped";
 import { permissionWhat } from "./toolNames";
 import { nextFrame } from "./frame";
+import { splitContext } from "./view3dRules";
+
+/** A prompt for the composer's history: without the 3D panel's context line (it goes again with the next pick). */
+const promptText = (t: string) => splitContext(t).text;
 
 /** "always": allowed and one of the request's remember options applied (`remembered`). */
 export type PermissionAnswer = "allow" | "always" | "deny" | "answered";
@@ -315,7 +319,7 @@ export function applyEvents(c0: Chat, events: ChatEvent[]): Chat {
           }
         }
         its().push({ kind: "prompt", key, id: e.id, text: e.text, ts: e.ts, ...(e.attachments?.length ? { attachments: e.attachments } : {}) });
-        c = { ...c, prompts: c.prompts[c.prompts.length - 1] === e.text ? c.prompts : [...c.prompts, e.text].slice(-200), turnStart: c.turnStart ?? e.ts, turnOut0: c.turnStart === null ? c.tokens.output : c.turnOut0 };
+        c = { ...c, prompts: c.prompts[c.prompts.length - 1] === promptText(e.text) ? c.prompts : [...c.prompts, promptText(e.text)].slice(-200), turnStart: c.turnStart ?? e.ts, turnOut0: c.turnStart === null ? c.tokens.output : c.turnOut0 };
         break;
       }
       case "thinking_delta": {

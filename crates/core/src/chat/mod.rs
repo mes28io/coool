@@ -803,10 +803,12 @@ fn events_since(shared: &Mutex<Shared>, seq: u64) -> (Vec<ChatEvent>, u64) {
     (evs, sh.next_seq.max(seq))
 }
 
-/// The coool context for a chat about to launch (None: off). `devices`: the chat gets the `coool-device` server.
-fn context_text(opts: &ChatOptions, cli: crate::ladder::Cli, devices: bool) -> Option<String> {
+/// The coool context for a chat about to launch (None: off), from the MCP servers it gets: the device paragraph
+/// only with a device server (any of coool's servers, as before), the 3D one only with the `davids` server.
+fn context_text(opts: &ChatOptions, cli: crate::ladder::Cli, mcp: &[McpServer]) -> Option<String> {
     let c = opts.context.clone()?;
-    let c = if devices { c } else { c.without_devices() };
+    let c = if !mcp.is_empty() { c } else { c.without_devices() };
+    let c = if mcp.iter().any(|m| m.name == "davids") { c } else { c.without_view3d() };
     let helpers = opts.ladder.as_ref().is_some_and(|l| !l.solo());
     Some(crate::agent_context::text(cli, &c, helpers))
 }
@@ -904,7 +906,7 @@ impl Chat {
             args: args.to_vec(),
             // What `Codex::instructions` sends: Ladder's policy, then the coool context.
             developer_instructions: if opts.provider == Provider::Codex {
-                crate::agent_context::join_prompts(codex::coool_instructions(opts, ladder_root).as_deref(), context_text(opts, crate::ladder::Cli::Codex, !mcp.is_empty()).as_deref())
+                crate::agent_context::join_prompts(codex::coool_instructions(opts, ladder_root).as_deref(), context_text(opts, crate::ladder::Cli::Codex, mcp).as_deref())
             } else {
                 None
             },
@@ -932,7 +934,7 @@ impl Chat {
                 // Ladder's policy and the coool context share the one `--append-system-prompt` the CLI keeps.
                 const APPEND: &str = "--append-system-prompt=";
                 let policy = ladder.iter().position(|a| a.starts_with(APPEND)).map(|i| ladder.remove(i)[APPEND.len()..].to_string());
-                let context = context_text(opts, crate::ladder::Cli::Claude, !mcp.is_empty());
+                let context = context_text(opts, crate::ladder::Cli::Claude, mcp);
                 if let Some(p) = crate::agent_context::join_prompts(policy.as_deref(), context.as_deref()) {
                     args.push(format!("{APPEND}{p}"));
                 }
@@ -944,7 +946,7 @@ impl Chat {
                 b.client_name = client_name.to_string();
                 // The policy points at the playbook file under coool's plugin root.
                 b.ladder = codex::coool_instructions(opts, ladder_root);
-                b.context = context_text(opts, crate::ladder::Cli::Codex, !mcp.is_empty());
+                b.context = context_text(opts, crate::ladder::Cli::Codex, mcp);
                 let mut args = codex::args();
                 args.extend(codex::mcp_args(mcp));
                 if let Some(l) = &opts.ladder {
@@ -1881,6 +1883,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    /// The 3D paragraph only with the `davids` server (the app attaches it while Davids is installed).
+    #[test]
+    fn view3d_context_only_with_the_davids_server() {
+        use crate::agent_context::AgentContext;
+        let srv = |n: &str| McpServer { name: n.into(), command: "/x/coool".into(), args: vec![], env: vec![], allow_all: true, tool_timeout_sec: None };
+        let mut o = ladder_opts(Provider::Claude, "/tmp", false);
+        o.context = Some(AgentContext { browser: true, view3d: true, ..Default::default() });
+        let file = std::path::Path::new("/private/coool-mcp/x.json");
+        let prompt = |servers: &[McpServer]| {
+            let (_, _, a) = Chat::launch(&o, "coool", servers, None, Some(file));
+            a.into_iter().find(|x| x.starts_with("--append-system-prompt=")).unwrap_or_default()
+        };
+        assert!(!prompt(&[srv("coool-device")]).contains("3D panel"));
+        assert!(prompt(&[srv("coool-device"), srv("davids")]).contains("3D panel"));
+        assert!(!prompt(&[]).contains("3D panel"));
+    }
+
     /// The coool context (APP_SPEC "coool context") in every combination: context on/off × Ladder on/off × the device
     /// server present/absent, for both CLIs. Claude: one `--append-system-prompt` (Ladder's policy first). Codex: the
     /// thread's `developerInstructions` after the person's own and Ladder's.
@@ -1892,7 +1911,7 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
         let p = tmp.to_str().unwrap();
         let mcp = [McpServer { name: "coool-device".into(), command: "/x/coool".into(), args: vec!["--coool-device-mcp".into()], env: vec![], allow_all: true, tool_timeout_sec: Some(900) }];
-        let has = AgentContext { browser: true, iphone: true, mac: false, remote: false, show: false };
+        let has = AgentContext { browser: true, iphone: true, mac: false, remote: false, show: false, view3d: false };
         for ctx_on in [false, true] {
             for ladder_on in [false, true] {
                 for devices in [false, true] {

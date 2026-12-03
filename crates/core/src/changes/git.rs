@@ -25,7 +25,10 @@ pub static SPAWNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 fn run(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Result<(bool, String, String)> {
     SPAWNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut c = Command::new("git");
-    c.arg("-C").arg(dir).arg("--no-optional-locks").args(args).stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // A folder's own config can name a program in `core.fsmonitor`, which `git status` would run (a project's
+    // config can be written by a 3D script inside the engine's wall only for the engine's own repository, and never
+    // `config`: this is for every other folder).
+    c.arg("-c").arg("core.fsmonitor=false").arg("-C").arg(dir).arg("--no-optional-locks").args(args).stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     // Never ask for anything (a credential, an editor).
     c.env("GIT_TERMINAL_PROMPT", "0").env("GIT_EDITOR", "true");
     let mut ch = c.spawn().context("couldn't run git")?;

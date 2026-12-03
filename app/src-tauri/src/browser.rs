@@ -130,7 +130,7 @@ fn report(w: &Webview, fallback_url: Option<&Url>, loading: Option<bool>) {
     let _ = fallback_url;
 }
 
-fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
+pub(crate) fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
     Rect { position: LogicalPosition::new(x, y).into(), size: LogicalSize::new(w.max(1.0), h.max(1.0)).into() }
 }
 
@@ -143,7 +143,7 @@ fn browser(app: &AppHandle, id: &str) -> Result<Webview, String> {
 
 /// Gives the keyboard back to the app (a hidden webview can keep first responder). Only while coool's window is the
 /// focused one: an agent's tab switch must not pull the person away from another app.
-fn focus_app(app: &AppHandle) {
+pub(crate) fn focus_app(app: &AppHandle) {
     if !app.get_window("main").is_some_and(|w| w.is_focused().unwrap_or(false)) {
         return;
     }

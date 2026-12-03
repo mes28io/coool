@@ -90,7 +90,9 @@ export function NeedsPage() {
         const quick = p.remember[0]?.scope === "chat" ? p.remember[0] : null;
         if (e.key === "Enter" && e.shiftKey) {
           if (quick) answerPermission(chat.id, p.requestId, "always", quick);
-        } else if (e.key === "Enter") answerPermission(chat.id, p.requestId, "allow");
+        } else if (e.key === "Enter") {
+          answerPermission(chat.id, p.requestId, "allow");
+        }
         else if (e.key === "Backspace" && !typing) answerPermission(chat.id, p.requestId, "deny");
         else return;
         e.preventDefault();

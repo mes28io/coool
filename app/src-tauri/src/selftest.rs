@@ -1629,6 +1629,85 @@ pub fn selftest_device_tool(core: State<'_, Arc<Core>>, devices: State<'_, Arc<c
     Ok(out.iter().filter_map(|v| v["text"].as_str()).collect::<Vec<_>>().join("\n"))
 }
 
+/// The 3D panel's engines and `davids` server (view3d/), for the `view3d` scenario:
+/// - `running`: the projects with an engine process now.
+/// - `rpc`: `name` (a JSON-RPC method, `args` its params) sent by chat `chat` over the `davids` socket exactly as its
+///   CLI's relay sends it (token, `initialize`, `notifications/initialized` first); the response, plus any
+///   notifications that arrived (`notes`).
+/// - `eval`: `js` in the 3D page `id` (the stand-in engine's test hooks, `window.__fakeDavids`).
+/// - `mode`: the stand-in engine's `FAKE_DAVIDS_MODE` for the engines started from now on (`value` null: none).
+/// - `bin`: the engine's executable from now on (`value` null: the one coool found at launch).
+/// - `judge_ai`: what the 3D judge's stand-in reader says from now on (`COOOL_JUDGE_AI`: `fits`, `unclear`, `harmful`;
+///   `value` null: no reader).
+#[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
+pub fn selftest_view3d(app: AppHandle, core: State<'_, Arc<Core>>, engines: State<'_, Arc<crate::view3d::Engines>>, action: String, chat: Option<usize>, name: Option<String>, args: Option<serde_json::Value>, id: Option<String>, js: Option<String>, value: Option<String>) -> Result<serde_json::Value, String> {
+    use serde_json::json;
+    use std::io::BufRead;
+    active(&core)?;
+    match action.as_str() {
+        "running" => Ok(json!(engines.running())),
+        "tools_cached" => Ok(json!(engines.mcp.tools_cached(&engines))),
+        "rpc" => {
+            let chat = chat.ok_or("rpc needs `chat`")?;
+            crate::view3d::mcp::ensure(engines.inner());
+            let sock = engines.mcp.socket().ok_or("the davids socket isn't up")?;
+            let mut s = std::os::unix::net::UnixStream::connect(&sock).map_err(|e| e.to_string())?;
+            s.set_read_timeout(Some(std::time::Duration::from_secs(30))).map_err(|e| e.to_string())?;
+            let token = engines.mcp.token_for(chat);
+            let mut rd = std::io::BufReader::new(s.try_clone().map_err(|e| e.to_string())?);
+            let send = |s: &mut std::os::unix::net::UnixStream, v: serde_json::Value| writeln!(s, "{v}").map_err(|e| e.to_string());
+            send(&mut s, json!({ "token": token }))?;
+            send(&mut s, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}))?;
+            let mut line = String::new();
+            rd.read_line(&mut line).map_err(|e| e.to_string())?;
+            send(&mut s, json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
+            send(&mut s, json!({"jsonrpc":"2.0","id":2,"method":name.ok_or("rpc needs `name`")?,"params":args.unwrap_or(json!({}))}))?;
+            let mut notes = Vec::new();
+            loop {
+                line.clear();
+                if rd.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+                    return Err("the davids server closed the connection".into());
+                }
+                let v: serde_json::Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+                if v["id"] == 2 {
+                    return Ok(json!({ "response": v, "notes": notes }));
+                }
+                notes.push(v);
+            }
+        }
+        "eval" => {
+            let id = id.ok_or("eval needs `id`")?;
+            if !id.starts_with(crate::view3d::webview::PREFIX) {
+                return Err("not a 3D page".into());
+            }
+            app.get_webview(&id).ok_or("no such webview")?.eval(js.unwrap_or_default()).map_err(|e| e.to_string())?;
+            Ok(json!(true))
+        }
+        "mode" => {
+            // SAFETY: the self-test sets it between engine starts; only the engines' children read it.
+            match value {
+                Some(v) => unsafe { std::env::set_var("FAKE_DAVIDS_MODE", v) },
+                None => unsafe { std::env::remove_var("FAKE_DAVIDS_MODE") },
+            }
+            Ok(json!(true))
+        }
+        "bin" => {
+            engines.set_bin(value.map(PathBuf::from));
+            Ok(json!(true))
+        }
+        "judge_ai" => {
+            // SAFETY: the self-test sets it between calls; the judge reads it when a call needs a reading.
+            match value {
+                Some(v) => unsafe { std::env::set_var("COOOL_JUDGE_AI", v) },
+                None => unsafe { std::env::remove_var("COOOL_JUDGE_AI") },
+            }
+            Ok(json!(true))
+        }
+        _ => Err(format!("selftest_view3d: unknown action {action:?}")),
+    }
+}
+
 /// Notifications as macOS has them for this build (notify.rs): the permission, what is in Notification Center (each
 /// with the target it carries), the delegate's log, and this process's id (a target's `pid`).
 #[derive(Serialize)]

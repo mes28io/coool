@@ -10,6 +10,7 @@ import { restartOffer } from "../lib/restartRules";
 import { type Chat, type ChatItem, chatTitle, useChats } from "../lib/chat";
 import { clockTime, fmtElapsed, folderName, homeShort, shortDetail, stripToolName } from "../lib/format";
 import { permissionWhat, rowText, toolChips, toolRow, type ToolRow } from "../lib/toolNames";
+import { stripJudgeCheck } from "../lib/view3dJudge";
 import { patchFiles, patchLead, patchPairs } from "../lib/patch";
 import { agentFill, fillModel, handoffLine, taskPrompt } from "../lib/agentFill";
 import { FillBar, Handoff } from "./AgentFill";
@@ -953,7 +954,9 @@ function PilotRun({ t, chat, fresh }: { t: Tool; chat: number; fresh?: boolean }
 
 function ToolStep({ t, cwd, chat, dense, waiting, fresh, stoppedIn = false }: { t: Tool; cwd: string; chat?: number; dense?: boolean; waiting?: boolean; fresh?: boolean; stoppedIn?: boolean }) {
   const [open, setOpen] = useKept(`tool:${t.key}`, false);
-  const hasOut = !!t.output && t.endTs !== null;
+  // The 3D judge's check line shows as the row's verdict, never as text (lib/view3dJudge.ts).
+  const out = useMemo(() => stripJudgeCheck(t.output), [t.output]);
+  const hasOut = !!out && t.endTs !== null;
   const r = stepRow(t, cwd);
   // Image paths the step names (a screenshot it saved, an image it read): a preview each, read only when clicked.
   const shots = useMemo(() => (t.endTs === null || t.ok === false ? [] : imagePaths(`${JSON.stringify(t.input ?? "")}\n${t.output}`, 3, cwd)), [t.endTs, t.ok, t.input, t.output, cwd]);
@@ -977,7 +980,7 @@ function ToolStep({ t, cwd, chat, dense, waiting, fresh, stoppedIn = false }: { 
         menu={() => {
           const i = (t.input ?? {}) as Record<string, unknown>;
           const file = typeof i.file_path === "string" ? i.file_path : typeof i.notebook_path === "string" ? i.notebook_path : null;
-          return stepMenu({ input: t.input, output: t.output, detail: r.detail, cwd, chat, file, fold: hasOut ? { open, toggle: () => setOpen(!open) } : undefined });
+          return stepMenu({ input: t.input, output: out, detail: r.detail, cwd, chat, file, fold: hasOut ? { open, toggle: () => setOpen(!open) } : undefined });
         }}
       />
       {shots.length > 0 && (
@@ -994,7 +997,7 @@ function ToolStep({ t, cwd, chat, dense, waiting, fresh, stoppedIn = false }: { 
                 t.ok === false && !t.stopped && !stoppedIn && !r.soft ? "bg-[color-mix(in_oklab,var(--error)_6%,transparent)] text-err-text/90" : "bg-[color-mix(in_oklab,var(--dim)_6%,transparent)] text-dim",
               )}
             >
-              {t.output}
+              {out}
             </pre>
           </motion.div>
         )}

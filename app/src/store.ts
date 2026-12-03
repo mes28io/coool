@@ -50,7 +50,7 @@ export interface BrowserTabs {
   tabs: BrowserTab[];
   active: number;
 }
-export type RightPanelKind = "agents" | "models" | "browser" | "device" | "mac" | "context" | "changes";
+export type RightPanelKind = "agents" | "models" | "browser" | "device" | "mac" | "view3d" | "context" | "changes";
 
 /** The full-screen Settings page's categories, in order (components/SettingsPage.tsx). */
 export const SETTINGS_SECTIONS = ["general", "ladder", "notifications", "voice", "appearance", "shortcuts", "providers", "platform", "devices", "remote", "git", "connections", "storage", "usage", "insights", "about"] as const;
@@ -129,6 +129,10 @@ const MAC_DEFAULT = 640;
 /** The Mac panel's narrowest (the chat keeps `BROWSER_CHAT_MIN` beside it too). */
 export const MAC_MIN = 420;
 const clampMac = (w: number) => Math.round(Math.min(1600, Math.max(MAC_MIN, w)));
+const VIEW3D_DEFAULT = 560;
+/** The 3D panel's narrowest (the chat keeps `BROWSER_CHAT_MIN` beside it too). */
+export const VIEW3D_MIN = 360;
+const clampView3d = (w: number) => Math.round(Math.min(1600, Math.max(VIEW3D_MIN, w)));
 const CHANGES_DEFAULT = 620;
 /** The Changes panel's narrowest (the chat keeps `BROWSER_CHAT_MIN` beside it). */
 export const CHANGES_MIN = 400;
@@ -302,6 +306,9 @@ interface State {
   /** Width of the Mac panel (persisted). The pane may clamp it. */
   macWidth: number;
   setMacWidth(w: number): void;
+  /** Width of the 3D panel (persisted). The pane may clamp it. */
+  view3dWidth: number;
+  setView3dWidth(w: number): void;
   /** Width of the Changes panel beside the chat (persisted); a diff wants room, split view from ~760. */
   changesWidth: number;
   setChangesWidth(w: number): void;
@@ -682,6 +689,14 @@ export const useStore = create<State>((set, get) => ({
     } catch {}
     set({ macWidth: v });
   },
+  view3dWidth: clampView3d(readNum("coool.view3dWidth", VIEW3D_DEFAULT)),
+  setView3dWidth(w) {
+    const v = clampView3d(w);
+    try {
+      localStorage.setItem("coool.view3dWidth", String(v));
+    } catch {}
+    set({ view3dWidth: v });
+  },
   changesWidth: clampChanges(readNum("coool.changesWidth", CHANGES_DEFAULT)),
   setChangesWidth(w) {
     const v = clampChanges(w);
@@ -770,8 +785,10 @@ export const useStore = create<State>((set, get) => ({
       .filter(([c, k]) => st.chatOwner[Number(c)] !== k)
       .map(([c, k]) => [`chat:${c}`, k]);
     const panels = movePanels(st, moves);
-    // The webviews first, so a panel rendering under the new key finds its tabs' views instead of opening new ones.
-    for (const [from, to] of moves) if (panels.browser?.[to] || panels.lastBrowser?.[to]) rekeyListeners.forEach((f) => f(from, to));
+    // The webviews first, so a panel rendering under the new key finds its tabs' views instead of opening new ones. The 3D
+    // panel's page (a `view3d` right panel, nothing in `browser`) goes along too, else its page is closed and made again
+    // and announces its selection and pins a second time (the chips just sent come back).
+    for (const [from, to] of moves) if (panels.browser?.[to] || panels.lastBrowser?.[to] || panels.rightPanel?.[to]) rekeyListeners.forEach((f) => f(from, to));
     set({
       ...panels,
       ready: true,

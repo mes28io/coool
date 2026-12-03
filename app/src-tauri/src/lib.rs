@@ -35,6 +35,7 @@ mod remote;
 mod selftest;
 mod trace;
 mod update;
+mod view3d;
 mod voice;
 
 use base64::Engine;
@@ -703,6 +704,98 @@ impl device::gate::Asker for ChatAsker {
     }
 }
 
+/// The 3D judge's view of the app (view3d/judge.rs): the chat's timeline, the person's words, the independent reader,
+/// the record's folder.
+struct JudgeHost {
+    core: std::sync::Weak<Core>,
+    app: AppHandle,
+}
+
+impl JudgeHost {
+    fn handle(&self, chat: usize) -> Option<ChatHandle> {
+        let core = self.core.upgrade()?;
+        let chats = core.chats.lock().unwrap();
+        chats.get(&chat).map(|c| c.handle.clone())
+    }
+}
+
+impl view3d::judge::Host for JudgeHost {
+    fn note(&self, chat: usize, text: &str) {
+        if let Some(h) = self.handle(chat) {
+            h.note(text);
+        }
+    }
+    fn prompts(&self, chat: usize) -> Vec<String> {
+        let Some(h) = self.handle(chat) else { return Vec::new() };
+        let (events, _) = h.events_since(0);
+        let mut out: Vec<String> = events
+            .into_iter()
+            .filter_map(|e| match e.kind {
+                coool_core::chat::ChatEventKind::UserMessage { text, .. } => Some(text),
+                _ => None,
+            })
+            .map(|t| {
+                // coool's own lines (the 3D panel's pick, attachment markers) carry scene names: not the person's words.
+                t.lines().filter(|l| !(l.trim_start().starts_with("<view3d ") || l.trim_start().starts_with("<attachment "))).collect::<Vec<_>>().join("\n").trim().to_string()
+            })
+            .filter(|t| !t.is_empty())
+            .collect();
+        let n = out.len().saturating_sub(3);
+        out.drain(..n);
+        out
+    }
+    fn ai(&self, req: &coool_core::pyjudge::Request) -> view3d::judge::AiOutcome {
+        use coool_core::pyjudge::{Need, Read, Verdict};
+        use view3d::judge::AiOutcome;
+        let Some(core) = self.core.upgrade() else { return AiOutcome::Unavailable("coool is closing".into()) };
+        // Self-test only: the reader is stubbed, so the run is offline and deterministic.
+        if core.selftest.is_some() {
+            return match std::env::var("COOOL_JUDGE_AI").as_deref() {
+                Ok("fits") => AiOutcome::Read(Read { verdict: Verdict::Fits, does: "Downloads a texture into the project.".into(), needs: vec![Need::Net], why: "You asked for a wood floor.".into() }),
+                Ok("unclear") => AiOutcome::Read(Read { verdict: Verdict::Unclear, does: "Reads a file outside the scene.".into(), needs: Vec::new(), why: "It isn't clear how this fits what you asked.".into() }),
+                Ok("harmful") => AiOutcome::Read(Read {
+                    verdict: Verdict::Harmful,
+                    does: "Sends a private key to example.com.".into(),
+                    needs: vec![Need::Net, Need::Read("~/.ssh/id_ed25519".into())],
+                    why: "This doesn't look related to what you asked.".into(),
+                }),
+                _ => AiOutcome::Unavailable("AI insights is off".into()),
+            };
+        }
+        // The person's own Claude subscription: a tool-less one-shot of the installed `claude` CLI.
+        let mut cli_err = None;
+        if let Some(claude) = env::which("claude") {
+            match coool_core::pyjudge::read_code_cli(&claude.to_string_lossy(), req) {
+                Ok(r) => return AiOutcome::Read(r),
+                Err(e) => cli_err = Some(format!("{e:#}").chars().take(120).collect::<String>()),
+            }
+        }
+        // No `claude` (a Codex-only person), or it couldn't answer: the insights key when it is enabled.
+        let slot = core.insights.lock().unwrap().take_slot();
+        match slot {
+            insights::Slot::Go(key) => match coool_core::pyjudge::read_code(&key, req) {
+                Ok((r, _usd)) => AiOutcome::Read(r),
+                Err(e) => AiOutcome::Unavailable(cli_err.unwrap_or_else(|| format!("{e:#}").chars().take(120).collect())),
+            },
+            other => AiOutcome::Unavailable(cli_err.unwrap_or_else(|| match other {
+                insights::Slot::Off => "there is no claude CLI and AI insights is off".into(),
+                insights::Slot::NoKey => "there is no claude CLI and no Anthropic key for AI insights".into(),
+                _ => "there is no claude CLI and the hourly cap of AI insights is reached".into(),
+            })),
+        }
+    }
+    fn event(&self, chat: usize, kind: &str, text: &str) {
+        let _ = self.app.emit_to("main", "view3d-judge", serde_json::json!({ "chat": chat, "kind": kind, "text": text }));
+    }
+    fn data_dir(&self) -> Option<std::path::PathBuf> {
+        let core = self.core.upgrade()?;
+        match &core.selftest {
+            Some(t) => Some(t.dir().join(".coool-judge")),
+            None => self.app.path().app_local_data_dir().ok(),
+        }
+    }
+}
+
 fn check_launch(provider: Provider, dir: &str) -> Res<()> {
     if !std::path::Path::new(dir).is_dir() {
         return Err(format!("not a folder: {dir}"));
@@ -881,6 +974,18 @@ fn start_chat_with(app: &AppHandle, core: &Core, opts: ChatOptions) -> Res<usize
     Ok(id)
 }
 
+/// Davids installed? Remembered for a few seconds (every chat start asks).
+fn davids_installed() -> bool {
+    static CACHE: std::sync::Mutex<Option<(std::time::Instant, bool)>> = std::sync::Mutex::new(None);
+    let mut c = CACHE.lock().unwrap();
+    if let Some((t, v)) = *c && t.elapsed() < std::time::Duration::from_secs(10) {
+        return v;
+    }
+    let v = view3d::engine_bin().is_ok();
+    *c = Some((std::time::Instant::now(), v));
+    v
+}
+
 /// What a chat about to start really has, for its coool context (APP_SPEC "coool context"): the devices this Mac can
 /// run (the core drops them again when the chat gets no `coool-device` server) and whether a phone is paired.
 fn fill_context(app: &AppHandle, c: &mut coool_core::agent_context::AgentContext) {
@@ -889,6 +994,7 @@ fn fill_context(app: &AppHandle, c: &mut coool_core::agent_context::AgentContext
     c.show = true;
     c.iphone = *IPHONE.get_or_init(|| device::simctl::unavailable().is_none());
     c.mac = device::vm::unavailable().is_none();
+    c.view3d = davids_installed();
     c.remote = app.try_state::<remote::RemoteState>().is_some_and(|r| {
         let s = r.0.status();
         s.enabled && !s.devices.is_empty()
@@ -2011,6 +2117,14 @@ pub fn ladder_mcp_proxy() -> i32 {
 
 pub const LADDER_MCP_FLAG: &str = ladder::PROXY_FLAG;
 
+/// `coool --coool-davids-mcp`: a chat's `davids` MCP server process (its 3D panel's tools), relaying to the app
+/// (view3d/mcp.rs).
+pub fn davids_mcp_proxy() -> i32 {
+    view3d::mcp::proxy()
+}
+
+pub const DAVIDS_MCP_FLAG: &str = view3d::mcp::PROXY_FLAG;
+
 /// `coool --coool-chat-host <dir>`: the chat host, which owns the CLIs of chats so they outlive the app (APP_SPEC
 /// "Chats that outlive the app"; chathost.rs starts it).
 /// `version`: the version of the app that started it (its bundle's), else this build's.
@@ -2201,6 +2315,7 @@ pub fn run() {
         .manage(core.clone())
         .manage(history_state.clone())
         .manage(devices.clone())
+        .manage(Arc::new(view3d::Engines::default()))
         .manage(chatctx::ContextState::default())
         .manage(Arc::new(voice::Voice::new()))
         .manage(Arc::new(update::Updater::new(core.selftest.is_some())))
@@ -2365,6 +2480,18 @@ pub fn run() {
             artifact::artifact_window,
             artifact::selftest_artifact,
             browser::browser_open,
+            view3d::view3d_open,
+            view3d::view3d_close,
+            view3d::view3d_state,
+            view3d::view3d_restart,
+            view3d::view3d_stop,
+            view3d::view3d_reveal,
+            view3d::view3d_open_blender,
+            view3d::webview::view3d_view_open,
+            view3d::webview::view3d_view_bounds,
+            view3d::webview::view3d_view_navigate,
+            view3d::webview::view3d_view_close,
+            view3d::webview::view3d_view_messages,
             browser::browser_bounds,
             browser::browser_navigate,
             browser::browser_go,
@@ -2424,6 +2551,7 @@ pub fn run() {
             selftest::selftest_mac_tool,
             selftest::selftest_vm_helper,
             selftest::selftest_device_tool,
+            selftest::selftest_view3d,
             selftest::selftest_notify,
             selftest::selftest_notify_click,
             selftest::selftest_notify_post,
@@ -2488,7 +2616,27 @@ pub fn run() {
                 eprintln!("coool: ladder MCP server not started: {e}");
             }
             let lad = c.ladder.clone();
-            c.hub.lock().unwrap().set_chat_mcp(Some(Box::new(move |id, opts| d.mcp.server_for(id, &opts.cwd, opts.provider).into_iter().chain(lad.server_for(id, opts)).collect())));
+            // The 3D panel's engines (view3d/) and the `davids` server for chats, on its own socket too.
+            let engines = app.state::<Arc<view3d::Engines>>().inner().clone();
+            // Self-test only: shorter idle and start times.
+            let ms = |k: &str| std::env::var(k).ok().and_then(|v| v.parse().ok()).filter(|_| c.selftest.is_some()).map(std::time::Duration::from_millis);
+            engines.init(&handle, ms("COOOL_VIEW3D_IDLE_MS"), ms("COOOL_VIEW3D_START_MS"));
+            // Self-test only (the stand-in engine lives outside the wall's reach): no wall for this run.
+            if c.selftest.is_some() && std::env::var_os(view3d::wall::OFF_ENV).is_some() {
+                view3d::wall::set_off(true);
+            }
+            // The `davids` socket is bound when the first chat gets the server (view3d::mcp::ensure), not here.
+            let davids_dir = match &c.selftest {
+                Some(t) => Some(t.dir().join(".coool-davids-mcp")),
+                None => handle.path().app_local_data_dir().ok(),
+            };
+            if let Some(dir) = davids_dir {
+                view3d::mcp::set_dir(&engines, dir);
+            }
+            // The 3D judge never asks: it reads through the person's `claude` CLI (the insights key as a fallback) and keeps its record in coool's data folder.
+            engines.judge.set_host(Box::new(JudgeHost { core: Arc::downgrade(&c), app: handle.clone() }));
+            let eng = engines.clone();
+            c.hub.lock().unwrap().set_chat_mcp(Some(Box::new(move |id, opts| d.mcp.server_for(id, &opts.cwd, opts.provider).into_iter().chain(lad.server_for(id, opts)).chain(eng.mcp.server_for(&eng, id, &opts.cwd)).collect())));
             // Chats a chat host kept running while coool was closed (or across an update): taken in again.
             chathost::init(&handle, &c);
             // Voice (APP_SPEC "Voice"): its folder (the self-test's own during a run) and the Fn key watcher.
@@ -2560,6 +2708,9 @@ pub fn run() {
             let devices = handle.state::<Arc<device::Devices>>();
             device::mcp::cleanup(&devices);
             ladder::cleanup(&core);
+            // The 3D engines stop with the app (they also end when coool's end of their stdin closes).
+            view3d::shutdown(handle);
+            view3d::mcp::cleanup(&handle.state::<Arc<view3d::Engines>>());
             handle.state::<Arc<history::HistoryState>>().save();
             devices.shutdown_all();
         }

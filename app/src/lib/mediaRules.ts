@@ -55,8 +55,9 @@ export function absPath(p: string, cwd?: string | null): string {
   const out: string[] = [];
   for (const part of full.split("/")) {
     if (part === "." || (part === "" && out.length > 0)) continue;
-    if (part === "..") out.length > 1 && out.pop();
-    else out.push(part);
+    if (part === "..") {
+      if (out.length > 1) out.pop();
+    } else out.push(part);
   }
   return out.join("/") || full;
 }

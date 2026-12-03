@@ -123,6 +123,10 @@ export const IMac = mk(
     <path d="M1.75 12.75h12.5" />
   </>,
 );
+/** 3D (the 3D panel, Davids View): a cube seen from above a corner, its three visible faces' edges meeting in the middle. */
+export const ICube = mk(<path d="M8 1.75l5.75 3.25v6L8 14.25 2.25 11V5zM2.25 5L8 8.25 13.75 5M8 8.25v6" />);
+/** More (a panel's ⋯ menu): three dots in a row. */
+export const IMore = mk(<>{dot(3.5, 8, 1)}{dot(8, 8, 1)}{dot(12.5, 8, 1)}</>);
 export const ISpark = mk(<path d="M8 1.75l1.5 4.75 4.75 1.5-4.75 1.5L8 14.25 6.5 9.5 1.75 8 6.5 6.5z" strokeLinejoin="round" />);
 export const IAlert = mk(
   <>
@@ -200,6 +204,7 @@ export function IAgent({ size = 14, className }: P) {
 export function toolIcon(name: string) {
   const mcp = parseMcp(name);
   if (mcp) {
+    if (/^davids$/i.test(mcp.server)) return ICube;
     if (!/^coool[-_]device$/i.test(mcp.server)) return IPlug;
     if (mcp.tool === "pilot_run") return IBolt;
     return mcp.tool.startsWith("browser_") ? IGlobe : mcp.tool.startsWith("mac_") ? IMac : IPhone;

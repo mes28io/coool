@@ -31,6 +31,9 @@ import { VoiceButton } from "./voice/VoiceButton";
 import { useVoiceField } from "./voice/VoiceHost";
 import { VoiceStrip } from "./voice/VoiceStrip";
 import { AttachButton, AttachTray } from "./Attachments";
+import { View3dChips } from "./View3dChips";
+import { clearPick, useView3dPicks } from "../lib/view3d";
+import { EMPTY_PICK, withContext } from "../lib/view3dRules";
 import { addFiles, listenDrops, readyAttachments, useAttach, useDrafts } from "../lib/attach";
 
 type Native = "model" | "clear" | "context" | "status" | "usage" | "mode" | "changes" | "restart";
@@ -246,6 +249,13 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
     const m = /^\/(\S+)\s*$/.exec(t);
     const native = m && !atts.length ? nativeByKey.get(m[1].toLowerCase()) : undefined;
     if (native) return runNative(native);
+    // What the person picked in the 3D panel goes with this message (not with a slash command), then the chips clear.
+    const pick = t.startsWith("/") ? undefined : useView3dPicks.getState().byChat[chat.id];
+    const out = withContext(t, pick ?? EMPTY_PICK);
+    // The chips clear once the message went (a refused or failed send keeps them), unless the pick changed meanwhile.
+    const sentOk = () => {
+      if (pick && out !== t && useView3dPicks.getState().byChat[chat.id] === pick) clearPick(chat.id);
+    };
     if (atts.length) {
       // While a turn runs, they go with a steering note (both CLIs take images mid-turn); else a message of their own.
       if (working && (chat.pendingPermission || chat.pendingQuestion)) return;
@@ -254,9 +264,9 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
       setText("");
       const kept = useAttach.getState().drafts[chat.id] ?? [];
       useAttach.getState().clear(chat.id);
-      const sent = working ? steer(chat, t, now, atts) : chatCall(chat.id, () => api().chatSend(chat.id, t, atts));
+      const sent = working ? steer(chat, out, now, atts) : chatCall(chat.id, () => api().chatSend(chat.id, out, atts));
       void sent.then((ok) => {
-        if (ok) return;
+        if (ok) return sentOk();
         // Not sent: the attachments come back to the composer.
         for (const d of kept) useAttach.getState().put(chat.id, d);
       });
@@ -268,12 +278,12 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
       if (chat.pendingPermission || chat.pendingQuestion) return;
       noteSent(voiceId, t);
       setText("");
-      void steer(chat, t, now);
+      void steer(chat, out, now).then((ok) => ok && sentOk());
       return;
     }
     noteSent(voiceId, t);
     setText("");
-    void chatCall(chat.id, () => api().chatSend(chat.id, t));
+    void chatCall(chat.id, () => api().chatSend(chat.id, out)).then((ok) => ok && sentOk());
   };
   sendRef.current = () => send();
 
@@ -442,6 +452,7 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
           <SteerStrip chat={chat} />
           <VoiceStrip target={voiceId} compact={compact} />
           <AttachTray chat={chat.id} />
+          <View3dChips chat={chat.id} />
           <div className="relative">
           <FixLayer target={voiceId} ta={ta} text={text} />
           <textarea

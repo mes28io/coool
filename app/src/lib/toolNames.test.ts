@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { groupOf, parseMcp, permissionWhat, rowText, serverLabel, shortUrl, stepParts, toolChips, toolRow, toolRowFromText, words, type ToolCallLike } from "./toolNames.ts";
+import { groupOf, parseMcp, permissionWhat, readableToolNames, rowText, serverLabel, shortUrl, stepParts, toolChips, toolRow, toolRowFromText, words, type ToolCallLike } from "./toolNames.ts";
 
 const D = (t: string) => `mcp__coool-device__${t}`;
 const done = (name: string, input: unknown, output: string, ok = true): ToolCallLike => ({ name, input, output, ok });
@@ -144,4 +144,158 @@ test("ToolSearch: the names it loads read as rows do; pilot_run on the Mac says 
   assert.ok(!/mcp__/.test(toolRow({ name: "ToolSearch", summary: "ToolSearch · select:mcp__coool-device__tap", ok: true }).detail));
   assert.equal(toolRow({ name: "ToolSearch", input: { query: "slack send" }, ok: true }).detail, "slack send");
   assert.equal(toolRow({ name: "mcp__coool-device__pilot_run", input: { target: "mac", goal: "Open Calculator" }, ok: true }).label, "Pilot · Mac");
+});
+
+// The 3D panel's `davids` server (Blender driven headless): phrases, counted as "3D".
+const V = (t: string) => `mcp__davids__${t}`;
+const V_TABLE: [string, ToolCallLike, string][] = [
+  ["python with a label, running", run(V("execute_python"), { code: "import bpy", label: "House_Walls" }), 'Building "House_Walls"'],
+  ["python with a label, done", done(V("execute_python"), { code: "import bpy", label: "House_Walls" }, "ok"), 'Built "House_Walls"'],
+  ["python with a label, failed", done(V("execute_python"), { code: "x", label: "House_Walls" }, "NameError", false), 'Couldn\'t build "House_Walls"'],
+  ["python without a label never shows the code", run(V("execute_python"), { code: "import bpy; bpy.ops.mesh.primitive_cube_add()" }), "Running Python in Blender"],
+  ["python without a label, done", done(V("execute_python"), { code: "x" }, "ok"), "Ran Python in Blender"],
+  ["python without a label, failed", done(V("execute_python"), { code: "x" }, "boom", false), "Python failed in Blender"],
+  ["python, scene only", done(V("execute_python"), { code: "x" }, "ok\n[coool-3d-check: scene]"), "Ran Python scene only"],
+  ["python, checked", done(V("execute_python"), { code: "x" }, "ok\n[coool-3d-check: checked: downloads a texture]"), "Ran Python checked: downloads a texture"],
+  ["python, blocked", done(V("execute_python"), { code: "x" }, "Blocked\n[coool-3d-check: blocked: would read ~/.ssh]", false), "Blocked would read ~/.ssh"],
+  ["python, failed but scene only", done(V("execute_python"), { code: "x" }, "NameError\n[coool-3d-check: scene]", false), "Python failed in Blender scene only"],
+  ["python with a label, scene only", done(V("execute_python"), { code: "x", label: "House_Walls" }, "ok\n[coool-3d-check: scene]"), 'Built "House_Walls" · scene only'],
+  ["python with a label, checked", done(V("execute_python"), { code: "x", label: "House_Walls" }, "ok\n[coool-3d-check: checked: downloads a texture]"), 'Built "House_Walls" · checked: downloads a texture'],
+  ["python with a label, blocked", done(V("execute_python"), { code: "x", label: "House_Walls" }, "x\n[coool-3d-check: blocked: would read ~/.ssh]", false), 'Blocked "House_Walls" · would read ~/.ssh'],
+  ["python, spacing and case tolerated", done(V("execute_python"), { code: "x" }, "ok\n[Coool-3D-Check:   scene ]"), "Ran Python scene only"],
+  ["python, a garbled check line is ignored", done(V("execute_python"), { code: "x" }, "ok\n[coool-3d-check: maybe]"), "Ran Python in Blender"],
+  ["python, running with no output yet is unchanged", run(V("execute_python"), { code: "x" }), "Running Python in Blender"],
+  ["scene_info", run(V("scene_info"), {}), "Reading the scene"],
+  ["scene_info, done", done(V("scene_info"), {}, "{}"), "Read the scene"],
+  ["get_view_context", run(V("get_view_context"), {}), "Reading selection and pins"],
+  ["get_view_context, done", done(V("get_view_context"), {}, "{}"), "Read selection and pins"],
+  ["focus on a list", done(V("focus"), { objects: ["Tree_Pine.012", "a", "b", "c"] }, "ok"), 'Showed "Tree_Pine.012" +3'],
+  ["focus on names", run(V("focus"), { names: ["Door"] }), 'Showing "Door"'],
+  ["focus on one name", done(V("focus"), { name: "Roof" }, "ok"), 'Showed "Roof"'],
+  ["focus on one object", done(V("focus"), { object: "Roof" }, "ok"), 'Showed "Roof"'],
+  ["focus with only a label", done(V("focus"), { label: "the porch" }, "ok"), 'Showed "the porch"'],
+  ["focus with nothing", run(V("focus"), {}), "Showing"],
+  ["Codex spelling", done("davids.focus", { objects: ["A", "B"] }, "ok"), 'Showed "A" +1'],
+  ["restore_version by number", run(V("restore_version"), { version: 3 }), "Restoring version 3"],
+  ["restore_version by id, done", done(V("restore_version"), { id: "a1b2" }, "ok"), "Restored version a1b2"],
+  ["restore_version by label", done(V("restore_version"), { label: "before roof" }, "ok"), 'Restored version "before roof"'],
+  ["restore_version, failed", done(V("restore_version"), { name: "x" }, "no", false), 'Couldn\'t restore version "x"'],
+  ["render a preview", run(V("render"), { kind: "preview" }), "Rendering a preview"],
+  ["render the final by mode with a camera", done(V("render"), { mode: "final", camera: "Cam" }, ""), "Rendered the final Cam"],
+  ["render a turntable by quality", done(V("render"), { quality: "turntable" }, ""), "Rendered a turntable"],
+  ["render, unknown kind", run(V("render"), { kind: "wild" }), "Rendering"],
+  ["render, no kind", done(V("render"), {}, ""), "Rendered"],
+  ["get_latest_render", run(V("get_latest_render"), {}), "Looking at the latest render"],
+  ["get_latest_render, done", done(V("get_latest_render"), {}, ""), "Looked at the latest render"],
+  ["viewport_screenshot", run(V("viewport_screenshot"), {}), "Looking at the viewport"],
+  ["viewport_screenshot, done", done(V("viewport_screenshot"), {}, ""), "Looked at the viewport"],
+  ["render_preview", run(V("render_preview"), { view: "front" }), "Rendering a preview front"],
+  ["render_preview by camera, done", done(V("render_preview"), { camera: "Camera.001" }, ""), "Rendered a preview Camera.001"],
+  ["render_preview bare", done(V("render_preview"), {}, ""), "Rendered a preview"],
+  ["undo", run(V("undo"), {}), "Undoing"],
+  ["undo with a label", done(V("undo"), { label: "House_Walls" }, "ok"), 'Undid "House_Walls"'],
+  ["find_assets", run(V("find_assets"), { query: "pine tree", kind: "model" }), 'Searching assets for "pine tree"'],
+  ["find_assets, no query", done(V("find_assets"), {}, "[]"), "Searched assets"],
+  ["finder_find_assets", done(V("finder_find_assets"), { query: "oak" }, "[]"), 'Searched assets for "oak"'],
+  ["import_asset", done(V("import_asset"), { source: "polyhaven", id: "oak_01" }, "ok"), "Imported oak_01 from polyhaven"],
+  ["import_asset, id only", run(V("finder_import_asset"), { id: "oak_01" }), "Importing oak_01"],
+  ["import_asset, failed", done(V("import_asset"), { source: "polyhaven", id: "oak_01" }, "404", false), "Couldn't import oak_01 from polyhaven"],
+  ["find_addons", done(V("find_addons"), { query: "scatter" }, "[]"), 'Searched add-ons for "scatter"'],
+  ["install_addon by id", run(V("install_addon"), { id: "scatter_pro" }), "Installing add-on scatter_pro"],
+  ["install_addon by url", done(V("install_addon"), { url: "https://www.example.com/a/b.zip" }, "ok"), "Installed add-on example.com/a/b.zip"],
+  ["install_addon, failed", done(V("finder_install_addon"), { id: "x" }, "no", false), "Couldn't install add-on x"],
+  ["find_python_library", done(V("find_python_library"), { name: "trimesh" }, "ok"), "Looked up trimesh"],
+  ["install_python_library", run(V("install_python_library"), { name: "trimesh" }), "Installing trimesh"],
+  ["cache_status", done(V("cache_status"), {}, "ok"), "Checked the asset cache"],
+  ["clean_cache", run(V("finder_clean_cache"), {}), "Cleaning the asset cache"],
+  ["clean_cache, done", done(V("clean_cache"), {}, "ok"), "Cleaned the asset cache"],
+  ["critic", run(V("davids_critique"), {}), "Asking the critic"],
+  ["critic, done", done(V("davids_critique"), {}, "ok"), "The critic reviewed it"],
+  ["export check", done(V("davids_export_check"), {}, "ok"), "Checked the export"],
+  ["add human", run(V("davids_add_human"), {}), "Adding a human"],
+  ["animate from video", done(V("davids_animate_from_video"), { video: "/Users/a/clips/walk.mp4" }, "ok"), "Animated from video walk.mp4"],
+  ["animate from video by path, running", run(V("davids_animate_from_video"), { path: "run.mov" }), "Animating from video run.mov"],
+  ["texture from photos", done(V("davids_texture_from_photos"), {}, "ok"), "Textured from photos"],
+  ["combat clip", done(V("davids_apply_combat_clip"), { clip: "sword_slash" }, "ok"), "Applied a combat clip sword_slash"],
+  ["combat clip by name", run(V("davids_apply_combat_clip"), { name: "punch" }), "Applying a combat clip punch"],
+  ["history", run(V("history"), { limit: 10 }), "Reading the project history"],
+  ["history, done", done(V("history"), {}, "ok"), "Read the project history"],
+  ["diff", done(V("diff"), { a: "3fa2c1d", b: "9e8d7c6" }, "ok"), "Compared versions"],
+  ["diff, no args, running", run(V("diff"), {}), "Comparing versions"],
+  ["restore with a commit", done(V("restore"), { commit: "3fa2c1d4e5f6a7b8" }, "ok"), "Restored 3fa2c1d"],
+  ["restore without a commit", done(V("restore"), {}, "ok"), "Restored an earlier version"],
+  ["restore_version by commit", done(V("restore_version"), { commit: "3fa2c1d4e5f6" }, "ok"), "Restored version 3fa2c1d"],
+  ["branch with a name", done(V("branch"), { name: "tall-tower" }, "ok"), 'Started version "tall-tower"'],
+  ["branch without a name", run(V("branch"), {}), "Starting a new version"],
+  ["switch with a name", done(V("switch"), { name: "tall-tower" }, "ok"), 'Switched to "tall-tower"'],
+  ["switch without a name", done(V("switch"), {}, "ok"), "Switched version"],
+  ["branches", done(V("branches"), {}, "ok"), "Listed versions"],
+  ["use_branch_as_main with a name", done(V("use_branch_as_main"), { name: "tall-tower" }, "ok"), 'Made "tall-tower" the main version'],
+  ["use_branch_as_main without a name", done(V("use_branch_as_main"), {}, "ok"), "Made a version the main one"],
+  ["learn with a rule", done(V("learn"), { rule: "I like steep roofs", why: "x", topic: "roofs" }, "ok"), 'Learned "I like steep roofs"'],
+  ["learn without a rule", done(V("learn"), {}, "ok"), "Learned a preference"],
+  ["forget with a rule", done(V("forget"), { rule: "I like steep roofs" }, "ok"), 'Forgot "I like steep roofs"'],
+  ["forget without a rule", run(V("forget"), {}), "Forgetting a preference"],
+  ["checkpoint with a summary", done(V("checkpoint"), { summary: "Steeper darker roof", done: ["a"] }, "ok"), 'Saved "Steeper darker roof"'],
+  ["checkpoint without a summary", done(V("checkpoint"), {}, "ok"), "Saved the project"],
+  ["checkpoint, long summary is clipped", done(V("checkpoint"), { summary: "A".repeat(80) }, "ok"), `Saved "${"A".repeat(39)}…"`],
+  ["render by intent: final", done(V("render"), { intent: "final" }, ""), "Rendered the final"],
+  ["render by intent: turntable", run(V("render"), { intent: "turntable" }), "Rendering a turntable"],
+  ["engine server name reads 3D too", done("mcp__davids-blender__checkpoint", { summary: "Steeper darker roof" }, "ok"), 'Saved "Steeper darker roof"'],
+  ["another engine operator", done(V("davids_bake_lights"), { name: "Sun" }, "ok"), "3D · Bake lights Sun"],
+  ["any other tool", done(V("set_frame"), { frame: 3, name: "Cube" }, "ok"), "3D · Set frame Cube"],
+];
+
+for (const [what, call, want] of V_TABLE) {
+  test(`3D row: ${what}`, () => {
+    const r = toolRow(call);
+    assert.equal(r.family, "view3d");
+    assert.equal(r.group, "3D");
+    assert.equal(r.raw, call.name);
+    assert.equal(rowText(r), want);
+  });
+}
+
+test("3D: davids-blender is the panel's server, davids_cloud stays ordinary", () => {
+  const r = toolRow(done("mcp__davids-blender__checkpoint", { summary: "x" }, "ok"));
+  assert.equal(r.family, "view3d");
+  assert.equal(r.group, "3D");
+  assert.equal(toolRow(run("mcp__davids-blender-cloud__x", {})).family, "mcp");
+  assert.equal(toolRow(run("mcp__davids_cloud__x", {})).family, "mcp");
+  assert.equal(readableToolNames("mcp__davids-blender__history"), "3D history");
+});
+
+test("3D: the code never shows, chips count 3D, only the exact server is the panel", () => {
+  assert.ok(!rowText(toolRow(run(V("execute_python"), { code: "import bpy" }))).includes("bpy"));
+  const tools = [...Array(6)].map((_, n) => ({ name: n % 2 ? "davids.focus" : V("scene_info") })).concat([{ name: "Bash" }]);
+  assert.deepEqual(toolChips(tools), [["3D", 6], ["Bash", 1]]);
+  assert.equal(groupOf(V("execute_python")), "3D");
+  assert.equal(groupOf("davids.focus"), "3D");
+  assert.equal(toolRow(run("mcp__davids_cloud__x", {})).family, "mcp");
+  assert.equal(groupOf("mcp__davids_cloud__x"), "davids cloud");
+  assert.equal(toolRow(run("mcp__my-davids__focus", {})).family, "mcp");
+});
+
+test("3D: names in a ToolSearch query read as 3D", () => {
+  assert.equal(readableToolNames("select:mcp__davids__scene_info,mcp__davids__finder_find_assets"), "3D scene info, 3D finder find assets");
+  assert.equal(readableToolNames("mcp__davids__scene_info"), "3D scene info");
+});
+
+test("3D transcript lines: execute_python's code is dropped, the others keep their detail", () => {
+  assert.equal(rowText(toolRowFromText(`${V("execute_python")} · import bpy; bpy.ops.wm.save_mainfile()`)), "Ran Python in Blender");
+  assert.equal(rowText(toolRowFromText(`${V("focus")} · Tree_Pine.012`)), 'Showed "Tree_Pine.012"');
+  assert.equal(rowText(toolRowFromText(`${V("finder_find_assets")} · pine`)), 'Searched assets for "pine"');
+  assert.equal(rowText(toolRowFromText(`${V("import_asset")} · oak_01`)), "Imported oak_01");
+  assert.equal(rowText(toolRowFromText(V("scene_info"))), "Read the scene");
+  assert.equal(rowText(toolRowFromText(`davids.davids_animate_from_video · /a/walk.mp4`)), "Animated from video walk.mp4");
+});
+
+test("3D permission requests read in the base form", () => {
+  assert.deepEqual(permissionWhat(V("execute_python"), { code: "x", label: "House_Walls" }, ""), { name: "3D", detail: 'build "House_Walls"' });
+  assert.deepEqual(permissionWhat(V("execute_python"), { code: "x" }, ""), { name: "3D", detail: "run Python in Blender" });
+  assert.deepEqual(permissionWhat(V("focus"), { objects: ["A", "B"] }, ""), { name: "3D", detail: 'show "A" +1' });
+  assert.deepEqual(permissionWhat(V("find_assets"), { query: "oak" }, ""), { name: "3D", detail: 'search assets for "oak"' });
+  assert.deepEqual(permissionWhat(V("davids_critique"), {}, ""), { name: "3D", detail: "ask the critic" });
+  assert.deepEqual(permissionWhat(V("restore_version"), { label: "v1" }, ""), { name: "3D", detail: 'restore version "v1"' });
+  assert.deepEqual(permissionWhat(V("viewport_screenshot"), {}, ""), { name: "3D", detail: "look at the viewport" });
 });

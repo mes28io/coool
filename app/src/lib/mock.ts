@@ -23,6 +23,7 @@ const PRESENCE_PROMPTS = {
 import { MockGit } from "./mockGit";
 import { committing, relPath } from "./mission";
 import { mockMac } from "./mockMac";
+import { mockView3d } from "./mockView3d";
 import { mockHistory } from "./mockHistory";
 import { mockName, mockRename } from "./mockTitles";
 import { CTX_DEMO_ID, ctxAgentMap, ctxCompacting, ctxDemoMap } from "./mockContext";
@@ -1922,6 +1923,8 @@ export function mockBackend(): Backend {
     ...sim,
     // The Mac panel (lib/mockMac.ts).
     ...mockMac(),
+    // The 3D panel (lib/mockView3d.ts).
+    ...mockView3d(),
     // The Settings page (lib/mockSettings.ts).
     ...mockSettings({ shutdown: (udid) => sim.simShutdown(udid) }),
     ...mockUpdate(),
