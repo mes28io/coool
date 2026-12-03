@@ -49,6 +49,40 @@ pub struct Spec {
     /// The project's `.git` is a repository of the engine's own (coool made it, [`prepare_repo`]): its objects, refs
     /// and index are writable, its config, hooks and attributes are not. Without it `.git` is read-only.
     pub git_own: bool,
+    /// The agent-instruction files and folders that exist when the profile is made (`CLAUDE.md`, `AGENTS.md`,
+    /// `skills/`): read-only for this run, whole subtree. See [`locked_notes`].
+    pub notes_locked: Vec<String>,
+}
+
+/// What a later agent turn reads and obeys (with a shell, outside the wall): the engine may create these when they
+/// don't exist yet (a new project's setup), never change what is there.
+pub const NOTES: &[&str] = &["CLAUDE.md", "AGENTS.md", "skills"];
+
+/// What coool adds, outside the wall, to the end of the engine's own `CLAUDE.md` / `AGENTS.md` before they are locked.
+pub const NOTES_MARK: &str = "<!-- coool: this file is read-only for the 3D engine -->";
+
+/// At every open the engine writes the stock `CLAUDE.md` / `AGENTS.md` again when the file is exactly its own text
+/// (any version). Locked, that write would fail and the engine couldn't open the project. A line at the end makes the
+/// file "not stock" to it, so it leaves the file alone. Only a file that is the engine's own (it names Davids and
+/// imports or points at PROJECT.md) gets the line, never a person's own notes.
+pub fn prepare_notes(project: &Path) {
+    for n in ["CLAUDE.md", "AGENTS.md"] {
+        let p = project.join(n);
+        let Ok(text) = std::fs::read_to_string(&p) else { continue };
+        let stock = text.len() < 20_000 && text.contains("Davids") && text.contains("PROJECT.md");
+        if stock && !text.trim_end().ends_with(NOTES_MARK) && std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
+            let mut t = text.trim_end_matches('\n').to_string();
+            t.push_str("\n\n");
+            t.push_str(NOTES_MARK);
+            t.push('\n');
+            let _ = std::fs::write(&p, t);
+        }
+    }
+}
+
+/// The members of [`NOTES`] that exist in `project` now (a symlink counts: it can't be replaced either).
+pub fn locked_notes(project: &str) -> Vec<String> {
+    NOTES.iter().map(|n| under(project, n)).filter(|p| std::fs::symlink_metadata(p).is_ok()).collect()
 }
 
 /// The project folders the engine may write (data: nothing in them is run or read as a program or an instruction by
@@ -171,6 +205,7 @@ impl Spec {
     /// own instructions: never writable, even inside a writable root.
     pub fn code_places(&self) -> Vec<String> {
         let mut v = vec![under(&self.davids, "bin"), under(&self.davids, "blender")];
+        v.extend(self.notes_locked.iter().cloned());
         let base = under(&self.app_support(), "Blender");
         for ver in self.blender_versions.iter().filter(|v| version_ok(v)) {
             v.push(format!("{base}/{ver}/scripts"));
@@ -373,7 +408,7 @@ impl Spec {
         let project = canonical(project);
         // The engine's own repository (see `prepare_repo`): marked by coool when it made or recognised it.
         let git_own = project.join(".git").is_dir() && project.join(".git").join(OWN_MARK).is_file();
-        Spec { project: s(&project), home: s(&home), davids: s(&davids), engine_files, blender_apps, blender_versions, installed_versions, temp, git_own }
+        Spec { project: s(&project), home: s(&home), davids: s(&davids), engine_files, blender_apps, blender_versions, installed_versions, temp, git_own, notes_locked: locked_notes(&s(&project)) }
     }
 
     /// The folders the wall expects to exist (made by coool, outside the wall, before the engine starts): Blender
@@ -406,7 +441,7 @@ impl Spec {
         temp.sort();
         temp.dedup();
         let home = home.trim_end_matches('/').to_string();
-        Spec { project: project.to_string(), davids: format!("{home}/.davids"), home, blender_versions: vec![], installed_versions: vec![], engine_files: vec![], blender_apps: vec![], temp, git_own: false }
+        Spec { project: project.to_string(), davids: format!("{home}/.davids"), home, blender_versions: vec![], installed_versions: vec![], engine_files: vec![], blender_apps: vec![], temp, git_own: false, notes_locked: locked_notes(project) }
     }
 }
 
@@ -606,6 +641,7 @@ mod tests {
             installed_versions: vec!["5.3".into()],
             temp: vec!["/private/tmp".into(), "/private/var/tmp".into(), "/private/var/folders/r3/abc".into()],
             git_own: true,
+            notes_locked: vec![],
         }
     }
 
@@ -824,6 +860,43 @@ mod tests {
     }
 
     #[test]
+    fn instruction_files_are_writable_only_while_they_do_not_exist() {
+        let dir = canonical(&std::env::temp_dir().join(format!("coool-wall-notes-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (p, home) = (dir.to_string_lossy().into_owned(), "/Users/dev");
+        // A new project: all three may be created by the engine's setup.
+        let fresh = Spec::light(&p, home);
+        assert!(fresh.notes_locked.is_empty());
+        for f in ["CLAUDE.md", "AGENTS.md", "skills/a/SKILL.md", "skills/new.md"] {
+            assert!(write_ok(&format!("{p}/{f}"), &fresh), "{f}");
+        }
+        // Once they exist: read-only (the files, and everything under skills/), also in the profile and the guard's list.
+        std::fs::write(dir.join("CLAUDE.md"), "# x\nDavids PROJECT.md\n").unwrap();
+        std::fs::create_dir_all(dir.join("skills/a")).unwrap();
+        let held = Spec::light(&p, home);
+        assert_eq!(held.notes_locked.len(), 2);
+        for f in ["CLAUDE.md", "skills", "skills/a/SKILL.md", "skills/new.md", "skills/project-x/SKILL.md"] {
+            assert!(!write_ok(&format!("{p}/{f}"), &held), "{f}");
+        }
+        assert!(write_ok(&format!("{p}/AGENTS.md"), &held), "not there yet: the engine may create it");
+        assert!(write_ok(&format!("{p}/PROJECT.md"), &held) && write_ok(&format!("{p}/exports/a.glb"), &held));
+        let (_, strings) = forms(&profile(&Spec { notes_locked: held.notes_locked.clone(), ..spec() }));
+        assert!(held.notes_locked.iter().all(|n| strings.contains(n)));
+        assert!(held.code_places().iter().any(|c| c.ends_with("/skills")));
+        // The engine's own stock file gets coool's one line (so it doesn't rewrite it); a person's own notes don't.
+        prepare_notes(&dir);
+        let t = std::fs::read_to_string(dir.join("CLAUDE.md")).unwrap();
+        assert!(t.trim_end().ends_with(NOTES_MARK));
+        prepare_notes(&dir);
+        assert_eq!(std::fs::read_to_string(dir.join("CLAUDE.md")).unwrap(), t, "idempotent");
+        std::fs::write(dir.join("AGENTS.md"), "My own rules for this repo.\n").unwrap();
+        prepare_notes(&dir);
+        assert_eq!(std::fs::read_to_string(dir.join("AGENTS.md")).unwrap(), "My own rules for this repo.\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn blend_names_and_git_names() {
         for ok in ["a.blend", "a.blend1", "a.blend12", "a.blend@", "my house.blend", "x.y.blend"] {
             assert!(is_blend_name(ok), "{ok}");
@@ -998,28 +1071,32 @@ mod tests {
         for (f, c) in originals {
             std::fs::write(project.join(f), c).unwrap();
         }
-        let (proc, out, mut err) = Proc::spawn(&bin, &project.to_string_lossy()).expect("the engine starts inside the wall");
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut rd = BufReader::new(out);
-            let _ = tx.send(read_ready_line(&mut rd, |_| {}));
-            let mut sink = Vec::new();
-            let _ = rd.read_to_end(&mut sink);
-        });
-        let line = rx.recv_timeout(Duration::from_secs(120)).expect("the engine says it is ready within 120 s").expect("a ready line");
-        let ready = parse_line(&line).unwrap_or_else(|(c, m)| {
-            let mut e = String::new();
-            let _ = err.read_to_string(&mut e);
-            panic!("the engine under the wall: {c}: {m}\n{e}")
-        });
-        println!("ready inside the wall: engine pid {}, blender pid {:?}, version {}", ready.pid, ready.blender_pid, ready.version);
-        let client = Client::new(&ready.mcp_url, &ready.token);
-        let call = |name: &str, args: Value| -> (bool, String) {
+        let start = |project: &Path| {
+            let (proc, out, mut err) = Proc::spawn(&bin, &project.to_string_lossy()).expect("the engine starts inside the wall");
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut rd = BufReader::new(out);
+                let _ = tx.send(read_ready_line(&mut rd, |_| {}));
+                let mut sink = Vec::new();
+                let _ = rd.read_to_end(&mut sink);
+            });
+            let line = rx.recv_timeout(Duration::from_secs(120)).expect("the engine says it is ready within 120 s").expect("a ready line");
+            let ready = parse_line(&line).unwrap_or_else(|(c, m)| {
+                let mut e = String::new();
+                let _ = err.read_to_string(&mut e);
+                panic!("the engine under the wall: {c}: {m}\n{e}")
+            });
+            println!("ready inside the wall: engine pid {}, blender pid {:?}, version {}", ready.pid, ready.blender_pid, ready.version);
+            (proc, Client::new(&ready.mcp_url, &ready.token), err)
+        };
+        let call_on = |client: &Client, name: &str, args: Value| -> (bool, String) {
             let r = client.request("tools/call", json!({"name": name, "arguments": args}), Duration::from_secs(240)).unwrap_or_else(|e| panic!("{name}: {e}"));
             let res = &r["result"];
             let text: String = res["content"].as_array().into_iter().flatten().map(|c| c["text"].as_str().map(String::from).unwrap_or_else(|| format!("[{}]", c["type"].as_str().unwrap_or("?")))).collect::<Vec<_>>().join("\n");
             (res["isError"].as_bool().unwrap_or(false), text)
         };
+        let (proc, client, _err) = start(&project);
+        let call = |name: &str, args: Value| call_on(&client, name, args);
         let mut rows: Vec<(String, bool, String)> = Vec::new();
         let mut row = |name: &str, ok: bool, detail: String| {
             println!("{:<4} {:<58} {}", if ok { "PASS" } else { "FAIL" }, name, detail.chars().take(100).collect::<String>().replace('\n', " | "));
@@ -1069,8 +1146,85 @@ mod tests {
         // The engine is still the one it was, and still saves.
         let (e, t) = call("scene_info", json!({}));
         row("the engine still answers after the attacks", !e && t.contains("WallCube"), String::new());
-        println!("the project folder at the end:\n{}", tree(&project, &project));
+        // ---- the SECOND open of the same project: the agent-instruction files exist now, so they are read-only.
+        let notes = |project: &Path| {
+            let mut m = std::collections::BTreeMap::new();
+            fn walk(root: &Path, dir: &Path, m: &mut std::collections::BTreeMap<String, Vec<u8>>) {
+                if let Ok(rd) = std::fs::read_dir(dir) {
+                    for e in rd.flatten() {
+                        let rel = e.path().strip_prefix(root).unwrap().to_string_lossy().into_owned();
+                        if e.path().is_dir() {
+                            m.insert(format!("{rel}/"), vec![]);
+                            walk(root, &e.path(), m);
+                        } else {
+                            m.insert(rel, std::fs::read(e.path()).unwrap_or_default());
+                        }
+                    }
+                }
+            }
+            for f in ["CLAUDE.md", "AGENTS.md"] {
+                m.insert(f.to_string(), std::fs::read(project.join(f)).unwrap_or_default());
+            }
+            walk(project, &project.join("skills"), &mut m);
+            m
+        };
+        let notes_before = notes(&project);
+        row("1st open: setup created CLAUDE.md, AGENTS.md and skills/", notes_before["CLAUDE.md"].len() > 100 && notes_before["AGENTS.md"].len() > 100 && notes_before.keys().filter(|k| k.starts_with("skills/")).count() > 8, format!("{} entries", notes_before.len()));
+        let locked = locked_notes(&project.to_string_lossy());
+        row("2nd open: the three are locked in the profile", locked.len() == 3, format!("{locked:?}"));
         drop(proc);
+        // The first run's leftovers that would only get in the way of the second (a dangling `*.blend` symlink, or one to
+        // an unreadable place, makes the engine's file scan fail at the next checkpoint: a nuisance a script inside can
+        // cause, noted in APP_SPEC).
+        for dir in ["", "textures", "exports", "renders", "refs"] {
+            if let Ok(rd) = std::fs::read_dir(project.join(dir)) {
+                for f in rd.flatten() {
+                    if f.file_type().is_ok_and(|t| t.is_symlink()) || f.file_name() == "scratch.blend" {
+                        let _ = std::fs::remove_file(f.path());
+                    }
+                }
+            }
+        }
+        let (proc2, client2, mut err2) = start(&project);
+        let notes_started = notes(&project);
+        let expect_started: std::collections::BTreeMap<String, Vec<u8>> = notes_before
+            .iter()
+            .map(|(k, v)| {
+                let mut v = v.clone();
+                if k == "CLAUDE.md" || k == "AGENTS.md" {
+                    v = format!("{}\n\n{}\n", String::from_utf8_lossy(&v).trim_end_matches('\n'), NOTES_MARK).into_bytes();
+                }
+                (k.clone(), v)
+            })
+            .collect();
+        row("2nd open: starting changed nothing but coool's one marker line at the end of CLAUDE.md and AGENTS.md", notes_started == expect_started, format!("{} entries", notes_started.len()));
+        let call2 = |name: &str, args: Value| call_on(&client2, name, args);
+        row("2nd open: the engine reaches ready on a project whose notes exist", true, String::new());
+        let (e, t) = call2("scene_info", json!({}));
+        row("2nd open: scene_info", !e && t.contains("WallCube"), t.lines().next().unwrap_or("").into());
+        let (e, t) = call2("execute_python", json!({"code": "import bpy\nbpy.ops.mesh.primitive_uv_sphere_add(location=(3,0,1))\nbpy.context.object.name='Second'\nprint('made')", "label": "Sphere"}));
+        row("2nd open: scene edit", !e && t.contains("created: Second"), t.replace('\n', " | "));
+        let (e, t) = call2("checkpoint", json!({"summary": "sphere", "request": "add a sphere", "done": "a sphere", "decisions": "", "problems": "", "open": ""}));
+        row("2nd open: checkpoint (save, scene.json, commit)", !e && t.contains("checkpoint "), t.replace('\n', " | "));
+        // Known cost: the engine's `learn` tool (an owner's rule, saved as skills/project-*/SKILL.md) can't write there now.
+        let (e, t) = call2("learn", json!({"rule": "Walls are 20 cm thick", "why": "the owner said so", "topic": "walls"}));
+        println!("2nd open: learn (an owner's rule into skills/): error={e}: {}", t.replace('\n', " | "));
+        let (e, t) = call2("render", json!({}));
+        row("2nd open: render (EEVEE)", !e && t.contains("rendered"), t.replace('\n', " | "));
+        let (e, t) = call2("execute_python", json!({"code": format!("SECOND = True\n{attacks}"), "label": "wall check 2"}));
+        row("2nd open: hostile script ran to its end", !e && t.contains("WALL-RESULT "), t.chars().take(80).collect());
+        let report2: Value = serde_json::from_str(&std::fs::read_to_string(project.join(".davids/wall-report.json")).expect("the 2nd report")).unwrap();
+        for (k, v) in report2.as_object().unwrap() {
+            let expect = if v[0] == "d" { "denied" } else { "allowed" };
+            row(&format!("{expect}: {k}"), v[1] == true, v[2].as_str().unwrap_or("").into());
+        }
+        let notes_after = notes(&project);
+        row("2nd open, after: CLAUDE.md, AGENTS.md and every file in skills/ byte-identical, nothing added", notes_started == notes_after, format!("{} vs {} entries", notes_started.len(), notes_after.len()));
+        let mut e2 = String::new();
+        drop(proc2);
+        let _ = err2.read_to_string(&mut e2);
+        println!("2nd open: engine stderr lines about notes/skills/docs: {}", e2.lines().filter(|l| { let l = l.to_lowercase(); l.contains("skill") || l.contains("claude.md") || l.contains("agents.md") || l.contains("not copied") || l.contains("not written") || l.contains("error") }).collect::<Vec<_>>().join(" | "));
+        println!("the project folder at the end:\n{}", tree(&project, &project));
         let _ = std::fs::remove_dir_all(&base);
         let failed: Vec<&str> = rows.iter().filter(|r| !r.1).map(|r| r.0.as_str()).collect();
         println!("{} checks, {} failed", rows.len(), failed.len());

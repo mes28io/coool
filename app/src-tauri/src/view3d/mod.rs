@@ -196,6 +196,7 @@ impl Proc {
             if let Some(g) = &git {
                 wall::prepare_repo(&wall::canonical(Path::new(project)), g).map_err(|e| std::io::Error::other(format!("the project's git history couldn't be set up: {e}")))?;
             }
+            wall::prepare_notes(&wall::canonical(Path::new(project)));
             let spec = wall::Spec::discover(Path::new(project), bin, &home);
             spec.check().map_err(std::io::Error::other)?;
             for d in spec.precreate() {
