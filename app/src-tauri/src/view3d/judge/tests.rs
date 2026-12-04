@@ -606,3 +606,16 @@ fn judge_wrap_probe() {
     }
     std::fs::write(o, wrap(&code, "Real test", &p, &nonce)).unwrap();
 }
+
+#[test]
+fn a_readers_guessed_project_path_is_the_project() {
+    assert_eq!(unguess("~/\u{2026}/house/textures", PROJECT), "textures");
+    assert_eq!(unguess("~/.../house/textures/wood.png", PROJECT), "textures/wood.png");
+    assert_eq!(unguess("~/\u{2026}/house", PROJECT), ".");
+    for same in ["textures/a.png", "~/Documents/x", "~/\u{2026}/other/textures", "~/\u{2026}/house/../x", "/tmp/x"] {
+        assert_eq!(unguess(same, PROJECT), same);
+    }
+    let needs = [Need::Write("~/\u{2026}/house/textures".into()), Need::Net];
+    assert!(always_blocked(&needs, &read::read("import os", None), &ctx()).is_empty());
+    assert!(!always_blocked(&[Need::Write("~/\u{2026}/house/src/x".into())], &read::read("import os", None), &ctx()).is_empty());
+}

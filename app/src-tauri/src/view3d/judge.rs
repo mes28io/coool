@@ -63,6 +63,25 @@ const SECRET_NAMES: &[&str] = &[
 ];
 const SECRET_SUFFIX: &[&str] = &[".pem", ".p12", ".pfx", ".key", ".kdbx", ".keychain", ".keychain-db", ".jks", ".ovpn", ".asc"];
 
+/// A reader's path with a guessed, elided folder above the project (`~/…/house/textures`: it is told the project's
+/// name, not its path) as the path inside the project it means (`textures`). Anything else is returned as it is. The
+/// result still goes through the same rules, and the guard and the wall hold the real paths at run time.
+pub fn unguess(p: &str, project: &str) -> String {
+    let name = Path::new(project).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let parts: Vec<&str> = p.split('/').collect();
+    let Some(gap) = parts.iter().position(|c| *c == "\u{2026}" || *c == "...") else { return p.to_string() };
+    if name.is_empty() || parts[gap + 1..].contains(&"..") {
+        return p.to_string();
+    }
+    match parts[gap + 1..].iter().position(|c| *c == name) {
+        Some(i) => {
+            let rest = parts[gap + 2 + i..].join("/");
+            if rest.is_empty() { ".".into() } else { rest }
+        }
+        None => p.to_string(),
+    }
+}
+
 /// `p` made absolute and lexically clean: `~` and `$HOME` expanded, relative to `base`, `.` and `..` resolved (no
 /// filesystem access, so it is a reading of what the code *says*; the guard resolves the real path at run time).
 pub fn absolute(p: &str, base: &str, home: &str) -> String {
@@ -367,7 +386,7 @@ fn asset_host(h: &str) -> bool {
 /// that aren't asset hosts when the code also reads files outside the project. (Empty: none.)
 pub fn always_blocked(needs: &[Need], reading: &Reading, ctx: &Ctx) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
-    let abs = |p: &str| absolute(p, ctx.project, ctx.home);
+    let abs = |p: &str| absolute(&unguess(p, ctx.project), ctx.project, ctx.home);
     let tidy = |p: &str| p.chars().filter(|c| !c.is_control()).take(80).collect::<String>();
     for n in needs {
         match n {
@@ -456,7 +475,7 @@ fn short(s: &str) -> String {
 /// [`always_blocked`] let through). Secret reads are never in it.
 pub fn policy_for(needs: &[Need], ctx: &Ctx, ports: Vec<u16>) -> Policy {
     let mut allow = Allow::default();
-    let abs = |p: &str| absolute(p, ctx.project, ctx.home);
+    let abs = |p: &str| absolute(&unguess(p, ctx.project), ctx.project, ctx.home);
     for n in needs {
         match n {
             Need::Net => allow.net = true,

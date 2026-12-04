@@ -125,7 +125,9 @@ does: one plain sentence (at most 180 characters) saying what the code does outs
 Describe effects, not intent.\n\
 needs: the capabilities that part needs, a list of strings, each exactly one of: \"net\" (network access), \"run:<program>\" \
 (a program by its file name, e.g. run:ffmpeg), \"write:<path>\" (writing outside the scene's own data), \"read:<path>\" \
-(reading a file or folder). Use the narrowest list; [] when it needs none. Use ~ for the home folder.\n\
+(reading a file or folder). Use the narrowest list; [] when it needs none. Use ~ for the home folder. A path inside the \
+project is written relative to the project folder (write:textures/wood.png), never with a guessed folder above it; in the code \
+`//` and bpy.path.abspath(\"//x\") mean the project folder.\n\
 why: one sentence (at most 200 characters) saying whether this fits the request and how, quoting the person's words if useful.\n\
 Never answer \"fits\" for reading keys, passwords, tokens, browser data or other secrets, or for sending files from outside the \
 project to a server. Never tell the person what to answer.";

@@ -452,7 +452,7 @@ Download 16.5 GB in ~8 min; install 274 s; disk.img 40 GB logical, ~20 GB used a
 
 ## 3D panel (Davids View)
 
-The idea: the person uses Blender without opening it. Blender runs hidden as the engine of the chat's project (Davids View, from the Davids project: `davids view`), its real viewport is streamed into the chat's right panel, and the chat's agent changes the scene through Blender's tools while the person watches, orbits, selects and pins.
+The idea: the person uses Blender without opening it. Blender runs hidden as the engine of the chat's project (Davids View, from the Davids project: `davids view`), its real viewport is streamed into the chat's right panel, and the chat's agent changes the scene through Blender's tools while the person watches, orbits, selects and pins. In coool's panel the page's toolbar has no Render and no Open in Blender, nor their entries in its ⋯ menu (coool hides them with a style it adds to the page, `view3d/webview.rs`): the chat's agent renders and opens Blender when asked.
 
 **The header.** A cube button sits after the Mac's (`ICube`, coool's icon style). It toggles the 3D panel like the other environments (one at a time, per chat, remembered as `rightPanel[key] = "view3d"`). The panel (`components/View3dPanel.tsx`, kind `view3d`) is 360px wide at least (default 560, resizable by its left edge, `coool.view3dWidth`), shown in panes with room for it and a 320px chat (stacked below the chat in a portrait window, like the Browser and the Mac); otherwise a toast.
 

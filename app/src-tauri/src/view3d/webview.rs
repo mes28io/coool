@@ -125,6 +125,10 @@ fn listen(w: &Webview) {
 fn listen(_w: &Webview) {}
 
 /// Opens the engine's page at `bounds` (CSS pixels of the main window); returns its id.
+/// In coool's panel the page's toolbar has no Render and no Open in Blender (nor their entries in the ⋯ menu): the
+/// chat's agent renders and opens Blender when asked, so the row keeps only the view's own controls.
+const HIDE_RENDER: &str = "(function(){var s=document.createElement('style');s.textContent='#btnRender,#btnBlender,#btnPreview,#sepRender,#mRender,#mBest,#mBlender{display:none!important}';var add=function(){(document.head||document.documentElement).appendChild(s)};if(document.documentElement){add()}else{document.addEventListener('DOMContentLoaded',add)}})();";
+
 #[tauri::command(async)]
 pub fn view3d_view_open(app: AppHandle, url: String, theme: String, bounds: Bounds) -> Result<String, String> {
     let base = engine_url(&url).ok_or("the 3D engine's page must be http on 127.0.0.1")?;
@@ -136,6 +140,7 @@ pub fn view3d_view_open(app: AppHandle, url: String, theme: String, bounds: Boun
         .accept_first_mouse(true)
         .focused(false)
         .incognito(true)
+        .initialization_script(HIDE_RENDER)
         .on_navigation(move |u| navigable(u, &origin))
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
         .on_download(|_, _| false)
