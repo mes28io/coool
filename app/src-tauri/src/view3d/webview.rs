@@ -125,9 +125,31 @@ fn listen(w: &Webview) {
 fn listen(_w: &Webview) {}
 
 /// Opens the engine's page at `bounds` (CSS pixels of the main window); returns its id.
-/// In coool's panel the page's toolbar has no Render and no Open in Blender (nor their entries in the ⋯ menu): the
-/// chat's agent renders and opens Blender when asked, so the row keeps only the view's own controls.
-const HIDE_RENDER: &str = "(function(){var s=document.createElement('style');s.textContent='#btnRender,#btnBlender,#btnPreview,#sepRender,#mRender,#mBest,#mBlender{display:none!important}';var add=function(){(document.head||document.documentElement).appendChild(s)};if(document.documentElement){add()}else{document.addEventListener('DOMContentLoaded',add)}})();";
+/// What coool adds to the engine's page in its panel (it runs before the page's own script):
+/// - no Render and no Open in Blender in the toolbar, nor their entries in the ⋯ menu: the chat's agent renders and
+///   opens Blender when asked, so the row keeps only the view's own controls;
+/// - scrolling over the picture zooms, smoothly and toward the pointer (two fingers on a trackpad, or a mouse wheel);
+///   with Shift it pans. The page's own rule turned a slow trackpad scroll into an orbit and a fast one into big zoom
+///   jumps (WebKit reports whole-pixel deltas, which the page took for a mouse wheel), so the model flew out of view.
+///   Dragging still orbits, pinch and Cmd+scroll still zoom (the page's own handling, untouched).
+const PAGE_SCRIPT: &str = r#"(function(){
+var s=document.createElement('style');
+s.textContent='#btnRender,#btnBlender,#btnPreview,#sepRender,#mRender,#mBest,#mBlender{display:none!important}';
+var add=function(){(document.head||document.documentElement).appendChild(s)};
+if(document.documentElement){add()}else{document.addEventListener('DOMContentLoaded',add)}
+window.addEventListener('wheel',function(e){
+  var c=e.target;
+  if(!c||c.tagName!=='CANVAS'||e.ctrlKey||e.metaKey)return;
+  try{
+    if(typeof addZoom!=='function'||typeof addPan!=='function')return;
+    var r=c.getBoundingClientRect(),k=e.deltaMode===1?16:(e.deltaMode===2?120:1);
+    var dx=e.deltaX*k,dy=e.deltaY*k;
+    if(e.shiftKey){addPan(-dx,-dy)}
+    else{addZoom(Math.exp(Math.max(-120,Math.min(120,dy))*0.004),e.clientX-r.left,e.clientY-r.top)}
+    e.preventDefault();e.stopImmediatePropagation();
+  }catch(_){}
+},{capture:true,passive:false});
+})();"#;
 
 #[tauri::command(async)]
 pub fn view3d_view_open(app: AppHandle, url: String, theme: String, bounds: Bounds) -> Result<String, String> {
@@ -140,7 +162,7 @@ pub fn view3d_view_open(app: AppHandle, url: String, theme: String, bounds: Boun
         .accept_first_mouse(true)
         .focused(false)
         .incognito(true)
-        .initialization_script(HIDE_RENDER)
+        .initialization_script(PAGE_SCRIPT)
         .on_navigation(move |u| navigable(u, &origin))
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
         .on_download(|_, _| false)
