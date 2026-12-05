@@ -412,6 +412,33 @@ pub fn always_blocked(needs: &[Need], reading: &Reading, ctx: &Ctx) -> Vec<(Stri
     out
 }
 
+/// The first reading found only what ordinary scene code has too: `setattr` (on a node or a setting; it sets a
+/// value, it can't fetch a module or call anything) and an attribute named `nt` (a node tree by habit; the `nt`
+/// module doesn't exist on a Mac). No import, no file, no `exec`, no `getattr` (with a text name it can reach
+/// anything), no path or host outside the project.
+pub fn only_soft(reading: &Reading) -> bool {
+    reading.hosts.is_empty()
+        && reading.outside_paths.is_empty()
+        && reading.findings.iter().all(|f| match f.kind {
+            "module_attr" => f.what == "nt",
+            "builtin" => f.what == "setattr",
+            _ => false,
+        })
+}
+
+/// What the agent should do next, for the blocks an agent otherwise answers by rewording the same script.
+fn next_steps(reading: &Reading, forced: &[(String, String)]) -> Vec<String> {
+    let mut out = Vec::new();
+    if forced.iter().any(|f| f.1.starts_with("would write ")) {
+        out.push("Next step: write pictures and other files only under renders/, exports/, textures/, refs/ or .davids/ in the project (for example renders/name.png), never at the project's top or outside it".to_string());
+    }
+    let has = |w: &str| reading.findings.iter().any(|f| f.kind == "builtin" && f.what == w);
+    if (has("exec") || has("eval") || has("compile")) && has("open") {
+        out.push("Next step: pass the script's text itself to execute_python; don't load a file and run it, coool can't read what the file holds".to_string());
+    }
+    out
+}
+
 fn dedup(lines: Vec<String>) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     lines.into_iter().filter(|l| seen.insert(l.to_lowercase())).collect()
@@ -432,6 +459,13 @@ pub fn route(reading: &Reading, ai: &AiOutcome, ctx: &Ctx) -> Route {
             if r.verdict == pyjudge::Verdict::Fits && forced.is_empty() {
                 return Route::Run { needs: r.needs.clone(), does };
             }
+            // Unclear, but nothing outside the scene on either reading: the reader lists no need, and the first
+            // reading found only what ordinary scene code also has (`setattr` on a node, an attribute that shares a
+            // module's name). It runs with a scene script's limits (no network, no program, no file outside the 3D
+            // folders: the guard and the wall hold that at run time), so "does it fit the request" is not asked.
+            if r.verdict == pyjudge::Verdict::Unclear && r.needs.is_empty() && forced.is_empty() && only_soft(reading) {
+                return Route::Run { needs: Vec::new(), does: format!("stays in the scene: {does}") };
+            }
             let mut lines: Vec<String> = Vec::new();
             if !r.does.is_empty() {
                 lines.push(r.does.trim_end_matches('.').to_string());
@@ -449,6 +483,7 @@ pub fn route(reading: &Reading, ai: &AiOutcome, ctx: &Ctx) -> Route {
                 lines.push(r.why.trim_end_matches('.').to_string());
             }
             let phrase = if phrase.is_empty() { forced.first().map(|f| f.1.clone()).unwrap_or(does) } else { forced.first().map(|f| f.1.clone()).unwrap_or(phrase) };
+            lines.extend(next_steps(reading, &forced));
             Route::Blocked(Block { reason: format!("{head}: {}", dedup(lines).join(". ")), does: phrase })
         }
         AiOutcome::Unavailable(why) => {
@@ -456,13 +491,25 @@ pub fn route(reading: &Reading, ai: &AiOutcome, ctx: &Ctx) -> Route {
             let forced = always_blocked(&[], reading, ctx);
             lines.extend(forced.iter().map(|f| f.0.clone()));
             let phrase = forced.first().map(|f| f.1.clone()).unwrap_or_else(|| format!("couldn't be checked: {first_finding}"));
+            lines.extend(next_steps(reading, &forced));
             Route::Blocked(Block { reason: format!("coool couldn't get an independent reading of this code ({why}), so it can't tell what it would do outside the scene: {}", dedup(lines).join(". ")), does: phrase })
         }
     }
 }
 
 fn short(s: &str) -> String {
-    let t: String = s.chars().take(80).collect();
+    // Whole words: a phrase cut inside a word ("executes it insi") reads as broken.
+    let s = s.trim();
+    let t: String = if s.chars().count() <= 80 {
+        s.to_string()
+    } else {
+        let cut: String = s.chars().take(79).collect();
+        let cut = match cut.rfind(char::is_whitespace) {
+            Some(i) if i >= 40 => cut[..i].to_string(),
+            _ => cut,
+        };
+        format!("{}\u{2026}", cut.trim_end().trim_end_matches([',', ';', ':', '.']))
+    };
     let t = t.trim().trim_end_matches('.').to_string();
     let mut it = t.chars();
     match it.next() {
@@ -560,6 +607,10 @@ pub trait Host: Send + Sync {
     fn note(&self, chat: usize, text: &str);
     /// The person's last few prompts in this chat (their own words), oldest first.
     fn prompts(&self, chat: usize) -> Vec<String>;
+    /// The tasks this chat's agent gave to helper agents that are at work now, oldest first (an agent's words).
+    fn briefs(&self, _chat: usize) -> Vec<String> {
+        Vec::new()
+    }
     /// The independent reading (blocking, at most ~30 s).
     fn ai(&self, req: &pyjudge::Request) -> AiOutcome;
     /// An event for the app's toast (`kind`: `blocked`, `rule_saved`, `rule_removed`).
@@ -571,7 +622,12 @@ pub trait Host: Send + Sync {
 pub struct Judge {
     host: OnceLock<Box<dyn Host>>,
     cache: Mutex<HashMap<String, pyjudge::Read>>,
+    /// The last blocked note per chat and when: the same block again within [`SAME_NOTE`] is not said twice.
+    noted: Mutex<HashMap<usize, (String, std::time::Instant)>>,
 }
+
+/// How long the same block in the same chat stays unsaid again (an agent that sends the same script once more).
+const SAME_NOTE: Duration = Duration::from_secs(120);
 
 impl Judge {
     pub fn set_host(&self, h: Box<dyn Host>) {
@@ -582,7 +638,7 @@ impl Judge {
 /// What the agent reads when a call is not run (APP_SPEC "3D safety"): what was refused and what to do instead.
 fn blocked_text(b: &Block) -> String {
     format!(
-        "coool's 3D safety check didn't allow this script: {}. Do it with the scene tools or inside the project folder, or tell the person what you needed and why. Don't try another way around.\n{}",
+        "coool's 3D safety check didn't allow this script: {}. Do it with the scene tools or inside the project folder, or tell the person what you needed and why. Sending the same script again, reworded, gets the same answer. Don't try another way around.\n{}",
         b.reason.trim().trim_end_matches('.'),
         Check::Blocked(b.does.clone()).line()
     )
@@ -737,7 +793,14 @@ impl Judge {
     /// A call that is not run: a line in the chat, the toast.
     fn event_blocked(&self, chat: usize, b: &Block) {
         if let Some(h) = self.host.get() {
-            h.note(chat, &format!("Blocked: a 3D script {}. coool's 3D safety check didn't run it.", b.does));
+            {
+                let mut n = self.noted.lock().unwrap();
+                if n.get(&chat).is_some_and(|(t, at)| *t == b.does && at.elapsed() < SAME_NOTE) {
+                    return;
+                }
+                n.insert(chat, (b.does.clone(), std::time::Instant::now()));
+            }
+            h.note(chat, &format!("coool's 3D safety check didn't run one of the agent's scripts ({}). Nothing was changed by it; the agent was told why and what to do instead. Nothing is needed from you.", b.does));
             h.event(chat, "blocked", &b.does);
         }
     }
@@ -746,7 +809,8 @@ impl Judge {
     fn read_ai(&self, chat: usize, reading: &Reading, code: &str, project: &str) -> AiOutcome {
         let Some(host) = self.host.get() else { return AiOutcome::Unavailable("no reader in this build".into()) };
         let prompts = host.prompts(chat);
-        let key = format!("{}:{}", reading.hash, read::hash_of(&prompts.join("\u{1}")));
+        let briefs = host.briefs(chat);
+        let key = format!("{}:{}", reading.hash, read::hash_of(&format!("{}\u{2}{}", prompts.join("\u{1}"), briefs.join("\u{1}"))));
         if let Some(r) = self.cache.lock().unwrap().get(&key) {
             return AiOutcome::Read(r.clone());
         }
@@ -755,6 +819,7 @@ impl Judge {
             findings: reading.findings.iter().take(12).map(|f| format!("line {}: {}", f.line, f.plain())).collect(),
             project: Path::new(project).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
             prompts,
+            briefs,
             hosts: reading.hosts.clone(),
             paths: reading.outside_paths.clone(),
         };

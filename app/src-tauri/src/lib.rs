@@ -740,9 +740,36 @@ impl view3d::judge::Host for JudgeHost {
             })
             .filter(|t| !t.is_empty())
             .collect();
+        // The last three, and before them the longest of the ten before those when it is a real request (a long
+        // build request is what the work is for; short later messages such as "why blocked?" must not push it out).
         let n = out.len().saturating_sub(3);
-        out.drain(..n);
+        let older: Vec<String> = out.drain(..n).collect();
+        let from = older.len().saturating_sub(10);
+        if let Some(long) = older[from..].iter().max_by_key(|t| t.chars().count()).filter(|t| t.chars().count() >= 80) {
+            out.insert(0, long.clone());
+        }
         out
+    }
+    fn briefs(&self, chat: usize) -> Vec<String> {
+        use coool_core::chat::ChatEventKind as K;
+        let Some(h) = self.handle(chat) else { return Vec::new() };
+        let (events, _) = h.events_since(0);
+        // Helper agents at work now: an Agent / Task call that has started and not ended. Its `prompt` is the task.
+        let mut open: Vec<(String, String)> = Vec::new();
+        for e in events {
+            match e.kind {
+                K::ToolStart { id, name, input, .. } if name == "Agent" || name == "Task" => {
+                    if let Some(p) = input.get("prompt").and_then(|p| p.as_str()).map(str::trim).filter(|p| !p.is_empty()) {
+                        open.push((id, p.to_string()));
+                    }
+                }
+                K::ToolEnd { id, .. } => open.retain(|(i, _)| *i != id),
+                _ => {}
+            }
+        }
+        let n = open.len().saturating_sub(2);
+        open.drain(..n);
+        open.into_iter().map(|(_, p)| p).collect()
     }
     fn ai(&self, req: &coool_core::pyjudge::Request) -> view3d::judge::AiOutcome {
         use coool_core::pyjudge::{Need, Read, Verdict};

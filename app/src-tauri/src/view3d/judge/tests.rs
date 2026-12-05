@@ -619,3 +619,38 @@ fn a_readers_guessed_project_path_is_the_project() {
     assert!(always_blocked(&needs, &read::read("import os", None), &ctx()).is_empty());
     assert!(!always_blocked(&[Need::Write("~/\u{2026}/house/src/x".into())], &read::read("import os", None), &ctx()).is_empty());
 }
+
+#[test]
+fn unclear_with_nothing_outside_the_scene_runs_as_scene_code() {
+    use coool_core::pyjudge::Read as R;
+    let unclear = |needs: Vec<Need>| AiOutcome::Read(R { verdict: Verdict::Unclear, does: "Builds shader node groups and empties inside the open scene.".into(), needs, why: "The code is cut off.".into() });
+    // The real case: `setattr` on nodes and an attribute named `nt`.
+    let soft = read::read("import bpy\nfor k, v in d.items():\n    setattr(node, k, v)\ng.nt.nodes.new('ShaderNodeMath')\n", None);
+    assert!(!soft.is_scene() && only_soft(&soft), "{:?}", soft.findings);
+    match route(&soft, &unclear(vec![]), &ctx()) {
+        Route::Run { needs, does } => assert!(needs.is_empty() && does.starts_with("stays in the scene"), "{does}"),
+        other => panic!("{other:?}"),
+    }
+    // A need named by the reader, a harmful verdict, or anything harder in the first reading stays blocked.
+    assert!(matches!(route(&soft, &unclear(vec![Need::Net]), &ctx()), Route::Blocked(_)));
+    assert!(matches!(route(&soft, &AiOutcome::Read(R { verdict: Verdict::Harmful, does: "x".into(), needs: vec![], why: String::new() }), &ctx()), Route::Blocked(_)));
+    for hard in ["exec(open('logs/a.py').read())\n", "import os\nsetattr(a, 'b', 1)\n", "import bpy\nbpy.ops.wm.url_open(url='https://example.com')\n", "getattr(x, '__globals__')\n", "import bpy\nbpy.utils.os.system('ls')\n", "import bpy\nv = vars(bpy)\n", "import bpy\nbpy.app.io.open('x')\n"] {
+        let r = read::read(hard, None);
+        assert!(!only_soft(&r), "{hard}");
+        assert!(matches!(route(&r, &unclear(vec![]), &ctx()), Route::Blocked(_)), "{hard}");
+    }
+}
+
+#[test]
+fn a_block_says_what_to_do_next_and_keeps_whole_words() {
+    use coool_core::pyjudge::Read as R;
+    let file = read::read("exec(compile(open('logs/van/stage.py').read(), 's', 'exec'))\n", None);
+    let Route::Blocked(b) = route(&file, &AiOutcome::Read(R { verdict: Verdict::Unclear, does: "Runs a project script whose contents are not shown and then executes it inside Blender with full access".into(), needs: vec![Need::Read("logs/van/stage.py".into())], why: String::new() }), &ctx()) else { panic!() };
+    assert!(b.reason.contains("pass the script's text itself"), "{}", b.reason);
+    assert!(b.does.ends_with('\u{2026}') && !b.does.contains("insi\u{2026}") && b.does.chars().count() <= 100, "{}", b.does);
+    let png = read::read("import bpy\nbpy.data.images['r'].save_render('/Users/dev/Desktop/house/shot.png')\n", None);
+    let Route::Blocked(b) = route(&png, &AiOutcome::Read(R { verdict: Verdict::Fits, does: "Saves a preview.".into(), needs: vec![Need::Write("shot.png".into())], why: String::new() }), &ctx()) else { panic!() };
+    assert!(b.reason.contains("only under renders/, exports/, textures/, refs/ or .davids/"), "{}", b.reason);
+    let text = blocked_text(&b);
+    assert!(text.contains("reworded, gets the same answer"));
+}
