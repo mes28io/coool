@@ -10,5 +10,8 @@
     "@noble/curves": "2.4.0",
     "@noble/hashes": "2.4.0",
     "convex": "1.49.0"
+  },
+  "overrides": {
+    "ws": "8.23.1"
   }
 }

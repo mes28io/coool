@@ -11,6 +11,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { newChat, resumeSession } from "../lib/actions";
 import { addFiles, listenDrops, readyAttachments, useAttach } from "../lib/attach";
 import { api } from "../lib/backend";
+import { openHistoryRow, type HistoryRow } from "../lib/history";
 import { fitTextarea } from "../lib/fitTextarea";
 import { chatPanelKey } from "../lib/browserAgent";
 import { baseName, crumbs, freshName, guardedPlace, nameProblem, parentOf, recentProjects, searchFolders, sessionsIn, tilde, trimSlash, typeSelect, untilde, workingHere, type Candidate } from "../lib/folderRules";
@@ -63,6 +64,7 @@ import {
   ISearch,
   IStar,
   ITerminal,
+  IClock,
 } from "./icons";
 import { LadderSheetRow, useSheetLadder } from "./LadderSheetRow";
 import { Button, Chip, cx, Kbd, Popover, ProviderMark, StatusDot } from "./primitives";
@@ -479,6 +481,7 @@ export function NewSession({ initialCwd, initialProvider, close }: { initialCwd?
       loc={loc}
       picked={target}
       onGo={(p, asPick) => (asPick ? goTo(parentOf(p) ?? p, p) : goTo(p, p))}
+      close={close}
     />
   );
   const details = target ? (
@@ -932,12 +935,52 @@ function placeIcon(kind: string) {
   return <IFolder size={14} />;
 }
 
-function Sidebar({ home, index, recents, loc, picked, onGo }: { home: string; index: FolderIndex | null; recents: ReturnType<typeof recentProjects>; loc: string; picked: string | null; onGo: (p: string, asPick: boolean) => void }) {
+function Sidebar({ home, index, recents, loc, picked, onGo, close }: { home: string; index: FolderIndex | null; recents: ReturnType<typeof recentProjects>; loc: string; picked: string | null; onGo: (p: string, asPick: boolean) => void; close: () => void }) {
   const favourites = useFavourites();
+  // The newest past sessions, any project, any CLI (the sidebar hides the ones not in use): a click opens one.
+  const [sessions, setSessions] = useState<HistoryRow[]>([]);
+  useEffect(() => {
+    let live = true;
+    void api()
+      .historyQuery({ limit: 6 })
+      .then((p) => live && setSessions(p.rows))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
   const recentSet = new Set(recents.map((r) => r.path));
   const repos = (index?.hits ?? []).filter((h) => h.repo && !recentSet.has(h.path) && !favourites.includes(h.path)).sort((a, b) => b.modified_ms - a.modified_ms).slice(0, 8);
   return (
     <div className="scroll min-h-0 flex-1 px-1.5 pb-2 pt-1.5" data-ns-sidebar>
+      {sessions.length > 0 && (
+        <>
+          <div className={label}>Recent sessions</div>
+          {sessions.map((r) => (
+            <SideRow
+              key={r.key}
+              data={`session:${r.key}`}
+              icon={<IClock size={13} />}
+              name={r.title || r.prompt || r.project}
+              meta={ago(r.last_ms).replace(" ago", "").replace("just now", "now")}
+              on={false}
+              title={`${r.title || r.prompt}\n${r.project} · ${NAME[r.provider]} · last ${ago(r.last_ms)}\nOpen this session`}
+              onClick={() => void openHistoryRow(r).then((ok) => ok && close())}
+            />
+          ))}
+          <button
+            type="button"
+            data-ns-all-history
+            className="flex h-[26px] w-full items-center rounded-[8px] px-2 pl-[32px] text-left text-small text-faint transition-colors duration-100 hover:bg-hover hover:text-fg"
+            onClick={() => {
+              close();
+              useStore.getState().openHistory();
+            }}
+          >
+            All history…
+          </button>
+        </>
+      )}
       {recents.length > 0 && (
         <>
           <div className={label}>Recent projects</div>

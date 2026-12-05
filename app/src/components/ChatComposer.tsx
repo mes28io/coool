@@ -477,11 +477,13 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
             className="selectable relative block max-h-[200px] min-h-[52px] w-full resize-none bg-transparent px-4 pb-1 pt-3.5 text-prose outline-none placeholder:text-faint"
           />
           </div>
-          {/* Chips on the left wrap onto a second line when the pane is narrow; the buttons on the right never move out
+          {/* In a narrow composer (under 470px: a wide side panel beside the chat) the chips drop what isn't needed to
+              read them, so they stay on one line: no carets, the Ladder chip is its dot, the context chip is its ring.
+              Narrower still, the chips on the left wrap onto a second line; the buttons on the right never move out
               of the box. A container: the newline hint fits the composer's own width (a narrow pane or a wide side
               panel), not the window's. */}
           <div className="@container flex items-end gap-1 px-2 pb-2" data-composer-row>
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1" data-composer-chips>
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-0 @[470px]:gap-1" data-composer-chips>
             <AttachButton chat={chat.id} disabled={off} provider={chat.provider} />
             {/* model */}
             <div className="relative">
@@ -489,7 +491,7 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
                 <span className="size-[6px] rounded-full" style={{ background: off ? "var(--faint)" : modelColor(model) }} />
                 <span data-model-chip={model ?? ""}>{model ? modelLabel(model) : chat.ready ? "Default model" : "Model"}</span>
                 {pendingModel && <span className="spin size-[9px] rounded-full border border-current border-t-transparent" />}
-                <Caret />
+                <span className="hidden @[470px]:inline-flex"><Caret /></span>
               </Chip>
               <Popover open={pop === "model"} onClose={() => setPop(null)} side="top" width={300}>
                 <ModelPicker
@@ -521,7 +523,7 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
                   >
                     {mode?.label ?? (chat.permissionMode || "Mode")}
                   </motion.span>
-                  <Caret />
+                  <span className="hidden @[470px]:inline-flex"><Caret /></span>
                 </Chip>
                 <Popover open={pop === "mode"} onClose={() => setPop(null)} side="top" width={300}>
                   <ModeMenu
@@ -552,7 +554,7 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
                 disabled={!!failed}
               >
                 <ContextRing context={chat.context} model={chat.model} window={chat.contextWindow} />
-                {!failed && <span className="tnumtext-small">{fmtTokens(chat.context)}</span>}
+                {!failed && <span className="hidden tnumtext-small @[470px]:inline">{fmtTokens(chat.context)}</span>}
               </Chip>
               <Popover open={pop === "info"} onClose={() => setPop(null)} side="top" width={400}>
                 <InfoPanel chat={chat} tab={infoTab} onTab={setInfoTab} turn={infoTurn} onTurn={setInfoTurn} />
@@ -577,7 +579,7 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
                   className="flex h-[34px] shrink-0 items-center gap-1.5 rounded-[9px] bg-[color-mix(in_oklab,var(--text)_8%,transparent)] px-2.5 text-small font-medium text-fg transition-colors duration-150 hover:bg-[color-mix(in_oklab,var(--error)_14%,transparent)] hover:text-err-text"
                 >
                   <IStop size={14} />
-                  Stop
+                  <span className="hidden @[470px]:inline">Stop</span>
                 </motion.button>
               )}
               {(!working || can) && (

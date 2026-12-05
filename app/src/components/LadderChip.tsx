@@ -44,8 +44,9 @@ export function LadderChip({ chat, disabled }: { chat: Chat; disabled?: string |
     <div className="relative" data-ladder-chip={on ? "on" : "off"}>
       <Chip active={open} onClick={() => setOpen(!open)} title={disabled ?? `${LADDER}: ${on ? "on" : "off"} for this chat`} disabled={!!disabled}>
         <span className={cx("size-[6px] rounded-full", on ? "bg-fg/60" : "border border-faint")} />
-        <span className={cx(!on && "text-faint")}>{LADDER}</span>
-        <ICaret size={10} />
+        {/* The label and caret show from 470px of composer (ChatComposer's row is the container); under it, the dot. */}
+        <span className={cx("hidden @[470px]:inline", !on && "text-faint")}>{LADDER}</span>
+        <ICaret size={10} className="hidden @[470px]:inline" />
       </Chip>
       <Popover open={open} onClose={() => setOpen(false)} side="top" width={320}>
         <div className="flex flex-col gap-2.5 p-3" data-ladder-menu>
