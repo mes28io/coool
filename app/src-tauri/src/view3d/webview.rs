@@ -1,4 +1,4 @@
-//! The 3D panel's page: the engine's viewport page (`<url>?embed=1&theme=dark|light`) in a native child webview of
+//! The 3D panel's page: the engine's viewport page (`<url>?embed=1&theme=dark|light&hide=render,blender`) in a native child webview of
 //! the main window, laid over the panel's body exactly as the Browser panel lays its pages (browser.rs), without any
 //! browser chrome. Labels `view3d-<n>`.
 //!
@@ -47,10 +47,11 @@ pub fn engine_url(url: &str) -> Option<Url> {
     (u.scheme() == "http" && local && u.username().is_empty() && u.password().is_none()).then_some(u)
 }
 
-/// `url` with `embed=1` and the theme added (kept if the engine already put them there).
+/// `url` with `embed=1`, the theme and `hide=render,blender` added (replacing any the engine put there). `hide`: in
+/// coool's panel the page's toolbar has no Render and no Open in Blender (the chat's agent does both when asked).
 pub fn embed_url(url: &Url, theme: &str) -> Url {
     let mut u = url.clone();
-    let kept: Vec<(String, String)> = u.query_pairs().filter(|(k, _)| k != "embed" && k != "theme").map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+    let kept: Vec<(String, String)> = u.query_pairs().filter(|(k, _)| k != "embed" && k != "theme" && k != "hide").map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
     {
         let mut q = u.query_pairs_mut();
         q.clear();
@@ -59,6 +60,7 @@ pub fn embed_url(url: &Url, theme: &str) -> Url {
         }
         q.append_pair("embed", "1");
         q.append_pair("theme", if theme == "light" { "light" } else { "dark" });
+        q.append_pair("hide", "render,blender");
     }
     u
 }
@@ -125,32 +127,6 @@ fn listen(w: &Webview) {
 fn listen(_w: &Webview) {}
 
 /// Opens the engine's page at `bounds` (CSS pixels of the main window); returns its id.
-/// What coool adds to the engine's page in its panel (it runs before the page's own script):
-/// - no Render and no Open in Blender in the toolbar, nor their entries in the ⋯ menu: the chat's agent renders and
-///   opens Blender when asked, so the row keeps only the view's own controls;
-/// - scrolling over the picture zooms, smoothly and toward the pointer (two fingers on a trackpad, or a mouse wheel);
-///   with Shift it pans. The page's own rule turned a slow trackpad scroll into an orbit and a fast one into big zoom
-///   jumps (WebKit reports whole-pixel deltas, which the page took for a mouse wheel), so the model flew out of view.
-///   Dragging still orbits, pinch and Cmd+scroll still zoom (the page's own handling, untouched).
-const PAGE_SCRIPT: &str = r#"(function(){
-var s=document.createElement('style');
-s.textContent='#btnRender,#btnBlender,#btnPreview,#sepRender,#mRender,#mBest,#mBlender{display:none!important}';
-var add=function(){(document.head||document.documentElement).appendChild(s)};
-if(document.documentElement){add()}else{document.addEventListener('DOMContentLoaded',add)}
-window.addEventListener('wheel',function(e){
-  var c=e.target;
-  if(!c||c.tagName!=='CANVAS'||e.ctrlKey||e.metaKey)return;
-  try{
-    if(typeof addZoom!=='function'||typeof addPan!=='function')return;
-    var r=c.getBoundingClientRect(),k=e.deltaMode===1?16:(e.deltaMode===2?120:1);
-    var dx=e.deltaX*k,dy=e.deltaY*k;
-    if(e.shiftKey){addPan(-dx,-dy)}
-    else{addZoom(Math.exp(Math.max(-120,Math.min(120,dy))*0.004),e.clientX-r.left,e.clientY-r.top)}
-    e.preventDefault();e.stopImmediatePropagation();
-  }catch(_){}
-},{capture:true,passive:false});
-})();"#;
-
 #[tauri::command(async)]
 pub fn view3d_view_open(app: AppHandle, url: String, theme: String, bounds: Bounds) -> Result<String, String> {
     let base = engine_url(&url).ok_or("the 3D engine's page must be http on 127.0.0.1")?;
@@ -162,7 +138,6 @@ pub fn view3d_view_open(app: AppHandle, url: String, theme: String, bounds: Boun
         .accept_first_mouse(true)
         .focused(false)
         .incognito(true)
-        .initialization_script(PAGE_SCRIPT)
         .on_navigation(move |u| navigable(u, &origin))
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
         .on_download(|_, _| false)
@@ -258,8 +233,8 @@ mod tests {
     #[test]
     fn embed_and_theme_in_the_query() {
         let u = Url::parse("http://127.0.0.1:9/?session=a&theme=light").unwrap();
-        assert_eq!(embed_url(&u, "dark").as_str(), "http://127.0.0.1:9/?session=a&embed=1&theme=dark");
-        assert_eq!(embed_url(&Url::parse("http://127.0.0.1:9/").unwrap(), "light").as_str(), "http://127.0.0.1:9/?embed=1&theme=light");
+        assert_eq!(embed_url(&u, "dark").as_str(), "http://127.0.0.1:9/?session=a&embed=1&theme=dark&hide=render%2Cblender");
+        assert_eq!(embed_url(&Url::parse("http://127.0.0.1:9/").unwrap(), "light").as_str(), "http://127.0.0.1:9/?embed=1&theme=light&hide=render%2Cblender");
     }
 
     #[test]

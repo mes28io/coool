@@ -77,6 +77,7 @@ function CodeBlock({ children }: { children?: ReactNode }) {
   return (
     <div className="group/code relative my-2 rounded-[12px] border border-hairline bg-raised" onContextMenu={onContext((e) => codeMenu(e.currentTarget, text, lang))}>
       {lang && <span className="pointer-events-none absolute right-3 top-2 font-mono text-micro text-faint transition-opacity duration-150 group-hover/code:opacity-0">{lang}</span>}
+      {/* A solid chip (the block's own colour, with a ring of it around): a long first line never shows through. */}
       <button
         type="button"
         onClick={() => {
@@ -87,7 +88,7 @@ function CodeBlock({ children }: { children?: ReactNode }) {
         }}
         title="Copy"
         aria-label="Copy code"
-        className="absolute right-2 top-1.5 flex h-[24px] items-center gap-1 rounded-[7px] px-1.5 text-small text-dim opacity-0 transition-opacity duration-150 hover:bg-hover hover:text-fg focus-visible:opacity-100 group-hover/code:opacity-100"
+        className="absolute right-2 top-1.5 flex h-[24px] items-center gap-1 rounded-[7px] border border-hairline bg-raised px-1.5 text-small text-dim opacity-0 shadow-[0_0_0_4px_var(--raised)] transition-opacity duration-150 hover:bg-[color-mix(in_oklab,var(--text)_8%,var(--raised))] hover:text-fg focus-visible:opacity-100 group-hover/code:opacity-100"
       >
         {copied ? <ICheck size={13} /> : <IFile size={13} />}
         {copied ? "Copied" : "Copy"}
