@@ -2659,6 +2659,28 @@ pub fn run() {
                 request_quit(app);
             }
         })
+        // A file dragged over a panel's own page (the browser, the 3D view: child webviews, which get the drag instead
+        // of the app's page) goes to the app's page as `panel-drag`, with the panel's centre in the window as the
+        // point, so the drop attaches to the chat that panel belongs to (lib/attach.ts). The panel's page never gets
+        // the file.
+        .on_webview_event(|webview, ev| {
+            if webview.label() == "main" {
+                return;
+            }
+            let tauri::WebviewEvent::DragDrop(ev) = ev else { return };
+            let (kind, paths): (&str, Vec<String>) = match ev {
+                tauri::DragDropEvent::Enter { paths, .. } => ("enter", paths.iter().map(|p| p.to_string_lossy().into_owned()).collect()),
+                tauri::DragDropEvent::Over { .. } => ("over", Vec::new()),
+                tauri::DragDropEvent::Drop { paths, .. } => ("drop", paths.iter().map(|p| p.to_string_lossy().into_owned()).collect()),
+                tauri::DragDropEvent::Leave => ("leave", Vec::new()),
+                _ => return,
+            };
+            let scale = webview.window().scale_factor().unwrap_or(1.0).max(0.1);
+            let (Ok(pos), Ok(size)) = (webview.position(), webview.size()) else { return };
+            let x = (pos.x as f64 + size.width as f64 / 2.0) / scale;
+            let y = (pos.y as f64 + size.height as f64 / 2.0) / scale;
+            let _ = webview.app_handle().emit_to("main", "panel-drag", serde_json::json!({ "type": kind, "paths": paths, "x": x, "y": y }));
+        })
         .on_window_event(|win, ev| {
             if let WindowEvent::Focused(f) = ev {
                 win.state::<Arc<Core>>().usage.set_active(*f);

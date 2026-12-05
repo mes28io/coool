@@ -165,23 +165,29 @@ export function listenDrops(): Promise<void> {
 
 async function startDrops() {
   const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+  const { listen } = await import("@tauri-apps/api/event");
   let count = 0;
-  await getCurrentWebview().onDragDropEvent((ev) => {
-    const p = ev.payload;
+  // One drag at a time, from the app's own page or from a panel's page (`panel-drag`, src-tauri/src/lib.rs).
+  const on = (type: string, paths: string[], pt: { x: number; y: number } | null) => {
     const set = useAttach.getState().setOver;
-    if (p.type === "leave") {
+    if (type === "leave") {
       count = 0;
       return set(null);
     }
-    const pt = "position" in p ? dropPoint(p.position, isMac, window.devicePixelRatio) : null;
     const at = pt ? chatAt(pt.x, pt.y) : null;
-    if (p.type === "enter") count = p.paths.length;
-    if (p.type === "enter" || p.type === "over") return set(at === null ? null : { chat: at, count });
-    if (p.type === "drop") {
+    if (type === "enter") count = paths.length;
+    if (type === "enter" || type === "over") return set(at === null ? null : { chat: at, count });
+    if (type === "drop") {
       set(null);
-      if (at !== null && p.paths.length) void addPaths(at, p.paths);
+      if (at !== null && paths.length) void addPaths(at, paths);
     }
+  };
+  await getCurrentWebview().onDragDropEvent((ev) => {
+    const p = ev.payload;
+    on(p.type, "paths" in p ? p.paths : [], "position" in p ? dropPoint(p.position, isMac, window.devicePixelRatio) : null);
   });
+  // Over a panel's own page (the browser, the 3D view) the point is that panel's centre: the chat it belongs to.
+  await listen<{ type: string; paths: string[]; x: number; y: number }>("panel-drag", (ev) => on(ev.payload.type, ev.payload.paths ?? [], { x: ev.payload.x, y: ev.payload.y }));
 }
 
 /** The browser demo's drops (HTML drag events with File objects; the app gets paths from Tauri instead). */
