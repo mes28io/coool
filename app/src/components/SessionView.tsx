@@ -691,8 +691,8 @@ export function SessionView({
                 <motion.div key="act" className="absolute inset-0" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18, ease }}>
                   {chat ? (
                     <>
-                      {/* The live wall, under the timeline: it moves while this chat's agent works. */}
-                      <WallBackdrop active={chat.running && chat.state !== "idle" && !chat.openFailed} />
+                      {/* The live wall, under the timeline: it moves while this chat's agent, a helper or a background job works. */}
+                      <WallBackdrop chat={chat.id} active={!chat.openFailed && ((chat.running && chat.state !== "idle") || cards.some(isLive) || shells.length > 0)} />
                       <div className="relative h-full">
                         <ChatTimeline
                           chat={chat}

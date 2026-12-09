@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CELL_GAP, CELL_H, field, layoutCells, lit, PALETTE, step } from "./wallRules.ts";
+import { CELL_GAP, CELL_H, chipsOf, colourOf, FAILED, field, layoutCells, lit, PALETTE, step, widthFor, wordsOf, free, type WallTool } from "./wallRules.ts";
 
 test("cells stay inside the area and never overlap", () => {
   const cells = layoutCells(900, 500);
@@ -40,11 +40,55 @@ test("cells fade in while lit, fade out after, and the wall reports when nothing
   let t = 50;
   for (let i = 0; i < 60; i++) step(cells, (t += 1 / 30), 1 / 30, 0.42);
   const on = cells.filter((c) => c.on);
-  assert.ok(on.length > 0 && on.every((c) => c.a > 0 && c.col >= 0 && c.col < PALETTE.length));
+  assert.ok(on.length > 0 && on.every((c) => c.a > 0 && c.pick >= 0 && c.pick < 1));
   // Nearly all are fully in; the few a ribbon just reached are still fading in.
   assert.ok(on.filter((c) => c.a > 0.9).length / on.length > 0.85);
   let any = true;
   for (let i = 0; i < 120 && any; i++) any = step(cells, (t += 1 / 30), 1 / 30, 0);
   assert.equal(any, false);
   assert.ok(cells.every((c) => c.a === 0));
+});
+
+const tool = (name: string, input: unknown = {}, o: Partial<WallTool> = {}): WallTool => ({ name, input, ok: true, ts: 0, ...o });
+
+test("a word keeps its colour, and words differ", () => {
+  assert.equal(colourOf("Read"), colourOf("Read"));
+  assert.ok(PALETTE.includes(colourOf("api.rs")));
+  assert.ok(new Set(["Read", "Grep", "Edit", "Bash", "Write", "cargo", "api.rs", "git"].map(colourOf)).size >= 3);
+  assert.ok(!PALETTE.includes(FAILED));
+});
+
+test("a tool call's words are its name and what it touched, never arguments or contents", () => {
+  assert.deepEqual(wordsOf(tool("Read", { file_path: "/Users/someone/secret-project/src/api.rs" })), ["Read", "api.rs"]);
+  assert.deepEqual(wordsOf(tool("Bash", { command: "cd app && cargo test --features token=abc123" })), ["Bash", "cargo"]);
+  assert.deepEqual(wordsOf(tool("Bash", { command: "API_KEY=xyz ./deploy.sh" })), ["Bash", "API_KEY"]);
+  assert.deepEqual(wordsOf(tool("mcp__coool-device__browser_navigate", { url: "https://example.com/?t=1" })), ["browser_…"]);
+  assert.deepEqual(wordsOf(tool("Write", { file_path: "a-very-long-file-name.tsx", content: "secret" })), ["Write", "a-very-l…"]);
+});
+
+test("chips come from the latest tool calls, the newest counted twice; none yet is one plain chip", () => {
+  assert.deepEqual(chipsOf([]), [{ col: PALETTE[0], label: "" }]);
+  assert.ok(chipsOf([tool("Bash", { command: "cargo test" }, { ok: false })]).every((c) => c.col === FAILED));
+  assert.ok(chipsOf([tool("Bash", { command: "cargo test" }, { ok: false, stopped: true })]).every((c) => c.col !== FAILED), "stopped is not failed");
+  const tools = Array.from({ length: 30 }, (_, i) => tool(i % 2 ? "Edit" : "Read", { file_path: `f${i}.rs` }));
+  const chips = chipsOf(tools);
+  assert.ok(!chips.some((c) => c.label === "f10.rs"), "older than the last 14 is left out");
+  assert.equal(chips.filter((c) => c.label === "f29.rs").length, 2);
+  assert.equal(chips.filter((c) => c.label === "f17.rs").length, 1);
+});
+
+test("ribbons are thin for a quiet agent and thick, up to a limit, for a busy one", () => {
+  assert.ok(widthFor(0) < widthFor(5) && widthFor(5) < widthFor(10));
+  assert.equal(widthFor(10), widthFor(100));
+  assert.ok(widthFor(100) <= 0.46);
+});
+
+test("only cells clear of the text carry a word", () => {
+  const box = { left: 200, right: 900, bottom: 400 };
+  assert.equal(free(500, 200, 40, box), false, "behind the text");
+  assert.equal(free(500, 420, 40, box), true, "under the last line");
+  assert.equal(free(100, 200, 40, box), true, "left of the column");
+  assert.equal(free(180, 200, 40, box), false, "reaching into the column");
+  assert.equal(free(920, 200, 40, box), true, "right of the column");
+  assert.equal(free(500, 420, 40, null), false, "text not measured yet");
 });

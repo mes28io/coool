@@ -12,7 +12,8 @@
 //!   lanes with those sessions: same CLI, the same folder (a loop variable matches anything), the same model when
 //!   both are known, started within [`START_WINDOW_MS`] of the call; nearest start first, one session per lane.
 //! - **State.** [`state`]: the helper session's own end (`task_complete`, `turn_aborted`, an error) decides; else
-//!   how the call ended; else running while its session is in a turn, or while its call / shell runs.
+//!   how the call ended; else running while its session is in a turn, or while its call / shell runs. A
+//!   background shell's lane whose parent process has been replaced since ([`outlived`]) is not running.
 //!
 //! Nothing is run to find them: only transcripts and session files are read.
 
@@ -801,6 +802,13 @@ pub fn assign(lanes: &[(&str, &Lane)], children: &[Child], allow: impl Fn(usize,
     out
 }
 
+/// A background shell cannot outlive the CLI process that ran it, and a process that ended that way never wrote
+/// the shell's end. So a lane a background shell ran itself, with no end on record, is over once its parent's
+/// current process is seen to have started after the lane's call (a chat reopened or restarted since).
+pub fn outlived(l: &Lane, parent_started: Option<u64>) -> bool {
+    l.background && !l.detached && l.end.is_none() && parent_started.is_some_and(|s| s > l.at + EARLY_MS)
+}
+
 /// How a lane stands, from its session (if one was found), its call and its parent.
 pub fn state(l: &Lane, child: Option<&Child>, parent_live: bool, now: u64) -> AgentState {
     if let Some(c) = child {
@@ -1059,6 +1067,14 @@ mod tests {
         assert_eq!(state(&bg, None, true, T0 + 10_000), Running);
         assert_eq!(state(&bg, None, true, T0 + 600_000), Quiet);
         assert_eq!(state(&fg, None, false, now), Quiet);
+        // A background shell's lane with no end: over once its parent's process is a later one.
+        let own = Lane { background: true, task: Some("b2".into()), ..fg.clone() };
+        assert!(!outlived(&own, None) && !outlived(&own, Some(T0 - 5_000)) && !outlived(&own, Some(T0 + 1_000)));
+        assert!(outlived(&own, Some(T0 + 3_600_000)));
+        assert!(!outlived(&Lane { end: Some((T0 + 9, Done)), ..own.clone() }, Some(T0 + 3_600_000)));
+        assert!(!outlived(&bg, Some(T0 + 3_600_000)), "a detached one is not the shell's own");
+        assert!(!outlived(&fg, Some(T0 + 3_600_000)));
+        assert_eq!(state(&own, None, false, now), Quiet);
         // The shell's end decides for a lane it ran itself.
         let mut v = vec![Lane { background: true, ..fg.clone() }];
         call_result(&mut v, "t", T0 + 10, true, false, Some("b9"));

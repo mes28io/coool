@@ -997,3 +997,12 @@ html.page-hidden *::after {
   width: 100%;
   opacity: 0.45;
 }
+
+/* The live wall (components/WallBackdrop.tsx): while it shows behind a chat, the chat's text gets a soft edge in
+   the background colour, so words stay easy to read over a coloured cell. */
+[data-wall-on] [data-chat-timeline] {
+  text-shadow:
+    0 0 3px var(--bg),
+    0 0 7px var(--bg),
+    0 0 12px var(--bg);
+}

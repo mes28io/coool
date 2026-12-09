@@ -415,8 +415,11 @@ impl Hub {
             matched.insert(li, ci);
         }
         let mut infos: Vec<Vec<crate::lanes::LaneInfo>> = vec![Vec::new(); all.len()];
+        let mut started: HashMap<usize, Option<u64>> = HashMap::new();
         for (li, (pi, l)) in lanes.iter().enumerate() {
-            let parent_live = all[*pi].status != Status::Ended;
+            // A background shell died with the process that ran it: a later process means it is over.
+            let since = *started.entry(*pi).or_insert_with(|| all[*pi].pid.and_then(crate::util::process_start_ms));
+            let parent_live = all[*pi].status != Status::Ended && !crate::lanes::outlived(l, since);
             let pid = all[*pi].id.clone();
             let info = match matched.get(&li) {
                 Some(&ci) => {

@@ -94,7 +94,7 @@ export function Appearance() {
         <Row
           attr="live-wall"
           label="Live wall behind chats"
-          desc="Dim ribbons of colour drift behind a chat while its agent works, and fade out when it stops. Off with reduced motion."
+          desc="Ribbons of colour drift behind a chat while its agent, a helper or a job works. The colours are the tools and files it is touching, named where there is no text. Off with reduced motion."
           k="wall backdrop background animation ribbons chips activity motion"
           control={<Switch label="Live wall behind chats" on={wallOn} onChange={setWall} />}
         />
