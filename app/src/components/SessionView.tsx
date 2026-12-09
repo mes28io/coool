@@ -1,6 +1,7 @@
 import { useShallow } from "zustand/react/shallow";
 import { AttachSource, DropVeil } from "./Attachments";
 import { htmlDrop } from "../lib/attach";
+import { draftOf, setDraft } from "../lib/drafts";
 import { AnimatePresence, motion } from "motion/react";
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BrowserContext, closeNative, recentPages, tabKey, useBrowserState, type OpenPage } from "../lib/browser";
@@ -709,11 +710,11 @@ export function SessionView({
 
           {/* footer */}
           {mode === "terminal" && hasTerm ? (
-            <Composer pty={pty!} provider={provider} disabled={!running} compact={compact} />
+            <Composer key={pty!} pty={pty!} provider={provider} disabled={!running} compact={compact} />
           ) : chat ? (
-            <ChatComposer chat={chat} compact={compact} focused={focused} />
+            <ChatComposer key={chat.id} chat={chat} compact={compact} focused={focused} />
           ) : hasTerm ? (
-            <Composer pty={pty!} provider={provider} disabled={!running} compact={compact} />
+            <Composer key={pty!} pty={pty!} provider={provider} disabled={!running} compact={compact} />
           ) : external ? (
             <ExternalNotice session={session!} leaf={leaf} compact={compact} />
           ) : null}
@@ -840,7 +841,18 @@ function ExternalNotice({ session, leaf, compact }: { session: Session; leaf: st
   }, [ended, session.cwd]);
   const gone = folder?.exists === false && !elsewhere;
   const canType = ended && !!session.id && !!session.cwd && !gone;
-  const [text, setText] = useState("");
+  // What was typed here and not sent comes back after a project or chat switch (lib/drafts.ts).
+  const draftKey = `ended:${session.provider}:${session.id}`;
+  const [text, setText] = useState(() => draftOf(draftKey));
+  const [textKey, setTextKey] = useState(draftKey);
+  if (textKey !== draftKey) {
+    // The pane now shows another ended session: its own text, not the last one's.
+    setTextKey(draftKey);
+    setText(draftOf(draftKey));
+  }
+  useEffect(() => {
+    if (textKey === draftKey) setDraft(draftKey, text);
+  }, [draftKey, textKey, text]);
   const [busy, setBusy] = useState(false);
   const cli = session.provider === "codex" ? "Codex" : "Claude";
   // An ended session is just a chat you can keep writing in: the first message reopens it and is sent.

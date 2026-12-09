@@ -19,7 +19,7 @@ import { LadderChip } from "./LadderChip";
 import { InfoPanel, type InfoTab } from "./InfoPanel";
 import { useInfoRequest } from "../lib/infoRequest";
 import { flushLocal, steer } from "../lib/steer";
-import { takeDraft } from "../lib/drafts";
+import { draftOf, setDraft } from "../lib/drafts";
 import { fitTextarea } from "../lib/fitTextarea";
 import { SteerStrip } from "./SteerStrip";
 import { LidAskBanner } from "./LidAskBanner";
@@ -120,8 +120,9 @@ function rankItem(it: MenuItem, q: string): number {
 }
 
 export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?: boolean; focused?: boolean }) {
-  // A prompt carried over from a chat that couldn't be opened starts here, unsent.
-  const [text, setText] = useState(() => takeDraft(chat.id));
+  // Starts with what was typed here before and not sent (kept across project and chat switches: lib/drafts.ts).
+  const [text, setText] = useState(() => draftOf(chat.id));
+  useEffect(() => setDraft(chat.id, text), [chat.id, text]);
   const [sel, setSel] = useState(0);
   const [menuHidden, setMenuHidden] = useState(false);
   const [pop, setPop] = useState<null | "model" | "mode" | "info">(null);

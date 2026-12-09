@@ -200,11 +200,35 @@ fn wipe_vm_dir(dir: &Path, home: Option<&Path>, data: Option<&Path>) -> Res<u64>
     let freed = disk_usage(dir);
     for p in vm_dir_entries(dir) {
         let m = std::fs::symlink_metadata(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-        let r = if m.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+        let mut r = if m.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+        // A folder its owner can't read or change (the shared folder's `.Trashes`, made by the guest) stops the
+        // removal: give the owner its rights back on the real folders under it, then once more.
+        if r.is_err() && m.is_dir() {
+            unlock_dirs(&p);
+            r = std::fs::remove_dir_all(&p);
+        }
         r.map_err(|e| format!("couldn't remove {}: {e}", p.display()))?;
     }
     let _ = std::fs::remove_dir(dir);
     Ok(freed)
+}
+
+/// Gives the owner read, write and search on every real folder under `dir` (and `dir`). Links are never followed.
+fn unlock_dirs(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(m) = std::fs::symlink_metadata(dir) else { return };
+    if !m.is_dir() {
+        return;
+    }
+    let mode = m.permissions().mode();
+    if mode & 0o700 != 0o700 {
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode | 0o700));
+    }
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            unlock_dirs(&e.path());
+        }
+    }
 }
 
 fn emit_state(app: &Option<tauri::AppHandle>, status: &Arc<Mutex<Value>>, patch: Value) {
@@ -2163,6 +2187,27 @@ mod tests {
         assert!(freed >= 12288, "{freed}");
         assert!(!dir.exists());
         assert!(outside.join("keep.txt").exists(), "a link out of the folder must be unlinked, not followed");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn delete_gets_past_a_folder_its_owner_cannot_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("wipe-locked");
+        let outside = dir.parent().unwrap().join("outside-locked");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("keep.txt"), "mine").unwrap();
+        // As the guest leaves it: Shared/.Trashes with mode d-wx--x--t, something inside it.
+        let trashes = dir.join("Shared/.Trashes");
+        std::fs::create_dir_all(trashes.join("501")).unwrap();
+        std::fs::write(trashes.join("501/old.txt"), b"x").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("Shared/out")).unwrap();
+        std::fs::set_permissions(trashes.join("501"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::set_permissions(&trashes, std::fs::Permissions::from_mode(0o1311)).unwrap();
+        wipe_vm_dir(&dir, None, None).unwrap();
+        assert!(!dir.exists());
+        assert!(outside.join("keep.txt").exists(), "unlocking must not follow a link out of the folder");
+        assert_eq!(std::fs::metadata(&outside).unwrap().permissions().mode() & 0o777, std::fs::metadata(dir.parent().unwrap()).unwrap().permissions().mode() & 0o777);
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 

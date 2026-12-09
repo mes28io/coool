@@ -1,6 +1,7 @@
 import { motion } from "motion/react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../lib/backend";
+import { draftOf, setDraft } from "../lib/drafts";
 import { fitTextarea } from "../lib/fitTextarea";
 import { useStore } from "../store";
 import { IArrowUp } from "./icons";
@@ -8,7 +9,9 @@ import { cx } from "./primitives";
 import { useVoiceField } from "./voice/VoiceHost";
 
 export function Composer({ pty, provider, disabled, compact }: { pty: number; provider: string; disabled?: boolean; compact?: boolean }) {
-  const [text, setText] = useState("");
+  // What was typed here and not sent comes back after a project or chat switch (lib/drafts.ts).
+  const [text, setText] = useState(() => draftOf(`pty:${pty}`));
+  useEffect(() => setDraft(`pty:${pty}`, text), [pty, text]);
   const [sending, setSending] = useState(false);
   const ta = useRef<HTMLTextAreaElement>(null);
   const toast = useStore((s) => s.toast);
