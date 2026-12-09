@@ -209,7 +209,8 @@ impl Spec {
     /// Blender's own scripts and extensions) or read as the agent's own instructions: never writable, even inside a
     /// writable root.
     pub fn code_places(&self) -> Vec<String> {
-        let mut v = vec![under(&self.davids, "bin"), under(&self.davids, "blender")];
+        // `gen`: the local generator (its start script, Python environment and model weights), run by `generate_3d`.
+        let mut v = vec![under(&self.davids, "bin"), under(&self.davids, "blender"), under(&self.davids, "gen")];
         v.extend(self.notes());
         let base = under(&self.app_support(), "Blender");
         for ver in self.blender_versions.iter().filter(|v| version_ok(v)) {
@@ -1380,5 +1381,39 @@ mod tests {
         let failed: Vec<&str> = rows.iter().filter(|r| !r.1).map(|r| r.0.as_str()).collect();
         println!("{} checks, {} failed", rows.len(), failed.len());
         assert!(failed.is_empty(), "failed: {failed:?}");
+    }
+
+    /// The real local generator inside the wall (several minutes, the GPU): `cargo test --lib gen_in_the_wall -- --ignored --nocapture`.
+    /// Answers the engine notes' question: can `generate_3d`'s generator read `~/.davids/gen`, reach Metal and write
+    /// only the project's `.davids/gen/<job>/`, with `~/.davids/gen` itself read-only.
+    #[test]
+    #[ignore]
+    fn gen_in_the_wall() {
+        let home = PathBuf::from(std::env::var("HOME").unwrap());
+        let davids = home.join(".davids");
+        let run = davids.join("gen/trellis2/run.sh");
+        let image = davids.join("gen/refs/elf_knight.png");
+        assert!(run.exists() && image.exists(), "no local generator installed");
+        let project = std::env::temp_dir().join(format!("coool-gen-wall-{}", std::process::id()));
+        std::fs::create_dir_all(project.join("refs")).unwrap();
+        std::fs::create_dir_all(project.join(".davids/gen/job1")).unwrap();
+        std::fs::copy(&image, project.join("refs/knight.png")).unwrap();
+        let project = std::fs::canonicalize(&project).unwrap();
+        let spec = Spec::discover(&project, &davids.join("bin/davids"), &home);
+        // The generator's own folder must not be writable from inside.
+        let probe = davids.join("gen/trellis2/coool-wall-probe");
+        let (bin, args) = wrap(&spec, Path::new("/bin/sh"), &["-c", &format!("echo x > '{}'", probe.display())]);
+        let st = std::process::Command::new(&bin).args(&args).status().unwrap();
+        assert!(!st.success() && !probe.exists(), "~/.davids/gen is writable inside the wall");
+        let out = project.join(".davids/gen/job1/out.glb");
+        let (bin, args) = wrap(&spec, Path::new("/bin/bash"), &[&run.to_string_lossy(), &project.join("refs/knight.png").to_string_lossy(), &out.to_string_lossy(), "7"]);
+        let t = std::time::Instant::now();
+        let o = std::process::Command::new(&bin).args(&args).current_dir(&project).output().unwrap();
+        let tail = |b: &[u8]| String::from_utf8_lossy(b).lines().rev().take(25).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+        println!("exit: {:?} after {:?}\n--- stdout\n{}\n--- stderr\n{}", o.status.code(), t.elapsed(), tail(&o.stdout), tail(&o.stderr));
+        let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+        println!("out.glb: {size} bytes");
+        let _ = std::fs::remove_dir_all(&project);
+        assert!(o.status.success() && size > 10_000);
     }
 }

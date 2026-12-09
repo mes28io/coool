@@ -438,6 +438,33 @@ function view3dRow(t: ToolCallLike, tool: string, i: Record<string, unknown>): T
       return { ...base, label: run ? "Rendering a preview" : "Rendered a preview", detail: clip(str(i.view) || str(i.camera), 40) };
     case "undo":
       return { ...base, label: run ? "Undoing" : "Undid", detail: str(i.label) ? q(str(i.label)) : "" };
+    case "set_view": {
+      const view = str(i.view).replace(/_/g, " ");
+      return { ...base, label: run ? "Moving the view" : "Moved the view", detail: view ? `to ${view}` : "" };
+    }
+    case "look": {
+      const mode = str(i.mode);
+      const what = mode === "strip" ? "the animation's frames" : mode === "view" ? "one view" : "it from several angles";
+      return { ...base, label: run ? "Looking at" : "Looked at", detail: what };
+    }
+    case "generate_3d": {
+      // One call starts the job, later ones (with `job`) wait for it.
+      if (str(i.job)) return { ...base, label: run ? "Waiting for the 3D draft" : bad ? "The 3D draft failed" : "Checked the 3D draft", detail: "" };
+      const name = str(i.name);
+      return { ...base, label: run ? "Starting a 3D draft from a picture" : bad ? "Couldn't start a 3D draft" : "Started a 3D draft from a picture", detail: name ? q(name) : "" };
+    }
+    case "propose_parts":
+      return { ...base, label: run ? "Working out the parts of" : bad ? "Couldn't work out the parts of" : "Worked out the parts of", detail: str(i.object) ? q(str(i.object)) : "the mesh" };
+    case "propose_cut":
+      return { ...base, label: run ? "Drawing a cut line on" : bad ? "Couldn't draw a cut line on" : "Drew a cut line on", detail: str(i.object) ? q(str(i.object)) : "the mesh" };
+    case "separate_parts":
+      return { ...base, label: run ? "Splitting into parts" : bad ? "Couldn't split into parts" : "Split into parts", detail: str(i.object) ? q(str(i.object)) : "" };
+    case "repair_part":
+      return { ...base, label: run ? "Repairing" : bad ? "Couldn't repair" : "Repaired", detail: str(i.object) ? q(str(i.object)) : "a part" };
+    case "retopo_part":
+      return { ...base, label: run ? "Rebuilding the mesh of" : bad ? "Couldn't rebuild the mesh of" : "Rebuilt the mesh of", detail: str(i.object) ? q(str(i.object)) : "a part" };
+    case "bake_from_source":
+      return { ...base, label: run ? "Baking colours onto" : bad ? "Couldn't bake colours onto" : "Baked colours onto", detail: str(i.object) ? q(str(i.object)) : "a part" };
     case "find_assets": {
       const query = str(i.query);
       if (!query) return { ...base, label: run ? "Searching assets" : "Searched assets", detail: "" };
