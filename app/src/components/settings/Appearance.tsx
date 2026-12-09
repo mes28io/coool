@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { setBackdrop, setGlassPref, useGlass, type Backdrop } from "../../lib/glass";
 import { motionHints, setMotionPref, systemReduceMotion, useMotion, type MotionPref } from "../../lib/motion";
-import { setTextSize, useTextSize, type TextSize } from "../../lib/prefs";
+import { setTextSize, setWall, useTextSize, useWall, type TextSize } from "../../lib/prefs";
 import { searchShortcuts, type ShortcutGroup } from "../../lib/shortcuts";
 import { useStore, type ThemePref } from "../../store";
 import { useLayout } from "../../lib/layout";
@@ -38,6 +38,7 @@ export function Appearance() {
   const setThemePref = useStore((s) => s.setThemePref);
   const m = useMotion();
   const text = useTextSize();
+  const wallOn = useWall();
   const glass = useGlass();
   const layout = useLayout();
   const searching = useSearching();
@@ -89,6 +90,13 @@ export function Appearance() {
               ]}
             />
           }
+        />
+        <Row
+          attr="live-wall"
+          label="Live wall behind chats"
+          desc="Dim ribbons of colour drift behind a chat while its agent works, and fade out when it stops. Off with reduced motion."
+          k="wall backdrop background animation ribbons chips activity motion"
+          control={<Switch label="Live wall behind chats" on={wallOn} onChange={setWall} />}
         />
         <Row
           attr="text-size"

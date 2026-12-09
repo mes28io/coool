@@ -14,8 +14,7 @@ import { score } from "../lib/fuzzy";
 import { fmtTokens } from "../lib/format";
 import { modelColor, modelLabel, tokTotal } from "../lib/models";
 import type { CommandKind } from "../lib/types";
-import { IArrowUp, ICaret, ICheck, IStop, ITerminal } from "./icons";
-import { LadderChip } from "./LadderChip";
+import { IArrowUp, ICaret, ICheck, ITerminal } from "./icons";
 import { InfoPanel, type InfoTab } from "./InfoPanel";
 import { useInfoRequest } from "../lib/infoRequest";
 import { flushLocal, steer } from "../lib/steer";
@@ -545,7 +544,6 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
                 </Popover>
               </div>
             )}
-            <LadderChip chat={chat} disabled={off} />
             {/* info panel (context / status / usage) */}
             <div className="relative">
               <Chip
@@ -577,10 +575,16 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
                   onClick={interrupt}
                   data-stop
                   title={"Stop the agent now (Esc).\nTo add something without stopping it, type below and press Enter."}
-                  className="flex h-[34px] shrink-0 items-center gap-1.5 rounded-[9px] bg-[color-mix(in_oklab,var(--text)_8%,transparent)] px-2.5 text-small font-medium text-fg transition-colors duration-150 hover:bg-[color-mix(in_oklab,var(--error)_14%,transparent)] hover:text-err-text"
+                  aria-label="Stop"
+                  whileTap={{ scale: 0.92 }}
+                  className="group relative flex size-[32px] shrink-0 items-center justify-center rounded-full bg-[color-mix(in_oklab,var(--text)_9%,transparent)] text-fg transition-colors duration-150 hover:bg-[color-mix(in_oklab,var(--error)_16%,transparent)] hover:text-err-text"
                 >
-                  <IStop size={14} />
-                  <span className="hidden @[470px]:inline">Stop</span>
+                  {/* A ring that turns while the agent works; the square in it stops it. */}
+                  <svg viewBox="0 0 32 32" className="absolute inset-0 size-full animate-[spin_1.6s_linear_infinite] [.reduce-motion_&]:animate-none" aria-hidden="true">
+                    <circle cx="16" cy="16" r="14.75" fill="none" stroke="currentColor" strokeOpacity="0.16" strokeWidth="1.5" />
+                    <circle cx="16" cy="16" r="14.75" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeDasharray="24 70" />
+                  </svg>
+                  <span className="size-[10px] rounded-[2.5px] bg-current transition-transform duration-150 group-hover:scale-110" />
                 </motion.button>
               )}
               {(!working || can) && (
@@ -595,7 +599,7 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
                   disabled={!can}
                   whileTap={can ? { scale: 0.92 } : undefined}
                   className={cx(
-                    "flex size-[32px] shrink-0 items-center justify-center rounded-[9px] transition-[background-color,color] duration-150",
+                    "flex size-[32px] shrink-0 items-center justify-center rounded-full transition-[background-color,color] duration-150",
                     can ? "bg-fg text-bg" : "bg-[color-mix(in_oklab,var(--dim)_14%,transparent)] text-faint",
                   )}
                   data-send

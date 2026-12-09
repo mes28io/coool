@@ -34,6 +34,7 @@ import { changesTarget, useChanges, useChangesOpen } from "../lib/changes";
 import { nearestTurn, type Scope } from "../lib/changesRules";
 import { useChangeNotes } from "../lib/changeNotes";
 import { ChatComposer } from "./ChatComposer";
+import { WallBackdrop } from "./WallBackdrop";
 import { ChatTimeline } from "./Chat";
 import { Composer } from "./Composer";
 import { IActivity, IArrowUp, IClose, IContext, ICube, IDiff, IMac, IPhone, IRefresh, ITerminal } from "./icons";
@@ -689,13 +690,19 @@ export function SessionView({
               ) : (
                 <motion.div key="act" className="absolute inset-0" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18, ease }}>
                   {chat ? (
-                    <ChatTimeline
-                      chat={chat}
-                      compact={compact}
-                      onOpenTerminal={openTerm}
-                      onSuggest={(t) => void chatCall(chat.id, () => api().chatSend(chat.id, t))}
-                      onResume={session && !chatLive && !running ? () => resumeSession(session, leaf) : undefined}
-                    />
+                    <>
+                      {/* The live wall, under the timeline: it moves while this chat's agent works. */}
+                      <WallBackdrop active={chat.running && chat.state !== "idle" && !chat.openFailed} />
+                      <div className="relative h-full">
+                        <ChatTimeline
+                          chat={chat}
+                          compact={compact}
+                          onOpenTerminal={openTerm}
+                          onSuggest={(t) => void chatCall(chat.id, () => api().chatSend(chat.id, t))}
+                          onResume={session && !chatLive && !running ? () => resumeSession(session, leaf) : undefined}
+                        />
+                      </div>
+                    </>
                   ) : session ? (
                     <Timeline session={session} compact={compact} live={liveTime(since, session.updated, session.activity)} />
                   ) : (

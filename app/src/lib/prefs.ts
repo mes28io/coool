@@ -219,3 +219,25 @@ export function useOpenWithName(): string {
   const id = p?.open_with ?? "system";
   return list?.find((a) => a.id === id)?.name ?? "Finder";
 }
+
+// ---------- the live wall behind chats ----------
+
+const WALL_KEY = "coool.wall";
+const wall = store<boolean>(
+  () => {
+    try {
+      return localStorage.getItem(WALL_KEY) !== "off";
+    } catch {
+      return true;
+    }
+  },
+  (v) => {
+    try {
+      if (v) localStorage.removeItem(WALL_KEY);
+      else localStorage.setItem(WALL_KEY, "off");
+    } catch {}
+  },
+);
+/** Settings > Appearance > Live wall behind chats (on by default). */
+export const useWall = wall.use;
+export const setWall = wall.set;
