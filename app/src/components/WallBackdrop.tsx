@@ -92,7 +92,7 @@ export function WallBackdrop({ chat, active }: { chat: number; active: boolean }
     const draw = () => {
       ctx.clearRect(0, 0, w, h);
       const light = document.documentElement.dataset.theme === "light";
-      const alpha = light ? 0.3 : 0.26; // one strength everywhere: it is the chat's background
+      const alpha = light ? 0.14 : 0.15; // one strength everywhere: it is the chat's background
       const k = Math.min(1, width / 0.32);
       // The few faint cells that show the grid, in the text colour so they sit right in either theme.
       ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--text").trim() || "#888";
@@ -116,11 +116,11 @@ export function WallBackdrop({ chat, active }: { chat: number; active: boolean }
         ctx.fill();
         // A word only on a cell clear of the chat's text, when it fits: in the cell's own colour, like a tag.
         if (chip.label && free(c.x, c.y, c.w, box) && ctx.measureText(chip.label).width <= c.w - 6) {
-          ctx.globalAlpha = c.a * (light ? 1 : 0.9);
+          ctx.globalAlpha = c.a * 0.75;
           if (light) {
             // The cell's colour is too pale to read on a light ground: the same hue, darkened.
             ctx.fillStyle = "#000";
-            ctx.globalAlpha = c.a * 0.55;
+            ctx.globalAlpha = c.a * 0.4;
           }
           ctx.fillText(chip.label, c.x + c.w / 2, c.y + CELL_H / 2 + 0.5);
         }
