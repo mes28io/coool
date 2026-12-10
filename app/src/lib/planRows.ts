@@ -1,0 +1,96 @@
+// The helper-only plans (OpenCode Go, Antigravity) beside Claude's and Codex's: whether each CLI is ready, how to set
+// it up, and what coool can honestly say of its use. Shown in Settings > Usage, the chat's Usage tab, the rail's
+// usage panel, Settings > Ladder and its budget lines (the menu bar builds the same rows in Rust:
+// app/src-tauri/src/menubar/mod.rs `plan_rows`). Only a CLI that is installed gets a usage row, so the Claude and
+// Codex blocks never move for a CLI the person doesn't have.
+//
+// Pure: unit-tested by planRows.test.ts.
+
+import type { CliStatus, LadderStatus, LocalSpend } from "./ladder";
+import { EXTRA_NAME, type ExtraCli } from "./ladderTiers.ts";
+import type { UsageWindow } from "./types";
+
+/** Where OpenCode Go's plan usage is shown (its limits need its API key, which coool never reads). */
+export const OPENCODE_CONSOLE = "https://opencode.ai/console/go";
+
+/** What the person runs to install a CLI and sign in (the same words `can` gives the lead). */
+export const SETUP: Record<ExtraCli, { install: string; signIn: string; signInNote: string }> = {
+  opencode: { install: "curl -fsSL https://opencode.ai/install | bash", signIn: "opencode auth login", signInNote: "choose OpenCode Go" },
+  antigravity: { install: "curl -fsSL https://antigravity.google/cli/install.sh | bash", signIn: "agy", signInNote: "the first run opens Google sign-in in your browser" },
+};
+
+/** The plan a CLI's lanes run on, as shown. */
+export const PLAN_NAME: Record<ExtraCli, string> = { opencode: "OpenCode Go", antigravity: "Google AI plan" };
+
+export type CliState = "unchecked" | "missing" | "signed-out" | "unknown" | "ready";
+
+/** Ready / Not installed / Not signed in, from the backend's reading (`ladder_status`). */
+export function cliState(st: LadderStatus | null, cli: ExtraCli): CliState {
+  if (!st) return "unchecked";
+  const c: CliStatus | undefined = st[cli];
+  if (!c?.installed) return "missing";
+  if (c.logged_in === false) return "signed-out";
+  if (c.logged_in !== true) return "unknown";
+  return "ready";
+}
+
+export const STATE_WORD: Record<CliState, string> = {
+  unchecked: "Not checked yet",
+  missing: "Not installed",
+  "signed-out": "Not signed in",
+  unknown: "Sign-in unknown",
+  ready: "Ready",
+};
+
+/** "$1.20 used through this Mac in the last 30 days (4 sessions)" (the same words as the backend's `LocalSpend::line`). */
+export function spendLine(s: LocalSpend): string {
+  if (s.sessions === 0 && s.cost_usd <= 0) return `No OpenCode use through this Mac in the last ${s.days} days`;
+  return `$${s.cost_usd.toFixed(2)} used through this Mac in the last ${s.days} days (${s.sessions} session${s.sessions === 1 ? "" : "s"})`;
+}
+
+/** What a usage row says of a plan's use: its own limit windows when they could be read, else one honest line. */
+export type PlanUse = { kind: "windows"; windows: UsageWindow[] } | { kind: "line"; text: string; link?: string };
+
+export interface PlanRow {
+  cli: ExtraCli;
+  name: string;
+  plan: string;
+  state: CliState;
+  use: PlanUse;
+}
+
+/**
+ * The extra plans' usage rows, OpenCode then Antigravity, only for a CLI that is installed. OpenCode: its local spend
+ * (from `opencode stats`; no percentage is made up) and a link to its console, where the plan's limits are.
+ * Antigravity: its windows when `agy usage` gave a shape coool recognises, else "Usage can't be read from here".
+ */
+export function extraPlanRows(st: LadderStatus | null): PlanRow[] {
+  const out: PlanRow[] = [];
+  for (const cli of ["opencode", "antigravity"] as ExtraCli[]) {
+    const state = cliState(st, cli);
+    if (state === "unchecked" || state === "missing") continue;
+    const c = st?.[cli];
+    const plan = c?.plan || PLAN_NAME[cli];
+    let use: PlanUse;
+    if (cli === "opencode") {
+      const s = st?.opencode_spend;
+      use = s ? { kind: "line", text: spendLine(s), link: OPENCODE_CONSOLE } : { kind: "line", text: "Usage can't be read from here", link: OPENCODE_CONSOLE };
+    } else {
+      const ws = (st?.antigravity_usage ?? []).filter((w) => w.used_percent !== null);
+      use = ws.length ? { kind: "windows", windows: ws } : { kind: "line", text: "Usage can't be read from here. agy usage in a terminal shows it." };
+    }
+    out.push({ cli, name: EXTRA_NAME[cli], plan, state, use });
+  }
+  return out;
+}
+
+/** The short line for the budget picture: "OpenCode Go · $1.20 used through this Mac…", "not signed in", "usage unknown". */
+export function budgetExtraLine(r: PlanRow): string {
+  if (r.state === "signed-out") return "not signed in";
+  if (r.state === "unknown") return "sign-in unknown";
+  if (r.use.kind === "windows") {
+    const top = [...r.use.windows].sort((a, b) => (b.used_percent ?? 0) - (a.used_percent ?? 0))[0];
+    return `${r.plan} · ${top.label} ${Math.round(top.used_percent ?? 0)}%`;
+  }
+  return `${r.plan} · usage unknown${r.cli === "opencode" && r.use.text.startsWith("$") ? ` (${r.use.text.replace(" through this Mac", " here")})` : ""}`;
+}

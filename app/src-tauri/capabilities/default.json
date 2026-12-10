@@ -18,6 +18,9 @@
       "allow": [
         {
           "url": "https://claude.ai/*"
+        },
+        {
+          "url": "https://opencode.ai/console/go"
         }
       ]
     },

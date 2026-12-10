@@ -1870,6 +1870,17 @@ export function mockBackend(): Backend {
           { id: "gpt-6.1-terra", label: "GPT-6.1 Terra" },
           { id: "gpt-6-luna", label: "GPT-6-Luna" },
         ],
+        // OpenCode signed in to OpenCode Go, with its own local statistics; Antigravity installed, not signed in yet.
+        opencode: { installed: true, version: "1.17.18", logged_in: true, plan: "OpenCode Go" },
+        opencode_models: [
+          { id: "opencode-go/kimi-k3.1-pro", label: "" },
+          { id: "opencode-go/deepseek-v4-pro", label: "" },
+          { id: "opencode-go/glm-5.4", label: "" },
+        ],
+        opencode_spend: { days: 30, cost_usd: 1.2, sessions: 4, messages: 38, input_tokens: 412_000, output_tokens: 61_000 },
+        antigravity: { installed: true, version: "1.6.3", logged_in: false },
+        antigravity_models: [],
+        antigravity_usage: null,
         checked_ms: Date.now(),
       };
     },
@@ -1884,6 +1895,9 @@ export function mockBackend(): Backend {
       return true;
     },
     async openArtifact(url) {
+      window.open(url, "_blank", "noopener");
+    },
+    async openPlanPage(url) {
       window.open(url, "_blank", "noopener");
     },
     // No native webviews in a plain browser: the panel frames the page instead (BrowserPanel's MockFrame).

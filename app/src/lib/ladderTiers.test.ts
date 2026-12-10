@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { budgetLine, candidates, crossTable, extraRoles, geminiTable, imageLane, opencodeAllowed, opencodeLabel, opencodeTable, itemsAfter, laneOf, modelRank, roleOf, sameTier, tallyChecks, tallyModels, tallyProviders, tierRows, tierTable, turnTally, untilWords, type TallyItem } from "./ladderTiers.ts";
+import { agyLabel, antigravityTable, budgetLine, candidates, crossTable, extraRoles, imageLane, opencodeAllowed, opencodeLabel, opencodeTable, itemsAfter, laneOf, modelRank, roleOf, sameTier, tallyChecks, tallyModels, tallyProviders, tierRows, tierTable, turnTally, untilWords, type TallyItem } from "./ladderTiers.ts";
 
 // What Claude Code 2.1.329 reported in `initialize.models` (aliases first, then ids), trimmed.
 const CLAUDE = [
@@ -212,6 +212,12 @@ test("lanes from the shell: codex exec and claude -p, image work recognised", ()
   assert.deepEqual(laneOf("claude -p --model haiku --permission-mode default 'summarise'"), { provider: "claude", model: "haiku", image: false });
   assert.equal(laneOf("codex --version"), null);
   assert.equal(laneOf("echo claude"), null);
+  // The helper-only lanes, inside coool's wall.
+  const wall = "'/Applications/coool.app/Contents/MacOS/coool' --coool-lane-wall";
+  assert.deepEqual(laneOf(`${wall} read-only "/p" -- opencode run -m opencode-go/glm-5.4 --dir "/p" --agent plan "sort these" < /dev/null`), { provider: "opencode", model: "opencode-go/glm-5.4", image: false });
+  assert.deepEqual(laneOf(`${wall} read-only "/p" -- agy -p "review the diff" --model gemini-4-neon-xhigh --mode plan --output-format text < /dev/null`), { provider: "antigravity", model: "gemini-4-neon-xhigh", image: false });
+  assert.equal(laneOf("agy models"), null);
+  assert.equal(laneOf("opencode stats --days 30"), null);
 });
 
 test("the tally counts helpers per tier and provider, and an image helper as image · GPT", () => {
@@ -235,14 +241,45 @@ test("the tally counts helpers per tier and provider, and an image helper as ima
     ["claude", "spawn", "mid"],
   ]);
   assert.equal(tallyModels(t, tiers, cross, "claude"), "1 small on Haiku 5.5, 1 exec on GPT-6.2-Sol (Codex), 1 image · GPT, 1 mid on Sonnet 5.5");
-  assert.equal(tallyProviders(t, "claude"), "2 Claude, 2 Codex");
+  assert.equal(tallyProviders(t), "2 on Codex, 2 on Claude");
   assert.equal(t.checks.images, 1);
   assert.equal(t.checks.tests, 1);
   assert.match(tallyChecks(t), /1 image viewed/);
   // The lane commands themselves are not the lead's checks.
   assert.equal(t.checks.diffs, 0);
-  // All on the lead's own CLI: no provider split shown.
-  assert.equal(tallyProviders(turnTally([tool("a", "Agent", { model: "haiku" }, 1)], {}, { provider: "claude", lead, tiers }), "claude"), "");
+  // All on the lead's own CLI: said so, so it shows that nothing went elsewhere.
+  assert.equal(tallyProviders(turnTally([tool("a", "Agent", { model: "haiku" }, 1)], {}, { provider: "claude", lead, tiers })), "1 on Claude");
+});
+
+test("the tally counts OpenCode and Antigravity lanes as their own providers", () => {
+  const lead = "claude-opus-5-5";
+  const tiers = tierTable("claude", lead, CLAUDE55);
+  const cross = crossTable("claude", lead, CODEX6);
+  const extra = [
+    { cli: "opencode" as const, tiers: opencodeTable("claude", lead, []) },
+    { cli: "antigravity" as const, tiers: antigravityTable("claude", lead, []) },
+  ];
+  const wall = "'/Applications/coool.app/Contents/MacOS/coool' --coool-lane-wall";
+  const items: TallyItem[] = [
+    tool("l1", "Bash", { command: "codex exec -m gpt-6.2-sol -s read-only 'write parse_date'" }, 10),
+    tool("l2", "Bash", { command: "codex exec -m gpt-6-luna -s read-only 'normalise rows'" }, 11),
+    tool("o1", "Bash", { command: `${wall} workspace-write "/p" -- opencode run -m opencode-go/deepseek-v4-pro --dir "/p" --agent build "add the test"` }, 12),
+    tool("g1", "Bash", { command: `${wall} read-only "/p" -- agy -p "review the diff" --model gemini-4-neon-xhigh --mode plan --output-format text` }, 13),
+    tool("a1", "Agent", { model: "sonnet", prompt: "refactor" }, 14),
+  ];
+  const t = turnTally(items, {}, { provider: "claude", lead, tiers, cross, extra });
+  assert.deepEqual(t.delegates.map((d) => [d.provider, d.role]), [
+    ["codex", "exec"],
+    ["codex", "bulk"],
+    ["opencode", "exec"],
+    ["antigravity", "peer"],
+    ["claude", "mid"],
+  ]);
+  assert.equal(tallyProviders(t), "2 on Codex, 1 on Claude, 1 on OpenCode, 1 on Antigravity");
+  assert.equal(tallyModels(t, tiers, cross, "claude", extra), "1 exec on GPT-6.2-Sol (Codex), 1 bulk on GPT-6-Luna (Codex), 1 exec on DeepSeek V4 Pro (OpenCode), 1 peer on Gemini 4 Neon (Antigravity), 1 mid on Sonnet 5.5");
+  // The backend's lane records name the CLI; a helper-only one counts as itself.
+  const fromRecords = turnTally([tool("o1", "Bash", { command: "opencode run -m opencode-go/glm-5.4 x" }, 1)], {}, { provider: "claude", lead, tiers, cross, extra }, { lanes: { o1: [{ provider: "opencode", model: "opencode-go/glm-5.4", image: false, state: "done", ended: 2 }] } });
+  assert.equal(tallyProviders(fromRecords), "1 on OpenCode");
 });
 
 test("the budget line: plan, fullest window, reset, tight and reserve", () => {
@@ -276,7 +313,7 @@ test("the tally counts each shell launch once, takes background helpers' real en
   const early = turnTally(turn, {}, { provider: "claude", lead, tiers, cross }, { lanes: { L: [running, running] }, returned: { r: { end: null, ok: null, model: "claude-sonnet-5-5" }, h: { end: null, ok: null, model: "claude-haiku-5-5" } } });
   assert.equal(early.delegates.length, 5, "3 Claude agents and both Codex launches of the loop");
   assert.deepEqual(early.delegates.map((d) => d.ok), [null, null, null, null, null], "a launch acknowledgement is not a return");
-  assert.equal(tallyProviders(early, "claude"), "3 Claude, 2 Codex");
+  assert.equal(tallyProviders(early), "3 on Claude, 2 on Codex");
   assert.equal(tallyModels(early, tiers, cross, "claude"), "2 mid on Sonnet 5.5, 1 small on Haiku 5.5, 2 exec on GPT-6.2-Sol (Codex)");
   assert.equal(tallyChecks(early), "helpers still running", "the progress check is not a check of their work");
   // Later turns, up to the next helper launch: the research agent returned at 20; the lead read a Codex helper's log,
@@ -345,7 +382,13 @@ test("helper-only lanes are never above the lead", () => {
   assert.deepEqual(extraRoles("codex", "gpt-6.2-sol"), ["peer", "exec", "bulk"]);
   assert.deepEqual(extraRoles("codex", "gpt-6.1-terra"), ["exec", "bulk"]);
   assert.deepEqual(extraRoles("codex", "gpt-6-luna"), ["bulk"]);
-  assert.deepEqual(geminiTable("claude", "opus").map((x) => [x.role, x.model]), [["peer", "pro"], ["bulk", "flash"]]);
-  assert.deepEqual(geminiTable("claude", "haiku").map((x) => x.model), ["flash"]);
+  assert.deepEqual(antigravityTable("claude", "opus").map((x) => [x.role, x.model, x.label]), [["peer", "gemini-4-neon-xhigh", "Gemini 4 Neon"], ["bulk", "gemini-4-hydrogen-medium", "Gemini 4 Hydrogen"]], "the documented ids");
+  assert.deepEqual(antigravityTable("claude", "haiku").map((x) => x.model), ["gemini-4-hydrogen-medium"]);
+  // With what `agy models` listed: a Neon for peer, the newest Flash for bulk; Claude models through it are not used.
+  const listed = ["gemini-4-neon-high", "gemini-4-hydrogen-medium", "gemini-3.7-flash", "gemini-3.8-flash", "claude-opus-5-5-thinking"].map((id) => ({ id, label: "" }));
+  assert.deepEqual(antigravityTable("claude", "opus", listed).map((x) => x.model), ["gemini-4-neon-high", "gemini-3.8-flash"]);
+  // A Free account lists only Hydrogen: no peer, Hydrogen for bulk.
+  assert.deepEqual(antigravityTable("claude", "opus", [{ id: "gemini-4-hydrogen-medium", label: "" }]).map((x) => [x.role, x.model]), [["bulk", "gemini-4-hydrogen-medium"]]);
+  assert.equal(agyLabel("gemini-3.8-flash"), "Gemini 3.8 Flash");
   assert.deepEqual(opencodeTable("claude", "sonnet", OPENCODE_GO).map((x) => x.role), ["exec", "bulk"]);
 });

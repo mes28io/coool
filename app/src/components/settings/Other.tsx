@@ -10,7 +10,7 @@ import { itemLine, keepLine, stopLine } from "../../lib/updateView";
 import type { QuitCounts } from "../../lib/backend";
 import { IAlert, ICheck } from "../icons";
 import { Button, cx } from "../primitives";
-import { UsageBlock, useUsageProviders } from "../Usage";
+import { ExtraPlanBlocks, UsageBlock, useUsageProviders } from "../Usage";
 import { UpdatesGroup } from "./Updates";
 import { Group, Note, Row, Switch } from "./ui";
 
@@ -125,6 +125,8 @@ export function UsageSection() {
           <UsageBlock provider={p} usage={usage[p]} full />
         </div>
       ))}
+      {/* OpenCode Go and Antigravity, only when installed (Ladder's helper-only lanes). */}
+      <ExtraPlanBlocks framed />
       {providers.length === 0 && <div className="rounded-[12px] border border-dashed border-line px-4 py-5 text-center text-base text-dim">No supported CLI found.</div>}
       {providers.length > 0 && (
         <p className="px-1 pt-1 text-small text-faint">Use on other devices and on claude.ai or chatgpt.com counts against the same limits; it shows here after the next reading.</p>

@@ -2,11 +2,14 @@
 // Used by the Settings page (Usage), the rail tooltip and the chat's /usage panel, so the rows live here once.
 import { useEffect, useRef, useState } from "react";
 import { usageRefresh, usageResetCodex } from "../lib/actions";
+import { api } from "../lib/backend";
+import { useLadderStatus } from "../lib/ladder";
+import { extraPlanRows, STATE_WORD } from "../lib/planRows";
 import { useNow } from "../lib/clock";
 import { ago } from "../lib/format";
 import type { PlanUsage, Provider, ResetOutcome, UsageWindow } from "../lib/types";
 import { useStore } from "../store";
-import { ICheck, IRefresh } from "./icons";
+import { ICheck, IExternal, IRefresh } from "./icons";
 import { Button, cx, IconButton, ProviderMark } from "./primitives";
 
 /** Meter colour: neutral below 75%, yellow from 75%, red from 90% or when the CLI says critical/limited. */
@@ -355,7 +358,46 @@ export function useUsageProviders(only?: Provider): Provider[] {
   return list.filter((p) => (only ? p === only : true) && (!env || env[p] !== null));
 }
 
-/** Both providers, Claude first, with hairline dividers. */
+/**
+ * The helper-only plans (OpenCode Go, Antigravity) under Claude's and Codex's, one block each and only when the CLI is
+ * installed (lib/planRows.ts). Their limits show only when the CLI reports them; otherwise one honest line, and for
+ * OpenCode a button to its console, where its plan's limits are.
+ */
+export function ExtraPlanBlocks({ bare, framed }: { bare?: boolean; framed?: boolean }) {
+  const st = useLadderStatus();
+  const now = useNow();
+  const rows = extraPlanRows(st);
+  if (!rows.length) return null;
+  return (
+    <>
+      {rows.map((r) => (
+        <section key={r.cli} data-usage-provider={r.cli} className={cx(!bare && !framed && "px-3 py-2.5", framed && "rounded-[12px] border border-line bg-raised px-3 py-2.5")}>
+          <div className="flex h-[28px] items-center gap-2">
+            <span className="text-base font-medium text-fg">{r.name}</span>
+            <span className="min-w-0 truncate text-small text-dim">{r.plan}</span>
+            <span className={cx("ml-auto shrink-0 text-small", r.state === "ready" ? "text-faint" : "text-dim")} data-usage-extra-state={r.state}>
+              {r.state === "ready" ? "Signed in" : STATE_WORD[r.state]}
+            </span>
+          </div>
+          {r.use.kind === "windows" ? (
+            r.use.windows.map((w) => <UsageRow key={w.id} w={w} now={now} />)
+          ) : (
+            <div className="flex items-center gap-2 py-1.5 text-small text-dim" data-usage-extra-line>
+              <span className="min-w-0 flex-1">{r.use.text}</span>
+              {r.use.link && (
+                <Button variant="ghost" className="h-[24px] shrink-0 px-2 text-small" onClick={() => void api().openPlanPage(r.use.kind === "line" ? (r.use.link ?? "") : "")} title={r.use.link}>
+                  Open console <IExternal size={12} />
+                </Button>
+              )}
+            </div>
+          )}
+        </section>
+      ))}
+    </>
+  );
+}
+
+/** Both providers, Claude first, with hairline dividers; then the helper-only plans that are installed. */
 export function UsagePanel() {
   const usage = useStore((s) => s.usage);
   const providers = useUsageProviders();
@@ -364,6 +406,7 @@ export function UsagePanel() {
       {providers.map((p) => (
         <UsageBlock key={p} provider={p} usage={usage[p]} />
       ))}
+      <ExtraPlanBlocks />
       {providers.length === 0 && <div className="px-3 py-3 text-small text-dim">No supported CLI found.</div>}
     </div>
   );

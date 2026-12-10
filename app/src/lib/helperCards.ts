@@ -68,7 +68,7 @@ export function shortDir(dir: string | null | undefined): string {
   return parts.slice(-2).join("/");
 }
 
-const LANE_HOW: Record<NonNullable<LaneInfo["cli"]>, string> = { codex: "codex exec", claude: "claude -p", opencode: "opencode run", gemini: "gemini -p" };
+const LANE_HOW: Record<NonNullable<LaneInfo["cli"]>, string> = { codex: "codex exec", claude: "claude -p", opencode: "opencode run", antigravity: "agy -p" };
 
 /** "codex exec · spike-wt/bench": how it was started and where (its worktree when one was given). */
 export function laneKind(l: Pick<LaneInfo, "provider" | "cwd" | "cli">, parentCwd?: string | null): string {

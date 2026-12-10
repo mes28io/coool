@@ -1,8 +1,8 @@
 //! Helpers a lead starts from its shell: `codex exec …` from a Claude lead's Bash tool, `claude -p …` from a
 //! Codex lead's `exec_command`, and from either the helper-only lanes `opencode run …` (inside coool's wall:
-//! `<coool> --coool-lane-wall <mode> <dir> -- opencode run …`) and `gemini … -p …` (Ladder's cross-provider lanes,
-//! docs/APP_SPEC.md "Ladder 2" and "Ladder 3"). OpenCode and Gemini lanes are cards built from the call alone: their
-//! own session files are not paired.
+//! `<coool> --coool-lane-wall <mode> <dir> -- opencode run …`) and `agy -p … ` (Antigravity, also inside the wall)
+//! (Ladder's cross-provider lanes, docs/APP_SPEC.md "Ladder 2" and "Ladder 3"). OpenCode and Antigravity lanes are
+//! cards built from the call alone: their own session files are not paired.
 //!
 //! - **Launches.** [`parse`] reads a shell command the way a shell would split it (quotes, `;` `&&` `||` `|` `&`,
 //!   subshells, redirections, `cd`, simple `for v in a b; do … done` loops) and returns one [`Launch`] per helper
@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Launch {
     pub provider: Option<Provider>,
-    /// A helper-only CLI (OpenCode, Gemini CLI); None: `provider`'s.
+    /// A helper-only CLI (OpenCode, Antigravity); None: `provider`'s.
     #[serde(default)]
     pub cli: Option<LaneCli>,
     /// As written (`gpt-6.2-sol`, `haiku`); None when the CLI's default.
@@ -53,8 +53,9 @@ pub struct Lane {
     pub index: u32,
     /// The chat provider of the CLI it ran; for a helper-only CLI ([`Lane::cli`]) a stand-in, not shown.
     pub provider: Provider,
-    /// A helper-only CLI (OpenCode, Gemini CLI); None: `provider`'s.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// A helper-only CLI (OpenCode, Antigravity); None: `provider`'s. A CLI this coool no longer knows (an older
+    /// record's `gemini`) reads as None.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "known_cli")]
     pub cli: Option<LaneCli>,
     pub model: Option<String>,
     pub cwd: Option<String>,
@@ -78,6 +79,11 @@ pub struct Lane {
     pub end: Option<(u64, AgentState)>,
 }
 
+fn known_cli<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<LaneCli>, D::Error> {
+    let v: Option<serde_json::Value> = serde::Deserialize::deserialize(d)?;
+    Ok(v.and_then(|v| serde_json::from_value(v).ok()))
+}
+
 impl Lane {
     /// Which CLI ran it.
     pub fn cli(&self) -> LaneCli {
@@ -93,7 +99,7 @@ pub struct LaneInfo {
     pub tool: String,
     pub index: u32,
     pub provider: Provider,
-    /// Which CLI ran it (`opencode`, `gemini`, or the provider's).
+    /// Which CLI ran it (`opencode`, `antigravity`, or the provider's).
     pub cli: LaneCli,
     pub model: Option<String>,
     pub cwd: Option<String>,
@@ -562,9 +568,10 @@ const OPENCODE_VALUE: &[&str] = &[
     "-m", "--model", "--agent", "--format", "-f", "--file", "--title", "--attach", "-p", "--password", "-u", "--username", "--dir", "--port", "--variant", "--command",
     "-s", "--session", "--log-level",
 ];
-const GEMINI_VALUE: &[&str] = &[
-    "-m", "--model", "-p", "--prompt", "-i", "--prompt-interactive", "--approval-mode", "-o", "--output-format", "--include-directories", "-r", "--resume", "-e", "--extensions",
-    "--allowed-mcp-server-names", "--allowed-tools", "--policy", "--delete-session",
+/// Antigravity's flags that take a value (https://antigravity.google/docs/cli/headless/ and /docs/cli/reference/).
+const AGY_VALUE: &[&str] = &[
+    "--model", "-p", "--print", "--prompt", "-i", "--prompt-interactive", "--mode", "--effort", "--output-format", "--input-format", "--json-schema", "--print-timeout",
+    "--conversation", "--add-dir", "--project", "--log-file", "--agent",
 ];
 
 const IMAGE_WORDS: &[&str] = &["image", "icon", "illustration", "logo", "picture", "png", "sprite", "texture"];
@@ -575,7 +582,7 @@ fn brief_line(s: &str) -> String {
 
 /// Every helper `cmd` starts (see the module docs). `cwd`: the folder the command runs in, when known.
 pub fn parse(cmd: &str, cwd: Option<&str>) -> Vec<Launch> {
-    if !["codex", "claude", "opencode", "gemini"].iter().any(|w| cmd.contains(w)) {
+    if !["codex", "claude", "opencode", "agy"].iter().any(|w| cmd.contains(w)) {
         return Vec::new();
     }
     let mut out = Vec::new();
@@ -599,15 +606,15 @@ pub fn parse(cmd: &str, cwd: Option<&str>) -> Vec<Launch> {
             "codex" if words.get(1).is_some_and(|w| w == "exec" || w == "e") => LaneCli::Codex,
             "claude" if words.iter().skip(1).any(|w| w == "-p" || w == "--print") => LaneCli::Claude,
             "opencode" if words.get(1).is_some_and(|w| w == "run") => LaneCli::Opencode,
-            // The non-interactive form: a prompt flag (`-p`, `--prompt`, `--prompt=…`).
-            "gemini" if words.iter().skip(1).any(|w| w == "-p" || w == "--prompt" || w.starts_with("--prompt=")) => LaneCli::Gemini,
+            // Antigravity's headless form: a prompt flag (`-p`, `--print`, `--prompt`, `--prompt=…`).
+            "agy" if words.iter().skip(1).any(|w| ["-p", "--print", "--prompt"].contains(&w.as_str()) || w.starts_with("--prompt=") || w.starts_with("--print=")) => LaneCli::Antigravity,
             _ => continue,
         };
         let (args, values) = match cli {
             LaneCli::Codex => (&words[2..], CODEX_VALUE),
             LaneCli::Claude => (&words[1..], CLAUDE_VALUE),
             LaneCli::Opencode => (&words[2..], OPENCODE_VALUE),
-            LaneCli::Gemini => (&words[1..], GEMINI_VALUE),
+            LaneCli::Antigravity => (&words[1..], AGY_VALUE),
         };
         let mut model = None;
         let mut cd = wall_dir;
@@ -633,7 +640,7 @@ pub fn parse(cmd: &str, cwd: Option<&str>) -> Vec<Launch> {
                     "-C" | "--cd" if cli == LaneCli::Codex => cd = v,
                     "--dir" if cli == LaneCli::Opencode => cd = v,
                     "-o" | "--output-last-message" if cli == LaneCli::Codex => files.extend(v),
-                    "-p" | "--prompt" if cli == LaneCli::Gemini => prompt = v,
+                    "-p" | "--print" | "--prompt" if cli == LaneCli::Antigravity => prompt = v,
                     _ => {}
                 }
             } else if a == "-p" || a == "--print" || (a.starts_with('-') && a.len() > 1) {
@@ -827,7 +834,7 @@ pub fn model_matches(asked: &str, ran: &str) -> bool {
 pub fn assign(lanes: &[(&str, &Lane)], children: &[Child], allow: impl Fn(usize, usize) -> bool) -> Vec<(usize, usize)> {
     let mut pairs: Vec<(u64, usize, usize)> = Vec::new();
     for (li, (parent_cwd, l)) in lanes.iter().enumerate() {
-        // OpenCode and Gemini sessions are not read: their cards come from the call alone.
+        // OpenCode and Antigravity sessions are not read: their cards come from the call alone.
         if l.cli.is_some_and(|c| c.provider().is_none()) {
             continue;
         }
@@ -1161,7 +1168,7 @@ mod tests {
     }
 
     #[test]
-    fn opencode_and_gemini_launches_behind_the_wall() {
+    fn opencode_and_antigravity_launches_behind_the_wall() {
         let w = "'/Applications/coool.app/Contents/MacOS/coool' --coool-lane-wall workspace-write \"/tmp/wt/a\" -- opencode run -m opencode-go/deepseek-v4-pro --dir \"/tmp/wt/a\" --agent build --format default \"Write the parser. Keep to src/.\" < /dev/null > /tmp/s/oc-a.txt";
         let l = one(w);
         assert_eq!((l.provider, l.cli), (None, Some(LaneCli::Opencode)));
@@ -1174,11 +1181,17 @@ mod tests {
         assert_eq!((l.brief.as_str(), l.cwd.as_deref()), ("summarise the README", Some("/w")));
         let l = one("/Users/x/coool/target/debug/coool-app --coool-lane-wall read-only /p opencode run --agent plan 'review the diff'");
         assert_eq!((l.cli, l.cwd.as_deref(), l.brief.as_str()), (Some(LaneCli::Opencode), Some("/p"), "review the diff"));
-        // Gemini: the prompt is the -p value; its folder is the last cd.
-        let l = one(r#"cd /tmp/wt/b && gemini -m flash --approval-mode plan -s -o text -p "Classify these rows" < /dev/null > /tmp/s/g.txt"#);
-        assert_eq!((l.cli, l.model.as_deref(), l.cwd.as_deref()), (Some(LaneCli::Gemini), Some("flash"), Some("/tmp/wt/b")));
-        assert_eq!(l.brief, "Classify these rows");
-        assert_eq!(one("gemini --prompt='hi there' -m pro").brief, "hi there");
+        // Antigravity: the prompt is the -p value; its folder is the wall's.
+        let a = r#"'/Applications/coool.app/Contents/MacOS/coool' --coool-lane-wall read-only "/tmp/wt/b" -- agy -p "Classify these rows" --model gemini-4-hydrogen-medium --mode plan --output-format text < /dev/null > /tmp/s/g.txt"#;
+        let l = one(a);
+        assert_eq!((l.provider, l.cli, l.model.as_deref(), l.cwd.as_deref()), (None, Some(LaneCli::Antigravity), Some("gemini-4-hydrogen-medium"), Some("/tmp/wt/b")));
+        assert_eq!((l.brief.as_str(), l.files.clone()), ("Classify these rows", vec!["/tmp/s/g.txt".to_string()]));
+        assert_eq!(one("agy --prompt='hi there' --model gemini-4-neon-xhigh").brief, "hi there");
+        assert_eq!(one("agy --print 'review the diff' --mode plan").brief, "review the diff");
+        assert_eq!(shell_label(a, &[]).as_deref(), Some("running 1 Antigravity helper"));
+        // An older record's Gemini CLI lane still loads (as an unknown helper-only CLI).
+        let old: Lane = serde_json::from_str(r#"{"tool":"t","index":0,"provider":"codex","cli":"gemini","model":"flash","cwd":null,"brief":"x","at":0}"#).unwrap();
+        assert_eq!((old.cli, old.model.as_deref()), (None, Some("flash")));
         // A lane record: the CLI is kept, and it is never paired with a session.
         let lanes = lanes_of("t", w, Some("/w"), false, T0);
         assert_eq!(lanes[0].cli(), LaneCli::Opencode);
@@ -1187,7 +1200,7 @@ mod tests {
         assert_eq!((info.cli, info.state), (LaneCli::Opencode, Running));
         assert_eq!(shell_label(w, &[]).as_deref(), Some("running 1 OpenCode helper"));
         // Not launches: interactive forms, status commands.
-        for c in ["gemini", "gemini -m pro", "opencode", "opencode models opencode-go", "opencode auth list", "echo opencode run", "gemini --version"] {
+        for c in ["agy", "agy models", "agy usage --json", "opencode", "opencode models opencode-go", "opencode auth list", "echo opencode run", "agy --version", "gemini -p hi"] {
             assert!(parse(c, None).is_empty(), "{c}");
         }
     }

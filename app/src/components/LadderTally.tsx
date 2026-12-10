@@ -5,7 +5,7 @@ import { useMemo, useState } from "react";
 import type { Chat, ChatItem } from "../lib/chat";
 import { fmtTokens } from "../lib/format";
 import { useLaunchedLadder } from "../lib/ladder";
-import { itemsAfter, LADDER, roleOf, tallyChecks, tallyModels, tallyProviders, turnTally, type LadderTier, type TallyExtra, type TierRole } from "../lib/ladderTiers";
+import { CLI_NAME, itemsAfter, LADDER, roleOf, tallyChecks, tallyModels, tallyProviders, turnTally, type LadderTier, type TallyExtra, type TierRole } from "../lib/ladderTiers";
 import { agentForCall, isBackgroundCall, lanesByCall } from "../lib/helperCards";
 import { stateOf } from "../lib/agentState";
 import { tsToMs } from "../lib/format";
@@ -63,7 +63,8 @@ function tallyExtra(chat: Chat, at: number, session: Session | null, kids: Recor
   for (const [tool, ls] of Object.entries(lanesByCall(session?.lanes)))
     lanes[tool] = ls.map((l) => {
       const kid = l.session ? kids[l.session] : undefined;
-      return { provider: l.provider, model: kid?.model || l.model, image: l.image, state: l.state, ended: l.ended, tokens: kid?.tokens ?? 0 };
+      // A helper-only CLI's lane (OpenCode, Antigravity) counts as its own CLI, not as the stand-in provider.
+      return { provider: l.cli ?? l.provider, model: kid?.model || l.model, image: l.image, state: l.state, ended: l.ended, tokens: kid?.tokens ?? 0 };
     });
   const returned: NonNullable<TallyExtra["returned"]> = {};
   if (session?.agents.length) {
@@ -85,6 +86,7 @@ export function LadderTally({ chat, item }: { chat: Chat; item: Extract<ChatItem
   const launched = useLaunchedLadder(chat.id);
   const tiers = launched?.tiers?.length ? launched.tiers : null;
   const cross = launched?.cross?.length ? launched.cross : null;
+  const extraLanes = launched?.extra?.length ? launched.extra : null;
   const at = chat.items.indexOf(item);
   const lead = useMemo(() => {
     for (let i = at - 1; i >= 0; i--) {
@@ -108,15 +110,16 @@ export function LadderTally({ chat, item }: { chat: Chat; item: Extract<ChatItem
   const kids = useMemo(() => Object.fromEntries(kidKey.split("\n").filter(Boolean).map((r) => r.split("\t")).map(([id, model, n]) => [id, { model, tokens: Number(n) }])), [kidKey]);
   const extra = useMemo(() => tallyExtra(chat, at, session, kids), [chat, at, session, kids]);
   const t = useMemo(
-    () => turnTally(turnItems(chat.items, at) as never, chat.agents as never, { provider: chat.provider, lead, tiers, cross }, extra),
-    [chat.items, chat.agents, chat.provider, lead, tiers, cross, at, extra],
+    () => turnTally(turnItems(chat.items, at) as never, chat.agents as never, { provider: chat.provider, lead, tiers, cross, extra: extraLanes }, extra),
+    [chat.items, chat.agents, chat.provider, lead, tiers, cross, extraLanes, at, extra],
   );
   const [open, setOpen] = useState(false);
   const n = t.delegates.length;
   if (!n) return null;
   const tokens = t.delegates.reduce((s, d) => s + d.tokens, 0);
-  const models = tallyModels(t, tiers, cross, chat.provider) + (t.onLead > 0 ? ` (${t.onLead} on the lead's own model or above)` : "");
-  const providers = tallyProviders(t, chat.provider);
+  const models = tallyModels(t, tiers, cross, chat.provider, extraLanes) + (t.onLead > 0 ? ` (${t.onLead} on the lead's own model or above)` : "");
+  // The split by provider ("2 on Codex, 1 on Claude"), so it shows where the work went.
+  const providers = tallyProviders(t);
   const line = [
     `${n} helper${n === 1 ? "" : "s"}${providers ? ` (${providers})` : ""}`,
     models,
@@ -137,7 +140,7 @@ export function LadderTally({ chat, item }: { chat: Chat; item: Extract<ChatItem
               <span className="w-[44px] shrink-0">{d.role ?? "—"}</span>
               <span className="min-w-0 flex-1 truncate text-dim">
                 {d.role === "image" ? `image · ${d.provider === "codex" ? "GPT" : "Claude"}` : d.model ? modelLabel(d.model) : "model not reported"}
-                {d.provider !== chat.provider ? ` · ${d.provider === "codex" ? "Codex" : "Claude"}` : ""}
+                {d.provider !== chat.provider ? ` · ${CLI_NAME[d.provider]}` : ""}
                 {d.via === "spawn" ? " · coool chat" : d.via === "lane" ? " · lane" : ""}
               </span>
               <span className="shrink-0">{d.tokens > 0 ? `${fmtTokens(d.tokens)} tokens` : ""}</span>

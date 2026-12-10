@@ -32,7 +32,7 @@ Every brief ends with what to report: the files changed, the commands run and th
 Read the diff (`git diff`, or the files the helper names), rerun the test command it claims, or open the output. For an image, view the file. If the claim and the check disagree, the check wins: fix it yourself, or send it back one tier up with what was wrong. Check each piece as soon as it lands, without waiting for the whole wave.
 
 ## 5. Spreading work across providers, and the lanes
-The person pays for several plans; use them all. The role comes from difficulty (section 2). The provider comes from room: among the providers that have a model for that role and are available, use the one with the most room for how far through its window it is (30% used with 80% of the window gone has lots of room; 30% used with 10% gone has little). `budget` does this for you: its `route` lists, per role, the lanes in order with a one-line why. Lanes on other providers are the default when they rank first, not a fallback. Your own provider keeps `mid` and `same` work (multi-file reasoning) unless it is tight. Codex, in particular, routinely takes exec, peer, bulk and review-of-a-diff pieces.
+The person pays for several plans; use them all. The role comes from difficulty (section 2). The provider comes from room: among the providers that have a model for that role and are available, use the one with the most room for how far through its window it is (30% used with 80% of the window gone has lots of room; 30% used with 10% gone has little). `budget` does this for you: its `route` lists, per role, the lanes in order with a one-line why, and your instructions name the first picks at launch. This is a rule, not a hint: a `small`, `exec`, `bulk` or `peer` piece goes to the first lane `route` lists for its role, whichever provider that is, unless the piece can't be put in a self-contained brief (then do it yourself or on `mid`). A review of a finished diff goes to another provider's `peer` lane when there is one, so a different model family reads it. Your own provider keeps `mid` and `same` work (multi-file reasoning) unless it is tight. `route` changes as usage moves: call `budget` again before each multi-part job.
 
 A provider whose usage can't be read shows "usage unknown": give it small pieces only, and on its first limit or quota error stop using that lane for this job. Don't retry it.
 
@@ -52,19 +52,21 @@ claude -p --model <alias> --permission-mode <default|acceptEdits> --output-forma
 ```
 Use `acceptEdits` only when this chat may edit without asking. Under `default` the helper can read but not edit, because `-p` has no one to ask.
 
-OpenCode (the OpenCode Go plan's models, `opencode-go/<id>`), always inside coool's wall; the exact wrapper is in your instructions:
+OpenCode (the OpenCode Go plan's models, `opencode-go/<id>`) and Antigravity (Google's `agy`, on the person's Google AI plan) run always inside coool's wall; the exact wrapper is in your instructions.
+
+OpenCode:
 ```
 <wall> <read-only|workspace-write> "<project or worktree>" -- opencode run -m <model> --dir "<project or worktree>" --agent <plan|build> --format default "<brief>" < /dev/null > "<scratch>/<name>.txt"
 ```
 OpenCode has no sandbox of its own and its default agent edits and runs commands, so the wall is what keeps it inside the folder. `read-only` with `--agent plan`; `workspace-write` with `--agent build`, and only when this chat may edit without asking. The wall never lets it write `.git/config`, `.git/hooks`, `.gitattributes`, `.gitmodules` or the agents' instruction files, nor read `~/.ssh`, cloud or CLI credentials. Never pass `--auto`.
 
-Gemini CLI, with its own sandbox:
+Antigravity:
 ```
-cd "<project or worktree>" && gemini -m <pro|flash> --approval-mode <plan|auto_edit> -s -o text -p "<brief>" < /dev/null > "<scratch>/<name>.txt"
+<wall> <read-only|workspace-write> "<project or worktree>" -- agy -p "<brief>" --model <model> --mode <plan|accept-edits> --output-format text < /dev/null > "<scratch>/<name>.txt"
 ```
-`plan` is read-only; `auto_edit` approves file edits only, and only when this chat may edit without asking. Never `yolo`.
+`read-only` with `--mode plan`; `workspace-write` with `--mode accept-edits` (file edits only; commands it would have to ask about are refused in a headless run), and only when this chat may edit without asking. The models in your instructions are the documented ids; the exact ids this account has come from `agy models` (it lists them and sends no prompt): run it once before the first Antigravity lane and pick the strongest for `peer`, a fast one for `bulk`. An unknown id ends the run with exit 1. Never pass a skip-permissions flag, `--mode auto` or an always-proceed permission. The wall lets it reach its own login (the macOS Keychain) and its folder under `~/.gemini`, nothing else of the person's.
 
-From inside a sandboxed shell (a Codex lead in `workspace-write`), the OpenCode and Gemini lanes can't start their own sandbox; Codex asks the person to run them outside it, as for any command.
+From inside a sandboxed shell (a Codex lead in `workspace-write`), the OpenCode and Antigravity lanes can't start coool's wall; Codex asks the person to run them outside it, as for any command.
 
 ## 6. Image generation
 Claude models cannot generate images; Codex can, through its built-in image tool, on the person's existing ChatGPT login with no API key. Before every image request, call the `can` tool with `image`. If it says no, do not send the request. Tell the person why (not installed, not logged in, no image tool in this Codex version, usage too low and when it resets) and offer the alternative it names: an SVG you draw yourself, a placeholder, or waiting for the reset. Do not retry.
@@ -76,7 +78,7 @@ codex exec -m <image lane model> -c model_reasoning_effort="low" -s workspace-wr
 The brief names the subject, style, size in pixels, background (transparent or a colour), how many variants, and the exact output path inside this project (for example `assets/icon.png`). Tell it: "Use your built-in image generation tool. Save the final PNG at <path> (copy it from where it is generated). Reply with only the path and its pixel size." Then open the file and look at it before reporting. Files go inside this project or its worktree, never elsewhere. One image takes about half a minute.
 
 ## 7. Budget: plans, usage, resets, load
-Before planning a job of several parts, call `budget`. It returns your model, each account's plan (Claude, Codex, OpenCode, Gemini: installed, signed in, usage or "usage unknown"), the usage of every limit window with its reset time, the models on each provider with a relative cost, `route` (per role, the lanes ranked by room), whether image generation is available, and the machine's load. Then adapt:
+Before planning a job of several parts, call `budget`. It returns your model, each account's plan (Claude, Codex, OpenCode, Antigravity: installed, signed in, usage or "usage unknown", plus OpenCode's local spend when it has any), the usage of every limit window with its reset time, the models on each provider with a relative cost, `route` (per role, the lanes ranked by room), whether image generation is available, and the machine's load. Then adapt:
 - **Room and time matters** (windows under about 50%, machine idle): go wide, up to the parallel cap, on the tiers the work needs.
 - **A window nearly spent** (above about 80%) **or its reset far away:** use cheaper tiers, fewer parallel helpers, and do more yourself only where it is cheaper.
 - **Every role:** take the provider `route` ranks first. When one provider is near its limit, `route` already moves its pieces to the others.

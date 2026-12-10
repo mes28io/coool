@@ -18,10 +18,11 @@
 //! The CLIs' status (installed, version, logged in), Codex's and OpenCode's model lists and whether Codex can generate
 //! images are read from the CLIs' own commands (`--version`, `codex login status`, `claude auth status`,
 //! `opencode auth list` (the provider names it lists, never the file it names), `codex debug models`,
-//! `opencode models opencode-go`, `codex features list`), none of which spends usage or reads a credential file.
-//! Gemini CLI has no status command: it counts as signed in when a Gemini key variable is set or its sign-in file
-//! exists (only whether it exists; never its contents). The image check is cached per
-//! Codex version in coool's data folder, so a Codex update is re-checked once.
+//! `opencode models opencode-go`, `opencode stats --days 30` (local statistics), `codex features list`,
+//! `agy models`, `agy usage --json`), none of which sends a prompt or reads a credential file. Antigravity documents
+//! no status command: it counts as signed in when `agy usage` or `agy models` answers, as not signed in when either
+//! says authentication is required, else unknown. The image check is cached per Codex version in coool's data
+//! folder, so a Codex update is re-checked once.
 
 use crate::Core;
 use coool_core::chat::{ChatEventKind, ChatOptions, ChatState, McpServer, ModelOption};
@@ -96,12 +97,18 @@ pub struct Status {
     pub claude: budget::Cli,
     pub codex: budget::Cli,
     pub opencode: budget::Cli,
-    pub gemini: budget::Cli,
+    pub antigravity: budget::Cli,
     pub image: ImageCap,
     /// Codex's listed models (`codex debug models`, visibility "list"), for the cross-provider tiers.
     pub codex_models: Vec<ModelOption>,
     /// OpenCode Go's models (`opencode models opencode-go`), without any that train on prompts ("contributor").
     pub opencode_models: Vec<ModelOption>,
+    /// OpenCode's local spend over the last 30 days (`opencode stats --days 30`); None: not installed or unreadable.
+    pub opencode_spend: Option<budget::LocalSpend>,
+    /// Antigravity's model ids (`agy models`), Gemini ones only.
+    pub antigravity_models: Vec<ModelOption>,
+    /// Antigravity's limits from `agy usage --json`; None: not read, or a shape coool doesn't recognise.
+    pub antigravity_usage: Option<Vec<coool_core::usage::UsageWindow>>,
     pub checked_ms: u64,
 }
 
@@ -250,8 +257,9 @@ impl State {
         let codex_models = if codex.installed { codex_models() } else { Vec::new() };
         let opencode = opencode_status();
         let opencode_models = if opencode.installed { opencode_models() } else { Vec::new() };
-        let gemini = gemini_status();
-        *self.status.lock().unwrap() = Status { claude, codex, opencode, gemini, image, codex_models, opencode_models, checked_ms: now_ms() };
+        let opencode_spend = if opencode.installed { opencode_spend() } else { None };
+        let (antigravity, antigravity_models, antigravity_usage) = agy_status();
+        *self.status.lock().unwrap() = Status { claude, codex, opencode, antigravity, image, codex_models, opencode_models, opencode_spend, antigravity_models, antigravity_usage, checked_ms: now_ms() };
         *self.refreshing.lock().unwrap() = false;
     }
 
@@ -295,9 +303,11 @@ impl State {
             claude: st.claude,
             codex: st.codex,
             opencode: st.opencode,
-            gemini: st.gemini,
+            antigravity: st.antigravity,
             usage_claude: core.usage.get(Provider::Claude),
             usage_codex: core.usage.get(Provider::Codex),
+            usage_antigravity: st.antigravity_usage.unwrap_or_default(),
+            opencode_spend: st.opencode_spend,
             image: st.image,
             load: load(),
             running,
@@ -379,13 +389,49 @@ fn opencode_models() -> Vec<ModelOption> {
     run(Command::new("opencode").args(["models", "opencode-go"]), Duration::from_secs(30)).map(|o| parse_opencode_models(&o)).unwrap_or_default()
 }
 
-/// Gemini CLI: `--version`; signed in when a key variable is set or its sign-in file exists (whether it exists only;
-/// the file is never opened). It has no status command of its own.
-fn gemini_status() -> budget::Cli {
-    let Some(v) = run(Command::new("gemini").arg("--version"), Duration::from_secs(15)) else { return budget::Cli::default() };
-    let key = ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS"].iter().any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()));
-    let file = dirs::home_dir().is_some_and(|h| h.join(".gemini").join("oauth_creds.json").exists());
-    budget::Cli { installed: true, version: version_of(&v), logged_in: Some(key || file), plan: None }
+/// `opencode stats --days 30`: what OpenCode spent through this Mac (local; no prompt is sent).
+fn opencode_spend() -> Option<budget::LocalSpend> {
+    run(Command::new("opencode").args(["stats", "--days", "30"]), Duration::from_secs(20)).and_then(|o| budget::parse_opencode_stats(&o, 30))
+}
+
+/// Antigravity's Gemini model ids as `agy models` lists them (its output format isn't documented: any word that is a
+/// `gemini-…` id), in the order listed, once each.
+pub fn parse_agy_models(out: &str) -> Vec<ModelOption> {
+    let mut v: Vec<ModelOption> = Vec::new();
+    for w in plain(out).split(|c: char| c.is_whitespace() || "\"'`,;:()[]{}|".contains(c)) {
+        let w = w.trim_end_matches('.');
+        if w.starts_with("gemini-") && w.len() > 7 && w.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.') && !v.iter().any(|m| m.id == w) {
+            v.push(ModelOption { id: w.to_string(), label: String::new() });
+        }
+    }
+    v
+}
+
+/// Whether a failed `agy` call said it needs a sign-in.
+fn says_signed_out(out: &str) -> bool {
+    let o = out.to_lowercase();
+    ["authentication required", "not signed in", "not logged in", "sign in", "log in", "login required"].iter().any(|w| o.contains(w))
+}
+
+/// Antigravity (`agy`): `--version`; signed in when `agy usage --json` or `agy models` answers (it documents no status
+/// command and keeps its login in the Keychain, which coool never reads); its models; its limits when `agy usage`'s
+/// shape is recognised.
+fn agy_status() -> (budget::Cli, Vec<ModelOption>, Option<Vec<coool_core::usage::UsageWindow>>) {
+    let Some(v) = run(Command::new("agy").arg("--version"), Duration::from_secs(15)) else { return (budget::Cli::default(), Vec::new(), None) };
+    let usage = run_any(Command::new("agy").args(["usage", "--json"]), Duration::from_secs(20));
+    let models = run_any(Command::new("agy").arg("models"), Duration::from_secs(20));
+    let ok = |r: &Option<(bool, String, String)>| r.as_ref().is_some_and(|x| x.0);
+    let out_of = |r: &Option<(bool, String, String)>| r.as_ref().map(|x| format!("{}\n{}", x.1, x.2)).unwrap_or_default();
+    let logged_in = if ok(&usage) || ok(&models) {
+        Some(true)
+    } else if says_signed_out(&out_of(&usage)) || says_signed_out(&out_of(&models)) {
+        Some(false)
+    } else {
+        None
+    };
+    let list = models.filter(|m| m.0).map(|m| parse_agy_models(&m.1)).unwrap_or_default();
+    let windows = usage.filter(|u| u.0).and_then(|u| budget::parse_agy_usage(&u.1, now_ms()));
+    (budget::Cli { installed: true, version: version_of(&v), logged_in, plan: None }, list, windows)
 }
 
 /// Codex's listed models (no turn, no usage).
@@ -400,16 +446,17 @@ fn codex_models() -> Vec<ModelOption> {
 
 /// Runs a command with a time limit; its stdout when it exits 0.
 fn run(cmd: &mut Command, limit: Duration) -> Option<String> {
-    run_with(cmd, limit, false)
+    run_any(cmd, limit).filter(|r| r.0).map(|r| r.1)
 }
 
 /// The same, with stderr appended to stdout (a CLI that prints its status on stderr).
 fn run_both(cmd: &mut Command, limit: Duration) -> Option<String> {
-    run_with(cmd, limit, true)
+    run_any(cmd, limit).filter(|r| r.0).map(|r| r.1 + &r.2)
 }
 
-fn run_with(cmd: &mut Command, limit: Duration, stderr: bool) -> Option<String> {
-    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(if stderr { Stdio::piped() } else { Stdio::null() }).spawn().ok()?;
+/// Runs a command with a time limit: (exited 0, stdout, stderr); None when it couldn't start or ran out of time.
+fn run_any(cmd: &mut Command, limit: Duration) -> Option<(bool, String, String)> {
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
     let err = child.stderr.take().map(|mut e| {
         std::thread::spawn(move || {
             let mut s = String::new();
@@ -427,11 +474,9 @@ fn run_with(cmd: &mut Command, limit: Duration, stderr: bool) -> Option<String> 
     loop {
         match child.try_wait() {
             Ok(Some(st)) => {
-                let mut s = reader.join().unwrap_or_default();
-                if let Some(e) = err {
-                    s.push_str(&e.join().unwrap_or_default());
-                }
-                return st.success().then_some(s);
+                let s = reader.join().unwrap_or_default();
+                let e = err.map(|e| e.join().unwrap_or_default()).unwrap_or_default();
+                return Some((st.success(), s, e));
             }
             Ok(None) if t0.elapsed() < limit => std::thread::sleep(Duration::from_millis(50)),
             _ => {
@@ -441,6 +486,34 @@ fn run_with(cmd: &mut Command, limit: Duration, stderr: bool) -> Option<String> 
             }
         }
     }
+}
+
+/// The first lane per role for a chat about to start ([`budget::first_choices`]), from the CLIs' status coool already
+/// holds (never waits for it: empty when it hasn't been read yet, and the policy then gives the rule without picks).
+pub fn first_choices(core: &Core, provider: Provider, model: Option<&str>, l: &Ladder) -> String {
+    let st = core.ladder.status(false);
+    if st.checked_ms == 0 {
+        return String::new();
+    }
+    let i = Inputs {
+        now_ms: now_ms(),
+        provider,
+        model: model.unwrap_or_default().to_string(),
+        ladder: l.clone(),
+        claude: st.claude,
+        codex: st.codex,
+        opencode: st.opencode,
+        antigravity: st.antigravity,
+        usage_claude: core.usage.get(Provider::Claude),
+        usage_codex: core.usage.get(Provider::Codex),
+        usage_antigravity: st.antigravity_usage.unwrap_or_default(),
+        opencode_spend: st.opencode_spend,
+        image: st.image,
+        load: load(),
+        running: 0,
+        reserve: l.reserve,
+    };
+    budget::first_choices(&i)
 }
 
 /// The policy's launch line: the accounts this chat can use (its own; the other when it has lanes), and the load.
@@ -541,12 +614,12 @@ fn serve(core: Arc<Core>, conn: UnixStream) {
     }
 }
 
-const INSTRUCTIONS: &str = "Ladder's planning tools (coool). Call `budget` before planning a job of several parts: your model, each account's plan and usage with reset times (Claude, Codex, OpenCode, Gemini), the models on each provider with a relative cost, `route` (per role, the lanes ranked by room), image generation, machine load and the parallel cap. Call `can` before any image or cross-provider request and don't send it when it says no. `spawn` starts a helper as a full coool chat the person can see (its own worktree on request); `wait` returns its last message.";
+const INSTRUCTIONS: &str = "Ladder's planning tools (coool). Call `budget` before planning a job of several parts: your model, each account's plan and usage with reset times (Claude, Codex, OpenCode, Antigravity), the models on each provider with a relative cost, `route` (per role, the lanes ranked by room), image generation, machine load and the parallel cap. Call `can` before any image or cross-provider request and don't send it when it says no. `spawn` starts a helper as a full coool chat the person can see (its own worktree on request); `wait` returns its last message.";
 
 fn tools() -> Value {
     json!([
-        { "name": "budget", "description": "Plans, usage per limit window with reset times (Claude, Codex, OpenCode, Gemini; \"usage unknown\" when a CLI can't say), models per provider with relative cost, `route`: per role the lanes ranked by room (use the first), image generation availability, machine load, helpers running and the parallel cap now. Read it before planning a multi-part job.", "inputSchema": { "type": "object", "properties": {} } },
-        { "name": "can", "description": "Preflight before a request: `image` (image generation through Codex), `codex`, `claude`, `opencode` or `gemini` (a cross-provider lane or helper). Returns ok, the reason, and what to do instead. Never send the request when ok is false.", "inputSchema": { "type": "object", "properties": { "what": { "type": "string", "enum": ["image", "codex", "claude", "opencode", "gemini"] } }, "required": ["what"] } },
+        { "name": "budget", "description": "Plans, usage per limit window with reset times (Claude, Codex, OpenCode, Antigravity; \"usage unknown\" when a CLI can't say), models per provider with relative cost, `route`: per role the lanes ranked by room (use the first), image generation availability, machine load, helpers running and the parallel cap now. Read it before planning a multi-part job.", "inputSchema": { "type": "object", "properties": {} } },
+        { "name": "can", "description": "Preflight before a request: `image` (image generation through Codex), `codex`, `claude`, `opencode` or `antigravity` (a cross-provider lane or helper). Returns ok, the reason, and what to do instead. Never send the request when ok is false.", "inputSchema": { "type": "object", "properties": { "what": { "type": "string", "enum": ["image", "codex", "claude", "opencode", "antigravity"] } }, "required": ["what"] } },
         { "name": "spawn", "description": "Start a helper as a full coool chat (shown to the person as your child, stoppable). Give an explicit model at or below yours, and the whole brief. `worktree: true` gives it its own git worktree and branch (for edits that must not collide). Refused past the depth or concurrency limit, when the provider can't take it, or when usage is under the reserve. Returns the helper id; collect its result with `wait`.", "inputSchema": { "type": "object", "properties": { "model": { "type": "string" }, "brief": { "type": "string" }, "provider": { "type": "string", "enum": ["claude", "codex"] }, "worktree": { "type": "boolean" }, "title": { "type": "string" } }, "required": ["model", "brief"] } },
         { "name": "wait", "description": "Wait for your helpers (all running ones, or the ids given) to finish their turn, up to `timeout_s` (default 600). Returns each one's last message, whether it ended ok, and its worktree and branch.", "inputSchema": { "type": "object", "properties": { "helpers": { "type": "array", "items": { "type": "integer" } }, "timeout_s": { "type": "integer" } } } },
         { "name": "helpers", "description": "Your helpers: id, model, state, worktree.", "inputSchema": { "type": "object", "properties": {} } },
@@ -589,7 +662,7 @@ pub fn call(core: &Arc<Core>, chat: usize, name: &str, a: &Value) -> Result<Valu
         }
         "can" => {
             let what = a["what"].as_str().unwrap_or("");
-            let lane = Lane::parse(what).ok_or_else(|| format!("can: unknown `what` {what:?} (image, codex, claude, opencode or gemini)"))?;
+            let lane = Lane::parse(what).ok_or_else(|| format!("can: unknown `what` {what:?} (image, codex, claude, opencode or antigravity)"))?;
             let (i, _, _) = st.inputs(core, chat)?;
             Ok(serde_json::to_value(budget::preflight(&i, lane)).unwrap_or_default())
         }
@@ -910,6 +983,15 @@ mod tests {
         assert_eq!(version_of("1.17.18\n"), Some("1.17.18".into()));
     }
 
+    #[test]
+    fn agy_models_and_sign_in_words_are_read_loosely() {
+        let m = parse_agy_models("Available models:\n  gemini-4-neon-xhigh   Gemini 4 Neon (default)\n  \u{1b}[2mgemini-4-hydrogen-medium\u{1b}[0m, gemini-3.8-flash.\n  claude-opus-5-5-thinking\n  gemini-4-neon-xhigh\n");
+        assert_eq!(m.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["gemini-4-neon-xhigh", "gemini-4-hydrogen-medium", "gemini-3.8-flash"]);
+        assert!(parse_agy_models("gemini- Gemini 4 Neon").is_empty());
+        assert!(says_signed_out("Error: authentication required. Run `agy` to sign in."));
+        assert!(!says_signed_out("network unreachable"));
+    }
+
     /// A real `budget` answer from this Mac, for the docs: the CLIs' real status (their own commands), the usage
     /// coool reads from files (probes off: nothing is spent), the real load, and an Opus lead's lanes as Settings
     /// would build them. `cargo test --lib real_budget -- --ignored --nocapture`.
@@ -933,13 +1015,14 @@ mod tests {
                     cli: coool_core::ladder::LaneCli::Opencode,
                     tiers: vec![t(Role::Peer, &pick("opencode-go/kimi").unwrap_or_default(), ""), t(Role::Exec, &pick("opencode-go/deepseek").unwrap_or_default(), ""), t(Role::Bulk, &pick("opencode-go/glm").unwrap_or_default(), "")],
                 },
-                coool_core::ladder::ExtraLanes { cli: coool_core::ladder::LaneCli::Gemini, tiers: vec![t(Role::Peer, "pro", "Gemini Pro"), t(Role::Bulk, "flash", "Gemini Flash")] },
+                coool_core::ladder::ExtraLanes { cli: coool_core::ladder::LaneCli::Antigravity, tiers: vec![t(Role::Peer, "gemini-4-neon-xhigh", "Gemini 4 Neon"), t(Role::Bulk, "gemini-4-hydrogen-medium", "Gemini 4 Hydrogen")] },
             ],
             wall: crate::lanewall::prefix(),
             tools: true,
             ..Default::default()
         };
         let codex = cli_status(Provider::Codex);
+        let (antigravity, _, agy_usage) = agy_status();
         let i = Inputs {
             now_ms: now_ms(),
             provider: Provider::Claude,
@@ -949,15 +1032,18 @@ mod tests {
             image: ImageCap::default(),
             codex,
             opencode: opencode_status(),
-            gemini: gemini_status(),
+            antigravity,
             usage_claude: mon.get(Provider::Claude),
             usage_codex: mon.get(Provider::Codex),
+            usage_antigravity: agy_usage.unwrap_or_default(),
+            opencode_spend: opencode_spend(),
             load: load(),
             running: 0,
             reserve: ladder.reserve,
         };
         println!("BUDGET {}", serde_json::to_string_pretty(&budget::report(&i)).unwrap());
-        for what in ["opencode", "gemini", "codex"] {
+        println!("FIRST {}", budget::first_choices(&i));
+        for what in ["opencode", "antigravity", "gemini", "codex"] {
             println!("CAN {what} {}", serde_json::to_string(&budget::preflight(&i, Lane::parse(what).unwrap())).unwrap());
         }
     }
