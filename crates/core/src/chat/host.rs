@@ -85,6 +85,10 @@ pub enum Call {
     /// app's mirror with them). Answers the chat's [`Entry`] as it is now. A host from before this call answers "bad
     /// call": the app then restarts the chat itself.
     Restart,
+    /// A choice on the chat's usage-limit notice ([`Chat::limit_action`]). A host from before this call answers "bad call".
+    Limit {
+        action: super::limit::LimitAction,
+    },
 }
 
 /// Everything the app passed `Chat::start`: the host starts the chat exactly so.
@@ -435,8 +439,11 @@ impl Server {
                 hc.exited_at.get_or_insert(now);
                 continue;
             }
+            // An armed resume at a usage limit's reset fires here, by the wall clock, with or without an app.
+            hc.chat.limit_tick(super::now_ms());
             let st = hc.chat.state();
-            if clients > 0 || st == ChatState::Working {
+            // A chat waiting for its limit to reset isn't idle in the sense of the stop below: it is kept for its resume.
+            if clients > 0 || st == ChatState::Working || (st == ChatState::Idle && hc.chat.limit_armed()) {
                 hc.idle_since = None;
                 continue;
             }
@@ -656,6 +663,7 @@ impl Server {
                 c.stop();
                 Ok(Value::Null)
             }
+            Call::Limit { action } => c.limit_action(&action).map(|_| Value::Null),
             Call::Note { .. } | Call::Withdraw { .. } | Call::Ask { .. } | Call::Restart => unreachable!("handled above"),
         }
     }

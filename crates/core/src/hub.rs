@@ -67,6 +67,9 @@ pub struct Hub {
     reserved: std::collections::HashSet<usize>,
     /// Chats being restarted (see [`Hub::restart_chat_in`]): their CLI is down for a moment, nothing has ended.
     restarting: std::collections::HashSet<usize>,
+    /// Usage limits (chat id, limit seq) the "Resume at reset automatically" setting was already offered, so a refused or
+    /// failed arm isn't tried every second.
+    limit_offered: std::collections::HashSet<(usize, u64)>,
 }
 
 impl Hub {
@@ -113,7 +116,28 @@ impl Hub {
             host: None,
             reserved: Default::default(),
             restarting: Default::default(),
+            limit_offered: Default::default(),
         }
+    }
+
+    /// CHAT_SPEC "Usage limits", called with every refresh: the wall-clock check of armed resumes for the chats whose
+    /// CLI runs in this process (a hosted chat's host checks its own), and, with `auto` (the setting "Resume at reset
+    /// automatically"), the running chats whose new limit it should arm now, each offered once. The caller arms them
+    /// ([`Chat::limit_action`]) without the hub held (a hosted chat's call waits for its host).
+    pub fn limit_tick(&mut self, now: u64, auto: bool) -> Vec<(usize, crate::chat::limit::LimitStatus)> {
+        let mut arm = Vec::new();
+        for c in self.chats.iter_mut().flatten() {
+            c.limit_tick(now);
+            if !auto || !c.is_running() {
+                continue;
+            }
+            if let Some(l) = c.limit().filter(|l| crate::chat::limit::may_auto_arm(l, now))
+                && self.limit_offered.insert((c.id, l.seq))
+            {
+                arm.push((c.id, l));
+            }
+        }
+        arm
     }
 
     /// Where new chats start: in the chat host `c` (they outlive this process), or here (None).

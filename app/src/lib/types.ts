@@ -277,6 +277,8 @@ export interface ChatInfo {
   kept?: boolean;
   /** Claude Platform: the id of the API key it is billed to; absent: the subscription. */
   account?: string | null;
+  /** CHAT_SPEC "Usage limits": its latest usage limit and what became of it (absent: none). */
+  limit?: import("./limitRules").LimitStatus | null;
 }
 
 export interface Snapshot {
@@ -430,6 +432,8 @@ export type ChatEvent = Ev &
     | { type: "open_failed"; error: string; reason: OpenFailure; cli_version: string | null; resumed: boolean; unsent: { id: string; text: string }[] }
     | { type: "question"; request_id: string; questions: Question[] }
     | { type: "commands"; commands: CommandInfo[] }
+    /** CHAT_SPEC "Usage limits": the turn failed on the plan's limit, and what became of it. */
+    | import("./limitRules").LimitEvent
   );
 
 export interface ChatOptions {

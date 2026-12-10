@@ -10,6 +10,7 @@
 //   "ask" / "choose" / "which"        -> a question card (AskUserQuestion), then a reply using the answer
 // Slash commands that only work in the TUI emit `notice` with needs_terminal.
 
+import { CONTINUE_TEXT, type LimitAction, type LimitStatus } from "./limitRules";
 import type { Attachment } from "./attachRules";
 import { whyScript } from "./mockWhy";
 import type { Activity, Agent, ChatEvent, ChatInfo, ChatRunState, CommandInfo, ModelOption, ModelUse, Provider, Question, RememberOption, Session, SlashCommand, Tokens } from "./types";
@@ -140,7 +141,36 @@ export class MockChat {
   }
 
   info(): ChatInfo {
-    return { id: this.id, provider: this.provider, cwd: this.cwd, session_id: this.sessionId, model: this.model, permission_mode: this.mode, state: this.state, running: this.running };
+    return { id: this.id, provider: this.provider, cwd: this.cwd, session_id: this.sessionId, model: this.model, permission_mode: this.mode, state: this.state, running: this.running, limit: this.limit };
+  }
+
+  /** CHAT_SPEC "Usage limits": the chat's latest limit as the backend folds it (crates/core/src/chat/limit.rs). */
+  limit: LimitStatus | null = null;
+
+  /** Mock: a turn that fails on the plan's usage limit (`?limit=ask|armed|unknown`, or typing `/limit`). */
+  hitLimit(kind: "ask" | "armed" | "unknown" = "ask", prompt = "Finish the migration and run the whole test suite") {
+    this.emit({ type: "user_message", id: `u${this.seq + 1}`, text: prompt, steer: false });
+    this.emit({ type: "state", state: "working" });
+    const unknown = kind === "unknown";
+    const resets = unknown ? null : this.now() + (60 + 54) * 60_000 + 20_000;
+    const text = this.provider === "claude" && !unknown ? "You've hit your 5-hour limit" : "You've hit your usage limit.";
+    this.emit({ type: "limit", provider: this.provider, window: unknown ? null : "5-hour", resets_ms: resets, reset_source: unknown ? "unknown" : "cli", text });
+    const seq = this.seq;
+    this.limit = { seq, ts: this.now(), provider: this.provider, window: unknown ? null : "5-hour", resets_ms: resets, reset_source: unknown ? "unknown" : "cli", phase: "ask", fire_at_ms: null, auto: false, auto_count: 0 };
+    this.emit({ type: "turn_end", duration_ms: 4200, ok: false });
+    this.emit({ type: "state", state: "idle" });
+    if (kind === "armed") this.limitAction({ action: "arm", limit_seq: seq });
+  }
+
+  /** `chat_limit`: the notice's choices, as the backend records them. */
+  limitAction(a: LimitAction) {
+    const l = this.limit;
+    if (!l || l.seq !== a.limit_seq) throw new Error("that usage limit is no longer the chat's latest");
+    const at = a.action === "arm" ? (l.resets_ms ?? this.now()) + 75_000 : a.action === "try_later" ? this.now() + 30 * 60_000 : null;
+    const state = ({ arm: "armed", try_later: "armed", cancel: "cancelled", dismiss: "dismissed", resume_now: "sent" } as const)[a.action];
+    this.emit({ type: "limit_resume", limit_seq: l.seq, state, at_ms: at, auto: false });
+    this.limit = { ...l, phase: state === "cancelled" ? "ask" : state, fire_at_ms: state === "armed" ? at : state === "cancelled" ? null : l.fire_at_ms };
+    if (state === "sent") this.send(CONTINUE_TEXT);
   }
 
   now() {
@@ -318,6 +348,8 @@ export class MockChat {
   send(text: string, atts?: Attachment[]) {
     if (!this.running) throw new Error("this chat has exited");
     if (atts?.length) return void this.turn(text, atts);
+    if (/^\/limit\b/.test(text.trim())) return this.hitLimit(text.includes("unknown") ? "unknown" : "ask");
+    if (this.limit && (this.limit.phase === "ask" || this.limit.phase === "armed") && text !== CONTINUE_TEXT) this.limit = { ...this.limit, phase: "superseded" };
     const slash = /^\/(\S+)\s*(.*)$/s.exec(text.trim());
     if (slash) return this.slash(slash[1], slash[2]);
     if (this.busy) {

@@ -154,6 +154,11 @@ pub(crate) struct Codex {
     queue: Vec<(String, String, Value)>,
     /// The thread could not be opened: the chat is over and takes no more messages.
     open_failed: bool,
+    /// The account's rate-limit windows as `account/rateLimits/updated` last said (merged: the updates are sparse):
+    /// a full one gives a usage limit's exact reset.
+    rate_windows: Vec<crate::usage::UsageWindow>,
+    /// This turn's `limit` event went out (the `error` notification and the failed `turn/completed` both carry it).
+    limit_shown: bool,
     /// The app-server's version (from `initialize`'s `userAgent`).
     cli_version: Option<String>,
     turn_id: Option<String>,
@@ -217,6 +222,8 @@ impl Codex {
             pending: HashMap::new(),
             queue: Vec::new(),
             open_failed: false,
+            rate_windows: Vec::new(),
+            limit_shown: false,
             cli_version: None,
             turn_id: None,
             in_turn: false,
@@ -694,6 +701,7 @@ impl Codex {
             "turn/started" if self.is_main(&p["threadId"]) => {
                 self.turn_id = p["turn"]["id"].as_str().map(str::to_string);
                 self.in_turn = true;
+                self.limit_shown = false;
                 self.last_tool = None;
                 self.flush_notes(o);
                 o.ev(ChatEventKind::State { state: self.state() });
@@ -710,7 +718,7 @@ impl Codex {
             "turn/completed" if self.is_main(&p["threadId"]) => {
                 let t = &p["turn"];
                 let status = t["status"].as_str().unwrap_or("");
-                if status == "failed" {
+                if status == "failed" && !self.limit(&t["error"], o) {
                     let msg = t["error"]["message"].as_str().unwrap_or("The turn failed");
                     o.ev(ChatEventKind::notice(NoticeLevel::Error, msg));
                 }
@@ -784,10 +792,21 @@ impl Codex {
                 }
             }
             "thread/compacted" => o.ev(ChatEventKind::notice(NoticeLevel::Info, "Conversation compacted")),
+            "account/rateLimits/updated" => {
+                let (ws, _, _) = crate::usage::parse_codex_snapshot(&p["rateLimits"], now_ms());
+                for w in ws {
+                    match self.rate_windows.iter_mut().find(|x| x.id == w.id) {
+                        Some(x) => *x = w,
+                        None => self.rate_windows.push(w),
+                    }
+                }
+            }
             "error" => {
                 let msg = p["error"]["message"].as_str().unwrap_or("error").to_string();
                 if p["willRetry"].as_bool() == Some(true) {
                     o.ev(ChatEventKind::notice(NoticeLevel::Warn, format!("{msg} (retrying)")));
+                } else if self.is_main(&p["threadId"]) && self.limit(&p["error"], o) {
+                    // Shown as the limit notice (CHAT_SPEC "Usage limits").
                 } else {
                     o.ev(ChatEventKind::notice(NoticeLevel::Error, msg));
                 }
@@ -810,6 +829,17 @@ impl Codex {
             }
             _ => {}
         }
+    }
+
+    /// A turn error that is the plan's usage limit (`codexErrorInfo: usageLimitExceeded`, or its words): its `limit`
+    /// event, once per turn. True when it was one (shown or already shown).
+    fn limit(&mut self, err: &Value, o: &mut Out) -> bool {
+        let now = now_ms();
+        let Some(h) = limit::codex_error(err, &self.rate_windows, now, limit::local_offset(now)) else { return false };
+        if !std::mem::replace(&mut self.limit_shown, true) {
+            o.ev(h.event(Provider::Codex));
+        }
+        true
     }
 
     /// Ends the spawn calls held open for subagent `thread` (all of them: the chat's turn ended or the CLI exited).
@@ -1964,5 +1994,34 @@ mod tests {
     fn shell_wrapper_is_unwrapped() {
         assert_eq!(unwrap_shell("/bin/zsh -lc 'touch b.txt'"), "touch b.txt");
         assert_eq!(unwrap_shell("ls -la"), "ls -la");
+    }
+
+    /// A usage limit as Codex reports it (0.175: the words and `codex_error_info` recorded in a rollout; the app-server's
+    /// `codexErrorInfo: "usageLimitExceeded"` and `account/rateLimits/updated` from its generated protocol): the `error`
+    /// notification and the failed `turn/completed` make one `limit` event, with the full window's exact reset.
+    #[test]
+    fn usage_limit_is_one_limit_event() {
+        let msg = "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 8:48 PM.";
+        let err = json!({"message": msg, "codexErrorInfo": "usageLimitExceeded", "additionalDetails": null});
+        let mut c = Codex::new(&opts());
+        let mut o = Out::default();
+        // The recorded snapshot's shape, moved to now (a reset already gone says nothing).
+        let reset = now_ms() / 1000 + 6161;
+        c.on_line(&json!({"method": "turn/started", "params": {"turn": {"id": "t1"}}}).to_string(), &mut o);
+        c.on_line(&json!({"method": "account/rateLimits/updated", "params": {"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": reset}, "secondary": {"usedPercent": 16, "windowDurationMins": 10080, "resetsAt": reset + 504_667}}}}).to_string(), &mut o);
+        c.on_line(&json!({"method": "error", "params": {"error": err, "willRetry": false, "turnId": "t1"}}).to_string(), &mut o);
+        c.on_line(&json!({"method": "turn/completed", "params": {"turn": {"id": "t1", "status": "failed", "error": err, "durationMs": 5}}}).to_string(), &mut o);
+        let limits: Vec<_> = o.events.iter().filter(|e| matches!(e, ChatEventKind::Limit { .. })).collect();
+        assert_eq!(limits.len(), 1, "{:?}", o.events);
+        let ChatEventKind::Limit { provider, window, resets_ms, text, .. } = limits[0] else { unreachable!() };
+        assert_eq!((*provider, window.as_deref(), *resets_ms), (Provider::Codex, Some("5-hour"), Some(reset * 1000)));
+        assert_eq!(text, "You’ve hit your usage limit.");
+        assert!(!o.events.iter().any(|e| matches!(e, ChatEventKind::Notice { level: NoticeLevel::Error, .. })), "{:?}", o.events);
+        assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::TurnEnd { ok: false, .. })));
+        // Another failure stays an error notice.
+        let mut o = Out::default();
+        c.on_line(&json!({"method": "turn/started", "params": {"turn": {"id": "t2"}}}).to_string(), &mut o);
+        c.on_line(&json!({"method": "turn/completed", "params": {"turn": {"id": "t2", "status": "failed", "error": {"message": "Rate limit reached", "codexErrorInfo": "rateLimitExceeded"}}}}).to_string(), &mut o);
+        assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::Notice { level: NoticeLevel::Error, .. })) && !o.events.iter().any(|e| matches!(e, ChatEventKind::Limit { .. })));
     }
 }

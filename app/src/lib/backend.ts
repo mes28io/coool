@@ -177,6 +177,8 @@ export interface Backend extends SettingsBackend, FoldersBackend, HistoryBackend
   mediaReveal(token: string): Promise<void>;
   mediaCopy(tokens: string[]): Promise<void>;
   chatInterrupt(id: number): Promise<void>;
+  /** A choice on a chat's usage-limit notice (CHAT_SPEC "Usage limits"). Optional: a backend without it shows no buttons. */
+  chatLimit?(id: number, action: import("./limitRules").LimitAction): Promise<void>;
   /** Steer a running turn: `now: false` delivers at the next step boundary, `now: true` interrupts the current step. Returns the note id. */
   chatSteer(id: number, text: string, now: boolean, attachments?: Attachment[]): Promise<string>;
   chatSteerCancel(id: number, noteId: string): Promise<void>;
@@ -719,6 +721,7 @@ async function tauriBackend(): Promise<Backend> {
     mediaReveal: (token) => invoke("media_reveal", { token }),
     mediaCopy: (tokens) => invoke("media_copy", { tokens }),
     chatInterrupt: (id) => soft("chat_interrupt", { id }),
+    chatLimit: (id, action) => soft("chat_limit", { id, action }),
     chatSteer: (id, text, now, attachments) => soft("chat_steer", { id, text, now, attachments: attachments?.length ? attachments : null }),
     chatSteerCancel: (id, noteId) => soft("chat_steer_cancel", { id, noteId }),
     chatSetModel: (id, model) => soft("chat_set_model", { id, model }),

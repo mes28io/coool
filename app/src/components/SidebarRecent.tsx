@@ -20,6 +20,7 @@ import { useMoveKeys, useStableOrder } from "../lib/stable";
 import type { ChatInfo, Provider, PtyInfo, Session } from "../lib/types";
 import { sessionKey } from "../lib/types";
 import { useStore } from "../store";
+import { limitStatusWord } from "../lib/limitRules";
 import { IBack, ICheck, IChevron } from "./icons";
 import {
   bringBack,
@@ -604,9 +605,11 @@ const RecentSessionRow = memo(function RecentSessionRow({ s, att, selected, auto
   // The age re-renders the row only when its text changes. A snoozed row shows when it comes back instead.
   const age = useClock((now) => (place === "snoozed" ? untilShort(until, now) : shortAge(s.last_event ?? s.updated, now)));
   const unseen = useUnseen(s);
-  const status = att.needs ? "needs" : att.status === "idle" && !unseen ? "ended" : att.status;
+  // CHAT_SPEC "Usage limits": a chat waiting for its plan's limit to reset reads as waiting, "resumes 21:19" where the age goes.
+  const resumes = useClock((now) => (s.chat == null ? null : limitStatusWord(useStore.getState().chatInfos[s.chat]?.limit, now)));
+  const status = resumes && !att.needs ? "ended" : att.needs ? "needs" : att.status === "idle" && !unseen ? "ended" : att.status;
   const edit = useTitleEdit(s);
-  const tip = [att.needs ?? att.background, titleWas(s)].filter(Boolean).join(" · ") || null;
+  const tip = [att.needs ?? att.background, resumes && `Usage limit reached; ${resumes}`, titleWas(s)].filter(Boolean).join(" · ") || null;
   return (
     <div className="relative" onDoubleClick={edit.start} onContextMenu={edit.onContextMenu}>
       <RecentRow
@@ -617,7 +620,7 @@ const RecentSessionRow = memo(function RecentSessionRow({ s, att, selected, auto
         title={displayTitle(s)}
         status={status}
         provider={s.provider}
-        age={age}
+        age={resumes ?? age}
         path={pathOf(s.cwd)}
         ended={att.status === "ended"}
         auto={auto}
@@ -625,7 +628,7 @@ const RecentSessionRow = memo(function RecentSessionRow({ s, att, selected, auto
         nest={nest ? { open: nest === "open", onToggle: () => setKidsOpen(key, nest !== "open") } : undefined}
         mark={<OverlapMark sessionKey={key} />}
         quick={quickFor(place, !!att.needs, () => subjectOfSession(s, att))}
-        data={{ "data-session-row": key, "data-needs": att.needs ? "1" : undefined, "data-origin": s.origin ?? "user", "data-background": att.background ?? undefined, "data-title-source": s.name?.source, "data-place": place, "data-snooze": place === "snoozed" ? String(until ?? "needs") : undefined }}
+        data={{ "data-session-row": key, "data-limit-resumes": resumes ?? undefined, "data-needs": att.needs ? "1" : undefined, "data-origin": s.origin ?? "user", "data-background": att.background ?? undefined, "data-title-source": s.name?.source, "data-place": place, "data-snooze": place === "snoozed" ? String(until ?? "needs") : undefined }}
       />
       {edit.editing && <TitleInput s={s} onDone={edit.stop} className="absolute left-[30px] right-2 top-[22px] h-[22px] text-base" />}
     </div>
