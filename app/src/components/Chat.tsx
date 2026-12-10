@@ -31,6 +31,9 @@ import { MoodSvg } from "./MoodGlyph";
 import { Shimmer } from "./Shimmer";
 import { Markdown } from "./Markdown";
 import { CheckpointsCard } from "./Checkpoints";
+import { RewindSheet, RewoundFold } from "./Rewind";
+import { openRewind, useCheckpointsState } from "../lib/rewind";
+import { foldRewound, type RewoundNotice } from "../lib/rewindRules";
 import { toolMood } from "../lib/activityMood";
 import { LiveIndicator } from "./Activity";
 import { RailItem, RailList, reducedMotion, Reveal } from "./StepRail";
@@ -163,7 +166,11 @@ export function ChatTimeline({
       if (covered && held.current?.id === given.id) return held.current;
       return (held.current = s.chats[given.id]);
     }) ?? given;
-  const { blocks, children } = useStableBlocks(chat.items);
+  // A full rewind's turns fold into one row (lib/rewind.ts); everything below reads the folded list.
+  const cpState = useCheckpointsState(chat);
+  const rewinds = cpState?.rewinds;
+  const items = useMemo(() => foldRewound(chat.items, rewinds ?? []), [chat.items, rewinds]);
+  const { blocks, children } = useStableBlocks(items);
   // Stable callbacks for the memoised blocks (the latest ones are called).
   const cbs = useRef({ onOpenTerminal, onResume });
   cbs.current = { onOpenTerminal, onResume };
@@ -236,15 +243,15 @@ export function ChatTimeline({
     const h = cpsHeld.current;
     const live = chat.running && chat.state !== "idle";
     // Only replies or reasoning grew (what streaming does): no checkpoint reads their text.
-    if (h && h.live === live && h.items.length === chat.items.length && h.items.every((x, i) => x === chat.items[i] || ((x.kind === "text" || x.kind === "thinking") && x.kind === chat.items[i].kind && x.ts === chat.items[i].ts))) {
-      h.items = chat.items;
+    if (h && h.live === live && h.items.length === items.length && h.items.every((x, i) => x === items[i] || ((x.kind === "text" || x.kind === "thinking") && x.kind === items[i].kind && x.ts === items[i].ts))) {
+      h.items = items;
       return h.cps;
     }
-    const next = sameCheckpoints(h?.cps ?? null, deriveCheckpoints(chat));
-    cpsHeld.current = { items: chat.items, live, cps: next };
+    const next = sameCheckpoints(h?.cps ?? null, deriveCheckpoints(items === chat.items ? chat : { ...chat, items }));
+    cpsHeld.current = { items, live, cps: next };
     return next;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chat.items, chat.running, chat.state]);
+  }, [items, chat.running, chat.state]);
   const showCps = cps.list.length >= 2;
   // Scroll the timeline to a turn's prompt (below the pinned card) and flash it.
   const jumpRef = useRef<(key: string) => void>(() => {});
@@ -260,6 +267,14 @@ export function ChatTimeline({
         openChangesAt(chat.id, { at: prompts[at].ts, prompt: prompts[at].text, ordinal: at + 1 });
       },
     ],
+    [chat.id],
+  );
+  // A checkpoint's "Rewind to here".
+  const rewindAt = useMemo(
+    () => (k: string) => {
+      const p = useChats.getState().chats[chat.id]?.items.find((i) => i.kind === "prompt" && i.key === k) as Extract<ChatItem, { kind: "prompt" }> | undefined;
+      if (p) void openRewind(chat.id, p.ts, p.text);
+    },
     [chat.id],
   );
   const jump = async (key: string) => {
@@ -461,7 +476,7 @@ export function ChatTimeline({
           // Opaque from the header's bottom edge to the bar's bottom edge, then a short fade; in flow, so an expanded bar pushes the timeline down.
           <div ref={bar} className="sticky -top-1 z-20 bg-bg pt-1" data-checkpoints-sticky>
             <div className={cx("mx-auto max-w-[700px] pb-2 pt-2", compact ? "px-4" : "px-8")}>
-              <CheckpointsSlot chat={chat} cps={cps} onJump={jumpTo} onFiles={openFiles} />
+              <CheckpointsSlot chat={chat} cps={cps} onJump={jumpTo} onFiles={openFiles} onRewind={chat.sessionId ? rewindAt : undefined} off={cpState && !cpState.on ? (cpState.reason ?? "off") : undefined} />
             </div>
             <div aria-hidden className="pointer-events-none absolute inset-x-0 top-full h-5" style={{ background: "linear-gradient(to bottom, var(--bg), transparent)" }} />
           </div>
@@ -531,6 +546,7 @@ export function ChatTimeline({
       <JumpToBottom away={away} fresh={fresh} needs={needs} onClick={() => toBottom(true)} />
     </div>
     <LaterBar chat={chat} compact={compact} />
+    <RewindSheet chatId={chat.id} />
     </div>
   );
 }
@@ -578,10 +594,10 @@ function sameCheckpoints(prev: Checkpoints | null, next: Checkpoints): Checkpoin
 
 /** The checkpoints card, drawn again only when its checkpoints or the chat's title change (not per streamed token). */
 const CheckpointsSlot = memo(
-  function CheckpointsSlot(p: { chat: Chat; cps: Checkpoints; onJump: (key: string) => void; onFiles: (key: string) => void }) {
+  function CheckpointsSlot(p: { chat: Chat; cps: Checkpoints; onJump: (key: string) => void; onFiles: (key: string) => void; onRewind?: (key: string) => void; off?: string }) {
     return <CheckpointsCard {...p} />;
   },
-  (a, b) => a.cps === b.cps && a.onJump === b.onJump && a.onFiles === b.onFiles && a.chat.id === b.chat.id && chatTitle(a.chat) === chatTitle(b.chat),
+  (a, b) => a.cps === b.cps && a.onJump === b.onJump && a.onFiles === b.onFiles && a.onRewind === b.onRewind && a.off === b.off && a.chat.id === b.chat.id && chatTitle(a.chat) === chatTitle(b.chat),
 );
 
 /** A block's height before it has been drawn (Windowed's estimate; measured once drawn). */
@@ -655,7 +671,16 @@ function ItemView({ item, chat, onOpenTerminal, onResume }: { item: ChatItem; ch
   countRender("Chat.ItemView");
   switch (item.kind) {
     case "prompt":
-      return <PromptBubble text={item.text} stamp={item.unsent ? `${clockTime(item.ts)} · not sent` : clockTime(item.ts)} unsent={item.unsent} attachments={item.attachments} scope={item.key} />;
+      return (
+        <PromptBubble
+          text={item.text}
+          stamp={item.unsent ? `${clockTime(item.ts)} · not sent` : clockTime(item.ts)}
+          unsent={item.unsent}
+          attachments={item.attachments}
+          scope={item.key}
+          onRewind={chat.sessionId && !item.unsent ? () => void openRewind(chat.id, item.ts, item.text) : undefined}
+        />
+      );
     case "note":
       return <NoteBubble item={item} />;
     case "text":
@@ -667,6 +692,7 @@ function ItemView({ item, chat, onOpenTerminal, onResume }: { item: ChatItem; ch
     case "question":
       return <QuestionCard item={item} chat={chat} />;
     case "notice":
+      if ("rewound" in item) return <RewoundFold item={item as RewoundNotice} chatId={chat.id} />;
       return <Notice item={item} onOpenTerminal={onOpenTerminal} />;
     case "turn":
       return <TurnEnd item={item} chat={chat} />;

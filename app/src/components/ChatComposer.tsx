@@ -18,7 +18,7 @@ import { IArrowUp, ICaret, ICheck, ITerminal } from "./icons";
 import { InfoPanel, type InfoTab } from "./InfoPanel";
 import { useInfoRequest } from "../lib/infoRequest";
 import { flushLocal, steer } from "../lib/steer";
-import { draftOf, setDraft } from "../lib/drafts";
+import { draftOf, onFillDraft, setDraft } from "../lib/drafts";
 import { fitTextarea } from "../lib/fitTextarea";
 import { SteerStrip } from "./SteerStrip";
 import { LidAskBanner } from "./LidAskBanner";
@@ -122,6 +122,8 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
   // Starts with what was typed here before and not sent (kept across project and chat switches: lib/drafts.ts).
   const [text, setText] = useState(() => draftOf(chat.id));
   useEffect(() => setDraft(chat.id, text), [chat.id, text]);
+  // A rewind hands back the rewound turn's prompt (lib/rewind.ts).
+  useEffect(() => onFillDraft((c, t) => c === chat.id && setText(t)), [chat.id]);
   const [sel, setSel] = useState(0);
   const [menuHidden, setMenuHidden] = useState(false);
   const [pop, setPop] = useState<null | "model" | "mode" | "info">(null);

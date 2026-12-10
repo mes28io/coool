@@ -737,3 +737,56 @@ fn incremental_summary_and_a_warm_engine_match_a_fresh_one() {
         assert_eq!(shown(&warm), shown(&cold), "{scope:?}");
     }
 }
+
+/// The gap: what a command changes (`sed -i`, `rm`) isn't in the transcript's edit records, so without checkpoints a
+/// turn shows only its edits. With the turn's checkpoints it also shows those files (marked `by_command`), and they
+/// undo back to the turn's start. A rewind's range takes the turn out of the chat's changes.
+#[test]
+fn command_changes_come_from_the_turns_checkpoints() {
+    use crate::checkpoints::{Kind as K, Limits, snapshot};
+    let mut t = T::new("cmd", Kind::Claude);
+    t.git_init();
+    std::fs::write(t.p("a.txt"), "a1\n").unwrap();
+    std::fs::write(t.p("b.txt"), "b1\n").unwrap();
+    std::fs::write(t.p("c.txt"), "c1\n").unwrap();
+    t.git(&["add", "-A"]);
+    t.git(&["commit", "-qm", "base"]);
+    let ms = |s: &str| crate::util::parse_rfc3339_ms(s).unwrap();
+    let key = t.key.clone();
+    snapshot(&t.dir, &key, K::Start, ms("2026-11-20T10:00:00.500Z"), &Limits::default(), true).unwrap();
+    t.prompt("tidy up");
+    t.edit("a.txt", "a1", "a2");
+    // A Bash call ran `sed -i` on b.txt and `rm c.txt`: no edit record says so.
+    std::fs::write(t.p("b.txt"), "b2\n").unwrap();
+    std::fs::remove_file(t.p("c.txt")).unwrap();
+    let rels = |cs: &ChangeSet| {
+        let mut v: Vec<(String, bool, &'static str)> = cs.files.iter().map(|f| (f.rel.clone(), f.by_command, f.status)).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(rels(&t.load(Scope::Turn(1))), vec![("a.txt".into(), false, "modified")], "the gap: only the edit");
+    snapshot(&t.dir, &key, K::End, ms("2026-11-20T10:00:30Z"), &Limits::default(), true).unwrap();
+    let cs = t.load(Scope::Turn(1));
+    assert_eq!(rels(&cs), vec![("a.txt".into(), false, "modified"), ("b.txt".into(), true, "modified"), ("c.txt".into(), true, "deleted")]);
+    let b = cs.files.iter().find(|f| f.rel == "b.txt").unwrap();
+    assert_eq!((b.added, b.removed, b.blocked.is_none()), (1, 1, true));
+    assert!(rels(&t.load(Scope::Chat)).iter().all(|f| !f.1), "the whole chat stays the transcript's edits");
+    assert!(t.undo(Scope::Turn(1), Some("b.txt"), None, false).ok);
+    assert_eq!(t.read("b.txt"), "b1\n");
+    assert!(t.undo(Scope::Turn(1), Some("c.txt"), None, false).ok);
+    assert_eq!(t.read("c.txt"), "c1\n");
+    // Changed again since: refused.
+    std::fs::write(t.p("b.txt"), "b9\n").unwrap();
+    assert!(!t.undo(Scope::Turn(1), Some("b.txt"), None, false).ok);
+    // A rewind past the turn: it leaves the chat's changes and turns.
+    t.eng.add_rewound(&key, Rewound { turn: 1, from: ms("2026-11-20T10:00:01Z"), to: ms("2026-11-20T10:01:00Z"), ..Default::default() }).unwrap();
+    let cs = t.load(Scope::Chat);
+    assert!(cs.files.is_empty() && cs.turns.is_empty(), "{:?}", rels(&cs));
+    t.eng
+        .update_last_rewound(&key, |w| {
+            w.files_only = true;
+            w.undone = true;
+        })
+        .unwrap();
+    assert_eq!(t.load(Scope::Chat).turns.len(), 1, "an undone files-only rewind puts the turn back");
+}

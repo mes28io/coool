@@ -9,7 +9,9 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { Chat } from "../lib/chat";
 import { chatTitle } from "../lib/chat";
 import type { Checkpoint, Checkpoints as Derived } from "../lib/checkpoints";
-import { IAlert, IBranch, IChevron, IFolder, ISpark, toolIcon } from "./icons";
+import { IAlert, IBack, IBranch, IChevron, IFolder, ISpark, toolIcon } from "./icons";
+import { undoRewind, useRewind } from "../lib/rewind";
+import { undoable } from "../lib/rewindRules";
 import { cx, ease } from "./primitives";
 import { DOT, RAIL, Reveal, reducedMotion } from "./StepRail";
 
@@ -65,8 +67,10 @@ function edgesOf(list: Checkpoint[]): Edge[] {
   return out;
 }
 
-export function CheckpointsCard({ chat, cps, onJump, onFiles }: { chat: Chat; cps: Derived; onJump: (key: string) => void; onFiles: (key: string) => void }) {
+export function CheckpointsCard({ chat, cps, onJump, onFiles, onRewind, off }: { chat: Chat; cps: Derived; onJump: (key: string) => void; onFiles: (key: string) => void; onRewind?: (key: string) => void; off?: string }) {
   const { list, attempts } = cps;
+  // The latest rewind, while its files can still come back (lib/rewind.ts).
+  const undo = useRewind((s) => undoable(s.states[chat.id]?.rewinds ?? []));
   const [open, setOpen] = useState(() => remembered.get(chat.id) ?? false);
   // The rows are in the DOM while the card is open or folding (a long chat has hundreds).
   const [body, setBody] = useState(open);
@@ -137,6 +141,20 @@ export function CheckpointsCard({ chat, cps, onJump, onFiles }: { chat: Chat; cp
         </span>
         <IChevron size={13} className={cx("shrink-0 text-faint transition-transform duration-200 group-hover:text-dim", open && "rotate-90")} />
       </button>
+      {undo && (
+        <div className="flex items-center gap-2 border-t border-hairline px-3.5 py-1.5 text-small text-dim" data-checkpoints-undo>
+          <IBack size={12} className="shrink-0" />
+          <span className="min-w-0 flex-1 truncate">{undo.files_only ? `Files restored to before turn ${undo.turn}` : `Rewound to before turn ${undo.turn}`}</span>
+          <button type="button" className="shrink-0 rounded-[6px] px-1.5 py-0.5 hover:bg-hover hover:text-fg" onClick={() => void undoRewind(chat.id)} title="Puts the files back as they were before the rewind">
+            Undo rewind
+          </button>
+        </div>
+      )}
+      {off && open && (
+        <div className="border-t border-hairline px-3.5 py-1.5 text-small text-faint" data-checkpoints-off title={off}>
+          File checkpoints are off here: {off}
+        </div>
+      )}
       <motion.div
         initial={false}
         animate={{ height }}
@@ -164,7 +182,7 @@ export function CheckpointsCard({ chat, cps, onJump, onFiles }: { chat: Chat; cp
           </svg>
           {list.map((c, i) => (
             // Only a running turn's row reads the clock: the others skip its ticks.
-            <Row key={c.key} c={c} last={i === list.length - 1} left={left} fresh={fresh.has(c.key)} now={c.endTs === null ? now : 0} onJump={onJump} onFiles={onFiles} />
+            <Row key={c.key} c={c} last={i === list.length - 1} left={left} fresh={fresh.has(c.key)} now={c.endTs === null ? now : 0} onJump={onJump} onFiles={onFiles} onRewind={c.live ? undefined : onRewind} />
           ))}
         </div>
         )}
@@ -173,7 +191,7 @@ export function CheckpointsCard({ chat, cps, onJump, onFiles }: { chat: Chat; cp
   );
 }
 
-const Row = memo(function Row({ c, last, left, fresh, now, onJump, onFiles }: { c: Checkpoint; last: boolean; left: number; fresh: boolean; now: number; onJump: (key: string) => void; onFiles: (key: string) => void }) {
+const Row = memo(function Row({ c, last, left, fresh, now, onJump, onFiles, onRewind }: { c: Checkpoint; last: boolean; left: number; fresh: boolean; now: number; onJump: (key: string) => void; onFiles: (key: string) => void; onRewind?: (key: string) => void }) {
   const Icon = c.tool ? toolIcon(c.tool) : ISpark;
   const newest = last && !c.stub;
   const dim = c.stub;
@@ -202,6 +220,21 @@ const Row = memo(function Row({ c, last, left, fresh, now, onJump, onFiles }: { 
       {c.failed && <span className="shrink-0 rounded-[5px] bg-[color-mix(in_oklab,var(--error)_12%,transparent)] px-1.5 text-micro font-medium text-err-text">Failed</span>}
       {c.branchStart && <span className="shrink-0 rounded-[5px] bg-[color-mix(in_oklab,var(--dim)_12%,transparent)] px-1.5 text-micro font-medium text-dim">Attempt {c.attempt}</span>}
       <span className="flex-1" />
+      {onRewind && (
+        <span
+          role="button"
+          title="Rewind to before this turn: files and conversation"
+          onClick={(e) => {
+            e.stopPropagation();
+            onRewind(c.key);
+          }}
+          className="-my-0.5 flex shrink-0 items-center gap-1 rounded-[6px] px-1 text-small text-faint opacity-0 transition-opacity duration-150 hover:bg-hover hover:text-fg group-hover:opacity-100"
+          data-checkpoint-rewind
+        >
+          <IBack size={12} />
+          Rewind
+        </span>
+      )}
       {c.files > 0 && (
         <span
           role="button"

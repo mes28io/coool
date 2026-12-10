@@ -258,6 +258,8 @@ pub(crate) struct Claude {
     cost_seen: f64,
     session_id: String,
     resume: Option<String>,
+    /// A rewind (APP_SPEC "Checkpoints and rewind"): resume only up to this message (`--resume-session-at`).
+    resume_at: Option<String>,
     cwd: String,
     model: String,
     permission_mode: String,
@@ -420,6 +422,19 @@ pub fn bypass_switchable() -> bool {
     })
 }
 
+/// Rewinds waiting for their restart: session id -> the message to resume at. Taken once, by the next start that
+/// resumes that session in this process, so a later restart resumes the conversation whole again.
+static RESUME_AT: std::sync::Mutex<Option<HashMap<String, String>>> = std::sync::Mutex::new(None);
+
+/// The next start of `session` in this process resumes it only up to `message` (a rewind).
+pub fn resume_at_once(session: &str, message: &str) {
+    RESUME_AT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(session.to_string(), message.to_string());
+}
+
+fn take_resume_at(session: &str) -> Option<String> {
+    RESUME_AT.lock().unwrap_or_else(|e| e.into_inner()).as_mut()?.remove(session)
+}
+
 impl Claude {
     pub fn new(opts: &ChatOptions) -> Self {
         let (skills, terminal) = KNOWN_KINDS
@@ -431,6 +446,7 @@ impl Claude {
             api_key: opts.account.is_some(),
             cost_seen: 0.0,
             session_id: opts.resume.clone().unwrap_or_else(uuid_v4),
+            resume_at: opts.resume.as_deref().and_then(take_resume_at),
             resume: opts.resume.clone(),
             cwd: opts.cwd.clone(),
             model: opts.model.clone().unwrap_or_default(),
@@ -508,7 +524,14 @@ impl Claude {
             a.push(BYPASS_SWITCH.to_string());
         }
         match &self.resume {
-            Some(id) => a.extend(["--resume".into(), id.clone()]),
+            Some(id) => {
+                a.extend(["--resume".into(), id.clone()]);
+                // Claude Code's (hidden) truncating resume: the conversation goes on from this message, the turns
+                // after it are dropped (print mode only, which this is).
+                if let Some(at) = &self.resume_at {
+                    a.extend(["--resume-session-at".into(), at.clone()]);
+                }
+            }
             // Chosen up front so the hub can link the transcript before the first turn.
             None => a.extend(["--session-id".into(), self.session_id.clone()]),
         }
@@ -1660,6 +1683,20 @@ mod tests {
         assert!(a.windows(2).any(|w| w[0] == "--resume" && w[1] == "abc"));
         assert!(a.windows(2).any(|w| w[0] == "--permission-mode" && w[1] == "plan"));
         assert!(!a.contains(&"--session-id".to_string()));
+        assert!(!a.contains(&"--resume-session-at".to_string()));
+    }
+
+    /// A rewind's restart resumes up to the message once; the restart after it resumes the whole conversation.
+    #[test]
+    fn a_rewind_resumes_at_its_message_once() {
+        let mut r = opts();
+        r.resume = Some("rewind-session-1".into());
+        resume_at_once("rewind-session-1", "msg-42");
+        let a = Claude::new(&r).args();
+        assert!(a.windows(2).any(|w| w[0] == "--resume" && w[1] == "rewind-session-1"));
+        assert!(a.windows(2).any(|w| w[0] == "--resume-session-at" && w[1] == "msg-42"));
+        let a = Claude::new(&r).args();
+        assert!(!a.contains(&"--resume-session-at".to_string()), "taken once");
     }
 
     #[test]

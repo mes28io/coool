@@ -38,6 +38,16 @@ export interface ChangesReq {
   external: boolean;
 }
 import type { CtxCreate, CtxFile, CtxOverview, CtxSaveReply, CtxStamp, CtxTarget } from "./chatContext";
+import type { CheckpointsState, RewindApplied, RewindPlan } from "./rewindRules";
+
+/** The chat a rewind is about (its session, folder and, when open in coool, its live chat id). */
+export interface RewindTarget {
+  provider: Provider;
+  sessionId: string;
+  cwd: string;
+  agents: string[];
+  chat: number | null;
+}
 import type { FoldersBackend } from "./folders";
 
 export interface PtyChunk {
@@ -110,6 +120,15 @@ export interface Backend extends SettingsBackend, FoldersBackend, HistoryBackend
   changesPreview(cwd: string, tool: string, input: unknown): Promise<FileChange[]>;
   /** Open a file of the folder at a line in the editor from Settings. */
   changesOpen(cwd: string, path: string, line: number): Promise<void>;
+  // ---- checkpoints and rewind (crates/core/src/checkpoints, app/src-tauri/src/rewind.rs) ----
+  /** Whether the chat's folder gets checkpoints (and why not), and the chat's rewinds. */
+  checkpointsState(t: RewindTarget): Promise<CheckpointsState>;
+  /** What rewinding to before the turn sent at `at` would do. */
+  rewindPlan(t: RewindTarget, at: number): Promise<RewindPlan>;
+  /** Rewind (files and conversation), or `filesOnly`. */
+  rewindApply(t: RewindTarget, at: number, filesOnly: boolean): Promise<RewindApplied>;
+  /** The files back as they were before the last rewind. */
+  rewindUndo(t: RewindTarget): Promise<RewindApplied>;
   // ---- the Context panel (crates/core/src/chatctx: the lookup and the allow-list are there) ----
   /** What the chat's agent starts with: folder, instructions, memory, skills, what coool adds. */
   chatContext(target: CtxTarget): Promise<CtxOverview>;
@@ -839,6 +858,10 @@ async function tauriBackend(): Promise<Backend> {
     changesCommit: (cwd, message) => soft("changes_commit", { cwd, message }),
     changesPreview: (cwd, tool, input) => soft("changes_preview", { cwd, tool, input }),
     changesOpen: (cwd, path, line) => soft("changes_open", { cwd, path, line }),
+    checkpointsState: (target) => soft("checkpoints_state", { target }),
+    rewindPlan: (target, at) => soft("rewind_plan", { target, at }),
+    rewindApply: (target, at, filesOnly) => soft("rewind_apply", { target, at, filesOnly }),
+    rewindUndo: (target) => soft("rewind_undo", { target }),
     chatContext: (target) => soft("chat_context", { target }),
     chatContextRead: (target, path) => soft("chat_context_read", { target, path }),
     chatContextSave: (target, path, text, stamp) => soft("chat_context_save", { target, path, text, stamp }),

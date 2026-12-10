@@ -259,7 +259,8 @@ export function Windowed({
     const at = new Map(keys.map((k, i) => [k, i]));
     for (const k of set) show.add(at.get(k)!);
   }
-  for (let i = r.start; i < r.end; i++) show.add(i);
+  // A held range can outlive rows that went away (a rewind folds turns into one row): only rows that exist.
+  for (let i = r.start; i < Math.min(r.end, n); i++) show.add(i);
   const extra = [...(must ?? []), ...forced.current.keys()];
   if (extra.length) {
     const want = new Set(extra);

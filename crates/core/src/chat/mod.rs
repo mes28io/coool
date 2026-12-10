@@ -13,6 +13,8 @@ mod claude;
 mod codex;
 pub mod host;
 
+pub use claude::resume_at_once;
+
 use crate::model::{Provider, Tokens};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};

@@ -5,6 +5,7 @@ pub mod artifact;
 pub mod attach;
 pub mod cache;
 pub mod changes;
+pub mod checkpoints;
 pub mod chat;
 pub mod chatctx;
 pub mod context;

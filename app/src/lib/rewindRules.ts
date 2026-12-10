@@ -1,0 +1,141 @@
+// Rewind's rules (APP_SPEC "Checkpoints and rewind"): plain functions of data, no store or backend, so they are
+// testable (`node --test app/src/lib/rewindRules.test.ts`). The engine is crates/core/src/checkpoints.
+
+import type { ChatItem } from "./chat";
+
+/** One path in a rewind (crates/core/src/checkpoints/rewind.rs PlanFile). */
+export interface RewindFile {
+  rel: string;
+  git_path: string;
+  action: "restore" | "recreate" | "delete" | "leave";
+  added: number;
+  removed: number;
+  binary: boolean;
+  outside: boolean;
+  why?: string;
+}
+
+/** What rewinding to before a turn would do (app/src-tauri/src/rewind.rs Plan). */
+export interface RewindPlan {
+  turn: number;
+  leaving: number;
+  prompt: string;
+  ts: number;
+  files: RewindFile[];
+  files_blocked?: string;
+  conversation_blocked?: string;
+}
+
+/** A rewind of the chat, as recorded (crates/core/src/changes Rewound). */
+export interface Rewound {
+  turn: number;
+  from: number;
+  to: number;
+  files_only: boolean;
+  before?: string | null;
+  target?: string | null;
+  undone: boolean;
+}
+
+export interface CheckpointsState {
+  on: boolean;
+  reason?: string;
+  count: number;
+  rewinds: Rewound[];
+}
+
+/** What a rewind (or its undo) did. */
+export interface RewindApplied {
+  ok: boolean;
+  message: string;
+  written: string[];
+  trashed: string[];
+  refused: [string, string][];
+  conversation: boolean;
+  turn: number;
+  from: number;
+  to: number;
+}
+
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+
+/** The plan in words: the confirmation's lines. */
+export function planLines(p: RewindPlan): { leave: string; files: string; outside: string | null; kept: string | null } {
+  const moving = p.files.filter((f) => f.action !== "leave");
+  const left = p.files.filter((f) => f.action === "leave");
+  const outside = moving.filter((f) => f.outside).length;
+  const later = p.leaving - 1;
+  return {
+    leave: later > 0 ? `Turn ${p.turn} and the ${plural(later, "turn")} after it leave the conversation.` : `Turn ${p.turn} leaves the conversation.`,
+    files: p.files_blocked ? p.files_blocked : moving.length ? `${plural(moving.length, "file")} go${moving.length === 1 ? "es" : ""} back to how ${moving.length === 1 ? "it was" : "they were"} before it.` : "No files changed since then.",
+    outside: outside ? `${plural(outside, "file")} changed outside the chat since then (by you, another tool or a branch switch): ${outside === 1 ? "it goes" : "they go"} back too.` : null,
+    kept: left.length ? `${plural(left.length, "file")} ${left.length === 1 ? "is" : "are"} left as ${left.length === 1 ? "it is" : "they are"}.` : null,
+  };
+}
+
+/** One file's change in the plan: "+3 −1", "deleted", "back". */
+export function fileWord(f: RewindFile): string {
+  if (f.action === "delete") return "to the Trash";
+  if (f.action === "recreate") return "comes back";
+  if (f.action === "leave") return "left as is";
+  if (f.binary) return "binary";
+  if (!f.added && !f.removed) return "mode";
+  return "";
+}
+
+/** The note for the agent after "Restore files only" (it still remembers the later turns). */
+export function filesOnlyNote(turn: number, prompt: string): string {
+  const p = prompt.length > 80 ? prompt.slice(0, 79) + "…" : prompt;
+  return `Note from coool: the person restored this project's files to how they were before turn ${turn} (“${p}”). Changes made from that turn on are gone from disk; look before relying on them.`;
+}
+
+/** A notice standing in for the turns a rewind took out (`rewound` holds them, drawn greyed when unfolded). */
+export type RewoundNotice = Extract<ChatItem, { kind: "notice" }> & { rewound: ChatItem[]; turns: number; at: number };
+
+/**
+ * The timeline with each full rewind's turns folded into one notice: items sent from the rewound turn's prompt up to
+ * the rewind (`from` ≤ ts < `to`). Files-only rewinds keep their turns (the agent remembers them). The same array
+ * when nothing is folded.
+ */
+export function foldRewound(items: ChatItem[], rewinds: Rewound[]): ChatItem[] {
+  const full = rewinds.filter((r) => !r.files_only);
+  if (!full.length || !items.length) return items;
+  const out: ChatItem[] = [];
+  let cur: { r: Rewound; hidden: ChatItem[] } | null = null;
+  const flush = () => {
+    if (!cur) return;
+    const turns = cur.hidden.filter((i) => i.kind === "prompt").length;
+    const notice: RewoundNotice = {
+      kind: "notice",
+      key: `rewound:${cur.r.from}`,
+      level: "info",
+      text: `${plural(turns, "turn")} rewound`,
+      needsTerminal: false,
+      ts: cur.r.from,
+      rewound: cur.hidden,
+      turns,
+      at: cur.r.to,
+    };
+    out.push(notice);
+    cur = null;
+  };
+  for (const it of items) {
+    const r = full.find((x) => it.ts >= x.from && it.ts < x.to);
+    if (r) {
+      if (cur && cur.r !== r) flush();
+      if (!cur) cur = { r, hidden: [] };
+      cur.hidden.push(it);
+      continue;
+    }
+    flush();
+    out.push(it);
+  }
+  flush();
+  return out.length === items.length && out.every((x, i) => x === items[i]) ? items : out;
+}
+
+/** The latest rewind that "Undo rewind" can still take back. */
+export function undoable(rewinds: Rewound[]): Rewound | null {
+  const last = rewinds[rewinds.length - 1];
+  return last && !last.undone && last.before ? last : null;
+}

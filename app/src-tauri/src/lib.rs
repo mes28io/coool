@@ -33,6 +33,7 @@ mod perf;
 mod power;
 mod prefs;
 mod remote;
+mod rewind;
 mod selftest;
 mod trace;
 mod update;
@@ -1111,6 +1112,17 @@ fn chat_restart(app: AppHandle, core: State<'_, Arc<Core>>, id: usize, message: 
     let provider = core.hub.lock().unwrap().chat(id).map(|c| c.provider).ok_or("no such chat")?;
     update::hold(&app, provider);
     Hub::restart_chat_in(&core.hub, id).map_err(|e| format!("couldn't restart {}: {e:#}", provider.label()))?;
+    chat_restarted(&core, id, provider)?;
+    if let Some(m) = message.filter(|m| !m.trim().is_empty()) {
+        core.hub.lock().unwrap().note_typed(id);
+        core.with_chat(id, |c| c.send(m.trim()))?;
+    }
+    core.publish(&app);
+    Ok(())
+}
+
+/// After a restart (or a rewind's): the pump follows the chat as it runs now.
+fn chat_restarted(core: &Core, id: usize, provider: coool_core::model::Provider) -> Res<()> {
     {
         // The same events go on; the pump picks the chat up again (it stopped at the old CLI's exit), with the handle
         // of the chat as it runs now (a hosted chat taken over by this process routes its notes here).
@@ -1131,11 +1143,6 @@ fn chat_restart(app: AppHandle, core: State<'_, Arc<Core>>, id: usize, message: 
         }
     }
     core.pump_waker.kick();
-    if let Some(m) = message.filter(|m| !m.trim().is_empty()) {
-        core.hub.lock().unwrap().note_typed(id);
-        core.with_chat(id, |c| c.send(m.trim()))?;
-    }
-    core.publish(&app);
     Ok(())
 }
 
@@ -2005,6 +2012,10 @@ fn spawn_pump(app: AppHandle, core: Arc<Core>) {
                             core.notifier.on_event(id, &c.title, c.key.as_deref(), &e.kind);
                         }
                         c.ask = notify::ask_of(&e.kind).or(c.ask.take());
+                        // A turn starts or ends: its checkpoint (taken off this thread).
+                        if e.seq > c.quiet_until {
+                            rewind::on_event(id, &e.kind, e.ts);
+                        }
                         remote_changed |= remote::on_chat_event(id, &e.kind);
                         match e.kind {
                             ChatEventKind::Exited { .. } => {
@@ -2416,6 +2427,10 @@ pub fn run() {
             context_map,
             changes::changes_load,
             changes::changes_undo,
+            rewind::checkpoints_state,
+            rewind::rewind_plan,
+            rewind::rewind_apply,
+            rewind::rewind_undo,
             changes::changes_keep,
             changes::changes_told,
             changes::changes_commit,
@@ -2690,6 +2705,7 @@ pub fn run() {
             motion::spawn_watch(handle.clone());
             // The menu bar item (menubar/): a self-test makes one only for its menubar scenarios, and never draws it.
             menubar::init(&handle, settings::load(c.selftest.as_ref()).menubar, c.selftest.is_some(), c.selftest.as_ref().is_none_or(|t| t.wants_menubar()));
+            rewind::start(c.clone());
             spawn_pump(handle, c);
             perf::boot_mark("setup-done");
             Ok(())

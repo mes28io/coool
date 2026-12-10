@@ -52,6 +52,8 @@ export interface FileChange {
   hunks: HunkView[];
   text?: string;
   blocked?: string;
+  /** Changed by a command of the turn, seen from its checkpoints (not an edit the transcript records). */
+  by_command?: boolean;
 }
 
 export interface TurnInfo {

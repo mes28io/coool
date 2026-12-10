@@ -492,11 +492,11 @@ function PromptBlock({ a }: { a: Activity }) {
 }
 
 /** `unsent`: shown as sent but it never reached the agent (the chat couldn't be opened): drawn dashed and dimmed. */
-export function PromptBubble({ text: sent, stamp, shortened, unsent, attachments, scope }: { text: string; stamp?: string; shortened?: boolean; unsent?: boolean; attachments?: Attachment[]; scope?: string }) {
+export function PromptBubble({ text: sent, stamp, shortened, unsent, attachments, scope, onRewind }: { text: string; stamp?: string; shortened?: boolean; unsent?: boolean; attachments?: Attachment[]; scope?: string; onRewind?: () => void }) {
   // What the person picked in the 3D panel rode along as a `<view3d …/>` line: shown as its chips, not as text.
   const { text, chips } = useMemo(() => splitContext(sent), [sent]);
   return (
-    <div className="flex flex-col items-end gap-1 pt-1" data-prompt-unsent={unsent || undefined}>
+    <div className="group/prompt flex flex-col items-end gap-1 pt-1" data-prompt-unsent={unsent || undefined}>
       {!!attachments?.length && <MessageAttachments atts={attachments} scope={scope ?? stamp ?? ""} />}
       {chips.length > 0 && (
         <div className="flex max-w-[86%] flex-wrap justify-end gap-1" data-prompt-view3d={chips.join(" · ")}>
@@ -513,12 +513,21 @@ export function PromptBubble({ text: sent, stamp, shortened, unsent, attachments
           "selectable max-w-[86%] whitespace-pre-wrap break-words rounded-[18px] rounded-br-[6px] border px-4 py-3 text-prose",
           unsent ? "border-dashed border-line bg-transparent text-dim" : "border-hairline bg-raised text-fg shadow-card",
         )}
-        onContextMenu={onContext((e) => messageMenu(e.currentTarget, text))}
+        onContextMenu={onContext((e) => (onRewind ? [...messageMenu(e.currentTarget, text), "-", { label: "Rewind to here…", action: onRewind }] : messageMenu(e.currentTarget, text)))}
       >
         {text}
         {shortened && <div className="mt-1 text-small text-faint">… shortened</div>}
       </div>}
-      {stamp && <span className="pr-1 font-mono text-mono-small text-faint tnum">{stamp}</span>}
+      {(stamp || onRewind) && (
+        <span className="flex items-center gap-2 pr-1">
+          {onRewind && (
+            <button type="button" onClick={onRewind} className="text-micro text-faint opacity-0 transition-opacity duration-150 hover:text-fg focus-visible:opacity-100 group-hover/prompt:opacity-100" title="Go back to before this message: files and conversation" data-prompt-rewind>
+              Rewind to here
+            </button>
+          )}
+          {stamp && <span className="font-mono text-mono-small text-faint tnum">{stamp}</span>}
+        </span>
+      )}
     </div>
   );
 }
