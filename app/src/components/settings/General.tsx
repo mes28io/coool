@@ -199,6 +199,29 @@ export function General() {
           control={<Switch label="Keep chats running when coool quits" on={prefs?.keep_chats !== false} disabled={off} onChange={(v) => save({ keep_chats: v })} />}
         />
         <Row
+          attr="limit-resume"
+          label="When a chat hits its usage limit"
+          desc={
+            prefs?.limit_resume === "auto"
+              ? "coool sends “Continue where you left off” about a minute after the plan’s reset, if the chat is still open and you haven’t written since. At most twice in a row without you."
+              : "The chat shows when the limit resets, with Resume at reset."
+          }
+          k="usage limit reset resume overnight continue plan quota"
+          control={
+            <Select
+              label="When a chat hits its usage limit"
+              value={prefs?.limit_resume === "auto" ? "auto" : "ask"}
+              options={[
+                { value: "ask", label: "Ask" },
+                { value: "auto", label: "Resume at reset automatically" },
+              ]}
+              width={280}
+              disabled={off}
+              onChange={(v) => save({ limit_resume: v === "auto" ? "auto" : "ask" })}
+            />
+          }
+        />
+        <Row
           attr="prevent-sleep"
           label="Prevent sleep while agents are working"
           desc="Keeps the Mac awake only while a chat or terminal session is mid-turn, then lets it sleep again. The display can still turn off."

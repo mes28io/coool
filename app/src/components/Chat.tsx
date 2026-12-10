@@ -49,6 +49,7 @@ import { RiskTag } from "./RiskTag";
 import { LaterBar, useFolded, useQuestionLater } from "./QuestionLater";
 import { digitPick, isTyping, keyQuestion } from "../lib/questionKeys";
 import { NoteBubble } from "./SteerStrip";
+import { LimitNotice } from "./LimitNotice";
 import { IAlert, IChevron, ICheck, IClose, IDiff, IFile, IGlobe, IMac, IPhone, IRefresh, IReturn, ITerminal } from "./icons";
 import { PERMISSION_MODES } from "./ChatComposer";
 import { ModelTag } from "./Models";
@@ -655,7 +656,7 @@ function ItemView({ item, chat, onOpenTerminal, onResume }: { item: ChatItem; ch
   countRender("Chat.ItemView");
   switch (item.kind) {
     case "prompt":
-      return <PromptBubble text={item.text} stamp={item.unsent ? `${clockTime(item.ts)} · not sent` : clockTime(item.ts)} unsent={item.unsent} attachments={item.attachments} scope={item.key} />;
+      return <PromptBubble text={item.text} stamp={item.unsent ? `${clockTime(item.ts)} · not sent` : item.byCoool ? `${clockTime(item.ts)} · sent by coool` : clockTime(item.ts)} unsent={item.unsent} attachments={item.attachments} scope={item.key} />;
     case "note":
       return <NoteBubble item={item} />;
     case "text":
@@ -668,6 +669,8 @@ function ItemView({ item, chat, onOpenTerminal, onResume }: { item: ChatItem; ch
       return <QuestionCard item={item} chat={chat} />;
     case "notice":
       return <Notice item={item} onOpenTerminal={onOpenTerminal} />;
+    case "limit":
+      return <LimitNotice item={item} chatId={chat.id} />;
     case "turn":
       return <TurnEnd item={item} chat={chat} />;
     case "exited":

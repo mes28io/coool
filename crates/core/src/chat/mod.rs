@@ -12,6 +12,7 @@
 mod claude;
 mod codex;
 pub mod host;
+pub mod limit;
 
 use crate::model::{Provider, Tokens};
 use anyhow::{Context, Result, bail};
@@ -355,6 +356,26 @@ pub enum ChatEventKind {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<crate::attach::Attachment>,
     },
+    /// The turn failed on the plan's usage limit (CHAT_SPEC "Usage limits"; [`limit`]): in place of the plain error
+    /// notice. `resets_ms` from the CLI's own report when it gave one (`reset_source: cli`), else unknown here (the app
+    /// may fill it from its usage reading).
+    Limit {
+        provider: Provider,
+        window: Option<String>,
+        resets_ms: Option<u64>,
+        reset_source: limit::ResetSource,
+        /// The CLI's own words.
+        text: String,
+    },
+    /// What became of the limit whose `limit` event has seq `limit_seq`: armed (to fire at `at_ms`), cancelled,
+    /// dismissed, sent (coool sent [`limit::CONTINUE_TEXT`]; its `user_message` follows) or expired. `auto`: armed by
+    /// the "Resume at reset automatically" setting.
+    LimitResume {
+        limit_seq: u64,
+        state: limit::ResumeState,
+        at_ms: Option<u64>,
+        auto: bool,
+    },
 }
 
 /// Why a chat's conversation could not be opened, as far as the CLI's error says.
@@ -422,6 +443,9 @@ pub struct ChatInfo {
     /// The Claude Platform key it runs on (see [`ChatOptions::account`]); None: the subscription.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The chat's latest usage limit and what became of it (CHAT_SPEC "Usage limits").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<limit::LimitStatus>,
 }
 
 /// What a backend wants done after handling input: lines for the CLI's stdin
@@ -503,6 +527,8 @@ pub(crate) struct Shared {
     trace: Option<std::fs::File>,
     /// The backend reported `open_failed` with the CLI's error: the exit's stderr tail would only repeat it.
     open_failed: bool,
+    /// The latest usage limit, folded from the events (so a mirror rebuilds it from the host's replay).
+    limit: limit::LimitTrack,
 }
 
 impl Shared {
@@ -555,6 +581,7 @@ impl Shared {
             ChatEventKind::Restarted => self.running = true,
             _ => {}
         }
+        self.limit.observe(&e.kind, e.seq, e.ts);
         self.next_seq = e.seq;
         self.events.push_back(e);
         if self.events.len() > MAX_EVENTS {
@@ -590,7 +617,9 @@ impl Shared {
             _ => {}
         }
         self.next_seq += 1;
-        self.events.push_back(ChatEvent { seq: self.next_seq, ts: now_ms(), kind });
+        let ts = now_ms();
+        self.limit.observe(&kind, self.next_seq, ts);
+        self.events.push_back(ChatEvent { seq: self.next_seq, ts, kind });
         if self.events.len() > MAX_EVENTS {
             self.events.pop_front();
         }
@@ -644,6 +673,7 @@ impl Shared {
             stderr_tail: VecDeque::new(),
             trace: None,
             open_failed: false,
+            limit: limit::LimitTrack::default(),
         }
     }
 }
@@ -1023,6 +1053,7 @@ impl Chat {
             stderr_tail: VecDeque::new(),
             trace: std::env::var_os("COOOL_CHAT_TRACE").and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok()),
             open_failed: false,
+            limit: limit::LimitTrack::default(),
         })),
         };
         let epoch = lock(&shared).epoch;
@@ -1441,6 +1472,61 @@ impl Chat {
             state: sh.state,
             running: sh.running,
             account: self.opts.as_ref().and_then(|o| o.account.clone()),
+            limit: sh.limit.current.clone(),
+        }
+    }
+
+    /// A choice on the chat's usage-limit notice (CHAT_SPEC "Usage limits"): arm or cancel a resume at the reset,
+    /// dismiss, or resume now. Recorded as a `limit_resume` event in the chat (so it is kept with it, in its host for a
+    /// hosted chat); "resume now" then sends [`limit::CONTINUE_TEXT`].
+    pub fn limit_action(&mut self, a: &limit::LimitAction) -> Result<()> {
+        if let Some(r) = self.host_call(host::Call::Limit { action: a.clone() }) {
+            return r.map(|_| ());
+        }
+        let ev = limit::action_event(lock(&self.shared).limit.current.as_ref(), a, now_ms())?;
+        let send = matches!(ev, ChatEventKind::LimitResume { state: limit::ResumeState::Sent, .. });
+        lock(&self.shared).push(ev);
+        if send {
+            self.limit_send();
+        }
+        Ok(())
+    }
+
+    /// The periodic check of an armed resume, against the wall clock (a Mac asleep at the reset resumes at wake, within
+    /// a day). Only where the chat's CLI runs (this process, or the chat host for a hosted chat), so it fires once.
+    pub fn limit_tick(&mut self, now: u64) {
+        if self.is_hosted() {
+            return;
+        }
+        let (t, cur) = {
+            let sh = lock(&self.shared);
+            let running = sh.running && sh.epoch == self.epoch;
+            (limit::tick(sh.limit.current.as_ref(), now, running, sh.state == ChatState::Idle), sh.limit.current.clone())
+        };
+        let Some(cur) = cur else { return };
+        match t {
+            limit::Tick::Nothing => {}
+            limit::Tick::Expire => lock(&self.shared).push(ChatEventKind::LimitResume { limit_seq: cur.seq, state: limit::ResumeState::Expired, at_ms: None, auto: cur.auto }),
+            limit::Tick::Fire => {
+                lock(&self.shared).push(ChatEventKind::LimitResume { limit_seq: cur.seq, state: limit::ResumeState::Sent, at_ms: None, auto: cur.auto });
+                self.limit_send();
+            }
+        }
+    }
+
+    /// The chat's latest usage limit and what became of it.
+    pub fn limit(&self) -> Option<limit::LimitStatus> {
+        lock(&self.shared).limit.current.clone()
+    }
+
+    /// An armed resume is waiting (the chat host keeps such a chat past its idle stop).
+    pub fn limit_armed(&self) -> bool {
+        lock(&self.shared).limit.current.as_ref().is_some_and(|l| l.phase == limit::LimitPhase::Armed)
+    }
+
+    fn limit_send(&mut self) {
+        if let Err(e) = self.send(limit::CONTINUE_TEXT) {
+            lock(&self.shared).push(ChatEventKind::notice(NoticeLevel::Error, format!("coool couldn't resume the chat: {e:#}")));
         }
     }
 
@@ -2152,6 +2238,54 @@ mod tests {
         assert!(!h.is_running());
         assert!(c.send("late").is_err());
         assert_eq!(c.info().id, 7);
+    }
+
+    /// A usage limit end to end in a chat (a stand-in CLI): armed by a choice, fired once by the wall-clock check
+    /// through the normal send path, its echo coool's own; the state survives as events.
+    #[test]
+    fn limit_resume_fires_once_through_send() {
+        struct Lim;
+        impl Backend for Lim {
+            fn start(&mut self, _: &mut Out) {}
+            fn on_line(&mut self, _: &str, _: &mut Out) {}
+            fn send(&mut self, text: &str, _: &[crate::attach::Attachment], o: &mut Out) -> Result<()> {
+                o.write(&Value::String(text.into()));
+                o.ev(ChatEventKind::UserMessage { id: "u".into(), text: text.into(), steer: false, note_id: None, attachments: vec![] });
+                Ok(())
+            }
+            fn interrupt(&mut self, _: &mut Out) -> Result<()> {
+                Ok(())
+            }
+            fn set_model(&mut self, _: &str, _: &mut Out) -> Result<()> {
+                Ok(())
+            }
+            fn set_permission_mode(&mut self, _: &str, _: &mut Out) -> Result<()> {
+                Ok(())
+            }
+            fn respond_permission(&mut self, _: &str, _: bool, _: bool, _: &mut Out) -> Result<()> {
+                Ok(())
+            }
+            fn on_exit(&mut self, _: &mut Out) {}
+        }
+        let mut c = Chat::spawn(3, Provider::Codex, "/", "/bin/sh", &["-c".into(), "cat >/dev/null".into()], &[], None, Box::new(Lim)).unwrap();
+        let reset = now_ms() + 3_600_000;
+        lock(&c.shared).push(limit::LimitHit { window: Some("5-hour".into()), resets_ms: Some(reset), text: "You've hit your usage limit.".into() }.event(Provider::Codex));
+        let seq = c.info().limit.unwrap().seq;
+        c.limit_action(&limit::LimitAction::Arm { limit_seq: seq, resets_ms: None, auto: false }).unwrap();
+        assert!(c.limit_armed());
+        let at = c.info().limit.unwrap().fire_at_ms.unwrap();
+        c.limit_tick(at - 1);
+        c.limit_tick(at);
+        c.limit_tick(at + 1);
+        let sent: Vec<_> = c.events_since(0).0.into_iter().filter(|e| matches!(&e.kind, ChatEventKind::UserMessage { text, .. } if text == limit::CONTINUE_TEXT)).collect();
+        assert_eq!(sent.len(), 1, "once");
+        assert_eq!(c.info().limit.unwrap().phase, limit::LimitPhase::Sent);
+        assert!(c.limit_action(&limit::LimitAction::ResumeNow { limit_seq: seq }).is_err(), "already resumed");
+        // The wire shape the app gets.
+        let v = serde_json::to_value(&c.events_since(0).0).unwrap();
+        assert!(v.as_array().unwrap().iter().any(|e| e["type"] == "limit_resume" && e["state"] == "armed" && e["limit_seq"] == seq));
+        assert!(v.as_array().unwrap().iter().any(|e| e["type"] == "limit" && e["reset_source"] == "cli" && e["provider"] == "codex"));
+        c.stop();
     }
 
     /// Claude Platform: an API-key chat's CLI gets its key from the helper on its command line, and its environment

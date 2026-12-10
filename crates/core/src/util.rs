@@ -72,7 +72,7 @@ fn hms(secs: i64) -> String {
 }
 
 /// The local zone's UTC offset in effect at `epoch` (seconds).
-fn local_offset_secs(epoch: i64) -> i64 {
+pub(crate) fn local_offset_secs(epoch: i64) -> i64 {
     #[allow(irrefutable_let_patterns)] // time_t is 32-bit on some targets
     let Ok(t) = libc::time_t::try_from(epoch) else { return 0 };
     // SAFETY: localtime_r only writes into the zeroed `tm` we own.

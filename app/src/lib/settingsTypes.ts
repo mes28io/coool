@@ -37,6 +37,8 @@ export interface AppPrefs {
   menubar?: MenuBarPrefs | null;
   /** "Keep chats running when coool quits" (on by default; APP_SPEC "Chats that outlive the app"). Older backends: absent. */
   keep_chats?: boolean | null;
+  /** "When a chat hits its usage limit" (CHAT_SPEC "Usage limits"): ask (default) or resume at reset automatically. Older backends: absent. */
+  limit_resume?: "ask" | "auto" | null;
 }
 
 /** What the menu bar item shows beside its glyph (menubar/model.rs `Mode`). */

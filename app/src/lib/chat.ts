@@ -11,6 +11,7 @@ import { isStopReason } from "./stopped";
 import { permissionWhat } from "./toolNames";
 import { nextFrame } from "./frame";
 import { splitContext } from "./view3dRules";
+import { CONTINUE_TEXT, promptPhase, resumePhase, type LimitItem } from "./limitRules";
 
 /** A prompt for the composer's history: without the 3D panel's context line (it goes again with the next pick). */
 const promptText = (t: string) => splitContext(t).text;
@@ -31,7 +32,8 @@ export interface OpenFailed {
 }
 
 export type ChatItem =
-  | { kind: "prompt"; key: string; id: string; text: string; ts: number; unsent?: boolean; attachments?: Attachment[] }
+  /** `byCoool`: sent by coool itself (the resume after a usage limit, CHAT_SPEC "Usage limits"). */
+  | { kind: "prompt"; key: string; id: string; text: string; ts: number; unsent?: boolean; attachments?: Attachment[]; byCoool?: boolean }
   /** A steering note the agent took in mid-turn, where it took it in (its `user_message` echo). */
   | { kind: "note"; key: string; id: string; noteId: string; text: string; ts: number; state: "picked_up" | "interrupted"; toolId: string | null; attachments?: Attachment[] }
   | { kind: "text"; key: string; id: string; text: string; ts: number; streaming: boolean; parent: string | null; model: string | null }
@@ -73,7 +75,9 @@ export type ChatItem =
   | { kind: "notice"; key: string; level: "info" | "warn" | "error"; text: string; needsTerminal: boolean; ts: number }
   | { kind: "turn"; key: string; ts: number; durationMs: number; ok: boolean; failed: boolean; tools: number; tokens: number | null }
   | { kind: "exited"; key: string; ts: number; code: number | null }
-  | ({ kind: "open_failed"; key: string; ts: number } & OpenFailed);
+  | ({ kind: "open_failed"; key: string; ts: number } & OpenFailed)
+  /** The turn failed on the plan's usage limit (CHAT_SPEC "Usage limits"): the notice with its choices. */
+  | LimitItem;
 
 /** A steering note: text sent to the agent while it works (see lib/steer.ts). */
 export type NoteState = "queued" | "picked_up" | "interrupted" | "unused" | "cancelled";
@@ -178,6 +182,8 @@ export interface Chat {
   account: string | null;
   /** Claude Platform: what its turns cost so far, in USD, by the CLI's count (API-key chats only). */
   costUsd: number;
+  /** coool just sent its resume after a usage limit: the next echo of that text is coool's own. */
+  limitSending: boolean;
 }
 
 const AGENT_TOOLS = /^(task|agent|subagent|spawn_agent)$/i;
@@ -224,6 +230,7 @@ export function emptyChat(id: number, info?: Partial<ChatInfo>): Chat {
     replayed: false,
     account: info?.account ?? null,
     costUsd: 0,
+    limitSending: false,
   };
 }
 
@@ -318,7 +325,20 @@ export function applyEvents(c0: Chat, events: ChatEvent[]): Chat {
             break;
           }
         }
-        its().push({ kind: "prompt", key, id: e.id, text: e.text, ts: e.ts, ...(e.attachments?.length ? { attachments: e.attachments } : {}) });
+        {
+          // A prompt ends what an open usage limit would resume (the person took over), unless it is coool's own resume.
+          const byCoool = c.limitSending && e.text === CONTINUE_TEXT;
+          if (e.steer !== true) {
+            const li = findLast((x) => x.kind === "limit");
+            if (li >= 0) {
+              const it = (items ?? c.items)[li] as LimitItem;
+              const phase = promptPhase(it.phase, e.text, c.limitSending);
+              if (phase !== it.phase) patch(li, { phase });
+            }
+            c = { ...c, limitSending: false };
+          }
+          its().push({ kind: "prompt", key, id: e.id, text: e.text, ts: e.ts, ...(e.attachments?.length ? { attachments: e.attachments } : {}), ...(byCoool ? { byCoool: true } : {}) });
+        }
         c = { ...c, prompts: c.prompts[c.prompts.length - 1] === promptText(e.text) ? c.prompts : [...c.prompts, promptText(e.text)].slice(-200), turnStart: c.turnStart ?? e.ts, turnOut0: c.turnStart === null ? c.tokens.output : c.turnOut0 };
         break;
       }
@@ -486,7 +506,7 @@ export function applyEvents(c0: Chat, events: ChatEvent[]): Chat {
             const it = a[i];
             if (it.kind === "turn") break;
             if (it.kind === "tool") tools++;
-            if (it.kind === "notice" && it.level === "error") failed = true;
+            if ((it.kind === "notice" && it.level === "error") || it.kind === "limit") failed = true;
           }
           const out = c.tokens.output - c.turnOut0;
           its().push({ kind: "turn", key, ts: e.ts, durationMs: e.duration_ms, ok: e.ok, failed, tools, tokens: out > 0 ? out : null });
@@ -503,6 +523,18 @@ export function applyEvents(c0: Chat, events: ChatEvent[]): Chat {
       case "notice":
         its().push({ kind: "notice", key, level: e.level, text: e.text, needsTerminal: e.needs_terminal, ts: e.ts });
         break;
+      case "limit":
+        its().push({ kind: "limit", key, seq: e.seq, ts: e.ts, provider: e.provider, window: e.window ?? null, resetsMs: e.resets_ms ?? null, resetSource: e.reset_source ?? "unknown", text: e.text ?? "", phase: "ask", fireAtMs: null, auto: false });
+        break;
+      case "limit_resume": {
+        const i = findLast((x) => x.kind === "limit" && x.seq === e.limit_seq);
+        if (i >= 0) {
+          const it = (items ?? c.items)[i] as LimitItem;
+          patch(i, { phase: resumePhase(it.phase, e.state), fireAtMs: e.state === "armed" ? e.at_ms : e.state === "cancelled" ? null : it.fireAtMs, auto: e.state === "armed" ? !!e.auto : it.auto });
+        }
+        if (e.state === "sent") c = { ...c, limitSending: true };
+        break;
+      }
       case "open_failed": {
         const f: OpenFailed = { error: e.error ?? "", reason: e.reason ?? "other", cliVersion: e.cli_version ?? null, resumed: !!e.resumed, unsent: e.unsent ?? [] };
         const ids = new Set(f.unsent.map((u) => u.id));

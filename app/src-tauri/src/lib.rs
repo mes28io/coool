@@ -125,6 +125,8 @@ struct Core {
     confirm_quit: AtomicBool,
     /// Settings > General: "Keep chats running when coool quits" (on by default; chathost.rs).
     keep_chats: AtomicBool,
+    /// "When a chat hits its usage limit": resume at reset automatically (else ask). CHAT_SPEC "Usage limits".
+    limit_auto: AtomicBool,
     /// The chat hosts this app is connected to (chathost.rs).
     hosts: chathost::Hosts,
     /// Settings > General: "Prevent sleep while agents are working" (see [`power`]).
@@ -347,6 +349,10 @@ struct ChatRow {
     /// APP_SPEC "Claude Platform": the id of the API key it is billed to; None: the subscription.
     #[serde(skip_serializing_if = "Option::is_none")]
     account: Option<String>,
+    /// CHAT_SPEC "Usage limits": its latest usage limit and what became of it, the reset filled from the plan usage
+    /// reading when the CLI gave none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit: Option<coool_core::chat::limit::LimitStatus>,
 }
 
 #[derive(Clone, Serialize)]
@@ -409,6 +415,11 @@ impl Core {
                 .collect();
             // Helpers whose caller is gone stop (no orphan keeps spending).
             self.ladder.reap(&mut hub);
+            // Usage limits: armed resumes of this process's chats fire by the wall clock; new limits the setting arms.
+            let arm = hub.limit_tick(lid::now_ms(), self.limit_auto.load(Ordering::Relaxed));
+            if !arm.is_empty() {
+                self.limit_arm(&mut hub, arm);
+            }
             let keep = self.keep_chats.load(Ordering::Relaxed);
             let chats: Vec<ChatRow> = hub
                 .chats()
@@ -428,6 +439,7 @@ impl Core {
                     running: c.running,
                     helper: self.ladder.helper_row(c.id),
                     account: c.account,
+                    limit: c.limit.map(|l| self.limit_filled(l)),
                 })
                 .collect();
             // Claude Platform: remember which account each chat's session runs on (a resume keeps it).
@@ -602,6 +614,41 @@ impl Core {
             t.emit(seq, u.event, collected, built, t2.elapsed(), bytes, &u.changed, &self.published.lock().unwrap());
         }
         loading
+    }
+
+    /// A limit with no reset from the CLI gets the one coool's plan usage reading gives (`reset_source: usage`).
+    fn limit_filled(&self, mut l: coool_core::chat::limit::LimitStatus) -> coool_core::chat::limit::LimitStatus {
+        if l.resets_ms.is_none()
+            && let Some(u) = self.usage.get(l.provider)
+            && let Some((r, label)) = coool_core::chat::limit::reset_from_usage(&u.windows, lid::now_ms())
+        {
+            l.resets_ms = Some(r);
+            l.reset_source = coool_core::chat::limit::ResetSource::Usage;
+            l.window = l.window.or(Some(label));
+        }
+        l
+    }
+
+    /// "Resume at reset automatically": arms these chats' new limits (a hosted chat's call goes to its host on a thread
+    /// of its own, so the refresher never waits for a host). A limit whose reset is unknown everywhere is left to the
+    /// person (the notice offers "Try again in 30 min").
+    fn limit_arm(&self, hub: &mut Hub, arm: Vec<(usize, coool_core::chat::limit::LimitStatus)>) {
+        for (id, l) in arm {
+            let resets_ms = self.limit_filled(l.clone()).resets_ms;
+            let Some(c) = hub.chat_mut(id).filter(|_| resets_ms.is_some()) else { continue };
+            let a = coool_core::chat::limit::LimitAction::Arm { limit_seq: l.seq, resets_ms, auto: true };
+            match c.host_proxy() {
+                Some(mut p) => {
+                    thread::spawn(move || {
+                        let _ = p.limit_action(&a);
+                    });
+                }
+                None => {
+                    let _ = c.limit_action(&a);
+                }
+            }
+        }
+        self.pump_waker.kick();
     }
 
     /// Ask the refresher for a refresh now rather than at its next tick.
@@ -1050,6 +1097,25 @@ fn chat_send(core: State<'_, Arc<Core>>, id: usize, text: String, attachments: O
     core.with_chat(id, |c| c.send_with(&text, &atts))
 }
 
+/// A choice on a chat's usage-limit notice (CHAT_SPEC "Usage limits"). An arm without a reset from the CLI takes the
+/// plan usage reading's.
+#[tauri::command(async)]
+fn chat_limit(core: State<'_, Arc<Core>>, id: usize, action: coool_core::chat::limit::LimitAction) -> Res<()> {
+    use coool_core::chat::limit::LimitAction;
+    let action = match action {
+        LimitAction::Arm { limit_seq, resets_ms: None, auto } => {
+            let l = core.hub.lock().unwrap().chat(id).and_then(|c| c.limit());
+            let resets_ms = l.map(|l| core.limit_filled(l)).and_then(|l| l.resets_ms);
+            LimitAction::Arm { limit_seq, resets_ms, auto }
+        }
+        a => a,
+    };
+    let r = core.with_chat(id, |c| c.limit_action(&action));
+    core.pump_waker.kick();
+    core.kick();
+    r
+}
+
 #[tauri::command(async)]
 fn chat_interrupt(core: State<'_, Arc<Core>>, id: usize) -> Res<()> {
     core.notifier.user_stopped(id);
@@ -1471,12 +1537,15 @@ struct AppPrefs {
     /// "Keep chats running when coool quits" (chathost.rs). Absent in a `prefs_set`: left as it is.
     #[serde(default)]
     keep_chats: Option<bool>,
+    /// "When a chat hits its usage limit": "ask" or "auto" (CHAT_SPEC "Usage limits"). Absent in a `prefs_set`: left as it is.
+    #[serde(default)]
+    limit_resume: Option<String>,
 }
 
 #[tauri::command(async)]
 fn prefs_get(core: State<'_, Arc<Core>>) -> AppPrefs {
     let s = settings::load(core.selftest.as_ref());
-    AppPrefs { confirm_quit: s.confirm_quit, prevent_sleep: s.prevent_sleep, notify: s.notify, open_with: s.open_with, building: s.building, lid: Some(s.lid), menubar: Some(s.menubar), keep_chats: Some(s.keep_chats) }
+    AppPrefs { confirm_quit: s.confirm_quit, prevent_sleep: s.prevent_sleep, notify: s.notify, open_with: s.open_with, building: s.building, lid: Some(s.lid), menubar: Some(s.menubar), keep_chats: Some(s.keep_chats), limit_resume: Some(s.limit_resume) }
 }
 
 /// Saves and applies them at once (the power assertion is taken or released right here, and so is the lid hold).
@@ -1505,6 +1574,11 @@ fn prefs_set(core: State<'_, Arc<Core>>, prefs: AppPrefs) -> Res<()> {
     if let Some(k) = prefs.keep_chats {
         chathost::set_keep(&core, k);
         s.keep_chats = k;
+    }
+    if let Some(l) = prefs.limit_resume {
+        let l = if l == "auto" { l } else { "ask".to_string() };
+        core.limit_auto.store(l == "auto", Ordering::Relaxed);
+        s.limit_resume = l;
     }
     s.confirm_quit = prefs.confirm_quit;
     s.prevent_sleep = prefs.prevent_sleep;
@@ -1895,6 +1969,13 @@ mod settings {
         /// Settings > General: "Keep chats running when coool quits" (APP_SPEC "Chats that outlive the app").
         #[serde(default = "yes")]
         pub keep_chats: bool,
+        /// "When a chat hits its usage limit": "ask" (the default) or "auto" (resume at reset automatically).
+        #[serde(default = "ask")]
+        pub limit_resume: String,
+    }
+
+    fn ask() -> String {
+        "ask".into()
     }
 
     fn system() -> String {
@@ -1907,7 +1988,7 @@ mod settings {
 
     impl Default for Settings {
         fn default() -> Self {
-            Settings { insights: false, show_automation: false, pilot_log: true, confirm_quit: true, prevent_sleep: false, lid: Default::default(), notify: Default::default(), open_with: system(), onboarded: false, building: Vec::new(), update_checks: true, update_clis: false, menubar: Default::default(), keep_chats: true }
+            Settings { insights: false, show_automation: false, pilot_log: true, confirm_quit: true, prevent_sleep: false, lid: Default::default(), notify: Default::default(), open_with: system(), onboarded: false, building: Vec::new(), update_checks: true, update_clis: false, menubar: Default::default(), keep_chats: true, limit_resume: ask() }
         }
     }
 
@@ -2302,6 +2383,7 @@ pub fn run() {
         show_automation: AtomicBool::new(prefs.show_automation),
         confirm_quit: AtomicBool::new(prefs.confirm_quit),
         keep_chats: AtomicBool::new(prefs.keep_chats),
+        limit_auto: AtomicBool::new(prefs.limit_resume == "auto"),
         hosts: chathost::Hosts::default(),
         power: Mutex::new(power::Keeper::new(power::system(), prefs.prevent_sleep)),
         lid: Mutex::new(lid),
@@ -2381,6 +2463,7 @@ pub fn run() {
             start_chat,
             chat_send,
             chat_interrupt,
+            chat_limit,
             chat_steer,
             chat_steer_cancel,
             chat_set_model,

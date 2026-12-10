@@ -1380,6 +1380,15 @@ export function mockBackend(): Backend {
     void c.failOpen("hey");
     void import("../store").then(({ useStore }) => setTimeout(() => useStore.getState().open({ kind: "chat", id: c.id }), 300));
   }
+  // `?limit=ask|armed|unknown`: a chat whose turn hit the plan's usage limit (CHAT_SPEC "Usage limits"), opened on load.
+  const limitKind = new URLSearchParams(location.search).get("limit");
+  if (limitKind === "ask" || limitKind === "armed" || limitKind === "unknown") {
+    const c = newChat("claude", `${HOME}/code/atlas`, {}, 0);
+    void c.seed(["Migrate the invoices table to the new schema"], now - 40 * 60_000).then(() => {
+      c.hitLimit(limitKind);
+      void import("../store").then(({ useStore }) => setTimeout(() => useStore.getState().open({ kind: "chat", id: c.id }), 300));
+    });
+  }
   // `?needs=demo`: more for the Needs you page (the notes chat above already asks to run something, atlas to edit):
   // a chat with a pending question, one whose Browser step the device gate asks about, and a plan to approve.
   if (location.search.includes("needs=demo")) {
@@ -1980,6 +1989,12 @@ export function mockBackend(): Backend {
     mediaCopy: async () => {},
     async chatInterrupt(id) {
       chats[id]?.interrupt();
+    },
+    async chatLimit(id, action) {
+      const c = chats[id];
+      if (!c) throw new Error("no such chat");
+      c.limitAction(action);
+      emitSoon();
     },
     async chatSteer(id, text, now) {
       const c = chats[id];

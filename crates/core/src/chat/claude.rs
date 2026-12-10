@@ -324,6 +324,10 @@ pub(crate) struct Claude {
     early: Vec<(String, String)>,
     /// The session could not be opened (a failed `--resume`): the chat is over and takes no more messages.
     open_failed: bool,
+    /// This turn's usage limit as far as the CLI said (a refusing `rate_limit_event` comes before the error message
+    /// and the failed `result`), and whether its `limit` event went out (one per turn).
+    limit: Option<limit::LimitHit>,
+    limit_shown: bool,
 }
 
 /// Ladder's playbook skill (from coool's own plugin): loaded by the lead, never offered in the composer.
@@ -474,6 +478,8 @@ impl Claude {
             compacting: false,
             early: Vec::new(),
             open_failed: false,
+            limit: None,
+            limit_shown: false,
         }
     }
 
@@ -925,6 +931,18 @@ impl Claude {
             if text.trim().is_empty() {
                 return;
             }
+            // A usage limit: "You've hit your 5-hour limit · resets 9pm (…)" (`error: "rate_limit"`), CHAT_SPEC "Usage limits".
+            let now = now_ms();
+            let words = limit::claude_text(&text, now, limit::local_offset(now));
+            if words.is_some() || (v["error"] == "rate_limit" && self.limit.is_some()) {
+                let mut h = words.unwrap_or_default();
+                if let Some(info) = limit::claude_rate_limit_info(&v["apiErrorParams"]["rate_limit_info"]) {
+                    h.merge(info);
+                }
+                self.last_error = Some(text.clone());
+                self.show_limit(h, o);
+                return;
+            }
             let e = if text.contains("isn't available in this environment") {
                 ChatEventKind::needs_terminal(text)
             } else if v["error"].is_string() || v["isApiErrorMessage"].as_bool() == Some(true) {
@@ -1107,11 +1125,23 @@ impl Claude {
                 .map(str::to_string)
                 .or_else(|| v["errors"].as_array().map(|a| a.iter().filter_map(|e| e.as_str()).collect::<Vec<_>>().join("\n")).filter(|s| !s.is_empty()))
                 .unwrap_or_else(|| v["subtype"].as_str().unwrap_or("error").replace('_', " "));
-            // Often already reported by the error message that preceded the result.
-            if self.last_error.as_deref() != Some(text.as_str()) {
+            let now = now_ms();
+            let words = limit::claude_text(&text, now, limit::local_offset(now));
+            if words.is_some() || self.limit.is_some() {
+                self.show_limit(words.unwrap_or_default(), o);
+            } else if self.last_error.as_deref() != Some(text.as_str()) {
+                // Often already reported by the error message that preceded the result.
                 o.ev(error_notice(text));
             }
+        } else if ok && let Some(t) = v["result"].as_str() {
+            // Some versions end a refused turn with a result that isn't flagged as an error.
+            let now = now_ms();
+            if let Some(h) = limit::claude_text(t, now, limit::local_offset(now)) {
+                self.show_limit(h, o);
+            }
         }
+        self.limit = None;
+        self.limit_shown = false;
         self.last_error = None;
         // (The cut turn's notes may be written already: the turn they start is not an interrupted one.)
         if self.cmds.is_empty() || (self.cut.is_some() && !self.stopping) {
@@ -1155,6 +1185,26 @@ impl Claude {
 }
 
 /// Errors that only the TUI can fix (logging in) say so.
+impl Claude {
+    /// The turn's `limit` event, once: what the words say, completed by the refusing `rate_limit_event`'s exact reset.
+    fn show_limit(&mut self, words: limit::LimitHit, o: &mut Out) {
+        let mut h = self.limit.take().unwrap_or_default();
+        // The event's epoch reset beats a clock time read from the words; the words name the window as people do.
+        let window = words.window.clone();
+        h.merge(words);
+        if window.is_some() {
+            h.window = window;
+        }
+        if h.text.is_empty() {
+            h.text = "Usage limit reached".into();
+        }
+        if !std::mem::replace(&mut self.limit_shown, true) {
+            o.ev(h.clone().event(Provider::Claude));
+        }
+        self.limit = Some(h);
+    }
+}
+
 fn error_notice(text: String) -> ChatEventKind {
     let needs_terminal = text.contains("/login");
     ChatEventKind::Notice { level: NoticeLevel::Error, text, needs_terminal }
@@ -1387,9 +1437,13 @@ impl Backend for Claude {
                 if !self.api_key {
                     crate::usage::observe_claude_rate_limit_event(&v);
                 }
-                let info = &v["rate_limit_info"];
-                if info["status"] == "rejected" {
-                    o.ev(ChatEventKind::notice(NoticeLevel::Error, "Usage limit reached"));
+                // A refusal: the turn fails on the limit. Its `limit` event goes out with the error message or the
+                // failed result that follow (one per turn), with this event's exact reset and window.
+                if let Some(h) = limit::claude_rate_limit_info(&v["rate_limit_info"]) {
+                    match &mut self.limit {
+                        Some(l) => l.merge(h),
+                        None => self.limit = Some(h),
+                    }
                 }
             }
             _ => {}
@@ -2510,5 +2564,41 @@ mod tests {
         c.on_line(&ev(r#"{"type":"message_start","message":{"id":"m2","model":"claude-x"}}"#), &mut o);
         c.on_line(&ev(r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"abcdefgh"}}"#), &mut o);
         assert!(matches!(o.events.last(), Some(ChatEventKind::LiveOutput { tokens: 2 })), "estimate restarts per response");
+    }
+
+    /// A usage limit as Claude Code 2.1 reports it (shapes from real transcripts, `claude -p` stream-json): the
+    /// refusing `rate_limit_event`, the synthetic error message, the failed result. One `limit` event, no error notice.
+    #[test]
+    fn usage_limit_is_one_limit_event() {
+        let text = "You've hit your 5-hour limit · resets 9pm (Europe/Istanbul)";
+        let lines = [
+            json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 1794679200u64, "rateLimitType": "five_hour", "overageStatus": "rejected", "overageDisabledReason": "org_level_disabled", "isUsingOverage": false}, "session_id": "s1"}),
+            json!({"type": "assistant", "message": {"id": "m1", "model": "<synthetic>", "role": "assistant", "content": [{"type": "text", "text": text}]}, "parent_tool_use_id": null, "session_id": "s1", "error": "rate_limit"}),
+            json!({"type": "result", "subtype": "success", "is_error": true, "result": text, "duration_ms": 10, "session_id": "s1"}),
+        ];
+        let mut c = Claude::new(&opts());
+        let mut o = Out::default();
+        for l in &lines {
+            c.on_line(&l.to_string(), &mut o);
+        }
+        let limits: Vec<_> = o.events.iter().filter(|e| matches!(e, ChatEventKind::Limit { .. })).collect();
+        assert_eq!(limits.len(), 1, "{:?}", o.events);
+        let ChatEventKind::Limit { provider, window, resets_ms, reset_source, text: t } = limits[0] else { unreachable!() };
+        assert_eq!((*provider, window.as_deref(), *resets_ms, *reset_source), (Provider::Claude, Some("5-hour"), Some(1_794_679_200_000), limit::ResetSource::Cli));
+        assert_eq!(t, text);
+        assert!(!o.events.iter().any(|e| matches!(e, ChatEventKind::Notice { level: NoticeLevel::Error, .. })), "{:?}", o.events);
+        // The next turn starts clean: a plain failure is an error notice again.
+        let mut o = Out::default();
+        c.on_line(&json!({"type": "result", "subtype": "error_during_execution", "is_error": true, "result": "boom", "duration_ms": 1}).to_string(), &mut o);
+        assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::Notice { level: NoticeLevel::Error, .. })) && !o.events.iter().any(|e| matches!(e, ChatEventKind::Limit { .. })));
+        // The words alone (no event): the window and a clock-time reset from them.
+        let mut o = Out::default();
+        c.on_line(&json!({"type": "result", "subtype": "success", "is_error": true, "result": "You've hit your weekly limit · resets 9pm", "duration_ms": 1}).to_string(), &mut o);
+        assert!(matches!(&o.events[..], [ChatEventKind::Limit { window: Some(w), resets_ms: Some(_), .. }, ..] if w == "Weekly"), "{:?}", o.events);
+        // A refusal the turn got past (overage, a retry) is nothing.
+        let mut o = Out::default();
+        c.on_line(&lines[0].to_string(), &mut o);
+        c.on_line(&json!({"type": "result", "subtype": "success", "is_error": false, "result": "done", "duration_ms": 1}).to_string(), &mut o);
+        assert!(!o.events.iter().any(|e| matches!(e, ChatEventKind::Limit { .. } | ChatEventKind::Notice { .. })), "{:?}", o.events);
     }
 }
