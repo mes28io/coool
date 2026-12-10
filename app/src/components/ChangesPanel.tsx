@@ -3,7 +3,8 @@
 // crates/core/src/changes through lib/changes.ts; this file only draws it and asks.
 //
 // Views: Unreviewed (what isn't kept yet), All (since the chat started), or one turn. Keys while the panel has focus:
-// j / k next and previous hunk, ] / [ next and previous file, Enter folds the file. Nothing destructive is on a key.
+// j / k next and previous hunk, ] / [ next and previous file, Enter folds the file, c a review note on the selected
+// lines (or the hunk's changed lines). Nothing destructive is on a key.
 
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -14,6 +15,8 @@ import { type Chat, useChats } from "../lib/chat";
 import { changesKeep, changesUndo, setSplitPref, setTellAgentPref, splitPref, tellAgentPref, type ChangesTarget } from "../lib/changes";
 import { COMMIT_ASK, commitDraft, splitPath, totals, undoNote, unifiedText, type ChangeSet, type FileChange, type HunkView, type Outcome, type Scope } from "../lib/changesRules";
 import { queueAgentNote } from "../lib/changeNotes";
+import { openDraft, reviewKey, type ReviewKey } from "../lib/reviewNotes";
+import { anchorFromKeys } from "./ReviewNotes";
 import { ago } from "../lib/format";
 import { useStore } from "../store";
 import { DiffBody, StatusMark } from "./DiffView";
@@ -59,6 +62,8 @@ export function ChangesPanel({
   const readOnly = !!data?.git?.busy;
   const turnN = scope.startsWith("turn:") ? Number(scope.slice(5)) : null;
   const turn = turnN ? data?.turns.find((t) => t.n === turnN) : null;
+  // Review notes on lines (ReviewNotes.tsx): this chat's, or an ended session's (its ended-chat composer sends them).
+  const review = reviewKey(chat?.id, chat ? null : target);
 
   useEffect(() => {
     if (!note) return;
@@ -128,6 +133,10 @@ export function ChangesPanel({
     else if (e.key === "Enter" && focus) {
       const p = files[focus.f]?.path;
       if (p) setFolded((s) => (s.has(p) ? new Set([...s].filter((x) => x !== p)) : new Set(s).add(p)));
+    } else if (e.key === "c" && review !== null && root.current) {
+      const a = anchorFromKeys(root.current, files, focus);
+      if (!a) return;
+      openDraft(review, a);
     } else return;
     e.preventDefault();
   };
@@ -231,6 +240,7 @@ export function ChangesPanel({
                 onOpen={(line) => target && void api().changesOpen(target.cwd, f.path, line).catch((e) => setNote({ text: String(e), bad: true }))}
                 onReveal={() => void api().attachReveal(f.path).catch((e) => setNote({ text: String(e), bad: true }))}
                 chat={chat}
+                review={review}
               />
             ))}
           </div>
@@ -444,6 +454,7 @@ function FileCard({
   onOpen,
   onReveal,
   chat,
+  review,
 }: {
   f: FileChange;
   index: number;
@@ -467,6 +478,7 @@ function FileCard({
   onOpen: (line: number) => void;
   onReveal: () => void;
   chat: Chat | null;
+  review: ReviewKey | null;
 }) {
   const [dir, name] = splitPath(f.rel);
   const gone = f.status === "undone" || f.status === "unchanged";
@@ -573,7 +585,7 @@ function FileCard({
       {showHunks && f.hunks.length > 0 && (
         <div className={cx("mx-3 mb-3 overflow-hidden rounded-[10px] border border-hairline bg-bg", f.busy && "border-[color-mix(in_oklab,var(--status-running)_35%,var(--border))]")}>
           <LazyDiff f={f} eager={eager} scroller={scroller}>
-            {() => <DiffBody file={f} split={split} foldKept={scope !== "pending"} slots={{
+            {() => <DiffBody file={f} split={split} foldKept={scope !== "pending"} review={review} slots={{
                 actions: hunkActions,
                 focused,
                 menu: (h, _i, at) => changesHunkMenu(f, h, { copyText: (t) => copyText(t), open: onOpen, keep: () => onKeep(h), undo: () => onUndo(h), locked, ...at }),

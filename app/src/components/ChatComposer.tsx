@@ -34,6 +34,9 @@ import { View3dChips } from "./View3dChips";
 import { clearPick, useView3dPicks } from "../lib/view3d";
 import { EMPTY_PICK, withContext } from "../lib/view3dRules";
 import { addFiles, listenDrops, readyAttachments, useAttach, useDrafts } from "../lib/attach";
+import { clearNotes, reviewNotesOf, useReviewNotes, useReviewSend } from "../lib/reviewNotes";
+import { withReviewNotes } from "../lib/reviewRules";
+import { ReviewChips } from "./ReviewNotes";
 
 type Native = "model" | "clear" | "context" | "status" | "usage" | "mode" | "changes" | "restart";
 /** Handled here and never sent (CHAT_SPEC "Slash commands"). `only`: for one provider. */
@@ -237,7 +240,9 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
   const send = (raw?: string, now = false) => {
     const t = (raw ?? text).trim();
     const { atts, reading } = raw === undefined ? readyAttachments(chat.id) : { atts: [], reading: false };
-    if ((!t && !atts.length) || disabled || reading) return;
+    // Review notes on diff lines (ReviewNotes.tsx) go after the message, not with a slash command; alone if nothing is typed.
+    const notes = raw === undefined && !t.startsWith("/") ? reviewNotesOf(chat.id) : [];
+    if ((!t && !atts.length && !notes.length) || disabled || reading) return;
     // `/restart [message]`: coool's own, also while a turn runs (asked first then).
     const restart = atts.length ? null : parseRestart(t);
     if (restart) {
@@ -251,10 +256,12 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
     if (native) return runNative(native);
     // What the person picked in the 3D panel goes with this message (not with a slash command), then the chips clear.
     const pick = t.startsWith("/") ? undefined : useView3dPicks.getState().byChat[chat.id];
-    const out = withContext(t, pick ?? EMPTY_PICK);
+    const said = withReviewNotes(t, notes);
+    const out = withContext(said, pick ?? EMPTY_PICK);
     // The chips clear once the message went (a refused or failed send keeps them), unless the pick changed meanwhile.
     const sentOk = () => {
-      if (pick && out !== t && useView3dPicks.getState().byChat[chat.id] === pick) clearPick(chat.id);
+      if (pick && out !== said && useView3dPicks.getState().byChat[chat.id] === pick) clearPick(chat.id);
+      if (notes.length) clearNotes(chat.id, notes.map((n) => n.id));
     };
     if (atts.length) {
       // While a turn runs, they go with a steering note (both CLIs take images mid-turn); else a message of their own.
@@ -286,6 +293,9 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
     void chatCall(chat.id, () => api().chatSend(chat.id, out)).then((ok) => ok && sentOk());
   };
   sendRef.current = () => send();
+  // ⌘↵ in a review note's field sends from here: what is typed, and every note.
+  useReviewSend(chat.id, () => sendRef.current());
+  const noteN = useReviewNotes(chat.id).length;
 
   const pick = (it: MenuItem, run: boolean) => {
     // Tab completes `/restart ` so a message can follow it; Enter restarts.
@@ -345,7 +355,7 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
     }
   };
 
-  const can = (!!text.trim() || readyN > 0) && readingN === 0 && !disabled && !(working && (chat.pendingPermission || chat.pendingQuestion) && !text.trim().startsWith("/"));
+  const can = (!!text.trim() || readyN > 0 || noteN > 0) && readingN === 0 && !disabled && !(working && (chat.pendingPermission || chat.pendingQuestion) && !text.trim().startsWith("/"));
   // Fallback (no chat_steer in the backend): held notes go out as one prompt when the turn ends.
   useEffect(() => {
     if (!working) flushLocal(chat);
@@ -453,6 +463,7 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
           <VoiceStrip target={voiceId} compact={compact} />
           <AttachTray chat={chat.id} />
           <View3dChips chat={chat.id} />
+          <ReviewChips k={chat.id} empty={!text.trim()} canSend={can && !text.trim().startsWith("/")} onSend={() => send()} />
           <div className="relative">
           <FixLayer target={voiceId} ta={ta} text={text} />
           <textarea

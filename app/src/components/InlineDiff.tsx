@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../lib/backend";
 import type { FileChange } from "../lib/changesRules";
+import type { ReviewKey } from "../lib/reviewNotes";
 import { lineCounts, relPath, wordDiff } from "../lib/mission";
 import { DiffBody } from "./DiffView";
 import { IFile } from "./icons";
@@ -33,9 +34,10 @@ export interface PreviewReq {
 
 /**
  * Without `onAllow` / `onDeny` it is the diff alone (the Needs you page puts the answer below it); `tall` lets it
- * grow. `preview`: the request itself, for the full-context diff.
+ * grow. `preview`: the request itself, for the full-context diff. `review`: the chat whose review notes its lines
+ * take (the timeline's request; ReviewNotes.tsx).
  */
-export function InlineDiff({ path, pairs, root, onAllow, onDeny, tall, preview }: { path: string; pairs: [string, string][]; root: string; onAllow?: () => void; onDeny?: () => void; tall?: boolean; preview?: PreviewReq }) {
+export function InlineDiff({ path, pairs, root, onAllow, onDeny, tall, preview, review = null }: { path: string; pairs: [string, string][]; root: string; onAllow?: () => void; onDeny?: () => void; tall?: boolean; preview?: PreviewReq; review?: ReviewKey | null }) {
   const [full, setFull] = useState<FileChange | null>(null);
   const key = preview ? JSON.stringify([root, preview.tool, preview.input]) : "";
   useEffect(() => {
@@ -84,7 +86,7 @@ export function InlineDiff({ path, pairs, root, onAllow, onDeny, tall, preview }
       {full ? (
         <div className={cx("scroll selectable overflow-y-auto bg-bg", tall ? "max-h-[min(560px,58vh)]" : "max-h-[260px]")}>
           {full.said && <div className="border-b border-hairline px-2.5 py-1.5 text-small text-dim">{full.said}</div>}
-          <DiffBody file={full} split={false} />
+          <DiffBody file={full} split={false} review={review} />
         </div>
       ) : (
         <div className={cx("scroll selectable overflow-y-auto px-2.5 py-2 font-mono text-mono-small text-dim", tall ? "max-h-[min(520px,55vh)]" : "max-h-[168px]")}>

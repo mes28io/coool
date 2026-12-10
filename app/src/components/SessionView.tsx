@@ -2,6 +2,9 @@ import { useShallow } from "zustand/react/shallow";
 import { AttachSource, DropVeil } from "./Attachments";
 import { htmlDrop } from "../lib/attach";
 import { draftOf, setDraft } from "../lib/drafts";
+import { clearNotes, useReviewNotes, useReviewSend } from "../lib/reviewNotes";
+import { withReviewNotes } from "../lib/reviewRules";
+import { ReviewChips } from "./ReviewNotes";
 import { AnimatePresence, motion } from "motion/react";
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BrowserContext, closeNative, recentPages, tabKey, useBrowserState, type OpenPage } from "../lib/browser";
@@ -479,6 +482,8 @@ export function SessionView({
     if (!p) return;
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || keysCaptured(e)) return;
+      // ⌘↵ in a review note's field saves and sends the notes (ReviewNotes.tsx), never answers the request.
+      if ((e.target as Element | null)?.closest?.("[data-review-field]")) return;
       // A page over the panes (Settings, Needs you, the onboarding) or the palette or a sheet has the keys: this pane's
       // request is out of sight.
       if (answerKeysCovered("pane")) return;
@@ -863,15 +868,19 @@ function ExternalNotice({ session, leaf, compact }: { session: Session; leaf: st
   const [busy, setBusy] = useState(false);
   const cli = session.provider === "codex" ? "Codex" : "Claude";
   // An ended session is just a chat you can keep writing in: the first message reopens it and is sent.
+  // Review notes made in the Changes panel on this session's diffs ride on the message that reopens it.
+  const notes = useReviewNotes(draftKey);
   const send = async () => {
     const t = text.trim();
-    if (!t || busy || !canType) return;
+    const sent = notes;
+    if ((!t && !sent.length) || busy || !canType) return;
     setBusy(true);
     try {
       const id = await resumeSession(elsewhere ? { ...session, cwd: elsewhere } : session, leaf);
       if (id !== undefined) {
-        await api().chatSend(id, t);
+        await api().chatSend(id, withReviewNotes(t, sent));
         setText("");
+        clearNotes(draftKey, sent.map((n) => n.id));
       }
     } catch (e) {
       useStore.getState().toast(`The message wasn't sent: ${e instanceof Error ? e.message : String(e)}`, "error");
@@ -879,6 +888,7 @@ function ExternalNotice({ session, leaf, compact }: { session: Session; leaf: st
       setBusy(false);
     }
   };
+  useReviewSend(draftKey, () => void send());
   if (ended && gone && folder) return <FolderGone session={session} folder={folder} compact={compact} onMade={() => setFolder({ exists: true, moved_to: [] })} onElsewhere={setElsewhere} />;
   // Clicking the empty box (or pressing a key in it) with nothing typed yet is enough to bring the full composer back.
   return (
@@ -889,6 +899,9 @@ function ExternalNotice({ session, leaf, compact }: { session: Session; leaf: st
         title={canType ? undefined : "This session runs outside coool, so you can't type into it here"}
         data-ended-composer={canType ? "" : undefined}
       >
+        <div className="-mx-3.5 -mt-3 mb-2 empty:hidden">
+          <ReviewChips k={draftKey} empty={!text.trim()} canSend={canType && !busy} onSend={() => void send()} />
+        </div>
         {canType ? (
           <textarea
             value={text}
@@ -917,13 +930,13 @@ function ExternalNotice({ session, leaf, compact }: { session: Session; leaf: st
           <span className="flex-1" />
           <button
             type="button"
-            disabled={!canType || busy || !text.trim()}
+            disabled={!canType || busy || (!text.trim() && !notes.length)}
             onClick={() => void send()}
             title={canType ? "Send (Enter). The chat reopens and carries on." : undefined}
             aria-label="Send"
             className={cx(
               "flex size-[32px] items-center justify-center rounded-[12px] transition-colors",
-              canType && text.trim() && !busy ? "bg-fg text-bg" : "bg-[color-mix(in_oklab,var(--text)_8%,transparent)] text-faint",
+              canType && (text.trim() || notes.length) && !busy ? "bg-fg text-bg" : "bg-[color-mix(in_oklab,var(--text)_8%,transparent)] text-faint",
             )}
           >
             <IArrowUp size={17} strokeWidth={1.9} />
