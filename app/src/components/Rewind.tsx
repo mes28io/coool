@@ -80,7 +80,7 @@ function Body({ ask }: { ask: NonNullable<ReturnType<typeof useRewind.getState>[
         {ask.error && <div className="mt-3 text-small text-err-text">{ask.error}</div>}
       </div>
       <div className="flex items-center gap-2 border-t border-hairline bg-panel/60 px-4 py-3">
-        <span className="min-w-0 flex-1 text-micro text-faint">The files as they are now are kept first: Undo rewind brings them back.</span>
+        <span className="min-w-0 flex-1 text-micro text-faint">The files as they are now are kept first: Undo rewind brings them back, not the turns the agent forgot.</span>
         <Button variant="ghost" onClick={closeRewind} disabled={ask.busy}>
           Cancel
         </Button>

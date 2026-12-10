@@ -267,38 +267,69 @@ fn prepare(core: &Core, t: &Target, at: u64) -> Res<Ctx> {
             }
         },
     }
-    // Can the agent forget the later turns?
+    // Can the agent forget the later turns? Claude Code: the message to resume at; Codex: the turn to revert before.
     let mut keep_at = None;
-    plan.conversation_blocked = match t.provider {
-        Provider::Codex => Some("Codex chats can't drop turns from coool yet.".into()),
-        Provider::Claude => (|| {
-            let id = t.chat.ok_or("This chat isn't open in coool, so its conversation can't be rewound from here.")?;
-            {
-                let hub = core.hub.lock().unwrap();
-                let c = hub.chat(id).ok_or("This chat isn't running in coool any more.")?;
-                if c.session_id().as_deref() != Some(t.session_id.as_str()) {
-                    return Err("This chat's conversation changed; open it again.");
-                }
-                if !c.is_running() {
-                    return Err("This chat has ended: restart it first.");
-                }
-                if c.state() != ChatState::Idle {
-                    return Err("The agent is working: stop it first.");
-                }
+    plan.conversation_blocked = (|| {
+        let id = t.chat.ok_or("This chat isn't open in coool, so its conversation can't be rewound from here.")?;
+        {
+            let hub = core.hub.lock().unwrap();
+            let c = hub.chat(id).ok_or("This chat isn't running in coool any more.")?;
+            if c.session_id().as_deref() != Some(t.session_id.as_str()) {
+                return Err("This chat's conversation changed; open it again.");
             }
-            if n == 1 {
-                return Err("This is the first turn: start a new chat to start over.");
+            if !c.is_running() {
+                return Err("This chat has ended: restart it first.");
             }
-            let path = core.hub.lock().unwrap().transcript_path(Provider::Claude, &t.session_id, None).ok_or("This chat's transcript isn't there.")?;
-            let bytes = std::fs::read(path).map_err(|_| "This chat's transcript can't be read.")?;
-            let cut = rw::claude_cut(&bytes, plan.ts).ok_or("coool can't find that turn in Claude Code's transcript.")?;
-            keep_at = Some(cut.keep.ok_or("Claude Code's transcript has nothing to go on from before that turn (a compaction is in the way).")?);
-            Ok(())
-        })()
-        .err()
-        .map(str::to_string),
-    };
+            if c.state() != ChatState::Idle {
+                return Err("The agent is working: stop it first.");
+            }
+        }
+        if n == 1 {
+            return Err("This is the first turn: start a new chat to start over.");
+        }
+        let path = core.hub.lock().unwrap().transcript_path(t.provider, &t.session_id, None).ok_or("This chat's transcript isn't there.")?;
+        let bytes = std::fs::read(path).map_err(|_| "This chat's transcript can't be read.")?;
+        keep_at = Some(conversation_cut(t.provider, &bytes, plan.ts)?);
+        Ok(())
+    })()
+    .err()
+    .map(str::to_string);
     Ok(Ctx { plan, repo, target, later, keep_at })
+}
+
+/// Where the conversation is cut to drop the turn whose prompt is at `ts` (and every later one), from the chat's
+/// transcript: Claude Code's message to resume at (`--resume-session-at`), Codex's turn to revert before
+/// (`thread/revert`'s `beforeTurnId`). Err: why it can't be (said in the confirmation; only the files can go back).
+fn conversation_cut(provider: Provider, transcript: &[u8], ts: u64) -> Result<String, &'static str> {
+    match provider {
+        Provider::Claude => {
+            let cut = rw::claude_cut(transcript, ts).ok_or("coool can't find that turn in Claude Code's transcript.")?;
+            cut.keep.ok_or("Claude Code's transcript has nothing to go on from before that turn (a compaction is in the way).")
+        }
+        Provider::Codex => {
+            let cut = rw::codex_cut(transcript, ts).ok_or("coool can't find that turn in Codex's history.")?;
+            if !cut.paginated {
+                return Err("Codex keeps this conversation in its older format, whose turns can't be dropped (only threads with a paginated history can be reverted).");
+            }
+            cut.turn.ok_or("Codex's history doesn't record that turn's id, so the conversation can't be cut there.")
+        }
+    }
+}
+
+/// After a Codex chat's rewind restart: waits for Codex's answer to `thread/revert` (sent before the chat takes
+/// anything). Ok(true): the turns are gone; Ok(false): no answer yet; Err: Codex refused (the thread stays whole).
+fn codex_reverted(core: &Core, id: usize, thread: &str) -> Result<bool, String> {
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(30) {
+        if let Some(r) = coool_core::chat::take_revert_outcome(thread) {
+            return r.map(|_| true);
+        }
+        if !core.hub.lock().unwrap().chat(id).is_some_and(|c| c.is_running()) {
+            return Err("Codex stopped before it answered".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(false)
 }
 
 #[tauri::command(async)]
@@ -355,17 +386,25 @@ pub fn rewind_apply(app: tauri::AppHandle, core: tauri::State<'_, Arc<Core>>, ta
     if !files_only {
         let id = target.chat.ok_or("no live chat")?;
         let at = ctx.keep_at.clone().ok_or("no place to cut the conversation")?;
+        let provider = target.provider;
         core.notifier.user_stopped(id);
-        crate::update::hold(&app, Provider::Claude);
-        match Hub::rewind_chat_in(&core.hub, id, &at).map_err(|e| format!("{e:#}")).and_then(|_| crate::chat_restarted(&core, id, Provider::Claude)) {
-            Ok(()) => {
+        crate::update::hold(&app, provider);
+        let r = Hub::rewind_chat_in(&core.hub, id, &at).map_err(|e| format!("{e:#}")).and_then(|_| crate::chat_restarted(&core, id, provider)).and_then(|_| match provider {
+            Provider::Claude => Ok(true),
+            Provider::Codex => codex_reverted(&core, id, &target.session_id),
+        });
+        match r {
+            Ok(answered) => {
                 out.conversation = true;
                 out.message = format!("Rewound to before turn {}: {} left the conversation; {back} restored", ctx.plan.turn, plural(ctx.plan.leaving, "turn"));
+                if !answered {
+                    out.message.push_str(" (Codex is still dropping the turns: the chat says if it can't)");
+                }
             }
             Err(e) => {
                 let _ = core.changes.update_last_rewound(&key, |w| w.files_only = true);
                 out.ok = false;
-                out.message = format!("{back} restored, but Claude Code couldn't be rewound ({e}). The agent still remembers the later turns; Undo rewind brings the files back.");
+                out.message = format!("{back} restored, but {} couldn't be rewound ({e}). The agent still remembers the later turns; Undo rewind brings the files back.", if provider == Provider::Codex { "Codex" } else { "Claude Code" });
             }
         }
         core.publish(&app);
@@ -400,4 +439,25 @@ pub fn rewind_undo(core: tauri::State<'_, Arc<Core>>, target: Target) -> Res<App
         message.push_str("; the conversation stays rewound");
     }
     Ok(Applied { ok: done.refused.is_empty(), message, files: done, conversation: false, turn: w.turn, from: w.from, to: w.to })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A Codex rewind cuts at the prompt's turn id, and is refused (only the files can go back) for a legacy thread or
+    /// a rollout without turn ids.
+    #[test]
+    fn codex_conversation_cut_needs_a_paginated_thread_and_a_turn_id() {
+        let at = coool_core::util::parse_rfc3339_ms("2026-12-10T10:02:00Z").unwrap();
+        let meta = |mode: &str| format!(r#"{{"timestamp":"2026-12-10T10:00:00Z","type":"session_meta","payload":{{"id":"t","history_mode":"{mode}"}}}}"#);
+        let prompt = r#"{"timestamp":"2026-12-10T10:02:00Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-2","item":{"type":"UserMessage","content":[{"type":"text","text":"again"}]}}}"#;
+        let ok = format!("{}\n{prompt}\n", meta("paginated"));
+        assert_eq!(conversation_cut(Provider::Codex, ok.as_bytes(), at), Ok("turn-2".into()));
+        let legacy = format!("{}\n{prompt}\n", meta("legacy"));
+        assert!(conversation_cut(Provider::Codex, legacy.as_bytes(), at).unwrap_err().contains("older format"));
+        let bare = format!("{}\n{}\n", meta("paginated"), r#"{"timestamp":"2026-12-10T10:02:00Z","type":"event_msg","payload":{"type":"user_message","message":"again"}}"#);
+        assert!(conversation_cut(Provider::Codex, bare.as_bytes(), at).unwrap_err().contains("turn's id"));
+        assert!(conversation_cut(Provider::Codex, b"", at).is_err());
+    }
 }

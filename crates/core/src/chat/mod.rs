@@ -15,6 +15,13 @@ pub mod host;
 pub mod limit;
 
 pub use claude::resume_at_once;
+pub use codex::{revert_once, take_revert_outcome};
+
+/// A rewind's cut that no start took (its restart failed): dropped, so a later start resumes the session whole.
+pub fn forget_cut(session: &str) {
+    claude::take_resume_at(session);
+    codex::take_revert(session);
+}
 
 use crate::model::{Provider, Tokens};
 use anyhow::{Context, Result, bail};

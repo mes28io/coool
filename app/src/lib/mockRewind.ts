@@ -36,7 +36,13 @@ export const mockRewind = {
         { rel: "README.md", git_path: "README.md", action: "recreate", added: 20, removed: 0, binary: false, outside: false },
         { rel: "notes/todo.md", git_path: "notes/todo.md", action: "leave", added: 0, removed: 0, binary: false, outside: true, why: "made after the last checkpoint, not during the turns being rewound" },
       ],
-      conversation_blocked: t.provider === "codex" ? "Codex chats can't drop turns from coool yet." : i === 0 ? "This is the first turn: start a new chat to start over." : undefined,
+      // `/legacy` in the folder: a Codex thread in the older format, which can't be reverted.
+      conversation_blocked:
+        i === 0
+          ? "This is the first turn: start a new chat to start over."
+          : t.provider === "codex" && /legacy/.test(t.cwd)
+            ? "Codex keeps this conversation in its older format, whose turns can't be dropped (only threads with a paginated history can be reverted)."
+            : undefined,
     };
   },
   async apply(t: RewindTarget, at: number, filesOnly: boolean): Promise<RewindApplied> {
