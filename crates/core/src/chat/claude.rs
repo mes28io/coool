@@ -258,6 +258,10 @@ pub(crate) struct Claude {
     cost_seen: f64,
     session_id: String,
     resume: Option<String>,
+    /// CHAT_SPEC "Carrying a chat on": `resume` is the source of a fork (`--fork-session`), not this chat's own.
+    fork: Option<Fork>,
+    /// The uuid of the turn's latest main-thread assistant message: where the turn can be forked from.
+    fork_point: Option<String>,
     cwd: String,
     model: String,
     permission_mode: String,
@@ -434,8 +438,11 @@ impl Claude {
         Self {
             api_key: opts.account.is_some(),
             cost_seen: 0.0,
-            session_id: opts.resume.clone().unwrap_or_else(uuid_v4),
+            // A fork gets a conversation of its own, pinned up front like a new chat's.
+            session_id: opts.resume.clone().filter(|_| opts.fork.is_none()).unwrap_or_else(uuid_v4),
             resume: opts.resume.clone(),
+            fork: opts.fork.clone().filter(|_| opts.resume.is_some()),
+            fork_point: None,
             cwd: opts.cwd.clone(),
             model: opts.model.clone().unwrap_or_default(),
             permission_mode: opts.permission_mode.clone().unwrap_or_else(|| "default".into()),
@@ -514,6 +521,16 @@ impl Claude {
             a.push(BYPASS_SWITCH.to_string());
         }
         match &self.resume {
+            // A fork (Claude Code 2.1.341 `--help`: "--fork-session  When resuming, create a new session ID instead of
+            // reusing the original"; `--session-id` with `--resume` "also needs --fork-session"). `--resume-session-at
+            // <message id>` (the Agent SDK's `resumeSessionAt`, not listed in `--help`) keeps the conversation only
+            // through that assistant message.
+            Some(id) if self.fork.is_some() => {
+                a.extend(["--resume".into(), id.clone(), "--fork-session".into(), "--session-id".into(), self.session_id.clone()]);
+                if let Some(at) = self.fork.as_ref().and_then(|f| f.at.clone()) {
+                    a.extend(["--resume-session-at".into(), at]);
+                }
+            }
             Some(id) => a.extend(["--resume".into(), id.clone()]),
             // Chosen up front so the hub can link the transcript before the first turn.
             None => a.extend(["--session-id".into(), self.session_id.clone()]),
@@ -954,6 +971,11 @@ impl Claude {
             o.ev(e);
             return;
         }
+        if parent.is_none()
+            && let Some(u) = v["uuid"].as_str().filter(|u| !u.is_empty())
+        {
+            self.fork_point = Some(u.to_string());
+        }
         if let Some(tool_id) = &parent {
             let u = &msg["usage"];
             let g = |k: &str| u[k].as_u64().unwrap_or(0);
@@ -1154,6 +1176,9 @@ impl Claude {
                 }
             }
             self.ready(o);
+        }
+        if let Some(at) = self.fork_point.take().filter(|_| ok) {
+            o.ev(ChatEventKind::ForkPoint { at });
         }
         o.ev(ChatEventKind::TurnEnd { duration_ms: v["duration_ms"].as_u64().unwrap_or(0), ok });
         if self.api_key
@@ -1650,7 +1675,7 @@ mod tests {
     use crate::chat::testutil::replay;
 
     fn opts() -> ChatOptions {
-        ChatOptions { provider: Provider::Claude, cwd: "/work".into(), resume: None, model: Some("haiku".into()), permission_mode: None, ladder: None, context: None, account: None }
+        ChatOptions { provider: Provider::Claude, cwd: "/work".into(), resume: None, model: Some("haiku".into()), permission_mode: None, ladder: None, context: None, account: None, fork: None }
     }
 
     fn kinds(evs: &[ChatEventKind]) -> Vec<String> {
@@ -1714,6 +1739,43 @@ mod tests {
         assert!(a.windows(2).any(|w| w[0] == "--resume" && w[1] == "abc"));
         assert!(a.windows(2).any(|w| w[0] == "--permission-mode" && w[1] == "plan"));
         assert!(!a.contains(&"--session-id".to_string()));
+    }
+
+    /// CHAT_SPEC "Carrying a chat on": a fork resumes the source with `--fork-session` and a session id of its own
+    /// (pinned up front), and `--resume-session-at` only when forking from a turn.
+    #[test]
+    fn fork_args_and_fork_points() {
+        let src = "3f0c2d1e-0000-4000-8000-0000000000aa";
+        let c = Claude::new(&ChatOptions { resume: Some(src.into()), fork: Some(Fork { at: Some("u-2".into()) }), ..opts() });
+        let a = c.args();
+        let has = |x: &str, y: &str| a.windows(2).any(|w| w[0] == x && w[1] == y);
+        assert_ne!(c.session_id, src, "a conversation of its own");
+        assert!(has("--resume", src) && a.contains(&"--fork-session".to_string()) && has("--session-id", &c.session_id));
+        assert!(has("--resume-session-at", "u-2"));
+        let whole = Claude::new(&ChatOptions { resume: Some(src.into()), fork: Some(Fork::default()), ..opts() }).args();
+        assert!(whole.contains(&"--fork-session".to_string()) && !whole.contains(&"--resume-session-at".to_string()));
+        // A fork without a source is just a new chat.
+        let none = Claude::new(&ChatOptions { fork: Some(Fork::default()), ..opts() }).args();
+        assert!(!none.contains(&"--fork-session".to_string()) && !none.contains(&"--resume".to_string()));
+        // The turn's last main-thread assistant record is its fork point; a subagent's never is; a failed turn has none.
+        let mut c = Claude::new(&opts());
+        let mut o = Out::default();
+        for l in [
+            json!({"type": "assistant", "uuid": "u-1", "parent_tool_use_id": null, "message": {"id": "m1", "model": "x", "content": [{"type": "tool_use", "id": "t1", "name": "Task", "input": {}}]}}),
+            json!({"type": "assistant", "uuid": "u-sub", "parent_tool_use_id": "t1", "message": {"id": "m2", "model": "x", "content": [{"type": "text", "text": "sub"}]}}),
+            json!({"type": "assistant", "uuid": "u-2", "parent_tool_use_id": null, "message": {"id": "m3", "model": "x", "content": [{"type": "text", "text": "done"}]}}),
+            json!({"type": "result", "subtype": "success", "is_error": false, "duration_ms": 5, "result": "done"}),
+        ] {
+            c.on_line(&l.to_string(), &mut o);
+        }
+        let pts: Vec<&str> = o.events.iter().filter_map(|e| if let ChatEventKind::ForkPoint { at } = e { Some(at.as_str()) } else { None }).collect();
+        assert_eq!(pts, ["u-2"]);
+        let at = o.events.iter().position(|e| matches!(e, ChatEventKind::ForkPoint { .. })).unwrap();
+        assert!(matches!(o.events[at + 1], ChatEventKind::TurnEnd { ok: true, .. }), "right before its turn_end");
+        let mut o = Out::default();
+        c.on_line(&json!({"type": "assistant", "uuid": "u-3", "parent_tool_use_id": null, "message": {"id": "m4", "model": "x", "content": [{"type": "text", "text": "x"}]}}).to_string(), &mut o);
+        c.on_line(&json!({"type": "result", "subtype": "error_during_execution", "is_error": true, "duration_ms": 5}).to_string(), &mut o);
+        assert!(!o.events.iter().any(|e| matches!(e, ChatEventKind::ForkPoint { .. })));
     }
 
     #[test]

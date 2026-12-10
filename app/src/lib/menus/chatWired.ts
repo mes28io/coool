@@ -9,6 +9,7 @@ import { useChats } from "../chat";
 import { sessionKey, type Session } from "../types";
 import { renameSession } from "../../components/TitleEdit";
 import { subjectOfKey, triageMenu } from "../triage";
+import { checkGit, continueItem, forkItems, sourceOfSession } from "../carryOn";
 import { agentItems, codeItems, turnFilesItems, fileItems, linkItems, messageItems, projectItems, sessionItems, stepItems, tabItems, type StepMenuIn } from "./chat";
 
 const toast = (e: unknown) => useStore.getState().toast(e instanceof Error ? e.message : String(e), "error");
@@ -46,6 +47,7 @@ export function sessionMenu(s: Session, rename: () => void): MenuEntry[] {
     folder: s.cwd || null,
     chat: s.chat != null,
     triage: s.nested ? [] : triageMenu(subjectOfKey(key)),
+    carry: carryItems(s),
     a: {
       newTab: () => st.open(target, { newTab: true }),
       split: () => {
@@ -61,6 +63,15 @@ export function sessionMenu(s: Session, rename: () => void): MenuEntry[] {
       copy: copyText,
     },
   });
+}
+
+/** CHAT_SPEC "Carrying a chat on": Continue in the other agent and Fork chat, for a session coool can carry on (a chat,
+ *  or a listed session with a folder). */
+function carryItems(s: Session): MenuEntry[] {
+  if (!s.cwd || s.nested) return [];
+  const src = sourceOfSession(s);
+  void checkGit(src);
+  return [continueItem(src), ...forkItems(src, null)];
 }
 
 /** A project header's menu. */

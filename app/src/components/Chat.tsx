@@ -50,6 +50,7 @@ import { LaterBar, useFolded, useQuestionLater } from "./QuestionLater";
 import { digitPick, isTyping, keyQuestion } from "../lib/questionKeys";
 import { NoteBubble } from "./SteerStrip";
 import { LimitNotice } from "./LimitNotice";
+import { ChatLinksLine, TurnFork } from "./CarryOn";
 import { IAlert, IChevron, ICheck, IClose, IDiff, IFile, IGlobe, IMac, IPhone, IRefresh, IReturn, ITerminal } from "./icons";
 import { PERMISSION_MODES } from "./ChatComposer";
 import { ModelTag } from "./Models";
@@ -468,6 +469,7 @@ export function ChatTimeline({
           </div>
         )}
         <div className={cx("mx-auto flex max-w-[700px] flex-col pb-[40px]", showCps ? "pt-3" : "pt-6", compact ? "gap-3 px-4" : "gap-4 px-8")}>
+        <ChatLinksLine chat={chat} />
         {earlier && earlier.length > 0 && <Earlier rows={earlier} />}
         {!chat.ready && blocks.length === 0 && (
           <div className="flex min-h-[40vh] items-center justify-center">
@@ -1595,14 +1597,18 @@ function TurnEnd({ item, chat }: { item: Extract<ChatItem, { kind: "turn" }>; ch
   );
   if (!b)
     return (
-      <div className="-mt-1 px-1" data-turn-end={item.failed ? "failed" : item.ok ? "done" : "stopped"}>
-        <div className="flex items-center gap-1.5 text-small text-faint">{row}</div>
+      <div className="group/turn -mt-1 px-1" data-turn-end={item.failed ? "failed" : item.ok ? "done" : "stopped"}>
+        <div className="flex items-center gap-1.5 text-small text-faint">
+          {row}
+          <TurnFork chat={chat} item={item} />
+        </div>
         <LadderTally chat={chat} item={item} />
         <TurnFilesLine chat={chat} item={item} />
       </div>
     );
   return (
-    <div className="-mt-1 px-1" data-turn-end={item.failed ? "failed" : item.ok ? "done" : "stopped"}>
+    <div className="group/turn -mt-1 px-1" data-turn-end={item.failed ? "failed" : item.ok ? "done" : "stopped"}>
+      <div className="flex items-center gap-1">
       <button
         type="button"
         onClick={() => setOpen(!open)}
@@ -1616,6 +1622,8 @@ function TurnEnd({ item, chat }: { item: Extract<ChatItem, { kind: "turn" }>; ch
           <IChevron size={11} />
         </motion.span>
       </button>
+      <TurnFork chat={chat} item={item} />
+      </div>
       <LadderTally chat={chat} item={item} />
       <TurnFilesLine chat={chat} item={item} />
       <TurnBar b={b} className="mt-1.5" />

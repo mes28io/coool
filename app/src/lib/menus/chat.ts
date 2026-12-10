@@ -22,6 +22,8 @@ export interface SessionMenuIn {
   a: { newTab: Act; split: Act; rename: Act; auto: Act; restart: Act; stop: Act; terminal: Act; reveal: Act; copy: Copy };
   /** Settle / Snooze / Archive (lib/triage.ts `triageMenu`), after the open items. */
   triage?: MenuEntry[];
+  /** Continue in the other agent / Fork chat (lib/carryOn.ts), after Restart and Stop. */
+  carry?: MenuEntry[];
 }
 
 export function sessionItems(d: SessionMenuIn): MenuEntry[] {
@@ -37,6 +39,8 @@ export function sessionItems(d: SessionMenuIn): MenuEntry[] {
     d.restartable && { label: "Restart", action: d.a.restart },
     d.running && { label: "Stop", action: d.a.stop },
     d.chat && { label: "Open in Terminal", action: d.a.terminal },
+    "-",
+    ...(d.carry ?? []),
     "-",
     { label: "Copy title", action: () => d.a.copy(d.title) },
     { label: "Copy session ID", action: () => d.a.copy(d.id) },

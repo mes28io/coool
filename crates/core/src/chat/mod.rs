@@ -51,6 +51,19 @@ pub struct ChatOptions {
     /// subscription (the CLI's own login). Only the id: the key is read from the Keychain by whoever spawns the CLI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// CHAT_SPEC "Carrying a chat on": with `resume` naming the source conversation, start a *new* conversation that
+    /// shares it (Claude Code `--fork-session`, Codex `thread/fork`) instead of continuing that one. None: as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork: Option<Fork>,
+}
+
+/// A native fork of the conversation named by [`ChatOptions::resume`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fork {
+    /// Fork through this point only (a [`ChatEventKind::ForkPoint`]'s `at`): Claude Code an assistant message's uuid
+    /// (`--resume-session-at`), Codex a turn id (`thread/fork` `lastTurnId`). None: the whole conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
 }
 
 /// An MCP server (stdio) handed to a chat's CLI at launch: Claude Code gets it through `--mcp-config=<private file>`, Codex through
@@ -375,6 +388,11 @@ pub enum ChatEventKind {
         state: limit::ResumeState,
         at_ms: Option<u64>,
         auto: bool,
+    },
+    /// Where the turn that is about to end can be forked from natively ([`Fork::at`]): Claude Code the uuid of the
+    /// turn's last assistant message, Codex the turn's id. Sent just before a successful `turn_end` only.
+    ForkPoint {
+        at: String,
     },
 }
 
@@ -1555,8 +1573,13 @@ impl Chat {
     pub fn restart_options(&self, base: Option<&ChatOptions>) -> Result<ChatOptions> {
         let mut o = self.opts.clone().or_else(|| base.cloned()).context("this chat can't be restarted")?;
         let sh = lock(&self.shared);
-        if let Some(sid) = sh.session_id.clone().filter(|s| !s.is_empty()) {
-            o.resume = Some(sid);
+        // A fork that has had no message yet has no conversation of its own to resume: it forks again from its source.
+        let forked_only = o.fork.is_some() && !sh.events.front().is_some_and(|e| e.seq > 1) && !sh.events.iter().any(|e| matches!(e.kind, ChatEventKind::UserMessage { .. }));
+        if !forked_only {
+            o.fork = None;
+            if let Some(sid) = sh.session_id.clone().filter(|s| !s.is_empty()) {
+                o.resume = Some(sid);
+            }
         }
         if self.provider == Provider::Claude && !sh.permission_mode.is_empty() {
             o.permission_mode = Some(sh.permission_mode.clone());
@@ -1918,7 +1941,7 @@ mod tests {
             Provider::Claude => vec![Tier { role: Role::Mid, model: "sonnet".into(), label: "Sonnet 4.6".into() }, Tier { role: Role::Small, model: "haiku".into(), label: "Haiku 4.5".into() }],
             Provider::Codex => vec![Tier { role: Role::Small, model: "gpt-5.6-luna".into(), label: "GPT-5.6-Luna".into() }],
         };
-        ChatOptions { provider, cwd: cwd.into(), resume: None, model: None, permission_mode: None, ladder: on.then(|| Ladder { tiers, max_parallel: 3, verify_tests: true, ..Default::default() }), context: None, account: None }
+        ChatOptions { provider, cwd: cwd.into(), resume: None, model: None, permission_mode: None, ladder: on.then(|| Ladder { tiers, max_parallel: 3, verify_tests: true, ..Default::default() }), context: None, account: None, fork: None }
     }
 
     /// Ladder at launch (APP_SPEC "Ladder"): on adds the CLI's own per-launch flags, off adds nothing, and nothing is
@@ -2074,6 +2097,15 @@ mod tests {
         a.set_model("sonnet").unwrap(); // a switch since the start: a restart starts with it
         let ro = a.restart_options(None).unwrap();
         assert_eq!((ro.resume.as_deref(), ro.model.as_deref(), ro.permission_mode.as_deref()), (Some("3f0c2d1e-0000-4000-8000-0000000000aa"), Some("sonnet"), Some("acceptEdits")));
+        // CHAT_SPEC "Carrying a chat on": a fork restarted before its first message forks again from its source; once
+        // it has a conversation of its own, a restart resumes that one.
+        a.opts = Some(ChatOptions { resume: Some("src".into()), fork: Some(Fork::default()), ..o.clone() });
+        let ro = a.restart_options(None).unwrap();
+        assert_eq!((ro.resume.as_deref(), ro.fork.is_some()), (Some("src"), true));
+        lock(&a.shared).push(ChatEventKind::UserMessage { id: "u".into(), text: "hi".into(), steer: false, note_id: None, attachments: vec![] });
+        let ro = a.restart_options(None).unwrap();
+        assert_eq!((ro.resume.as_deref(), ro.fork.is_some()), (Some("3f0c2d1e-0000-4000-8000-0000000000aa"), false));
+        a.opts = Some(o.clone());
         let h = a.handle();
         let wait = |f: &dyn Fn() -> bool| {
             let t = Instant::now();
@@ -2183,7 +2215,7 @@ mod tests {
 
     #[test]
     fn missing_folder_is_an_error_not_a_spawn() {
-        let opts = ChatOptions { provider: Provider::Claude, cwd: "/definitely/not/here".into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: None };
+        let opts = ChatOptions { provider: Provider::Claude, cwd: "/definitely/not/here".into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: None, fork: None };
         assert!(Chat::start(0, opts, "coool", &[], None).is_err());
     }
 
@@ -2346,7 +2378,7 @@ mod tests {
         if std::env::var_os("COOOL_PLATFORM_TEST_KEY").is_some() {
             return;
         }
-        let opts = ChatOptions { provider: Provider::Claude, cwd: "/tmp".into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: Some("doesnotexist000".into()) };
+        let opts = ChatOptions { provider: Provider::Claude, cwd: "/tmp".into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: Some("doesnotexist000".into()), fork: None };
         let e = Chat::start(0, opts, "coool", &[], None).err().expect("no key, no start");
         assert!(format!("{e:#}").contains("Keychain"), "{e:#}");
     }
