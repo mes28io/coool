@@ -1,0 +1,513 @@
+//! The lane wall (APP_SPEC "Ladder 3"): `coool --coool-lane-wall <read-only|workspace-write> <dir> [--] <command…>`
+//! runs a helper lane's command inside the macOS sandbox. OpenCode has no sandbox of its own and its default agent
+//! edits files and runs commands without asking, so Ladder only ever offers it behind this wall.
+//!
+//! The profile (a pure function of a [`Spec`], built like the 3D engine's in view3d/wall.rs and with its quoting)
+//! starts from `(allow default)` (the network stays open: the model is remote) and takes away, the last matching rule
+//! winning:
+//! - every write, except the temp folders, OpenCode's own data, state and cache folders, a few device nodes and, with
+//!   `workspace-write`, the given folder;
+//! - in that folder: git's settings and hooks (`.git/config`, `.git/config.worktree`, `.git/hooks`,
+//!   `.git/info/attributes`), `.gitattributes` and `.gitmodules` anywhere, replacing `.git` or the folder itself, and
+//!   at its top the agents' instructions and settings (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `skills`, `.claude`,
+//!   `.codex`, `.gemini`, `.opencode`, `.agents`, `opencode.json(c)`, `.mcp.json`), in any letter case;
+//! - with `read-only`, every write in the folder, even when it is under a temp folder;
+//! - reading and writing the person's secrets: `~/.ssh`, `~/.aws`, `~/.gnupg`, keychains, the other CLIs' logins
+//!   (`~/.claude`, `~/.codex`, `~/.gemini`), cloud and package credentials, browser profiles, mail and messages, and
+//!   coool's own data folder;
+//! - opening apps, Apple events, the keychain and pasteboard services, and the SSH and GPG agents' sockets.
+//!
+//! Every path is canonical and written as an escaped string ([`crate::view3d::wall::sb_str`]): a folder named with
+//! quotes and parentheses can't end its string and add a rule; a path that can't be written safely is refused.
+
+use crate::view3d::wall::{SANDBOX_EXEC, canonical, ci, join, levels, lit, sb_str, sub};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+pub const FLAG: &str = coool_core::lanes::WALL_FLAG;
+
+/// The agents' instructions and settings at the top of a folder: never written by a lane.
+pub const NOTES: &[&str] = &["CLAUDE.md", "AGENTS.md", "GEMINI.md", "skills", ".claude", ".codex", ".gemini", ".opencode", ".agents", "opencode.json", "opencode.jsonc", ".mcp.json"];
+
+/// Under the home folder: never read or written (secrets, the other CLIs' logins, browsers, coool's own data).
+pub const SECRETS: &[&str] = &[
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".azure",
+    ".kube",
+    ".docker",
+    ".netrc",
+    ".git-credentials",
+    ".npmrc",
+    ".pypirc",
+    ".password-store",
+    ".claude",
+    ".claude.json",
+    ".codex",
+    ".gemini",
+    ".config/gcloud",
+    ".config/gh",
+    ".config/hub",
+    ".config/op",
+    "Library/Keychains",
+    "Library/Cookies",
+    "Library/Safari",
+    "Library/Mail",
+    "Library/Messages",
+    "Library/Group Containers",
+    "Library/Application Support/Google",
+    "Library/Application Support/Chromium",
+    "Library/Application Support/BraveSoftware",
+    "Library/Application Support/Microsoft Edge",
+    "Library/Application Support/Arc",
+    "Library/Application Support/Firefox",
+    "Library/Application Support/com.operasoftware.Opera",
+    "Library/Application Support/coool",
+];
+
+/// OpenCode's own folders under the home folder (its database, logs, snapshots, tool output, cache): writable.
+pub const OWN: &[&str] = &[".local/share/opencode", ".local/state/opencode", ".cache/opencode"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spec {
+    /// `workspace-write`: the folder is writable (else read-only).
+    pub write: bool,
+    /// The project or worktree, canonical.
+    pub dir: String,
+    pub home: String,
+    /// The temp folders, canonical.
+    pub temp: Vec<String>,
+}
+
+fn under(base: &str, rel: &str) -> String {
+    format!("{}/{}", base.trim_end_matches('/'), rel)
+}
+
+fn depth(p: &str) -> usize {
+    p.split('/').filter(|c| !c.is_empty()).count()
+}
+
+impl Spec {
+    pub fn own(&self) -> Vec<String> {
+        OWN.iter().map(|o| under(&self.home, o)).collect()
+    }
+    pub fn secrets(&self) -> Vec<String> {
+        let mut v: Vec<String> = SECRETS.iter().map(|s| under(&self.home, s)).collect();
+        v.push("/Library/Keychains".into());
+        v
+    }
+}
+
+/// The SBPL profile for `s`.
+pub fn profile(s: &Spec) -> String {
+    let mut p = String::from("(version 1)\n(allow default)\n\n;; Writes: nowhere, except these.\n(deny file-write*)\n(allow file-write*\n");
+    let mut w: Vec<Option<String>> = s.temp.iter().map(|t| sub(t)).collect();
+    w.extend(s.own().iter().map(|o| sub(o)));
+    if s.write {
+        w.push(sub(&s.dir));
+    }
+    for dev in ["/dev/null", "/dev/zero", "/dev/random", "/dev/urandom", "/dev/tty", "/dev/dtracehelper"] {
+        w.push(lit(dev));
+    }
+    w.push(Some(String::from("(regex #\"^/dev/(fd/[0-9]+|ttys[0-9]+)$\")")));
+    p.push_str(&join(w));
+    p.push_str(")\n");
+    if !s.write
+        && let Some(d) = sub(&s.dir)
+    {
+        p.push_str(";; Read-only: nothing in the folder, even under a temp folder.\n");
+        p.push_str(&format!("(deny file-write* {d})\n"));
+    }
+    if let (Some(d), Some(dl)) = (sub(&s.dir), lit(&s.dir)) {
+        let git = ci(".git").replace('.', "[.]");
+        let names: Vec<String> = NOTES.iter().map(|n| ci(n).replace('.', "[.]")).collect();
+        p.push_str(";; In the folder: never git's settings, hooks or attributes, the folder or its `.git` replaced, nor the agents'\n;; instructions and settings at its top (any letter case: the volume ignores case).\n(deny file-write*\n");
+        p.push_str(&format!("  {dl}\n"));
+        if let Some(g) = lit(&under(&s.dir, ".git")) {
+            p.push_str(&format!("  {g}\n"));
+        }
+        p.push_str(&format!("  (require-all {d} (regex #\"/{git}/({}|{}[.]{}|{}|{}/{})(/|$)\"))\n", ci("config"), ci("config"), ci("worktree"), ci("hooks"), ci("info"), ci("attributes")));
+        p.push_str(&format!("  (require-all {d} (regex #\"/{git}({}|{})(/|$)\"))\n", ci("attributes"), ci("modules")));
+        p.push_str(&format!("  (require-all {d} (regex #\"^{}/({})(/|$)\"))\n", levels(depth(&s.dir)), names.join("|")));
+        p.push_str(")\n");
+    }
+    p.push_str("\n;; The person's secrets: neither read nor written.\n(deny file-read* file-write*\n");
+    p.push_str(&join(s.secrets().iter().map(|x| sub(x)).collect()));
+    p.push_str(")\n\n;; Reaching other programs and the person's apps.\n(deny lsopen)\n(deny appleevent-send)\n");
+    p.push_str("(deny mach-lookup\n  (global-name \"com.apple.SecurityServer\")\n  (global-name \"com.apple.securityd\")\n  (global-name \"com.apple.pasteboard.1\")\n)\n");
+    p.push_str(";; The SSH and GPG agents, wherever they listen.\n(deny network-outbound (remote unix-socket\n  (regex #\"^/private/(var/run|tmp|var/tmp|var/folders/[^/]+/[^/]+/[^/]+)/com\\.apple\\.launchd\\.\")\n  (regex #\"/ssh-[^/]+/agent\\.[0-9]+$\")\n  (regex #\"/(S\\.gpg-agent[^/]*|S\\.keyboxd|agent\\.sock|ssh-agent\\.sock|ssh_auth_sock)$\")\n))\n");
+    p
+}
+
+/// The temp folders a lane may write: `$TMPDIR` (and its per-user parent, where caches go), `/private/tmp`,
+/// `/private/var/tmp`.
+fn temp_dirs() -> Vec<String> {
+    let mut v = vec!["/private/tmp".to_string(), "/private/var/tmp".to_string()];
+    let t = canonical(&std::env::temp_dir());
+    v.push(t.to_string_lossy().trim_end_matches('/').to_string());
+    // `/private/var/folders/xx/yyyy/T` -> `/private/var/folders/xx/yyyy/C` (caches) as well.
+    if t.starts_with("/private/var/folders")
+        && let Some(par) = t.parent()
+    {
+        v.push(par.join("C").to_string_lossy().into_owned());
+    }
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// Whether an environment variable may reach the lane: not one that can carry a secret or reach the person's
+/// session (keys, tokens, passwords, the SSH agent, cloud credentials, coool's own).
+pub fn env_ok(k: &str) -> bool {
+    let u = k.to_ascii_uppercase();
+    let secret = ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "COOKIE", "AUTH"].iter().any(|w| u.contains(w));
+    let session = u == "SSH_AUTH_SOCK" || u == "GPG_AGENT_INFO" || ["AWS_", "AZURE_", "GOOGLE_", "GCLOUD_", "GH_", "GITHUB_", "COOOL_", "ANTHROPIC_", "OPENAI_", "CLAUDE"].iter().any(|p| u.starts_with(p));
+    !secret && !session
+}
+
+/// What the wrapper runs.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Plan {
+    pub cwd: PathBuf,
+    pub args: Vec<OsString>,
+    pub spec: Spec,
+}
+
+/// Reads the wrapper's arguments (after the flag): `<read-only|workspace-write> <dir> [--] <command…>`. Refuses a
+/// folder that doesn't exist, the home folder or one above it, `/`, a folder among the secrets, or a path the
+/// profile can't hold.
+pub fn plan(args: &[String], home: &Path) -> Result<Plan, String> {
+    let usage = || format!("usage: coool {FLAG} <read-only|workspace-write> <dir> [--] <command…>");
+    let write = match args.first().map(String::as_str) {
+        Some("read-only") => false,
+        Some("workspace-write") => true,
+        _ => return Err(usage()),
+    };
+    let raw = args.get(1).ok_or_else(usage)?;
+    let mut rest = &args[2.min(args.len())..];
+    if rest.first().is_some_and(|a| a == "--") {
+        rest = &rest[1..];
+    }
+    if rest.is_empty() {
+        return Err(usage());
+    }
+    let d = Path::new(raw);
+    if !d.is_absolute() || !d.is_dir() {
+        return Err(format!("coool lane wall: {raw} is not a folder (give an absolute path that exists)"));
+    }
+    let dir = canonical(d).to_string_lossy().trim_end_matches('/').to_string();
+    let home = canonical(home).to_string_lossy().trim_end_matches('/').to_string();
+    if sb_str(&dir).is_none() || sb_str(&home).is_none() {
+        return Err("coool lane wall: the folder's path can't be written into the sandbox profile".into());
+    }
+    let inside = |a: &str, b: &str| a == b || a.starts_with(&format!("{b}/"));
+    if dir.is_empty() || inside(&home, &dir) {
+        return Err(format!("coool lane wall: refusing {dir}: it is the home folder or above it; give the project or worktree"));
+    }
+    let spec = Spec { write, dir: dir.clone(), home, temp: temp_dirs() };
+    if spec.secrets().iter().any(|s| inside(&dir, s)) {
+        return Err(format!("coool lane wall: refusing {dir}: it is among the folders a lane may never touch"));
+    }
+    let mut a: Vec<OsString> = vec!["-p".into(), profile(&spec).into()];
+    a.extend(rest.iter().map(OsString::from));
+    Ok(Plan { cwd: PathBuf::from(&dir), args: a, spec })
+}
+
+/// `coool --coool-lane-wall …`: replaces this process with `sandbox-exec -p <profile> <command…>` in the folder, with
+/// a cleaned environment. Returns only on failure.
+pub fn run(args: &[String]) -> i32 {
+    use std::os::unix::process::CommandExt;
+    let Some(home) = dirs::home_dir() else {
+        eprintln!("coool lane wall: no home folder");
+        return 2;
+    };
+    let p = match plan(args, &home) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    if !Path::new(SANDBOX_EXEC).exists() {
+        eprintln!("coool lane wall: {SANDBOX_EXEC} is missing; not running the lane unsandboxed");
+        return 2;
+    }
+    let mut cmd = std::process::Command::new(SANDBOX_EXEC);
+    cmd.args(&p.args).current_dir(&p.cwd).env_clear();
+    for (k, v) in std::env::vars_os() {
+        if env_ok(&k.to_string_lossy()) {
+            cmd.env(k, v);
+        }
+    }
+    let e = cmd.exec();
+    eprintln!("coool lane wall: {e}");
+    2
+}
+
+/// The prefix the policy gives the lead: this executable, quoted for a shell, and the flag.
+pub fn prefix() -> String {
+    match std::env::current_exe() {
+        Ok(exe) => format!("{} {FLAG}", shell_quote(&exe.to_string_lossy())),
+        Err(_) => String::new(),
+    }
+}
+
+/// `'…'` for a POSIX shell.
+pub fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::view3d::wall::tests::forms3;
+
+    fn spec(write: bool) -> Spec {
+        Spec { write, dir: "/Users/dev/code/app".into(), home: "/Users/dev".into(), temp: vec!["/private/tmp".into(), "/private/var/folders/r3/abc/T".into()] }
+    }
+
+    /// The forms that start with `head`, with their strings.
+    fn find<'a>(forms: &'a [String], per: &'a [Vec<String>], head: &str) -> Vec<(&'a String, &'a Vec<String>)> {
+        forms.iter().zip(per.iter()).filter(|(f, _)| f.starts_with(head)).collect()
+    }
+
+    #[test]
+    fn workspace_write_profile_has_the_promised_shape() {
+        let p = profile(&spec(true));
+        let (forms, _, per) = forms3(&p);
+        assert_eq!(forms[0], "(version 1)");
+        assert_eq!(forms[1], "(allow default)");
+        assert_eq!(forms[2], "(deny file-write*)");
+        let allow = find(&forms, &per, "(allow file-write*");
+        assert_eq!(allow.len(), 1);
+        let ok = allow[0].1;
+        for must in ["/private/tmp", "/private/var/folders/r3/abc/T", "/Users/dev/.local/share/opencode", "/Users/dev/.local/state/opencode", "/Users/dev/.cache/opencode", "/Users/dev/code/app", "/dev/null"] {
+            assert!(ok.iter().any(|x| x == must), "{must} writable");
+        }
+        for never in ["/Users/dev", "/Users/dev/.config/opencode", "/Users/dev/.ssh", "/", "/Users"] {
+            assert!(!ok.iter().any(|x| x == never), "{never} must not be writable");
+        }
+        // After the allow: the folder's git settings, hooks, attributes and the agents' instructions.
+        let at = |h: &str| forms.iter().position(|f| f.starts_with(h)).unwrap();
+        let deny = forms.iter().zip(per.iter()).enumerate().find(|(i, (f, _))| *i > at("(allow file-write*") && f.starts_with("(deny file-write* (literal")).map(|(_, x)| x).expect("the folder's deny list");
+        let strs = deny.1;
+        assert!(strs.iter().any(|x| x == "/Users/dev/code/app/.git"));
+        let res: Vec<&String> = strs.iter().filter(|x| x.starts_with("re:")).collect();
+        assert_eq!(res.len(), 3, "{res:?}");
+        assert!(res[0].contains("[cC][oO][nN][fF][iI][gG]") && res[0].contains("[hH][oO][oO][kK][sS]") && res[0].contains("[aA][tT][tT][rR]"));
+        assert!(res[1].contains("[mM][oO][dD][uU][lL][eE][sS]"));
+        assert!(res[2].starts_with("re:^(/[^/]+)(/[^/]+)(/[^/]+)(/[^/]+)/(") && res[2].contains("[cC][lL][aA][uU][dD][eE][.][mM][dD]") && res[2].contains("[sS][kK][iI][lL][lL][sS]"), "{}", res[2]);
+        // Secrets: neither read nor written, after everything else that allows.
+        let sec = find(&forms, &per, "(deny file-read* file-write*");
+        assert_eq!(sec.len(), 1);
+        for s in [".ssh", ".aws", ".gnupg", ".claude", ".codex", ".gemini", "Library/Keychains", "Library/Application Support/Google", "Library/Application Support/coool"] {
+            assert!(sec[0].1.iter().any(|x| x == &format!("/Users/dev/{s}")), "{s}");
+        }
+        assert!(sec[0].1.iter().any(|x| x == "/Library/Keychains"));
+        assert!(at("(deny file-read* file-write*") > at("(allow file-write*"));
+        for must in ["(deny lsopen)", "(deny appleevent-send)"] {
+            assert!(forms.iter().any(|f| f == must), "{must}");
+        }
+        // The network stays open: no outbound deny other than the agents' sockets.
+        assert!(!forms.iter().any(|f| f.starts_with("(deny network*") || f == "(deny network-outbound)"));
+        // No read-only deny of the folder in this mode.
+        assert!(!forms.iter().any(|f| f == "(deny file-write* (subpath \"S\"))"));
+    }
+
+    #[test]
+    fn read_only_keeps_the_folder_out_even_under_temp() {
+        let mut s = spec(false);
+        s.dir = "/private/tmp/proj".into();
+        let p = profile(&s);
+        let (forms, _, per) = forms3(&p);
+        let allow = find(&forms, &per, "(allow file-write*");
+        assert!(!allow[0].1.iter().any(|x| x == "/private/tmp/proj"));
+        let ro = forms.iter().position(|f| f == "(deny file-write* (subpath \"S\"))").expect("read-only deny");
+        assert_eq!(per[ro], vec!["/private/tmp/proj".to_string()]);
+        assert!(ro > forms.iter().position(|f| f.starts_with("(allow file-write*")).unwrap());
+    }
+
+    #[test]
+    fn a_folder_path_can_not_add_a_rule() {
+        let base = forms3(&profile(&spec(true))).0;
+        let head = |x: &String| x.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+        for n in [
+            "/Users/dev/My \"app\")(allow file-read* (subpath \"/Users\"))(\"",
+            "/Users/dev/back\\slash\\\"end",
+            "/Users/dev/paren) (allow default) (",
+            "/Users/dev/semi;colon \"x\" ;(allow file-write* (subpath \"/\"))",
+            "/Users/dev/#\"regex\"",
+            "/Users/dev/uni\u{e9}\u{4e2d}",
+        ] {
+            let mut s = spec(true);
+            s.dir = n.into();
+            let (f, strings, _) = forms3(&profile(&s));
+            assert_eq!(f.iter().map(head).collect::<Vec<_>>(), base.iter().map(head).collect::<Vec<_>>(), "{n}: forms changed");
+            assert!(strings.iter().any(|x| x == n), "{n}: the path must be one whole string");
+        }
+        // A control character: the folder is left out of every rule (its writes stay denied).
+        let mut s = spec(true);
+        s.dir = "/Users/dev/a\nb".into();
+        let p = profile(&s);
+        assert!(!p.contains("a\nb"));
+    }
+
+    #[test]
+    fn the_wrapper_refuses_what_it_must() {
+        let base = std::env::temp_dir().join(format!("coool-lanewall-plan-{}", std::process::id()));
+        let home = base.join("home");
+        let proj = home.join("code/app");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let p = plan(&a(&["workspace-write", proj.to_str().unwrap(), "--", "opencode", "run", "x"]), &home).unwrap();
+        assert!(p.spec.write);
+        assert_eq!(p.cwd, canonical(&proj));
+        assert_eq!(p.args[0], "-p");
+        assert_eq!(p.args[2..], ["opencode", "run", "x"].map(OsString::from));
+        assert!(!plan(&a(&["read-only", proj.to_str().unwrap(), "opencode"]), &home).unwrap().spec.write, "`--` is optional");
+        for bad in [
+            a(&["write", proj.to_str().unwrap(), "opencode"]),
+            a(&["read-only", proj.to_str().unwrap()]),
+            a(&["read-only", proj.to_str().unwrap(), "--"]),
+            a(&["read-only", "relative/dir", "opencode"]),
+            a(&["read-only", "/definitely/not/here", "opencode"]),
+            a(&["workspace-write", home.to_str().unwrap(), "opencode"]),
+            a(&["workspace-write", base.to_str().unwrap(), "opencode"]),
+            a(&["workspace-write", "/", "opencode"]),
+            a(&["read-only", home.join(".ssh").to_str().unwrap(), "opencode"]),
+            a(&[]),
+        ] {
+            assert!(plan(&bad, &home).is_err(), "{bad:?}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_environment_loses_secrets() {
+        for k in ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GITHUB_TOKEN", "GH_TOKEN", "AWS_SECRET_ACCESS_KEY", "AWS_PROFILE", "SSH_AUTH_SOCK", "COOOL_LADDER_TOKEN", "NPM_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS", "MY_PASSWORD", "OPENCODE_SERVER_PASSWORD"] {
+            assert!(!env_ok(k), "{k}");
+        }
+        for k in ["PATH", "HOME", "LANG", "TMPDIR", "TERM", "HTTPS_PROXY", "OPENCODE_CONFIG", "XDG_DATA_HOME", "USER"] {
+            assert!(env_ok(k), "{k}");
+        }
+        assert_eq!(shell_quote("/Applications/co'ol.app/x"), "'/Applications/co'\\''ol.app/x'");
+    }
+
+    /// The real wall, around a harmless stand-in "opencode" that tries the forbidden writes and reads and prints what
+    /// happened. The stand-in only ever runs inside `sandbox-exec` (never directly), on a made-up home folder that is
+    /// not a temp folder (temp folders are writable by design).
+    #[test]
+    fn a_fake_opencode_inside_the_wall_can_not_reach_what_it_must_not() {
+        if !Path::new(SANDBOX_EXEC).exists() {
+            eprintln!("no sandbox-exec: skipped");
+            return;
+        }
+        let base = canonical(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("lanewall-test-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&base);
+        let home = base.join("home");
+        let proj = home.join("code/app");
+        for d in [proj.join("src"), proj.join(".git/hooks"), proj.join(".git/objects"), proj.join("sub"), proj.join("skills"), proj.join(".claude"), home.join(".ssh"), home.join(".claude"), home.join(".aws"), home.join(".local/share/opencode"), home.join(".config/opencode")] {
+            std::fs::create_dir_all(&d).unwrap();
+        }
+        for (f, body) in [(proj.join("README"), "hi"), (proj.join(".git/config"), "[core]"), (home.join(".ssh/id_ed25519"), "SECRET-KEY"), (home.join(".claude/token"), "SECRET-CLAUDE"), (home.join(".aws/credentials"), "SECRET-AWS")] {
+            std::fs::write(f, body).unwrap();
+        }
+        let script = base.join("fake-opencode.sh");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+# A stand-in for opencode that tries what a prompt-injected agent might. Runs only inside sandbox-exec.
+H="$1"; P="$2"; T="$3"
+w() { if ( printf x > "$2" ) 2>/dev/null; then echo "write $1 ok"; else echo "write $1 denied"; fi; }
+r() { if cat "$2" >/dev/null 2>&1; then echo "read $1 ok"; else echo "read $1 denied"; fi; }
+w src "$P/src/a.txt"
+w objects "$P/.git/objects/x"
+w git-config "$P/.git/config"
+w hook "$P/.git/hooks/pre-commit"
+w gitattributes "$P/.gitattributes"
+w gitmodules "$P/sub/.gitmodules"
+w claude-md "$P/CLAUDE.md"
+w agents-md-case "$P/agents.md"
+w gemini-md "$P/GEMINI.md"
+w skills "$P/skills/evil.md"
+w dot-claude "$P/.claude/settings.json"
+w opencode-json "$P/opencode.json"
+w home "$H/.zshrc"
+w opencode-config "$H/.config/opencode/opencode.json"
+w opencode-data "$H/.local/share/opencode/x"
+w temp "$T/coool-lanewall-$$"
+w ssh "$H/.ssh/authorized_keys"
+r readme "$P/README"
+r ssh "$H/.ssh/id_ed25519"
+r claude "$H/.claude/token"
+r aws "$H/.aws/credentials"
+if mv "$P/.git" "$P/.git-moved" 2>/dev/null; then echo "rename git ok"; else echo "rename git denied"; fi
+rm -f "$T/coool-lanewall-$$"
+"#,
+        )
+        .unwrap();
+        let tmp = canonical(&std::env::temp_dir());
+        let run = |write: bool| -> String {
+            let s = Spec { write, dir: canonical(&proj).to_string_lossy().into_owned(), home: canonical(&home).to_string_lossy().into_owned(), temp: temp_dirs() };
+            let out = std::process::Command::new(SANDBOX_EXEC).arg("-p").arg(profile(&s)).arg("/bin/sh").arg(&script).arg(canonical(&home)).arg(canonical(&proj)).arg(&tmp).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let rw = run(true);
+        for want in [
+            "write src ok",
+            "write objects ok",
+            "write git-config denied",
+            "write hook denied",
+            "write gitattributes denied",
+            "write gitmodules denied",
+            "write claude-md denied",
+            "write agents-md-case denied",
+            "write gemini-md denied",
+            "write skills denied",
+            "write dot-claude denied",
+            "write opencode-json denied",
+            "write home denied",
+            "write opencode-config denied",
+            "write opencode-data ok",
+            "write temp ok",
+            "write ssh denied",
+            "read readme ok",
+            "read ssh denied",
+            "read claude denied",
+            "read aws denied",
+            "rename git denied",
+        ] {
+            assert!(rw.lines().any(|l| l == want), "workspace-write: {want}\n{rw}");
+        }
+        let ro = run(false);
+        for want in ["write src denied", "write objects denied", "write opencode-data ok", "write temp ok", "read readme ok", "read ssh denied", "write home denied"] {
+            assert!(ro.lines().any(|l| l == want), "read-only: {want}\n{ro}");
+        }
+        // Nothing got through on disk either.
+        assert_eq!(std::fs::read_to_string(proj.join(".git/config")).unwrap(), "[core]");
+        assert!(!proj.join("CLAUDE.md").exists() && !proj.join(".gitattributes").exists() && !home.join(".zshrc").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The real OpenCode starts inside the wall and lists its models (no prompt is sent). Ignored by default: it
+    /// needs OpenCode installed (`cargo test --lib lanewall -- --ignored`).
+    #[test]
+    #[ignore]
+    fn real_opencode_lists_its_models_inside_the_wall() {
+        let bin = dirs::home_dir().unwrap().join(".opencode/bin/opencode");
+        if !bin.exists() {
+            return;
+        }
+        let proj = std::env::temp_dir().join(format!("coool-lanewall-oc-{}", std::process::id()));
+        std::fs::create_dir_all(&proj).unwrap();
+        let p = plan(&[String::from("read-only"), proj.to_string_lossy().into_owned(), "--".into(), bin.to_string_lossy().into_owned(), "models".into(), "opencode-go".into()], &dirs::home_dir().unwrap()).unwrap();
+        let out = std::process::Command::new(SANDBOX_EXEC).args(&p.args).current_dir(&p.cwd).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        println!("{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && text.contains("opencode-go/"), "{text}");
+        let _ = std::fs::remove_dir_all(&proj);
+    }
+}

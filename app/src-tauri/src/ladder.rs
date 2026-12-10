@@ -15,9 +15,12 @@
 //! `--coool-ladder-mcp` relays stdio to a Unix socket of this process (mode 0600) and sends the chat's random
 //! per-launch token first; an unknown token is refused, and a chat only sees and stops its own helpers.
 //!
-//! The CLIs' status (installed, version, logged in), Codex's model list and whether it can generate images are read
-//! from the CLIs' own commands (`--version`, `codex login status`, `claude auth status`, `codex debug models`,
-//! `codex features list`), none of which spends usage or reads a credential file. The image check is cached per
+//! The CLIs' status (installed, version, logged in), Codex's and OpenCode's model lists and whether Codex can generate
+//! images are read from the CLIs' own commands (`--version`, `codex login status`, `claude auth status`,
+//! `opencode auth list` (the provider names it lists, never the file it names), `codex debug models`,
+//! `opencode models opencode-go`, `codex features list`), none of which spends usage or reads a credential file.
+//! Gemini CLI has no status command: it counts as signed in when a Gemini key variable is set or its sign-in file
+//! exists (only whether it exists; never its contents). The image check is cached per
 //! Codex version in coool's data folder, so a Codex update is re-checked once.
 
 use crate::Core;
@@ -92,9 +95,13 @@ pub struct HelperRow {
 pub struct Status {
     pub claude: budget::Cli,
     pub codex: budget::Cli,
+    pub opencode: budget::Cli,
+    pub gemini: budget::Cli,
     pub image: ImageCap,
     /// Codex's listed models (`codex debug models`, visibility "list"), for the cross-provider tiers.
     pub codex_models: Vec<ModelOption>,
+    /// OpenCode Go's models (`opencode models opencode-go`), without any that train on prompts ("contributor").
+    pub opencode_models: Vec<ModelOption>,
     pub checked_ms: u64,
 }
 
@@ -241,7 +248,10 @@ impl State {
         let codex = cli_status(Provider::Codex);
         let image = self.image_cap(&codex);
         let codex_models = if codex.installed { codex_models() } else { Vec::new() };
-        *self.status.lock().unwrap() = Status { claude, codex, image, codex_models, checked_ms: now_ms() };
+        let opencode = opencode_status();
+        let opencode_models = if opencode.installed { opencode_models() } else { Vec::new() };
+        let gemini = gemini_status();
+        *self.status.lock().unwrap() = Status { claude, codex, opencode, gemini, image, codex_models, opencode_models, checked_ms: now_ms() };
         *self.refreshing.lock().unwrap() = false;
     }
 
@@ -284,6 +294,8 @@ impl State {
             ladder: l.ladder.clone(),
             claude: st.claude,
             codex: st.codex,
+            opencode: st.opencode,
+            gemini: st.gemini,
             usage_claude: core.usage.get(Provider::Claude),
             usage_codex: core.usage.get(Provider::Codex),
             image: st.image,
@@ -299,14 +311,81 @@ impl State {
 fn cli_status(p: Provider) -> budget::Cli {
     let bin = p.binary();
     let Some(v) = run(Command::new(bin).arg("--version"), Duration::from_secs(10)) else { return budget::Cli::default() };
-    let version = v.split_whitespace().find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit())).map(str::to_string);
+    let version = version_of(&v);
     let logged_in = match p {
         // Prints "Logged in using ..." (exit 0) or "Not logged in" (exit 1), on stderr (codex 0.171).
         Provider::Codex => Some(run_both(Command::new(bin).args(["login", "status"]), Duration::from_secs(10)).is_some_and(|o| o.contains("Logged in"))),
         // JSON with `loggedIn`; only that field is read.
         Provider::Claude => run(Command::new(bin).args(["auth", "status"]), Duration::from_secs(10)).and_then(|o| serde_json::from_str::<Value>(&o).ok()).and_then(|v| v["loggedIn"].as_bool()),
     };
-    budget::Cli { installed: true, version, logged_in }
+    budget::Cli { installed: true, version, logged_in, plan: None }
+}
+
+/// The first word of `--version`'s output that starts with a digit.
+fn version_of(out: &str) -> Option<String> {
+    out.split_whitespace().find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit())).map(str::to_string)
+}
+
+/// Text without terminal colour codes.
+fn plain(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\u{1b}' {
+            if it.peek() == Some(&'[') {
+                it.next();
+                for d in it.by_ref() {
+                    if d.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        o.push(c);
+    }
+    o
+}
+
+/// `opencode auth list`: the providers it holds a sign-in for (the names only).
+pub fn parse_opencode_auth(out: &str) -> Vec<String> {
+    plain(out)
+        .lines()
+        .filter_map(|l| l.trim_start().strip_prefix('●').map(|r| r.trim().trim_end_matches(" api").trim_end_matches(" oauth").trim().to_string()))
+        .filter(|n| !n.is_empty())
+        .collect()
+}
+
+/// OpenCode: `--version`, and whether `opencode auth list` names OpenCode Go (the plan its lanes use).
+fn opencode_status() -> budget::Cli {
+    let Some(v) = run(Command::new("opencode").arg("--version"), Duration::from_secs(15)) else { return budget::Cli::default() };
+    let names = run(Command::new("opencode").args(["auth", "list"]), Duration::from_secs(15)).map(|o| parse_opencode_auth(&o));
+    let go = names.as_ref().map(|n| n.iter().any(|x| x.eq_ignore_ascii_case("opencode go")));
+    budget::Cli { installed: true, version: version_of(&v), logged_in: go, plan: go.filter(|g| *g).map(|_| "OpenCode Go".to_string()) }
+}
+
+/// OpenCode Go's models, one per line as `opencode models opencode-go` prints them; never one whose name says it
+/// trains on prompts ("contributor").
+pub fn parse_opencode_models(out: &str) -> Vec<ModelOption> {
+    plain(out)
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("opencode-go/") && !l.contains(char::is_whitespace) && !l.to_lowercase().contains("contributor"))
+        .map(|l| ModelOption { id: l.to_string(), label: String::new() })
+        .collect()
+}
+
+fn opencode_models() -> Vec<ModelOption> {
+    run(Command::new("opencode").args(["models", "opencode-go"]), Duration::from_secs(30)).map(|o| parse_opencode_models(&o)).unwrap_or_default()
+}
+
+/// Gemini CLI: `--version`; signed in when a key variable is set or its sign-in file exists (whether it exists only;
+/// the file is never opened). It has no status command of its own.
+fn gemini_status() -> budget::Cli {
+    let Some(v) = run(Command::new("gemini").arg("--version"), Duration::from_secs(15)) else { return budget::Cli::default() };
+    let key = ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS"].iter().any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()));
+    let file = dirs::home_dir().is_some_and(|h| h.join(".gemini").join("oauth_creds.json").exists());
+    budget::Cli { installed: true, version: version_of(&v), logged_in: Some(key || file), plan: None }
 }
 
 /// Codex's listed models (no turn, no usage).
@@ -462,12 +541,12 @@ fn serve(core: Arc<Core>, conn: UnixStream) {
     }
 }
 
-const INSTRUCTIONS: &str = "Ladder's planning tools (coool). Call `budget` before planning a job of several parts: your model, each account's plan and usage with reset times, the models on each provider with a relative cost, image generation, machine load and the parallel cap. Call `can` before any image or cross-provider request and don't send it when it says no. `spawn` starts a helper as a full coool chat the person can see (its own worktree on request); `wait` returns its last message.";
+const INSTRUCTIONS: &str = "Ladder's planning tools (coool). Call `budget` before planning a job of several parts: your model, each account's plan and usage with reset times (Claude, Codex, OpenCode, Gemini), the models on each provider with a relative cost, `route` (per role, the lanes ranked by room), image generation, machine load and the parallel cap. Call `can` before any image or cross-provider request and don't send it when it says no. `spawn` starts a helper as a full coool chat the person can see (its own worktree on request); `wait` returns its last message.";
 
 fn tools() -> Value {
     json!([
-        { "name": "budget", "description": "Plans, usage per limit window with reset times, models per provider with relative cost, image generation availability, machine load, helpers running and the parallel cap now. Read it before planning a multi-part job.", "inputSchema": { "type": "object", "properties": {} } },
-        { "name": "can", "description": "Preflight before a request: `image` (image generation through Codex), `codex` or `claude` (a cross-provider lane or helper). Returns ok, the reason, and what to do instead. Never send the request when ok is false.", "inputSchema": { "type": "object", "properties": { "what": { "type": "string", "enum": ["image", "codex", "claude"] } }, "required": ["what"] } },
+        { "name": "budget", "description": "Plans, usage per limit window with reset times (Claude, Codex, OpenCode, Gemini; \"usage unknown\" when a CLI can't say), models per provider with relative cost, `route`: per role the lanes ranked by room (use the first), image generation availability, machine load, helpers running and the parallel cap now. Read it before planning a multi-part job.", "inputSchema": { "type": "object", "properties": {} } },
+        { "name": "can", "description": "Preflight before a request: `image` (image generation through Codex), `codex`, `claude`, `opencode` or `gemini` (a cross-provider lane or helper). Returns ok, the reason, and what to do instead. Never send the request when ok is false.", "inputSchema": { "type": "object", "properties": { "what": { "type": "string", "enum": ["image", "codex", "claude", "opencode", "gemini"] } }, "required": ["what"] } },
         { "name": "spawn", "description": "Start a helper as a full coool chat (shown to the person as your child, stoppable). Give an explicit model at or below yours, and the whole brief. `worktree: true` gives it its own git worktree and branch (for edits that must not collide). Refused past the depth or concurrency limit, when the provider can't take it, or when usage is under the reserve. Returns the helper id; collect its result with `wait`.", "inputSchema": { "type": "object", "properties": { "model": { "type": "string" }, "brief": { "type": "string" }, "provider": { "type": "string", "enum": ["claude", "codex"] }, "worktree": { "type": "boolean" }, "title": { "type": "string" } }, "required": ["model", "brief"] } },
         { "name": "wait", "description": "Wait for your helpers (all running ones, or the ids given) to finish their turn, up to `timeout_s` (default 600). Returns each one's last message, whether it ended ok, and its worktree and branch.", "inputSchema": { "type": "object", "properties": { "helpers": { "type": "array", "items": { "type": "integer" } }, "timeout_s": { "type": "integer" } } } },
         { "name": "helpers", "description": "Your helpers: id, model, state, worktree.", "inputSchema": { "type": "object", "properties": {} } },
@@ -510,7 +589,7 @@ pub fn call(core: &Arc<Core>, chat: usize, name: &str, a: &Value) -> Result<Valu
         }
         "can" => {
             let what = a["what"].as_str().unwrap_or("");
-            let lane = Lane::parse(what).ok_or_else(|| format!("can: unknown `what` {what:?} (image, codex or claude)"))?;
+            let lane = Lane::parse(what).ok_or_else(|| format!("can: unknown `what` {what:?} (image, codex, claude, opencode or gemini)"))?;
             let (i, _, _) = st.inputs(core, chat)?;
             Ok(serde_json::to_value(budget::preflight(&i, lane)).unwrap_or_default())
         }
@@ -818,5 +897,68 @@ mod tests {
         let c = child_ladder(&l, &plan, 7);
         assert_eq!(c.tiers.iter().map(|t| t.model.as_str()).collect::<Vec<_>>(), ["gpt-6-luna"]);
         assert!(c.cross.is_empty(), "Luna is below every Claude model");
+    }
+
+    #[test]
+    fn opencode_auth_and_models_are_read_from_its_own_output() {
+        let auth = "\u{1b}[0m\n\u{250c}  Credentials \u{1b}[90m~/.local/share/opencode/auth.json\n\u{2502}\n\u{25cf}  OpenCode Go \u{1b}[90mapi\n\u{2502}\n\u{2514}  1 credentials\n";
+        assert_eq!(parse_opencode_auth(auth), vec!["OpenCode Go".to_string()]);
+        assert!(parse_opencode_auth("\u{2514}  0 credentials").is_empty());
+        let models = parse_opencode_models("opencode-go/kimi-k2.6\nopencode-go/glm-5.2\nopencode-go/kimi-k3-contributor\nsome warning line\nopencode/other\n");
+        assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["opencode-go/kimi-k2.6", "opencode-go/glm-5.2"]);
+        assert_eq!(version_of("opencode 1.17.18"), Some("1.17.18".into()));
+        assert_eq!(version_of("1.17.18\n"), Some("1.17.18".into()));
+    }
+
+    /// A real `budget` answer from this Mac, for the docs: the CLIs' real status (their own commands), the usage
+    /// coool reads from files (probes off: nothing is spent), the real load, and an Opus lead's lanes as Settings
+    /// would build them. `cargo test --lib real_budget -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_budget_report() {
+        crate::env::adopt_login_path();
+        let mut mon = coool_core::usage::UsageMonitor::new();
+        mon.set_probes(false);
+        mon.tick();
+        std::thread::sleep(Duration::from_secs(4));
+        let t = |role: Role, model: &str, label: &str| Tier { role, model: model.into(), label: label.into() };
+        let oc = opencode_models();
+        let pick = |pre: &str| oc.iter().map(|m| m.id.clone()).filter(|id| id.starts_with(pre) && !id.contains("flash") && !id.contains("free")).max_by(|a, b| a.cmp(b));
+        let ladder = Ladder {
+            lead: "Opus 5.5".into(),
+            tiers: vec![t(Role::Same, "opus", "Opus 5.5"), t(Role::Mid, "sonnet", "Sonnet 5.5"), t(Role::Small, "haiku", "Haiku 5.5"), t(Role::Bulk, "haiku", "Haiku 5.5")],
+            cross: vec![t(Role::Peer, "gpt-6.2-astra", "GPT-6.2-Astra"), t(Role::Exec, "gpt-6.2-sol", "GPT-6.2-Sol"), t(Role::Bulk, "gpt-6-luna", "GPT-6-Luna")],
+            extra: vec![
+                coool_core::ladder::ExtraLanes {
+                    cli: coool_core::ladder::LaneCli::Opencode,
+                    tiers: vec![t(Role::Peer, &pick("opencode-go/kimi").unwrap_or_default(), ""), t(Role::Exec, &pick("opencode-go/deepseek").unwrap_or_default(), ""), t(Role::Bulk, &pick("opencode-go/glm").unwrap_or_default(), "")],
+                },
+                coool_core::ladder::ExtraLanes { cli: coool_core::ladder::LaneCli::Gemini, tiers: vec![t(Role::Peer, "pro", "Gemini Pro"), t(Role::Bulk, "flash", "Gemini Flash")] },
+            ],
+            wall: crate::lanewall::prefix(),
+            tools: true,
+            ..Default::default()
+        };
+        let codex = cli_status(Provider::Codex);
+        let i = Inputs {
+            now_ms: now_ms(),
+            provider: Provider::Claude,
+            model: "claude-opus-5-5".into(),
+            ladder: ladder.clone(),
+            claude: cli_status(Provider::Claude),
+            image: ImageCap::default(),
+            codex,
+            opencode: opencode_status(),
+            gemini: gemini_status(),
+            usage_claude: mon.get(Provider::Claude),
+            usage_codex: mon.get(Provider::Codex),
+            load: load(),
+            running: 0,
+            reserve: ladder.reserve,
+        };
+        println!("BUDGET {}", serde_json::to_string_pretty(&budget::report(&i)).unwrap());
+        for what in ["opencode", "gemini", "codex"] {
+            println!("CAN {what} {}", serde_json::to_string(&budget::preflight(&i, Lane::parse(what).unwrap())).unwrap());
+        }
     }
 }

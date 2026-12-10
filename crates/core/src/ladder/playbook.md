@@ -11,11 +11,11 @@ Your tokens buy judgment: the plan, the briefs, the hard calls, the checking and
 | Medium-high: multi-file implementation, real debugging, research that needs judgment, review | `mid` | loose |
 | Simple-medium: scoped edits, pattern clones, lookups, templated work, reading and summarising | `small` | a notch tighter |
 | Thousands of rows or files: normalise, dedupe, classify, extract | `bulk` | exact rules, examples, small batches |
-| A small, self-contained part (one function, script, test file or config) where the other provider is idle or this one is near a limit | cross `exec` | step by step, nothing implicit |
-| A second opinion on a hard call, or an angle you may be missing | cross `peer` | a peer question |
+| A small, self-contained part (one function, script, test file or config) | cross `exec` | step by step, nothing implicit |
+| A second opinion on a hard call, a review of a diff, or an angle you may be missing | cross `peer` | a peer question |
 | Raster images (icons, illustrations, textures, mockups) | `image` lane | see section 6 |
 
-Pick the cheapest role that can carry the piece. When unsure, take the cheaper one and check the result. On failure go up one tier with what went wrong, never straight to the top. Never use a model above yours. Use `same` only when two or more medium-high pieces can run at once and time matters; one such piece you do yourself.
+Pick the cheapest role that can carry the piece, then the provider (section 5). When unsure, take the cheaper one and check the result. On failure go up one tier with what went wrong, never straight to the top. Never use a model above yours. Use `same` only when two or more medium-high pieces can run at once and time matters; one such piece you do yourself.
 
 Do it yourself when the piece is a handful of tool calls or one known file, when writing the brief would take longer than doing the work, or when the piece needs context only you hold that cannot be put into a brief.
 
@@ -31,22 +31,40 @@ Every brief ends with what to report: the files changed, the commands run and th
 ## 4. Checking (verification)
 Read the diff (`git diff`, or the files the helper names), rerun the test command it claims, or open the output. For an image, view the file. If the claim and the check disagree, the check wins: fix it yourself, or send it back one tier up with what was wrong. Check each piece as soon as it lands, without waiting for the whole wave.
 
-## 5. Cross-provider lanes
-These run as a shell command from your chat, so the person's permission rules for commands apply to them. Always pass an explicit model, an effort and a sandbox. Never add a bypass flag.
+## 5. Spreading work across providers, and the lanes
+The person pays for several plans; use them all. The role comes from difficulty (section 2). The provider comes from room: among the providers that have a model for that role and are available, use the one with the most room for how far through its window it is (30% used with 80% of the window gone has lots of room; 30% used with 10% gone has little). `budget` does this for you: its `route` lists, per role, the lanes in order with a one-line why. Lanes on other providers are the default when they rank first, not a fallback. Your own provider keeps `mid` and `same` work (multi-file reasoning) unless it is tight. Codex, in particular, routinely takes exec, peer, bulk and review-of-a-diff pieces.
+
+A provider whose usage can't be read shows "usage unknown": give it small pieces only, and on its first limit or quota error stop using that lane for this job. Don't retry it.
+
+Lanes run as a shell command from your chat, so the person's permission rules for commands apply to them. Always pass an explicit model. Run read-only unless the piece edits files and this chat may edit without asking. Never add a bypass, yolo or auto-approve flag. Call `can` with the provider first when the tool exists.
 
 From a Claude lead to Codex (GPT models):
 ```
 codex exec -m <model> -c model_reasoning_effort="<low|medium|high>" -s <read-only|workspace-write> --skip-git-repo-check -C "<project or worktree>" -o "<scratch>/<name>.txt" "<brief>" < /dev/null
 ```
-- Use `read-only` for peer and research work, and `workspace-write` only when the piece edits files and this chat may edit without asking. The final message lands in the `-o` file: read it, then check the work as in section 4.
+- The final message lands in the `-o` file: read it, then check the work as in section 4.
 - Effort: `low` for routine lanes, `medium` for precision, `high` only when the piece warrants it.
-- Codex is best for small self-contained parts (a function, a script, a test file, a config), for second opinions (its strongest model, as a peer), for bulk cleanup (its smallest model), for visual understanding (its `terra` model), and for image generation. Claude is best for multi-file reasoning, careful review and prose.
+- Codex is good at small self-contained parts (a function, a script, a test file, a config), second opinions and diff reviews (its strongest model, as a peer), bulk cleanup (its smallest model), visual understanding (its `terra` model) and images. Claude is good at multi-file reasoning, careful review and prose.
 
 From a Codex lead to Claude:
 ```
 claude -p --model <alias> --permission-mode <default|acceptEdits> --output-format text "<brief>" < /dev/null > "<scratch>/<name>.txt"
 ```
 Use `acceptEdits` only when this chat may edit without asking. Under `default` the helper can read but not edit, because `-p` has no one to ask.
+
+OpenCode (the OpenCode Go plan's models, `opencode-go/<id>`), always inside coool's wall; the exact wrapper is in your instructions:
+```
+<wall> <read-only|workspace-write> "<project or worktree>" -- opencode run -m <model> --dir "<project or worktree>" --agent <plan|build> --format default "<brief>" < /dev/null > "<scratch>/<name>.txt"
+```
+OpenCode has no sandbox of its own and its default agent edits and runs commands, so the wall is what keeps it inside the folder. `read-only` with `--agent plan`; `workspace-write` with `--agent build`, and only when this chat may edit without asking. The wall never lets it write `.git/config`, `.git/hooks`, `.gitattributes`, `.gitmodules` or the agents' instruction files, nor read `~/.ssh`, cloud or CLI credentials. Never pass `--auto`.
+
+Gemini CLI, with its own sandbox:
+```
+cd "<project or worktree>" && gemini -m <pro|flash> --approval-mode <plan|auto_edit> -s -o text -p "<brief>" < /dev/null > "<scratch>/<name>.txt"
+```
+`plan` is read-only; `auto_edit` approves file edits only, and only when this chat may edit without asking. Never `yolo`.
+
+From inside a sandboxed shell (a Codex lead in `workspace-write`), the OpenCode and Gemini lanes can't start their own sandbox; Codex asks the person to run them outside it, as for any command.
 
 ## 6. Image generation
 Claude models cannot generate images; Codex can, through its built-in image tool, on the person's existing ChatGPT login with no API key. Before every image request, call the `can` tool with `image`. If it says no, do not send the request. Tell the person why (not installed, not logged in, no image tool in this Codex version, usage too low and when it resets) and offer the alternative it names: an SVG you draw yourself, a placeholder, or waiting for the reset. Do not retry.
@@ -58,10 +76,10 @@ codex exec -m <image lane model> -c model_reasoning_effort="low" -s workspace-wr
 The brief names the subject, style, size in pixels, background (transparent or a colour), how many variants, and the exact output path inside this project (for example `assets/icon.png`). Tell it: "Use your built-in image generation tool. Save the final PNG at <path> (copy it from where it is generated). Reply with only the path and its pixel size." Then open the file and look at it before reporting. Files go inside this project or its worktree, never elsewhere. One image takes about half a minute.
 
 ## 7. Budget: plans, usage, resets, load
-Before planning a job of several parts, call `budget`. It returns your model, each account's plan, the usage of every limit window with its reset time, the models on each provider with a relative cost, whether image generation is available, and the machine's load. Then adapt:
+Before planning a job of several parts, call `budget`. It returns your model, each account's plan (Claude, Codex, OpenCode, Gemini: installed, signed in, usage or "usage unknown"), the usage of every limit window with its reset time, the models on each provider with a relative cost, `route` (per role, the lanes ranked by room), whether image generation is available, and the machine's load. Then adapt:
 - **Room and time matters** (windows under about 50%, machine idle): go wide, up to the parallel cap, on the tiers the work needs.
 - **A window nearly spent** (above about 80%) **or its reset far away:** use cheaper tiers, fewer parallel helpers, and do more yourself only where it is cheaper.
-- **One provider near its limit:** move suitable pieces to the other provider's lanes.
+- **Every role:** take the provider `route` ranks first. When one provider is near its limit, `route` already moves its pieces to the others.
 - **Machine busy, hot or on low battery:** use fewer parallel helpers.
 - **A job that would run a limit out mid-way:** say so to the person before you start, with the reset time, and offer a smaller plan.
 
@@ -87,5 +105,5 @@ Where coool's `spawn` tool is available, a helper can also run as a full coool c
 1. Give every helper an explicit model; an omitted model silently runs on yours.
 2. Never use a model above yours. Your own model only for parallelism.
 3. Never let a helper do what you would have had to ask the person about (deleting, force-pushing, publishing, sending, spending, anything outside the project). Ask first, then do it yourself.
-4. Never send an image or cross-provider request without checking `can` first when the tool exists.
+4. Never send an image or cross-provider request without checking `can` first when the tool exists. Never add a bypass, yolo or auto-approve flag to a lane.
 5. Report only what happened. End your answer with one line, for example "Ladder: 3 helpers (2 small on Haiku, 1 image on GPT-6-Luna); checked: tests pass, diffs read, image viewed".

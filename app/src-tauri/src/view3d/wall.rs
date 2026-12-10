@@ -108,25 +108,25 @@ pub fn sb_str(s: &str) -> Option<String> {
 }
 
 /// `(subpath "…")` for a path (None: left out, so what it would have allowed stays denied).
-fn sub(p: &str) -> Option<String> {
+pub(crate) fn sub(p: &str) -> Option<String> {
     sb_str(p).map(|s| format!("(subpath {s})"))
 }
 
-fn lit(p: &str) -> Option<String> {
+pub(crate) fn lit(p: &str) -> Option<String> {
     sb_str(p).map(|s| format!("(literal {s})"))
 }
 
-fn join(parts: Vec<Option<String>>) -> String {
+pub(crate) fn join(parts: Vec<Option<String>>) -> String {
     parts.into_iter().flatten().map(|p| format!("  {p}\n")).collect()
 }
 
 /// A word as a regex that ignores ASCII letter case (`git` is `[gG][iI][tT]`; the sandbox's regex has no flag).
-fn ci(w: &str) -> String {
+pub(crate) fn ci(w: &str) -> String {
     w.chars().map(|c| if c.is_ascii_alphabetic() { format!("[{}{}]", c.to_ascii_lowercase(), c.to_ascii_uppercase()) } else { c.to_string() }).collect()
 }
 
 /// A regex for "exactly `n` path components" (the sandbox's regex has no `{n}`).
-fn levels(n: usize) -> String {
+pub(crate) fn levels(n: usize) -> String {
     "(/[^/]+)".repeat(n)
 }
 
@@ -624,7 +624,7 @@ pub fn find_git() -> Option<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn spec() -> Spec {
@@ -649,7 +649,7 @@ mod tests {
     }
 
     /// [`forms`] with each form's own strings too.
-    fn forms3(p: &str) -> (Vec<String>, Vec<String>, Vec<Vec<String>>) {
+    pub(crate) fn forms3(p: &str) -> (Vec<String>, Vec<String>, Vec<Vec<String>>) {
         let (mut forms, mut strings) = (Vec::new(), Vec::new());
         let (mut per, mut cur_s): (Vec<Vec<String>>, Vec<String>) = (Vec::new(), Vec::new());
         let (mut depth, mut cur) = (0usize, String::new());

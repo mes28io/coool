@@ -3,13 +3,15 @@
 //! - [`report`]: the `budget` tool's answer: the lead's model, each account's plan, every limit window with its use
 //!   and reset time, the models on each provider with a relative cost, whether image generation is available, the
 //!   machine's load, the helpers running and the parallel cap that follows from all of it.
+//! - [`route`]: per role, the lanes that can take it, ranked by room: a provider whose windows are used more slowly
+//!   than their time passes has room ([`room`]); one inside the reserve, not installed or not logged in is left out.
 //! - [`preflight`]: the `can` tool: before an image or cross-provider request (or a `spawn`), yes or no, with the
 //!   reason and what to do instead. Nothing is sent when it says no.
 //! - [`spawn_check`]: the `spawn` tool's limits: depth, concurrency, model (never above the caller), budget and
 //!   permissions (never wider than the caller's; Bypass only when the caller runs in it and the person allowed it for
 //!   helpers).
 
-use super::{ImageLane, Ladder, rank};
+use super::{ImageLane, LaneCli, Ladder, Role, Tier, rank};
 use crate::model::Provider;
 use crate::usage::PlanUsage;
 use serde::{Deserialize, Serialize};
@@ -26,8 +28,12 @@ pub struct Cli {
     pub installed: bool,
     /// `codex --version` / `claude --version`.
     pub version: Option<String>,
-    /// From the CLI's own status command (`codex login status`, `claude auth status`); None: unknown.
+    /// From the CLI's own status command (`codex login status`, `claude auth status`, `opencode auth list`), or for
+    /// Gemini CLI (which has no status command) whether a sign-in exists at all; None: unknown.
     pub logged_in: Option<bool>,
+    /// The plan when the CLI itself names it ("OpenCode Go"); the usage reading names Claude's and Codex's.
+    #[serde(default)]
+    pub plan: Option<String>,
 }
 
 /// Whether this Codex can generate images: read from its own feature list (`codex features list`, which spends no
@@ -78,6 +84,8 @@ pub struct Inputs {
     pub ladder: Ladder,
     pub claude: Cli,
     pub codex: Cli,
+    pub opencode: Cli,
+    pub gemini: Cli,
     pub usage_claude: Option<PlanUsage>,
     pub usage_codex: Option<PlanUsage>,
     pub image: ImageCap,
@@ -89,21 +97,28 @@ pub struct Inputs {
 }
 
 impl Inputs {
-    fn cli(&self, p: Provider) -> &Cli {
-        match p {
-            Provider::Claude => &self.claude,
-            Provider::Codex => &self.codex,
+    fn lane_cli(&self, c: LaneCli) -> &Cli {
+        match c {
+            LaneCli::Claude => &self.claude,
+            LaneCli::Codex => &self.codex,
+            LaneCli::Opencode => &self.opencode,
+            LaneCli::Gemini => &self.gemini,
         }
     }
-    fn usage(&self, p: Provider) -> Option<&PlanUsage> {
-        match p {
-            Provider::Claude => self.usage_claude.as_ref(),
-            Provider::Codex => self.usage_codex.as_ref(),
+    /// What coool can read of a CLI's usage (OpenCode and Gemini CLI print none: unknown).
+    fn lane_usage(&self, c: LaneCli) -> Option<&PlanUsage> {
+        match c {
+            LaneCli::Claude => self.usage_claude.as_ref(),
+            LaneCli::Codex => self.usage_codex.as_ref(),
+            _ => None,
         }
     }
     /// The fullest window of a provider: (used percent, its label, when it resets).
     pub fn fullest(&self, p: Provider) -> Option<(f64, String, Option<u64>)> {
-        let u = self.usage(p)?;
+        self.fullest_of(LaneCli::of(p))
+    }
+    fn fullest_of(&self, c: LaneCli) -> Option<(f64, String, Option<u64>)> {
+        let u = self.lane_usage(c)?;
         u.windows.iter().filter_map(|w| w.used_percent.map(|x| (x, w.label.clone(), w.resets_ms))).max_by(|a, b| a.0.total_cmp(&b.0))
     }
     /// The parallel cap now: the setting, halved when the machine is strained, down to 1 when the lead's own
@@ -141,9 +156,10 @@ fn cost(p: Provider, model: &str) -> Option<u8> {
     })
 }
 
-fn account(i: &Inputs, p: Provider) -> Value {
-    let cli = i.cli(p);
-    let u = i.usage(p);
+fn account(i: &Inputs, c: LaneCli) -> Value {
+    let cli = i.lane_cli(c);
+    let u = i.lane_usage(c);
+    let r = room(i, c);
     let windows: Vec<Value> = u
         .map(|u| {
             u.windows
@@ -163,9 +179,11 @@ fn account(i: &Inputs, p: Provider) -> Value {
         "installed": cli.installed,
         "version": cli.version,
         "logged_in": cli.logged_in,
-        "plan": u.and_then(|u| u.plan.clone()),
+        "plan": u.and_then(|u| u.plan.clone()).or_else(|| cli.plan.clone()),
         "windows": windows,
+        "usage": if r.known { Value::Null } else { json!("unknown") },
         "usage_error": u.and_then(|u| u.error.clone()),
+        "room": r.why,
     })
 }
 
@@ -177,6 +195,10 @@ fn models(i: &Inputs) -> Value {
     };
     let mut v: Vec<Value> = i.ladder.tiers.iter().map(|t| own(t, i.provider)).collect();
     v.extend(i.ladder.cross.iter().map(|t| own(t, other)));
+    // Helper-only CLIs: no cost scale of their own (each plan has its own allowance).
+    for e in i.ladder.offered() {
+        v.extend(e.tiers.iter().map(|t| json!({ "role": t.role.word(), "model": t.model, "label": t.label, "provider": e.cli.word(), "relative_cost": Value::Null })));
+    }
     Value::Array(v)
 }
 
@@ -211,8 +233,9 @@ pub fn report(i: &Inputs) -> Value {
     let advice = advice(i);
     json!({
         "lead": { "provider": i.provider.label(), "model": if i.model.is_empty() { i.ladder.lead.clone() } else { i.model.clone() }, "relative_cost": cost(i.provider, &i.model) },
-        "accounts": { "claude": account(i, Provider::Claude), "codex": account(i, Provider::Codex) },
+        "accounts": { "claude": account(i, LaneCli::Claude), "codex": account(i, LaneCli::Codex), "opencode": account(i, LaneCli::Opencode), "gemini": account(i, LaneCli::Gemini) },
         "models": models(i),
+        "route": route(i),
         "image_generation": { "available": img.ok, "lane": i.ladder.image.as_ref().map(|l| format!("{} {}", l.provider.label(), l.model)), "why": img.reason },
         "load": { "load1": (i.load.load1 * 100.0).round() / 100.0, "cores": i.load.cores, "thermal": i.load.thermal, "low_power": i.load.low_power, "on_battery": i.load.on_battery, "strained": i.load.strained() },
         "helpers": { "running": i.running, "parallel_cap_now": i.cap(), "max_depth": i.ladder.depth, "your_depth": i.ladder.helper.map(|h| h.depth).unwrap_or(0) },
@@ -237,9 +260,12 @@ fn advice(i: &Inputs) -> String {
     if !i.ladder.cross.is_empty() || i.ladder.image.is_some() {
         match i.fullest(other) {
             Some((x, w, r)) if x >= 100.0 - i.reserve => out.push(format!("{} {w} is at {x:.0}%: no {} lanes until it resets {}", other.label(), other.label(), r.map(|r| until(i.now_ms, r)).unwrap_or("later".into()))),
-            Some((x, _, _)) if x < 50.0 => out.push(format!("{} has room ({x:.0}%): move suitable pieces there when {} is tight", other.label(), i.provider.label())),
+            Some((x, _, _)) if x < 50.0 => out.push(format!("{} has room ({x:.0}%)", other.label())),
             _ => {}
         }
+    }
+    if i.ladder.cross.len() + i.ladder.offered().count() > 0 {
+        out.push("spread the pieces: for each role take the lane `route` ranks first".into());
     }
     if i.load.strained() {
         out.push("the machine is busy or hot: fewer parallel helpers".into());
@@ -255,6 +281,8 @@ pub enum Lane {
     Image,
     /// Any request on this provider (a cross-provider lane, or a spawn on it).
     Provider(Provider),
+    /// A lane on a helper-only CLI (OpenCode, Gemini CLI).
+    Helper(LaneCli),
 }
 
 impl Lane {
@@ -263,6 +291,8 @@ impl Lane {
             "image" | "images" | "image_generation" => Some(Lane::Image),
             "codex" | "gpt" | "openai" => Some(Lane::Provider(Provider::Codex)),
             "claude" | "anthropic" => Some(Lane::Provider(Provider::Claude)),
+            "opencode" | "opencode-go" | "opencode go" => Some(Lane::Helper(LaneCli::Opencode)),
+            "gemini" | "google" | "gemini-cli" => Some(Lane::Helper(LaneCli::Gemini)),
             _ => None,
         }
     }
@@ -280,26 +310,191 @@ fn no(reason: impl Into<String>, instead: impl Into<String>) -> Verdict {
     Verdict { ok: false, reason: reason.into(), instead: instead.into() }
 }
 
-/// Whether a provider can take a request now: installed, logged in, and its fullest window under the reserve.
-fn provider_ok(i: &Inputs, p: Provider, instead: &str) -> Verdict {
-    let name = match p {
-        Provider::Claude => "Claude Code",
-        Provider::Codex => "Codex",
-    };
-    let cli = i.cli(p);
+/// What the person runs to install a CLI and sign in.
+pub fn install_hint(c: LaneCli) -> &'static str {
+    match c {
+        LaneCli::Claude => "install Claude Code (npm i -g @anthropic-ai/claude-code), then run `claude` once and log in",
+        LaneCli::Codex => "install Codex (npm i -g @openai/codex), then run `codex login`",
+        LaneCli::Opencode => "install OpenCode (curl -fsSL https://opencode.ai/install | bash), then run `opencode auth login` and choose OpenCode Go",
+        LaneCli::Gemini => "install Gemini CLI (npm i -g @google/gemini-cli), then run `gemini` once in a terminal and sign in, or set GEMINI_API_KEY",
+    }
+}
+
+/// What the person does when a CLI is installed but not signed in.
+fn login_hint(c: LaneCli) -> &'static str {
+    match c {
+        LaneCli::Claude => "ask the person to log in to Claude Code in a terminal (`claude`, then /login)",
+        LaneCli::Codex => "ask the person to log in to Codex in a terminal (`codex login`)",
+        LaneCli::Opencode => "ask the person to run `opencode auth login` in a terminal and choose OpenCode Go",
+        LaneCli::Gemini => "ask the person to run `gemini` once in a terminal and sign in (or set GEMINI_API_KEY); since June 2026 Gemini CLI serves API-key, Vertex and Gemini Code Assist Standard/Enterprise accounts",
+    }
+}
+
+/// Whether a CLI can take a request now: installed, logged in, and its fullest window under the reserve. A CLI
+/// whose usage can't be read is ready with "usage unknown" and the rule for it.
+fn cli_ok(i: &Inputs, c: LaneCli, instead: &str) -> Verdict {
+    let name = c.name();
+    let cli = i.lane_cli(c);
     if !cli.installed {
-        return no(format!("{name} is not installed on this Mac"), instead);
+        let how = match c.provider() {
+            Some(_) => format!("{name} is not installed on this Mac"),
+            None => format!("{name} isn't installed: {}", install_hint(c)),
+        };
+        return no(how, instead);
     }
     if cli.logged_in == Some(false) {
-        return no(format!("{name} is installed but not logged in"), format!("ask the person to log in to {name} in a terminal; meanwhile {instead}"));
+        return no(format!("{name} is installed but not logged in"), format!("{}; meanwhile {instead}", login_hint(c)));
     }
-    if let Some((x, w, r)) = i.fullest(p)
+    if c == LaneCli::Opencode && i.ladder.wall.trim().is_empty() {
+        return no("OpenCode lanes run only inside coool's wall, which this chat wasn't given", instead);
+    }
+    if let Some((x, w, r)) = i.fullest_of(c)
         && x >= 100.0 - i.reserve
     {
         let when = r.map(|r| until(i.now_ms, r)).unwrap_or_else(|| "at an unknown time".into());
         return no(format!("{name} usage too low: {w} is at {x:.0}% used (coool keeps {:.0}% in reserve); it resets {when}", i.reserve), format!("{instead}, or wait for the reset ({when})"));
     }
+    if c.provider().is_none() || i.lane_usage(c).is_none_or(|u| u.windows.iter().all(|w| w.used_percent.is_none())) {
+        return Verdict { ok: true, reason: format!("{name} is ready; usage unknown: small pieces only, and on its first limit or quota error stop using it for this job (don't retry)"), instead: String::new() };
+    }
     Verdict { ok: true, reason: format!("{name} is ready"), instead: String::new() }
+}
+
+fn provider_ok(i: &Inputs, p: Provider, instead: &str) -> Verdict {
+    cli_ok(i, LaneCli::of(p), instead)
+}
+
+// ---------- spreading work across providers ----------
+
+/// How much room a CLI has now ([`room`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Room {
+    /// Installed, signed in, outside the reserve (and for OpenCode, the wall is there).
+    pub ok: bool,
+    /// Its usage could be read.
+    pub known: bool,
+    /// Percent of its tightest window's time gone minus percent used: above 0 its use runs slower than its time
+    /// (room); below 0 faster. Unknown usage counts as 0.
+    pub score: f64,
+    /// Used past [`TIGHT_PERCENT`] or burning much faster than its time.
+    pub tight: bool,
+    /// One line: why.
+    pub why: String,
+}
+
+/// A window's length in minutes: as reported, else from its label ("5-hour", "Weekly", "7-day", "Daily").
+fn window_minutes(w: &crate::usage::UsageWindow) -> Option<u64> {
+    if let Some(m) = w.window_minutes.filter(|m| *m > 0) {
+        return Some(m);
+    }
+    let l = w.label.to_lowercase();
+    if l.contains("week") || l.contains("7-day") || l.contains("7 day") {
+        Some(7 * 24 * 60)
+    } else if l.contains("month") || l.contains("30-day") {
+        Some(30 * 24 * 60)
+    } else if l.contains("day") || l.contains("24-hour") {
+        Some(24 * 60)
+    } else {
+        let h: String = l.chars().take_while(|c| c.is_ascii_digit()).collect();
+        (l.contains("hour") || l.contains('h')).then(|| h.parse::<u64>().ok()).flatten().map(|h| h * 60)
+    }
+}
+
+/// How far through a window its time is, in percent (50 when it can't be told).
+fn elapsed_percent(now: u64, w: &crate::usage::UsageWindow) -> Option<f64> {
+    let len = window_minutes(w)? * 60_000;
+    let left = w.resets_ms?.saturating_sub(now).min(len);
+    Some(100.0 * (len - left) as f64 / len as f64)
+}
+
+/// A CLI's room, measured by pace: each window's used percent against how far through its time it is; the tightest
+/// window decides. Not ok when not installed, not signed in, or any window is inside the reserve.
+pub fn room(i: &Inputs, c: LaneCli) -> Room {
+    let v = cli_ok(i, c, "");
+    let ws: Vec<(f64, f64, String)> = i
+        .lane_usage(c)
+        .map(|u| u.windows.iter().filter_map(|w| Some((w.used_percent?, elapsed_percent(i.now_ms, w).unwrap_or(50.0), w.label.clone()))).collect())
+        .unwrap_or_default();
+    if !v.ok {
+        return Room { ok: false, known: !ws.is_empty(), score: f64::NEG_INFINITY, tight: true, why: v.reason };
+    }
+    let Some((used, gone, label)) = ws.iter().min_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0))).cloned() else {
+        return Room { ok: true, known: false, score: 0.0, tight: false, why: format!("{}: usage unknown (small pieces only; stop on its first limit error)", c.short()) };
+    };
+    let score = gone - used;
+    let fullest = ws.iter().map(|w| w.0).fold(0.0, f64::max);
+    let tight = fullest >= TIGHT_PERCENT || score < -40.0;
+    let how = if score >= 20.0 {
+        "lots of room"
+    } else if score >= -10.0 {
+        "on pace"
+    } else {
+        "using it faster than its time"
+    };
+    Room { ok: true, known: true, score, tight, why: format!("{}: {label} {used:.0}% used with {gone:.0}% of its time gone ({how})", c.short()) }
+}
+
+/// The roles `route` answers for, and the tier roles that can carry each.
+const ROUTES: &[(&str, &[Role])] = &[("mid", &[Role::Mid]), ("peer", &[Role::Peer]), ("exec", &[Role::Exec, Role::Small]), ("small", &[Role::Small, Role::Exec]), ("bulk", &[Role::Bulk])];
+
+/// Every lane the chat has: (its CLI, the tier).
+fn all_lanes(i: &Inputs) -> Vec<(LaneCli, &Tier)> {
+    let own = LaneCli::of(i.provider);
+    let other = LaneCli::of(match i.provider {
+        Provider::Claude => Provider::Codex,
+        Provider::Codex => Provider::Claude,
+    });
+    let mut v: Vec<(LaneCli, &Tier)> = i.ladder.tiers.iter().filter(|t| t.role != Role::Same).map(|t| (own, t)).collect();
+    v.extend(i.ladder.cross.iter().map(|t| (other, t)));
+    for e in i.ladder.offered() {
+        v.extend(e.tiers.iter().map(|t| (e.cli, t)));
+    }
+    v
+}
+
+/// `budget`'s `route`: per role, the lanes to use in order (most room first) with a one-line why. The lead's own
+/// provider keeps `mid` unless it is tight. A CLI that can't take work is left out (named in the why).
+pub fn route(i: &Inputs) -> Value {
+    let own = LaneCli::of(i.provider);
+    let lanes = all_lanes(i);
+    let mut rooms: Vec<(LaneCli, Room)> = Vec::new();
+    for c in LaneCli::ALL {
+        if c == own || lanes.iter().any(|(x, _)| *x == c) {
+            rooms.push((c, room(i, c)));
+        }
+    }
+    let room_of = |c: LaneCli| rooms.iter().find(|(x, _)| *x == c).map(|(_, r)| r.clone()).expect("every lane's CLI has a room");
+    let mut out = serde_json::Map::new();
+    for (key, roles) in ROUTES {
+        // One entry per CLI: the first of the roles it has (its `exec` before its `small` for exec work, ...).
+        let mut picks: Vec<(LaneCli, &Tier)> = Vec::new();
+        for r in roles.iter() {
+            for (c, t) in lanes.iter().filter(|(_, t)| t.role == *r) {
+                if !picks.iter().any(|(x, _)| x == c) {
+                    picks.push((*c, t));
+                }
+            }
+        }
+        if picks.is_empty() {
+            continue;
+        }
+        let out_of: Vec<String> = picks.iter().filter(|(c, _)| !room_of(*c).ok).map(|(c, _)| room_of(*c).why).collect();
+        let mut ok: Vec<(LaneCli, &Tier, Room)> = picks.iter().filter(|(c, _)| room_of(*c).ok).map(|(c, t)| (*c, *t, room_of(*c))).collect();
+        let keep_own = *key == "mid" && !room_of(own).tight;
+        ok.sort_by(|a, b| {
+            let pin = |x: &(LaneCli, &Tier, Room)| keep_own && x.0 == own;
+            pin(b).cmp(&pin(a)).then(b.2.score.total_cmp(&a.2.score))
+        });
+        let mut why: Vec<String> = Vec::new();
+        if keep_own && ok.first().is_some_and(|x| x.0 == own) {
+            why.push(format!("{} keeps multi-file work while it isn't tight", own.short()));
+        }
+        why.extend(ok.iter().map(|x| x.2.why.clone()));
+        why.extend(out_of.into_iter().map(|w| format!("left out: {w}")));
+        let order: Vec<Value> = ok.iter().map(|(c, t, r)| json!({ "provider": c.word(), "model": t.model, "role": t.role.word(), "usage_known": r.known })).collect();
+        out.insert(key.to_string(), json!({ "use": order, "why": why.join("; ") }));
+    }
+    Value::Object(out)
 }
 
 /// The `can` tool.
@@ -325,8 +520,15 @@ pub fn preflight(i: &Inputs, lane: Lane) -> Verdict {
             }
         }
         Lane::Provider(p) => {
-            let instead = if p == i.provider { "do the piece yourself or on a cheaper tier" } else { "use a helper on your own provider, or do it yourself" };
+            let instead = if p == i.provider { "do the piece yourself or on a cheaper tier" } else { "use another lane `budget`'s `route` lists, or do it yourself" };
             provider_ok(i, p, instead)
+        }
+        Lane::Helper(c) => {
+            let v = cli_ok(i, c, "use another lane `budget`'s `route` lists, or do it yourself");
+            if v.ok && !i.ladder.offered().any(|e| e.cli == c) {
+                return no(format!("{} lanes are off for this chat (Settings > Ladder) or it has no model for them", c.name()), "use another lane `budget`'s `route` lists, or do it yourself");
+            }
+            v
         }
     }
 }
@@ -442,7 +644,7 @@ mod tests {
         PlanUsage { provider: p, plan: Some(plan.into()), windows: vec![win("5-hour", used, 3_600_000 * 3), win("Weekly", used / 2.0, 3_600_000 * 72)], credits: None, reset_credits: None, reset_credits_expire_ms: None, fetched_ms: 0, source: String::new(), stale: false, error: None }
     }
     fn ok_cli() -> Cli {
-        Cli { installed: true, version: Some("0.171.0".into()), logged_in: Some(true) }
+        Cli { installed: true, version: Some("0.171.0".into()), logged_in: Some(true), plan: None }
     }
     fn inputs() -> Inputs {
         Inputs {
@@ -459,6 +661,8 @@ mod tests {
             },
             claude: ok_cli(),
             codex: ok_cli(),
+            opencode: Cli::default(),
+            gemini: Cli::default(),
             usage_claude: Some(usage(Provider::Claude, "Max 5x", 27.0)),
             usage_codex: Some(usage(Provider::Codex, "Plus", 4.0)),
             image: ImageCap { version: Some("0.171.0".into()), available: Some(true) },
@@ -479,6 +683,9 @@ mod tests {
         assert_eq!(r["accounts"]["codex"]["windows"][1]["resets"], "in 3 days");
         let models = r["models"].as_array().unwrap();
         assert_eq!(models.len(), 4);
+        assert_eq!(r["accounts"]["opencode"]["installed"], false);
+        assert_eq!(r["accounts"]["gemini"]["usage"], "unknown");
+        assert!(r["route"]["exec"]["use"].is_array(), "{}", r["route"]);
         assert_eq!(models[0]["role"], "same");
         assert_eq!(models[3]["provider"], "codex");
         assert_eq!(models[2]["relative_cost"], 1, "haiku is the cheapest Claude");
@@ -488,7 +695,8 @@ mod tests {
         assert!(r["advice"].as_str().unwrap().contains("claude has room"), "{}", r["advice"]);
         // Nothing secret: no tokens, emails or paths.
         let s = r.to_string();
-        assert!(!s.contains('@') && !s.contains("/Users/"), "{s}");
+        let email = s.char_indices().any(|(k, c)| c == '@' && s[..k].chars().last().is_some_and(|p| p.is_ascii_alphanumeric()));
+        assert!(!email && !s.contains("/Users/"), "{s}");
     }
 
     #[test]
@@ -562,6 +770,8 @@ mod tests {
         let mut j = inputs();
         j.claude.installed = false;
         assert!(preflight(&j, Lane::Provider(Provider::Claude)).reason.contains("Claude Code is not installed"));
+        assert_eq!(Lane::parse("OpenCode"), Some(Lane::Helper(LaneCli::Opencode)));
+        assert_eq!(Lane::parse("gemini"), Some(Lane::Helper(LaneCli::Gemini)));
         assert_eq!(Lane::parse("image"), Some(Lane::Image));
         assert_eq!(Lane::parse("GPT"), Some(Lane::Provider(Provider::Codex)));
         assert_eq!(Lane::parse("nope"), None);
@@ -666,5 +876,109 @@ mod tests {
         assert!(within(Provider::Claude, "", Provider::Claude, "opus"));
         assert!(!within(Provider::Claude, "", Provider::Claude, "fable"));
         assert!(!within(Provider::Claude, "opus", Provider::Claude, "mystery-model"));
+    }
+
+    fn win_len(label: &str, used: f64, resets_in_min: u64, len_min: u64) -> UsageWindow {
+        UsageWindow { window_minutes: Some(len_min), ..win(label, used, resets_in_min * 60_000) }
+    }
+
+    /// A Claude lead with Codex, OpenCode and Gemini lanes, every CLI ready.
+    fn spread() -> Inputs {
+        let mut i = inputs();
+        i.ladder.cross = vec![
+            Tier { role: Role::Peer, model: "gpt-6.2-astra".into(), label: String::new() },
+            Tier { role: Role::Exec, model: "gpt-6.2-sol".into(), label: String::new() },
+            Tier { role: Role::Bulk, model: "gpt-6-luna".into(), label: String::new() },
+        ];
+        i.ladder.tiers.push(Tier { role: Role::Bulk, model: "haiku".into(), label: String::new() });
+        i.ladder.extra = vec![
+            crate::ladder::ExtraLanes { cli: LaneCli::Opencode, tiers: vec![Tier { role: Role::Peer, model: "opencode-go/kimi-k2.6".into(), label: String::new() }, Tier { role: Role::Exec, model: "opencode-go/deepseek-v4-pro".into(), label: String::new() }, Tier { role: Role::Bulk, model: "opencode-go/glm-5.2".into(), label: String::new() }] },
+            crate::ladder::ExtraLanes { cli: LaneCli::Gemini, tiers: vec![Tier { role: Role::Peer, model: "pro".into(), label: String::new() }, Tier { role: Role::Bulk, model: "flash".into(), label: String::new() }] },
+        ];
+        i.ladder.wall = "'/Applications/coool.app/Contents/MacOS/coool' --coool-lane-wall".into();
+        i.opencode = Cli { plan: Some("OpenCode Go".into()), ..ok_cli() };
+        i.gemini = ok_cli();
+        i
+    }
+    fn order(r: &Value, role: &str) -> Vec<String> {
+        r[role]["use"].as_array().unwrap().iter().map(|x| x["provider"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn room_is_measured_by_pace() {
+        let mut i = spread();
+        // 30% used with 80% of the 5-hour window gone: lots of room.
+        i.usage_codex = Some(PlanUsage { windows: vec![win_len("5-hour", 30.0, 60, 300)], ..usage(Provider::Codex, "Plus", 0.0) });
+        // 30% used with 10% gone: burning fast.
+        i.usage_claude = Some(PlanUsage { windows: vec![win_len("5-hour", 30.0, 270, 300)], ..usage(Provider::Claude, "Max 5x", 0.0) });
+        let c = room(&i, LaneCli::Codex);
+        assert!(c.ok && c.known && (c.score - 50.0).abs() < 0.5, "{c:?}");
+        assert!(c.why.contains("30% used with 80% of its time gone (lots of room)"), "{}", c.why);
+        let a = room(&i, LaneCli::Claude);
+        assert!((a.score + 20.0).abs() < 0.5 && !a.tight, "{a:?}");
+        // The tightest window decides; a label gives the length when the CLI doesn't.
+        i.usage_codex = Some(PlanUsage { windows: vec![win_len("5-hour", 10.0, 60, 300), win("Weekly", 60.0, 6 * 24 * 60 * 60_000)], ..usage(Provider::Codex, "Plus", 0.0) });
+        let c = room(&i, LaneCli::Codex);
+        assert!(c.why.starts_with("Codex: Weekly 60%"), "{}", c.why);
+        // Unknown usage: ok, score 0, said so.
+        let o = room(&i, LaneCli::Opencode);
+        assert!(o.ok && !o.known && o.score == 0.0 && o.why.contains("usage unknown"), "{o:?}");
+        // Inside the reserve: out.
+        i.usage_codex = Some(usage(Provider::Codex, "Plus", 95.0));
+        assert!(!room(&i, LaneCli::Codex).ok);
+    }
+
+    #[test]
+    fn route_spreads_by_room_and_keeps_mid_on_the_lead() {
+        let mut i = spread();
+        i.usage_codex = Some(PlanUsage { windows: vec![win_len("5-hour", 30.0, 60, 300)], ..usage(Provider::Codex, "Plus", 0.0) });
+        i.usage_claude = Some(PlanUsage { windows: vec![win_len("5-hour", 30.0, 270, 300)], ..usage(Provider::Claude, "Max 5x", 0.0) });
+        let r = route(&i);
+        // Codex has the most room: first for exec, peer and bulk; the unknowns (0) before a Claude burning fast.
+        assert_eq!(order(&r, "exec"), ["codex", "opencode", "claude"], "{r}");
+        assert_eq!(order(&r, "peer"), ["codex", "opencode", "gemini"]);
+        assert_eq!(order(&r, "bulk"), ["codex", "opencode", "gemini", "claude"]);
+        // Mid stays with the lead's own provider while it isn't tight.
+        assert_eq!(order(&r, "mid"), ["claude"]);
+        assert!(r["mid"]["why"].as_str().unwrap().contains("Claude keeps multi-file work"));
+        assert!(r["exec"]["why"].as_str().unwrap().contains("OpenCode: usage unknown"), "{}", r["exec"]["why"]);
+        assert_eq!(r["exec"]["use"][0]["model"], "gpt-6.2-sol");
+        assert_eq!(r["small"]["use"][0]["role"], "exec", "exec lanes carry small work too");
+        // Codex inside the reserve and Gemini not signed in: left out, and said why.
+        i.usage_codex = Some(usage(Provider::Codex, "Plus", 95.0));
+        i.gemini.logged_in = Some(false);
+        let r = route(&i);
+        assert_eq!(order(&r, "peer"), ["opencode"]);
+        let why = r["peer"]["why"].as_str().unwrap();
+        assert!(why.contains("left out: Codex usage too low") && why.contains("left out: Gemini CLI is installed but not logged in"), "{why}");
+        // The lead tight: mid isn't pinned.
+        i.usage_claude = Some(usage(Provider::Claude, "Max 5x", 85.0));
+        let r = route(&i);
+        assert!(!r["mid"]["why"].as_str().unwrap().contains("keeps"));
+    }
+
+    #[test]
+    fn can_answers_for_opencode_and_gemini() {
+        let mut i = spread();
+        let v = preflight(&i, Lane::Helper(LaneCli::Opencode));
+        assert!(v.ok && v.reason.contains("usage unknown") && v.reason.contains("don't retry"), "{v:?}");
+        i.gemini.installed = false;
+        let v = preflight(&i, Lane::Helper(LaneCli::Gemini));
+        assert!(!v.ok && v.reason.contains("Gemini CLI isn't installed: install Gemini CLI (npm i -g @google/gemini-cli), then run `gemini` once"), "{v:?}");
+        i.opencode.logged_in = Some(false);
+        let v = preflight(&i, Lane::Helper(LaneCli::Opencode));
+        assert!(!v.ok && v.instead.contains("opencode auth login"), "{v:?}");
+        // No wall: no OpenCode lane.
+        let mut w = spread();
+        w.ladder.wall.clear();
+        assert!(preflight(&w, Lane::Helper(LaneCli::Opencode)).reason.contains("wall"));
+        // Off for this chat.
+        let mut off = spread();
+        off.ladder.extra.clear();
+        assert!(preflight(&off, Lane::Helper(LaneCli::Gemini)).reason.contains("off for this chat"));
+        // The report names all four accounts.
+        let r = report(&spread());
+        assert_eq!(r["accounts"]["opencode"]["plan"], "OpenCode Go");
+        assert_eq!(r["models"].as_array().unwrap().iter().filter(|m| m["provider"] == "opencode").count(), 3);
     }
 }

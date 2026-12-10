@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { budgetLine, candidates, crossTable, imageLane, itemsAfter, laneOf, modelRank, roleOf, sameTier, tallyChecks, tallyModels, tallyProviders, tierRows, tierTable, turnTally, untilWords, type TallyItem } from "./ladderTiers.ts";
+import { budgetLine, candidates, crossTable, extraRoles, geminiTable, imageLane, opencodeAllowed, opencodeLabel, opencodeTable, itemsAfter, laneOf, modelRank, roleOf, sameTier, tallyChecks, tallyModels, tallyProviders, tierRows, tierTable, turnTally, untilWords, type TallyItem } from "./ladderTiers.ts";
 
 // What Claude Code 2.1.329 reported in `initialize.models` (aliases first, then ids), trimmed.
 const CLAUDE = [
@@ -310,4 +310,42 @@ test("a Codex lead's claude -p helpers are counted per launch", () => {
   const items: TallyItem[] = [tool("c7", "exec_command", { cmd: 'claude -p --model haiku "Summarise the README"' }, 1, { endTs: 40 })];
   const t = turnTally(items, {}, { provider: "codex", lead: "gpt-6.2-sol", tiers: null, cross: crossTable("codex", "gpt-6.2-sol", CLAUDE) }, { lanes: { c7: [{ provider: "claude", model: "claude-haiku-5-5", image: false, state: "done", ended: 40, tokens: 220 }] } });
   assert.deepEqual(t.delegates.map((d) => [d.provider, d.model, d.role, d.ok, d.tokens]), [["claude", "claude-haiku-5-5", "bulk", true, 220]]);
+});
+
+// What `opencode models opencode-go` listed on 2026-12-10 (OpenCode 1.17.18).
+const OPENCODE_GO = "beam-contributor claude-haiku-5-5 deepseek-v4-pro deepseek-v4.1-flash gemini-4-argon glm-5.3 glm-5.3-flash glm-5.4 gpt-5.6-luna gpt-6-luna grok-4.7 hy4 hy4-flash iceman-contributor-free kimi-k3 kimi-k3.1-pro longcat-2.5 mimo-v2.6-flash mimo-v2.6-pro minimax-m3 minimax-m3.1-flash minimax-m4 muse-ember-1.1-free muse-spark-1.2-contributor muse-spark-1.3-contributor qwen3.7-plus qwen3.8-flash qwen3.8-max qwen4-max step-5 subq-savant-1.4-free"
+  .split(" ")
+  .map((id) => ({ id: `opencode-go/${id}`, label: "" }));
+
+test("OpenCode lanes: strongest Kimi as peer, a strong coder as exec, GLM for bulk, never a contributor model", () => {
+  const t = opencodeTable("claude", "opus", OPENCODE_GO);
+  assert.deepEqual(
+    t.map((x) => [x.role, x.model, x.label]),
+    [
+      ["peer", "opencode-go/kimi-k3.1-pro", "Kimi K3.1 Pro"],
+      ["exec", "opencode-go/deepseek-v4-pro", "DeepSeek V4 Pro"],
+      ["bulk", "opencode-go/glm-5.4", "GLM 5.4"],
+    ],
+  );
+  assert.ok(!opencodeAllowed("opencode-go/muse-spark-1.3-contributor") && !opencodeAllowed("opencode-go/iceman-contributor-free"));
+  assert.ok(opencodeAllowed("opencode-go/kimi-k3") && !opencodeAllowed("openai/gpt-6"));
+  // Without DeepSeek pro: Qwen max; nothing listed yet: the defaults.
+  assert.equal(opencodeTable("claude", "opus", OPENCODE_GO.filter((m) => !m.id.includes("deepseek")))[1].model, "opencode-go/qwen4-max");
+  assert.deepEqual(opencodeTable("claude", "opus", []).map((x) => x.model), ["opencode-go/kimi-k3", "opencode-go/deepseek-v4-pro", "opencode-go/glm-5.3"]);
+  // A list of contributor models only offers nothing.
+  assert.deepEqual(opencodeTable("claude", "opus", [{ id: "opencode-go/beam-contributor", label: "" }]), []);
+  assert.equal(opencodeLabel("opencode-go/qwen4-max"), "Qwen4 Max");
+});
+
+test("helper-only lanes are never above the lead", () => {
+  assert.deepEqual(extraRoles("claude", "fable"), ["peer", "exec", "bulk"]);
+  assert.deepEqual(extraRoles("claude", null), ["peer", "exec", "bulk"], "the CLI default counts as Opus");
+  assert.deepEqual(extraRoles("claude", "sonnet"), ["exec", "bulk"]);
+  assert.deepEqual(extraRoles("claude", "haiku"), ["bulk"]);
+  assert.deepEqual(extraRoles("codex", "gpt-6.2-sol"), ["peer", "exec", "bulk"]);
+  assert.deepEqual(extraRoles("codex", "gpt-6.1-terra"), ["exec", "bulk"]);
+  assert.deepEqual(extraRoles("codex", "gpt-6-luna"), ["bulk"]);
+  assert.deepEqual(geminiTable("claude", "opus").map((x) => [x.role, x.model]), [["peer", "pro"], ["bulk", "flash"]]);
+  assert.deepEqual(geminiTable("claude", "haiku").map((x) => x.model), ["flash"]);
+  assert.deepEqual(opencodeTable("claude", "sonnet", OPENCODE_GO).map((x) => x.role), ["exec", "bulk"]);
 });

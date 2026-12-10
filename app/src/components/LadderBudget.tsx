@@ -4,7 +4,7 @@
 
 import { useClock } from "../lib/clock";
 import { useLadderStatus } from "../lib/ladder";
-import { budgetLine } from "../lib/ladderTiers";
+import { budgetLine, EXTRA_NAME, type ExtraCli } from "../lib/ladderTiers";
 import type { Provider } from "../lib/types";
 import { useStore } from "../store";
 import { ProviderMark } from "./primitives";
@@ -27,6 +27,17 @@ export function LadderBudget({ reserve, compact }: { reserve: number; compact?: 
               <ProviderMark provider={p} size={11} /> {NAME[p]}
             </span>
             <span className={line.tight ? "text-fg" : "text-dim"}>{line.text}</span>
+          </div>
+        );
+      })}
+      {(["opencode", "gemini"] as ExtraCli[]).map((c) => {
+        const s = st?.[c];
+        if (!s?.installed) return null;
+        const ready = s.logged_in === true;
+        return (
+          <div key={c} className="flex items-baseline gap-2 text-small" data-ladder-budget-row={c}>
+            <span className="w-[64px] shrink-0 text-dim">{EXTRA_NAME[c].replace(" CLI", "")}</span>
+            <span className="text-dim">{ready ? `${s.plan ? `${s.plan} · ` : ""}usage unknown` : "not signed in"}</span>
           </div>
         );
       })}

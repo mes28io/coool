@@ -22,6 +22,7 @@ mod folders;
 mod glass;
 mod history;
 mod ladder;
+mod lanewall;
 mod lid;
 mod media;
 mod login;
@@ -962,6 +963,8 @@ fn start_chat_with(app: &AppHandle, core: &Core, opts: ChatOptions) -> Res<usize
     // Ladder: the lead knows its plans, usage, resets and the machine's load from the start (APP_SPEC "Ladder 2").
     if let Some(l) = opts.ladder.as_mut() {
         l.snapshot = ladder::snapshot(core, opts.provider, l);
+        // OpenCode lanes run only inside coool's wall: the exact wrapper the policy gives the lead.
+        l.wall = lanewall::prefix();
     }
     opts.cwd = private_alias(&expand_tilde(&opts.cwd));
     check_launch(opts.provider, &opts.cwd)?;
@@ -2151,6 +2154,14 @@ pub fn davids_mcp_proxy() -> i32 {
 }
 
 pub const DAVIDS_MCP_FLAG: &str = view3d::mcp::PROXY_FLAG;
+
+/// `coool --coool-lane-wall <read-only|workspace-write> <dir> [--] <command…>`: runs a Ladder lane (OpenCode) inside
+/// the macOS sandbox with coool's profile (lanewall.rs). Returns only on failure.
+pub fn lane_wall(args: &[String]) -> i32 {
+    lanewall::run(args)
+}
+
+pub const LANE_WALL_FLAG: &str = lanewall::FLAG;
 
 /// `coool --coool-chat-host <dir>`: the chat host, which owns the CLIs of chats so they outlive the app (APP_SPEC
 /// "Chats that outlive the app"; chathost.rs starts it).

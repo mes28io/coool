@@ -87,7 +87,7 @@ impl Role {
             Role::Small => "scoped edits, pattern clones, lookups, summaries",
             Role::Bulk => "mechanical bulk work from an exact rule set",
             Role::Exec => "small self-contained parts (a function, script, test file), step-by-step brief",
-            Role::Peer => "a second opinion on a hard call, as a peer question",
+            Role::Peer => "a second opinion on a hard call, or a review of a diff, as a peer question",
         }
     }
 }
@@ -134,6 +134,14 @@ pub struct Ladder {
     /// installed.
     #[serde(default)]
     pub cross: Vec<Tier>,
+    /// Helper-only lanes on CLIs that never lead a chat (OpenCode, Gemini CLI); empty: off, not installed or not
+    /// logged in. OpenCode lanes are left out of the policy when [`Ladder::wall`] is empty.
+    #[serde(default)]
+    pub extra: Vec<ExtraLanes>,
+    /// The command that runs a lane inside coool's wall (`'<coool>' --coool-lane-wall`), set by the app at launch;
+    /// empty: not available (OpenCode lanes, which have no sandbox of their own, are then not offered).
+    #[serde(default)]
+    pub wall: String,
     /// Image generation (None: off, or no provider here can).
     #[serde(default)]
     pub image: Option<ImageLane>,
@@ -184,15 +192,82 @@ fn default_reserve() -> f64 {
 
 impl Default for Ladder {
     fn default() -> Self {
-        Self { lead: String::new(), tiers: Vec::new(), cross: Vec::new(), image: None, max_parallel: default_max(), verify_tests: true, depth: default_depth(), swarm: true, tools: false, helper: None, reserve: default_reserve(), bypass_helpers: false, snapshot: String::new() }
+        Self { lead: String::new(), tiers: Vec::new(), cross: Vec::new(), extra: Vec::new(), wall: String::new(), image: None, max_parallel: default_max(), verify_tests: true, depth: default_depth(), swarm: true, tools: false, helper: None, reserve: default_reserve(), bypass_helpers: false, snapshot: String::new() }
     }
 }
 
 impl Ladder {
     /// No helper of any kind: the lead works alone.
     pub fn solo(&self) -> bool {
-        self.tiers.is_empty() && self.cross.is_empty() && self.image.is_none() && !self.tools
+        self.tiers.is_empty() && self.cross.is_empty() && self.offered().next().is_none() && self.image.is_none() && !self.tools
     }
+    /// The helper-only lanes the lead is told about: those with tiers, and OpenCode only when the wall is there.
+    pub fn offered(&self) -> impl Iterator<Item = &ExtraLanes> {
+        self.extra.iter().filter(|e| !e.tiers.is_empty() && (e.cli != LaneCli::Opencode || !self.wall.trim().is_empty()))
+    }
+}
+
+/// Which CLI runs a lane. Claude Code and Codex also lead chats; OpenCode and Gemini CLI are helper-only lanes a lead
+/// runs from its shell (never a chat's [`Provider`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LaneCli {
+    Claude,
+    Codex,
+    Opencode,
+    Gemini,
+}
+
+impl LaneCli {
+    pub const ALL: [LaneCli; 4] = [LaneCli::Claude, LaneCli::Codex, LaneCli::Opencode, LaneCli::Gemini];
+    pub fn of(p: Provider) -> Self {
+        match p {
+            Provider::Claude => LaneCli::Claude,
+            Provider::Codex => LaneCli::Codex,
+        }
+    }
+    /// The chat provider it is, when it is one.
+    pub fn provider(self) -> Option<Provider> {
+        match self {
+            LaneCli::Claude => Some(Provider::Claude),
+            LaneCli::Codex => Some(Provider::Codex),
+            _ => None,
+        }
+    }
+    /// `claude`, `codex`, `opencode`, `gemini` (the binary, and the word `can` takes).
+    pub fn word(self) -> &'static str {
+        match self {
+            LaneCli::Claude => "claude",
+            LaneCli::Codex => "codex",
+            LaneCli::Opencode => "opencode",
+            LaneCli::Gemini => "gemini",
+        }
+    }
+    /// As shown: "Claude Code", "Codex", "OpenCode", "Gemini CLI".
+    pub fn name(self) -> &'static str {
+        match self {
+            LaneCli::Claude => "Claude Code",
+            LaneCli::Codex => "Codex",
+            LaneCli::Opencode => "OpenCode",
+            LaneCli::Gemini => "Gemini CLI",
+        }
+    }
+    /// A short word for a helper on it ("Codex", "Claude", "OpenCode", "Gemini").
+    pub fn short(self) -> &'static str {
+        match self {
+            LaneCli::Claude => "Claude",
+            LaneCli::Codex => "Codex",
+            LaneCli::Opencode => "OpenCode",
+            LaneCli::Gemini => "Gemini",
+        }
+    }
+}
+
+/// One helper-only CLI's lanes ([`Ladder::extra`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtraLanes {
+    pub cli: LaneCli,
+    pub tiers: Vec<Tier>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -330,11 +405,45 @@ fn lane_command(cli: Cli) -> &'static str {
     }
 }
 
+/// The command a helper-only lane runs on. OpenCode has no sandbox of its own, so it always runs inside coool's wall
+/// (`wall`: the wrapper's prefix); Gemini CLI uses its own sandbox (`-s`) and approval mode.
+pub fn extra_command(cli: LaneCli, wall: &str) -> String {
+    match cli {
+        LaneCli::Opencode => format!("`{} <read-only|workspace-write> \"<dir>\" -- opencode run -m <model> --dir \"<dir>\" --agent <plan|build> --format default \"<brief>\" < /dev/null`", wall.trim()),
+        LaneCli::Gemini => "`cd \"<dir>\" && gemini -m <model> --approval-mode <plan|auto_edit> -s -o text -p \"<brief>\" < /dev/null`".into(),
+        LaneCli::Codex => lane_command(Cli::Claude).into(),
+        LaneCli::Claude => lane_command(Cli::Codex).into(),
+    }
+}
+
 fn cross_lines(cli: Cli, l: &Ladder) -> String {
-    if l.cross.is_empty() {
+    let mut s = String::new();
+    if !l.cross.is_empty() {
+        s.push_str(&format!("\n{} lanes, run as {}:\n{}", cli.other_name(), lane_command(cli), tier_lines(&l.cross)));
+    }
+    for e in l.offered() {
+        let what = match e.cli {
+            LaneCli::Opencode => " (inside coool's wall; `plan` with read-only, `build` with workspace-write)",
+            LaneCli::Gemini => " (its own sandbox; `plan` for read-only, `auto_edit` to edit)",
+            _ => "",
+        };
+        s.push_str(&format!("\n{} lanes{what}, run as {}:\n{}", e.cli.short(), extra_command(e.cli, &l.wall), tier_lines(&e.tiers)));
+    }
+    s
+}
+
+/// Any lane on a CLI other than the lead's.
+fn has_lanes(l: &Ladder) -> bool {
+    !l.cross.is_empty() || l.offered().next().is_some()
+}
+
+/// How the lead spreads work across providers (only when it has lanes on another one).
+fn spread_line(l: &Ladder) -> String {
+    if !has_lanes(l) {
         return String::new();
     }
-    format!("\n{} lanes, run as {}:\n{}", cli.other_name(), lane_command(cli), tier_lines(&l.cross))
+    let rank = if l.tools { "the lane `budget`'s `route` ranks first" } else { "the provider with the most room for how far through its window it is" };
+    format!("\n- Spread the work: role by difficulty, then {rank}. Other providers' lanes are the default when they have more room; `mid` and `same` stay on yours unless it is tight. Lanes run read-only unless the piece edits files and this chat may edit without asking. A lane with usage unknown takes small pieces only; on its first limit or quota error, stop using it for this job.")
 }
 
 fn image_line(cli: Cli, l: &Ladder) -> String {
@@ -379,13 +488,13 @@ fn budget_lines(l: &Ladder) -> String {
     let mut s = String::new();
     if l.tools {
         s.push_str(&format!(
-            "\n- Before planning a job of several parts, call `budget` ({SERVER}: plans, usage, resets, models, load) and adapt to it. Before any image or cross-provider request, call `can`. If it says no, don't send the request: tell the person why and offer the alternative it names."
+            "\n- Before planning a job of several parts, call `budget` ({SERVER}: plans, usage, resets, models, load, and a ranked route per role) and adapt to it. Before any image or cross-provider request, call `can`. If it says no, don't send the request: tell the person why and offer the alternative it names."
         ));
         if l.depth > l.helper.map(|h| h.depth).unwrap_or(0) + 1 {
             s.push_str(" `spawn` starts a helper as a visible coool chat (its own worktree), and `wait` returns its result.");
         }
     }
-    if !l.cross.is_empty() || l.image.is_some() || l.tools {
+    if has_lanes(l) || l.image.is_some() || l.tools {
         s.push_str("\n- Never start a job that would run a usage limit out mid-way without telling the person first.");
     }
     s
@@ -451,14 +560,14 @@ pub fn policy(cli: Cli, l: &Ladder, cwd: &Path, playbook: Playbook) -> String {
         .replace("{{SWARM}}", swarm)
         .replace("{{CHECK}}", &check_phrase(l, tests.as_deref()))
         .replace("{{DELEGATE_TESTS}}", &delegate_tests(l, tests.as_deref()))
-        .replace("{{BUDGET}}", &budget_lines(l))
+        .replace("{{BUDGET}}", &format!("{}{}", spread_line(l), budget_lines(l)))
         .replace("{{PLAYBOOK}}", &playbook)
 }
 
 /// The full playbook as the skill (and the Codex file) holds it.
 pub fn playbook_text() -> String {
     format!(
-        "---\nname: playbook\ndescription: {NAME} playbook: routing by difficulty, brief shape per tier, cross-provider lanes (codex exec / claude -p), image generation, budget-aware planning, nested helpers and swarm mode. Load before your first helper brief.\n---\n\n# {NAME} playbook\n\n{PLAYBOOK}"
+        "---\nname: playbook\ndescription: {NAME} playbook: routing by difficulty, brief shape per tier, spreading work across providers, cross-provider lanes (codex exec / claude -p / opencode run / gemini -p), image generation, budget-aware planning, nested helpers and swarm mode. Load before your first helper brief.\n---\n\n# {NAME} playbook\n\n{PLAYBOOK}"
     )
 }
 
@@ -712,7 +821,7 @@ mod tests {
         assert!(!dir.join("skills/briefs").exists());
         let skill = std::fs::read_to_string(dir.join("skills/playbook/SKILL.md")).unwrap();
         assert!(skill.starts_with("---\nname: playbook\n"));
-        for part in ["## 2. Routing by difficulty", "## 5. Cross-provider lanes", "## 6. Image generation", "## 7. Budget", "## 8. Nested helpers", "## 9. Swarm mode", "## 10. Hard rules"] {
+        for part in ["## 2. Routing by difficulty", "## 5. Spreading work across providers", "## 6. Image generation", "## 7. Budget", "## 8. Nested helpers", "## 9. Swarm mode", "## 10. Hard rules"] {
             assert!(skill.contains(part), "{part}");
         }
         assert_eq!(std::fs::read_dir(&proj).unwrap().count(), 0, "the project folder is untouched");
@@ -762,5 +871,62 @@ mod tests {
         assert_eq!(l.depth, 2);
         assert_eq!(l.tiers[0].role, Role::Small);
         assert!(l.cross.is_empty() && l.image.is_none() && l.helper.is_none());
+    }
+
+    fn with_extra() -> Ladder {
+        Ladder {
+            extra: vec![
+                ExtraLanes { cli: LaneCli::Opencode, tiers: vec![Tier { role: Role::Peer, model: "opencode-go/kimi-k2.6".into(), label: "Kimi K2.6".into() }, Tier { role: Role::Exec, model: "opencode-go/deepseek-v4-pro".into(), label: "DeepSeek V4 Pro".into() }, Tier { role: Role::Bulk, model: "opencode-go/glm-5.2".into(), label: "GLM 5.2".into() }] },
+                ExtraLanes { cli: LaneCli::Gemini, tiers: vec![Tier { role: Role::Peer, model: "pro".into(), label: "Gemini Pro".into() }, Tier { role: Role::Bulk, model: "flash".into(), label: "Gemini Flash".into() }] },
+            ],
+            wall: "'/Applications/coool.app/Contents/MacOS/coool' --coool-lane-wall".into(),
+            ..full()
+        }
+    }
+
+    #[test]
+    fn opencode_and_gemini_lanes_reach_the_policy_with_their_exact_commands() {
+        let p = policy(Cli::Claude, &with_extra(), Path::new("/nope"), Playbook::Skill);
+        assert!(p.contains("OpenCode lanes (inside coool's wall; `plan` with read-only, `build` with workspace-write), run as `'/Applications/coool.app/Contents/MacOS/coool' --coool-lane-wall <read-only|workspace-write> \"<dir>\" -- opencode run -m <model> --dir \"<dir>\" --agent <plan|build> --format default \"<brief>\" < /dev/null`:"), "{p}");
+        assert!(p.contains("  peer Kimi K2.6 (`opencode-go/kimi-k2.6`)"));
+        assert!(p.contains("Gemini lanes (its own sandbox; `plan` for read-only, `auto_edit` to edit), run as `cd \"<dir>\" && gemini -m <model> --approval-mode <plan|auto_edit> -s -o text -p \"<brief>\" < /dev/null`:"));
+        assert!(p.contains("  bulk Gemini Flash (`flash`)"));
+        assert!(p.contains("Spread the work: role by difficulty, then the lane `budget`'s `route` ranks first."), "{p}");
+        assert!(p.contains("usage unknown takes small pieces only"));
+        for bad in ["--auto ", "yolo", "--dangerously", "bypass"] {
+            assert!(!p.to_lowercase().contains(bad), "{bad}");
+        }
+        assert!(!p.contains("{{"));
+        println!("LADDER_TOKENS policy(claude, every lane)={}", approx_tokens(&p));
+        assert!(approx_tokens(&p) < 1300, "{} tokens", approx_tokens(&p));
+        // Without the wall OpenCode is not offered; Gemini still is.
+        let nowall = Ladder { wall: String::new(), ..with_extra() };
+        let q = policy(Cli::Claude, &nowall, Path::new("/nope"), Playbook::Skill);
+        assert!(!q.contains("opencode") && q.contains("Gemini lanes"));
+        // Only extra lanes: not solo, still spread.
+        let only = Ladder { tiers: vec![], cross: vec![], image: None, tools: false, ..with_extra() };
+        assert!(!only.solo());
+        let o = policy(Cli::Claude, &only, Path::new("/nope"), Playbook::Skill);
+        assert!(o.contains("the provider with the most room for how far"), "{o}");
+        // Lanes on no other provider: no spread line.
+        let none = Ladder { cross: vec![], extra: vec![], ..full() };
+        assert!(!policy(Cli::Claude, &none, Path::new("/nope"), Playbook::Skill).contains("Spread the work"));
+        // The playbook carries every lane's form.
+        let pb = playbook_text();
+        for form in ["opencode run -m <model> --dir", "--agent <plan|build>", "gemini -m <pro|flash> --approval-mode <plan|auto_edit> -s", "codex exec -m <model>", "claude -p --model <alias>", "usage unknown"] {
+            assert!(pb.contains(form), "{form}");
+        }
+        assert!(!pb.contains("--auto ") && !pb.contains("--approval-mode yolo") && !pb.contains("--approval-mode=yolo"));
+    }
+
+    #[test]
+    fn lane_cli_words() {
+        assert_eq!(serde_json::to_string(&LaneCli::Opencode).unwrap(), "\"opencode\"");
+        assert_eq!(LaneCli::of(Provider::Codex), LaneCli::Codex);
+        assert_eq!(LaneCli::Gemini.provider(), None);
+        let l: Ladder = serde_json::from_str(r#"{"extra":[{"cli":"gemini","tiers":[{"role":"bulk","model":"flash"}]}]}"#).unwrap();
+        assert_eq!(l.offered().count(), 1);
+        let l: Ladder = serde_json::from_str(r#"{"extra":[{"cli":"opencode","tiers":[{"role":"bulk","model":"opencode-go/glm-5.2"}]}]}"#).unwrap();
+        assert_eq!(l.offered().count(), 0, "no wall, no OpenCode");
     }
 }

@@ -120,6 +120,8 @@ test("a shell helper's card takes its CLI, model, folder, brief, state and span 
   const lost = cardFromLane("/w", lane({ session: null, state: "quiet" }));
   assert.deepEqual([lost.state, lost.quiet, lost.error], ["failed", true, "No session file found"]);
   assert.equal(laneKind({ provider: "codex", cwd: "/w" }, "/w"), "codex exec");
+  assert.equal(laneKind({ provider: "codex", cli: "opencode", cwd: "/tmp/wt/a" }, "/w"), "opencode run · wt/a");
+  assert.equal(laneKind({ provider: "codex", cli: "gemini", cwd: "/w" }, "/w"), "gemini -p");
   const by = lanesByCall([lane({ index: 1 }), lane({ index: 0 }), lane({ tool: "t9" })]);
   assert.deepEqual(Object.fromEntries(Object.entries(by).map(([k, v]) => [k, v.map((l) => l.index)])), { t_loop: [0, 1], t9: [0] });
 });

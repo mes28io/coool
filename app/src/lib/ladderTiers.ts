@@ -10,7 +10,7 @@ import type { Provider } from "./types";
 /** The feature's name everywhere it shows (rename here and in crates/core/src/ladder/mod.rs). */
 export const LADDER = "Ladder";
 /** What it does for the person, in one line (mechanism only: no claimed savings). */
-export const LADDER_LINE = "The chat's model plans and checks; helpers on the cheapest model that can carry each piece (Claude or Codex) do the work, several at once, and results are checked before they are reported.";
+export const LADDER_LINE = "The chat's model plans and checks; helpers on the cheapest model that can carry each piece (Claude, Codex, OpenCode or Gemini) do the work, several at once, spread over the plan with the most room, and results are checked before they are reported.";
 
 export type LadderRole = "mid" | "small" | "bulk";
 export const ROLES: LadderRole[] = ["mid", "small", "bulk"];
@@ -46,6 +46,8 @@ export interface LadderOptions {
   tiers: LadderTier[];
   /** The other CLI's lanes (`codex exec` / `claude -p`). */
   cross?: LadderTier[];
+  /** Helper-only lanes: OpenCode (`opencode run`, inside coool's wall) and Gemini CLI (`gemini -p`). */
+  extra?: ExtraLanes[];
   /** Image generation (Codex's built-in image tool). */
   image?: ImageLane | null;
   max_parallel: number;
@@ -58,6 +60,16 @@ export interface LadderOptions {
   /** Percent of every usage window kept back. */
   reserve?: number;
   bypass_helpers?: boolean;
+}
+
+/** A CLI that only ever runs as a lane, never leads a chat. */
+export type ExtraCli = "opencode" | "gemini";
+export const EXTRA_CLIS: ExtraCli[] = ["opencode", "gemini"];
+export const EXTRA_NAME: Record<ExtraCli, string> = { opencode: "OpenCode", gemini: "Gemini CLI" };
+
+export interface ExtraLanes {
+  cli: ExtraCli;
+  tiers: LadderTier[];
 }
 
 export interface ImageLane {
@@ -235,6 +247,64 @@ export function imageLane(provider: Provider, lead: string | null, codexSeen: Mo
   const cs = candidates("codex", codexSeen);
   const c = cs[cs.length - 1];
   return c ? { provider: "codex", model: c.model, label: c.label } : null;
+}
+
+// ---------- helper-only lanes: OpenCode and Gemini CLI ----------
+
+/** Which lane roles a lead may hand to a helper-only CLI, never above it: an Opus/Fable or top Codex lead gets peer,
+ * exec and bulk; a Sonnet or Terra lead exec and bulk; a Haiku or Luna lead bulk only. */
+export function extraRoles(provider: Provider, lead: string | null): TierRole[] {
+  const r = modelRank(provider, lead) ?? (provider === "claude" ? CLAUDE_RANK.opus : 3);
+  const level = provider === "claude" ? r - 2 : r - 1; // claude: opus 2, sonnet 1, haiku 0; codex: top 2, terra 1, luna 0
+  return level >= 2 ? ["peer", "exec", "bulk"] : level >= 1 ? ["exec", "bulk"] : ["bulk"];
+}
+
+/** OpenCode Go models never offered: those that train on prompts. */
+export const opencodeAllowed = (id: string) => /^opencode-go\//.test(id) && !/contributor/i.test(id);
+
+const WORDS: Record<string, string> = { kimi: "Kimi", deepseek: "DeepSeek", glm: "GLM", qwen: "Qwen", minimax: "MiniMax", mimo: "MiMo", pro: "Pro", max: "Max", flash: "Flash", plus: "Plus", code: "Code" };
+
+/** "opencode-go/kimi-k3.1-pro" -> "Kimi K3.1 Pro". */
+export function opencodeLabel(id: string): string {
+  return id
+    .replace(/^opencode-go\//, "")
+    .split("-")
+    .map((w) => WORDS[w] ?? (/^[a-z]\d/.test(w) ? w.toUpperCase() : w[0] ? w[0].toUpperCase() + w.slice(1) : w))
+    .join(" ");
+}
+
+/** The version a model id carries ("kimi-k3.1-pro" -> 3.1, "qwen4-max" -> 4, "glm-5.4" -> 5.4). */
+function ocVersion(id: string): number {
+  const m = /(\d+(?:\.\d+)?)/.exec(id.replace(/^opencode-go\//, ""));
+  return m ? Number(m[1]) : 0;
+}
+
+/**
+ * OpenCode Go's lanes from the models it lists (`opencode models opencode-go`), never a "contributor" model:
+ * peer = the newest Kimi (its strongest), exec = the newest DeepSeek pro (else the newest Qwen max), bulk = the newest
+ * GLM (the largest allowance). Flash and free variants are not picked. With nothing listed yet: kimi-k3,
+ * deepseek-v4-pro, glm-5.3. Only the roles `extraRoles` allows for this lead.
+ */
+export function opencodeTable(provider: Provider, lead: string | null, listed: ModelChoice[]): LadderTier[] {
+  const ids = listed.map((m) => m.id).filter(opencodeAllowed).filter((id) => !/(flash|free)/i.test(id));
+  const newest = (re: RegExp) => ids.filter((id) => re.test(id.replace(/^opencode-go\//, ""))).sort((a, b) => ocVersion(b) - ocVersion(a))[0];
+  const pick: Partial<Record<TierRole, string | undefined>> = listed.length
+    ? { peer: newest(/^kimi-/) ?? newest(/^deepseek-.*pro/), exec: newest(/^deepseek-.*pro/) ?? newest(/^qwen.*max/), bulk: newest(/^glm-/) ?? newest(/^minimax-/) }
+    : { peer: "opencode-go/kimi-k3", exec: "opencode-go/deepseek-v4-pro", bulk: "opencode-go/glm-5.3" };
+  return extraRoles(provider, lead).flatMap((role) => {
+    const id = pick[role];
+    return id ? [{ role, model: id, label: opencodeLabel(id) }] : [];
+  });
+}
+
+/** Gemini CLI's lanes, by the model aliases it documents: peer = `pro` (its strongest), bulk = `flash`. */
+export function geminiTable(provider: Provider, lead: string | null): LadderTier[] {
+  const all: LadderTier[] = [
+    { role: "peer", model: "pro", label: "Gemini Pro" },
+    { role: "bulk", model: "flash", label: "Gemini Flash" },
+  ];
+  const ok = extraRoles(provider, lead);
+  return all.filter((t) => ok.includes(t.role));
 }
 
 /** The role a delegate's model plays in a chat's table (the first role it holds), or null when it is off the table. */

@@ -4,7 +4,7 @@
 
 import { useSyncExternalStore } from "react";
 import { chatDefaultsIgnored, getChatDefaults, useSeenModels } from "./prefs";
-import { crossTable, imageLane, sameTier, tierTable, type LadderCap, type LadderOptions, type LadderRole, type LadderTier, type ModelChoice } from "./ladderTiers";
+import { crossTable, geminiTable, imageLane, opencodeTable, sameTier, tierTable, type ExtraLanes, type LadderCap, type LadderOptions, type LadderRole, type LadderTier, type ModelChoice } from "./ladderTiers";
 import { modelLabel } from "./models";
 import type { Provider } from "./types";
 
@@ -25,6 +25,10 @@ export interface LadderPrefs {
   cross: boolean;
   /** Image generation through Codex's built-in image tool. */
   image: boolean;
+  /** OpenCode lanes (`opencode run` inside coool's wall) when it is installed and signed in to OpenCode Go. */
+  opencode: boolean;
+  /** Gemini CLI lanes (`gemini -p`, its own sandbox) when it is installed and signed in. */
+  gemini: boolean;
   /** Helper nesting depth (1: helpers start none). */
   depth: number;
   swarm: boolean;
@@ -60,6 +64,8 @@ export const LADDER_DEFAULTS: LadderPrefs = {
   same: true,
   cross: true,
   image: true,
+  opencode: true,
+  gemini: true,
   depth: 2,
   swarm: true,
   tools: true,
@@ -173,13 +179,32 @@ export interface CliStatus {
   installed: boolean;
   version: string | null;
   logged_in: boolean | null;
+  /** The plan when the CLI names it ("OpenCode Go"). */
+  plan?: string | null;
 }
 export interface LadderStatus {
   claude: CliStatus;
   codex: CliStatus;
+  /** Absent from an older backend. */
+  opencode?: CliStatus;
+  gemini?: CliStatus;
   image: { version: string | null; available: boolean | null };
   codex_models: ModelChoice[];
+  /** OpenCode Go's models (`opencode models opencode-go`), without "contributor" ones. */
+  opencode_models?: ModelChoice[];
   checked_ms: number;
+}
+
+/**
+ * The helper-only lanes (OpenCode, Gemini CLI) a chat gets: only for a CLI the backend says is installed and signed
+ * in (a lane that isn't is simply not offered), and switched on in Settings.
+ */
+export function extraLanes(provider: Provider, lead: string | null, p: LadderPrefs, st: LadderStatus | null): ExtraLanes[] {
+  const ready = (c: CliStatus | undefined) => !!c && c.installed && c.logged_in === true;
+  const out: ExtraLanes[] = [];
+  if (p.opencode && ready(st?.opencode)) out.push({ cli: "opencode", tiers: opencodeTable(provider, lead, st?.opencode_models ?? []) });
+  if (p.gemini && ready(st?.gemini)) out.push({ cli: "gemini", tiers: geminiTable(provider, lead) });
+  return out.filter((e) => e.tiers.length);
 }
 const status = box<LadderStatus | null>(
   () => null,
@@ -217,6 +242,7 @@ export function ladderOptions(provider: Provider, lead: string | null, seen: Rec
     lead: lead ? (mine.find((m) => m.id === lead)?.label || modelLabel(lead)) : "",
     tiers,
     cross,
+    extra: extraLanes(provider, lead, p, st),
     image,
     max_parallel: own?.maxParallel ?? p.maxParallel,
     verify_tests: p.verifyTests,

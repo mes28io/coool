@@ -2,8 +2,8 @@
 // helpers work (same-tier helpers, cross-provider lanes, images, nesting, swarm, coool's tools, the reserve), and the
 // budget picture the lead plans with.
 
-import { DEPTHS, LADDER, LADDER_LINE, MAX_PARALLEL, RESERVES, defaultLead, setLadderCap, setLadderPick, setLadderPrefs, useLadderPrefs, useLadderPreview } from "../../lib/ladder";
-import { candidates, modelRank, ROLE_LINE, ROLE_WORK, ROLES, roleWord, rolesWord, tierRows, tierTable, type LadderCap, type LadderRole } from "../../lib/ladderTiers";
+import { DEPTHS, LADDER, LADDER_LINE, MAX_PARALLEL, RESERVES, defaultLead, setLadderCap, setLadderPick, setLadderPrefs, useLadderPrefs, useLadderPreview, useLadderStatus } from "../../lib/ladder";
+import { candidates, EXTRA_NAME, geminiTable, modelRank, opencodeTable, ROLE_LINE, ROLE_WORK, ROLES, roleWord, rolesWord, tierRows, tierTable, type ExtraCli, type LadderCap, type LadderRole } from "../../lib/ladderTiers";
 import { useSeenModels } from "../../lib/prefs";
 import { LadderBudget } from "../LadderBudget";
 import { CONTEXT_LABEL, CONTEXT_LINE, setContextPref, useContextPref } from "../../lib/agentContext";
@@ -93,6 +93,49 @@ function ProviderRows({ provider }: { provider: Provider }) {
   );
 }
 
+/** What a helper-only CLI's lanes are for, and how they run. */
+const EXTRA_LINE: Record<ExtraCli, string> = {
+  opencode: "opencode run on your OpenCode Go plan, always inside coool's wall: it writes only the chat's folder (never git's settings or hooks, nor CLAUDE.md, AGENTS.md or skills) and never reads ~/.ssh, cloud or CLI logins.",
+  gemini: "gemini -p with its own sandbox (-s) and approval mode: plan for read-only, auto_edit to edit. Never yolo.",
+};
+const EXTRA_SETUP: Record<ExtraCli, string> = {
+  opencode: "Install: curl -fsSL https://opencode.ai/install | bash, then opencode auth login and choose OpenCode Go.",
+  gemini: "Install: npm i -g @google/gemini-cli, then run gemini once and sign in (or set GEMINI_API_KEY). Since June 2026 it serves API-key, Vertex and Gemini Code Assist Standard/Enterprise accounts.",
+};
+
+/** One helper-only CLI (OpenCode, Gemini CLI): its switch, whether it is ready, and its tiers with the default lead. */
+function ExtraRows({ cli }: { cli: ExtraCli }) {
+  const prefs = useLadderPrefs();
+  const st = useLadderStatus();
+  const s = st?.[cli];
+  const name = EXTRA_NAME[cli];
+  const lead = defaultLead("claude");
+  const tiers = cli === "opencode" ? opencodeTable("claude", lead, st?.opencode_models ?? []) : geminiTable("claude", lead);
+  const state = st == null ? "Not checked yet" : !s?.installed ? "Not installed" : s.logged_in !== true ? "Installed, not signed in: its lanes are not offered" : `Ready${s.version ? ` (${s.version})` : ""}${s.plan ? ` · ${s.plan}` : ""} · usage unknown: small pieces, stop on its first limit error`;
+  return (
+    <Group label={name} attr={`ladder-${cli}`}>
+      <Row
+        attr={`ladder-${cli}-on`}
+        label={`${name} lanes`}
+        desc={EXTRA_LINE[cli]}
+        k={`${LADDER} ${name} lanes helper ${cli}`}
+        control={<Switch label={`${name} lanes`} on={prefs[cli]} onChange={(v) => setLadderPrefs(cli === "opencode" ? { opencode: v } : { gemini: v })} />}
+      />
+      <Row attr={`ladder-${cli}-state`} label="Status" desc={s?.installed && s.logged_in === true ? state : `${state}. ${EXTRA_SETUP[cli]}`} k={`${LADDER} ${name} installed signed in`} />
+      {tiers.length ? (
+        <Row
+          attr={`ladder-${cli}-tiers`}
+          label={`With ${lead ? lead : "the default model"} leading`}
+          k={`${LADDER} ${name} tiers models`}
+          desc={tierRows(tiers)
+            .map((r) => `${rolesWord(r.roles)}: ${r.label} (${r.roles.map((x) => ROLE_LINE[x]).join("; ").toLowerCase()})`)
+            .join(" · ")}
+        />
+      ) : null}
+    </Group>
+  );
+}
+
 export function LadderSettings() {
   const prefs = useLadderPrefs();
   const context = useContextPref();
@@ -117,6 +160,9 @@ export function LadderSettings() {
       {(["claude", "codex"] as Provider[]).map((p) => (
         <ProviderRows key={p} provider={p} />
       ))}
+      {(["opencode", "gemini"] as ExtraCli[]).map((c) => (
+        <ExtraRows key={c} cli={c} />
+      ))}
       <Group label="Helpers">
         <Row
           attr="ladder-parallel"
@@ -135,7 +181,7 @@ export function LadderSettings() {
         <Row
           attr="ladder-cross"
           label="Use the other CLI too"
-          desc="A Claude lead hands small self-contained parts, second opinions and bulk work to Codex (codex exec), and a Codex lead to Claude (claude -p), when it is installed and logged in."
+          desc="A Claude lead hands small self-contained parts, second opinions, diff reviews and bulk work to Codex (codex exec), and a Codex lead to Claude (claude -p), when it is installed and logged in. Pieces go to whichever plan has the most room for its window, not only when the lead's is tight."
           k={`${LADDER} cross provider codex exec claude gpt`}
           control={<Switch label="Use the other CLI too" on={prefs.cross} onChange={(v) => setLadderPrefs({ cross: v })} />}
         />

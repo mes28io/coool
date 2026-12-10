@@ -1,5 +1,8 @@
 //! Helpers a lead starts from its shell: `codex exec …` from a Claude lead's Bash tool, `claude -p …` from a
-//! Codex lead's `exec_command` (Ladder's cross-provider lanes, docs/APP_SPEC.md "Ladder 2").
+//! Codex lead's `exec_command`, and from either the helper-only lanes `opencode run …` (inside coool's wall:
+//! `<coool> --coool-lane-wall <mode> <dir> -- opencode run …`) and `gemini … -p …` (Ladder's cross-provider lanes,
+//! docs/APP_SPEC.md "Ladder 2" and "Ladder 3"). OpenCode and Gemini lanes are cards built from the call alone: their
+//! own session files are not paired.
 //!
 //! - **Launches.** [`parse`] reads a shell command the way a shell would split it (quotes, `;` `&&` `||` `|` `&`,
 //!   subshells, redirections, `cd`, simple `for v in a b; do … done` loops) and returns one [`Launch`] per helper
@@ -17,6 +20,7 @@
 //!
 //! Nothing is run to find them: only transcripts and session files are read.
 
+use crate::ladder::LaneCli;
 use crate::model::{AgentState, Provider};
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +28,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Launch {
     pub provider: Option<Provider>,
+    /// A helper-only CLI (OpenCode, Gemini CLI); None: `provider`'s.
+    #[serde(default)]
+    pub cli: Option<LaneCli>,
     /// As written (`gpt-6.2-sol`, `haiku`); None when the CLI's default.
     pub model: Option<String>,
     /// Absolute when it could be told (`-C`, `cd`); may hold a `*` where a variable was not known.
@@ -44,7 +51,11 @@ pub struct Lane {
     /// The tool call that ran it, and its place among that call's launches.
     pub tool: String,
     pub index: u32,
+    /// The chat provider of the CLI it ran; for a helper-only CLI ([`Lane::cli`]) a stand-in, not shown.
     pub provider: Provider,
+    /// A helper-only CLI (OpenCode, Gemini CLI); None: `provider`'s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli: Option<LaneCli>,
     pub model: Option<String>,
     pub cwd: Option<String>,
     pub brief: String,
@@ -67,6 +78,13 @@ pub struct Lane {
     pub end: Option<(u64, AgentState)>,
 }
 
+impl Lane {
+    /// Which CLI ran it.
+    pub fn cli(&self) -> LaneCli {
+        self.cli.unwrap_or(LaneCli::of(self.provider))
+    }
+}
+
 /// A lane as the app shows it: on the helper's session (`Session::lane`) and on its parent's (`Session::lanes`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LaneInfo {
@@ -75,6 +93,8 @@ pub struct LaneInfo {
     pub tool: String,
     pub index: u32,
     pub provider: Provider,
+    /// Which CLI ran it (`opencode`, `gemini`, or the provider's).
+    pub cli: LaneCli,
     pub model: Option<String>,
     pub cwd: Option<String>,
     pub brief: String,
@@ -99,6 +119,7 @@ impl LaneInfo {
             tool: l.tool.clone(),
             index: l.index,
             provider: l.provider,
+            cli: l.cli(),
             model: l.model.clone(),
             cwd: l.cwd.clone(),
             brief: l.brief.clone(),
@@ -485,7 +506,22 @@ fn wrapper_skip(words: &[String]) -> usize {
             i += 1;
             continue;
         }
+        // coool's wall: `<coool> --coool-lane-wall <mode> <dir> [--] <command…>`.
+        if words.get(i + 1).is_some_and(|w| w == WALL_FLAG) {
+            i += 4;
+            if words.get(i).is_some_and(|w| w == "--") {
+                i += 1;
+            }
+            continue;
+        }
         match base {
+            "sandbox-exec" => {
+                i += 1;
+                while i < words.len() && words[i].starts_with('-') {
+                    // `-p <profile>`, `-f <file>`, `-n <name>`, `-D key=value`
+                    i += if matches!(words[i].as_str(), "-p" | "-f" | "-n" | "-D") { 2 } else { 1 };
+                }
+            }
             "env" | "nohup" | "command" | "exec" | "caffeinate" | "stdbuf" | "nice" | "setsid" => {
                 i += 1;
                 while i < words.len() && (words[i].starts_with('-') || (base == "env" && words[i].contains('='))) {
@@ -520,6 +556,17 @@ const CLAUDE_VALUE: &[&str] = &[
     "--debug-file", "-n", "--name", "--permission-prompt-tool",
 ];
 
+/// coool's wall wrapper flag (app/src-tauri/src/lanewall.rs).
+pub const WALL_FLAG: &str = "--coool-lane-wall";
+const OPENCODE_VALUE: &[&str] = &[
+    "-m", "--model", "--agent", "--format", "-f", "--file", "--title", "--attach", "-p", "--password", "-u", "--username", "--dir", "--port", "--variant", "--command",
+    "-s", "--session", "--log-level",
+];
+const GEMINI_VALUE: &[&str] = &[
+    "-m", "--model", "-p", "--prompt", "-i", "--prompt-interactive", "--approval-mode", "-o", "--output-format", "--include-directories", "-r", "--resume", "-e", "--extensions",
+    "--allowed-mcp-server-names", "--allowed-tools", "--policy", "--delete-session",
+];
+
 const IMAGE_WORDS: &[&str] = &["image", "icon", "illustration", "logo", "picture", "png", "sprite", "texture"];
 
 fn brief_line(s: &str) -> String {
@@ -528,13 +575,15 @@ fn brief_line(s: &str) -> String {
 
 /// Every helper `cmd` starts (see the module docs). `cwd`: the folder the command runs in, when known.
 pub fn parse(cmd: &str, cwd: Option<&str>) -> Vec<Launch> {
-    if !cmd.contains("codex") && !cmd.contains("claude") {
+    if !["codex", "claude", "opencode", "gemini"].iter().any(|w| cmd.contains(w)) {
         return Vec::new();
     }
     let mut out = Vec::new();
     let mut dir: Option<String> = cwd.map(str::to_string);
     for s in simples(&tokens(cmd)) {
         let skip = wrapper_skip(&s.words).min(s.words.len());
+        // coool's wall runs the command in its folder.
+        let wall_dir = s.words[..skip].iter().position(|w| w == WALL_FLAG).and_then(|k| s.words.get(k + 2)).cloned();
         let words = &s.words[skip..];
         let Some(prog) = words.first() else { continue };
         let base = prog.rsplit('/').next().unwrap_or(prog);
@@ -546,14 +595,22 @@ pub fn parse(cmd: &str, cwd: Option<&str>) -> Vec<Launch> {
             }
             continue;
         }
-        let provider = match base {
-            "codex" if words.get(1).is_some_and(|w| w == "exec" || w == "e") => Provider::Codex,
-            "claude" if words.iter().skip(1).any(|w| w == "-p" || w == "--print") => Provider::Claude,
+        let cli = match base {
+            "codex" if words.get(1).is_some_and(|w| w == "exec" || w == "e") => LaneCli::Codex,
+            "claude" if words.iter().skip(1).any(|w| w == "-p" || w == "--print") => LaneCli::Claude,
+            "opencode" if words.get(1).is_some_and(|w| w == "run") => LaneCli::Opencode,
+            // The non-interactive form: a prompt flag (`-p`, `--prompt`, `--prompt=…`).
+            "gemini" if words.iter().skip(1).any(|w| w == "-p" || w == "--prompt" || w.starts_with("--prompt=")) => LaneCli::Gemini,
             _ => continue,
         };
-        let (args, values) = if provider == Provider::Codex { (&words[2..], CODEX_VALUE) } else { (&words[1..], CLAUDE_VALUE) };
+        let (args, values) = match cli {
+            LaneCli::Codex => (&words[2..], CODEX_VALUE),
+            LaneCli::Claude => (&words[1..], CLAUDE_VALUE),
+            LaneCli::Opencode => (&words[2..], OPENCODE_VALUE),
+            LaneCli::Gemini => (&words[1..], GEMINI_VALUE),
+        };
         let mut model = None;
-        let mut cd = None;
+        let mut cd = wall_dir;
         let mut files = Vec::new();
         let mut prompt: Option<String> = None;
         let mut j = 0;
@@ -573,16 +630,24 @@ pub fn parse(cmd: &str, cwd: Option<&str>) -> Vec<Launch> {
                 };
                 match flag {
                     "-m" | "--model" => model = v.filter(|m| !m.is_empty()),
-                    "-C" | "--cd" if provider == Provider::Codex => cd = v,
-                    "-o" | "--output-last-message" if provider == Provider::Codex => files.extend(v),
+                    "-C" | "--cd" if cli == LaneCli::Codex => cd = v,
+                    "--dir" if cli == LaneCli::Opencode => cd = v,
+                    "-o" | "--output-last-message" if cli == LaneCli::Codex => files.extend(v),
+                    "-p" | "--prompt" if cli == LaneCli::Gemini => prompt = v,
                     _ => {}
                 }
             } else if a == "-p" || a == "--print" || (a.starts_with('-') && a.len() > 1) {
                 // A switch (`-p` is one for claude; codex's `-p` takes a profile and is handled above).
+            } else if cli == LaneCli::Opencode {
+                // `opencode run [message..]`: every word is the message.
+                prompt = Some(match prompt.take() {
+                    Some(p) => format!("{p} {a}"),
+                    None => a.to_string(),
+                });
             } else if prompt.is_none() {
                 prompt = Some(a.to_string());
                 // codex exec resume <id> [prompt]: a resumed run.
-                if provider == Provider::Codex && a == "resume" {
+                if cli == LaneCli::Codex && a == "resume" {
                     prompt = None;
                     j += 1;
                 }
@@ -606,7 +671,8 @@ pub fn parse(cmd: &str, cwd: Option<&str>) -> Vec<Launch> {
             Some(p) => p.to_string(),
         };
         let base_launch = Launch {
-            provider: Some(provider),
+            provider: cli.provider(),
+            cli: (cli.provider().is_none()).then_some(cli),
             model,
             cwd: match &cd {
                 Some(c) => Some(join(c, dir.as_deref())),
@@ -660,7 +726,9 @@ pub fn lanes_of(tool: &str, cmd: &str, cwd: Option<&str>, background: bool, at: 
             Some(Lane {
                 tool: tool.to_string(),
                 index: i as u32,
-                provider: l.provider?,
+                // A helper-only CLI has no chat provider: a stand-in, never shown (`cli` says which).
+                provider: l.provider.or(l.cli.map(|_| Provider::Codex))?,
+                cli: l.cli,
                 model: l.model,
                 cwd: l.cwd,
                 brief: l.brief,
@@ -759,6 +827,10 @@ pub fn model_matches(asked: &str, ran: &str) -> bool {
 pub fn assign(lanes: &[(&str, &Lane)], children: &[Child], allow: impl Fn(usize, usize) -> bool) -> Vec<(usize, usize)> {
     let mut pairs: Vec<(u64, usize, usize)> = Vec::new();
     for (li, (parent_cwd, l)) in lanes.iter().enumerate() {
+        // OpenCode and Gemini sessions are not read: their cards come from the call alone.
+        if l.cli.is_some_and(|c| c.provider().is_none()) {
+            continue;
+        }
         for (ci, c) in children.iter().enumerate() {
             if c.provider != Some(l.provider) || !allow(li, ci) {
                 continue;
@@ -850,7 +922,7 @@ pub fn span(l: &Lane, child: Option<&Child>, st: AgentState) -> (u64, Option<u64
 
 /// A background shell that only waits on helpers: `until`/`while` with `sleep`, naming files the lanes write.
 /// Returns (helpers it waits on, their CLI when all share one).
-pub fn waits_on(cmd: &str, lanes: &[Lane]) -> Option<(usize, Option<Provider>)> {
+pub fn waits_on(cmd: &str, lanes: &[Lane]) -> Option<(usize, Option<LaneCli>)> {
     let t = cmd.trim_start();
     let loopy = (t.starts_with("until ") || t.starts_with("while ")) && cmd.contains("sleep");
     let waits_pid = t.starts_with("wait ") || t == "wait";
@@ -861,17 +933,13 @@ pub fn waits_on(cmd: &str, lanes: &[Lane]) -> Option<(usize, Option<Provider>)> 
     if hit.is_empty() {
         return None;
     }
-    let p = hit[0].provider;
-    Some((hit.len(), hit.iter().all(|l| l.provider == p).then_some(p)))
+    let p = hit[0].cli();
+    Some((hit.len(), hit.iter().all(|l| l.cli() == p).then_some(p)))
 }
 
 /// "waiting for 2 Codex helpers".
-pub fn waits_label(n: usize, p: Option<Provider>) -> String {
-    let who = match p {
-        Some(Provider::Codex) => "Codex ",
-        Some(Provider::Claude) => "Claude ",
-        None => "",
-    };
+pub fn waits_label(n: usize, p: Option<LaneCli>) -> String {
+    let who = p.map(|c| format!("{} ", c.short())).unwrap_or_default();
     format!("waiting for {n} {who}helper{}", if n == 1 { "" } else { "s" })
 }
 
@@ -882,13 +950,10 @@ pub fn shell_label(cmd: &str, lanes: &[Lane]) -> Option<String> {
         return Some(waits_label(n, p));
     }
     let started = parse(cmd, None);
-    let p = started.first()?.provider;
-    let same = started.iter().all(|l| l.provider == p);
-    let who = match p.filter(|_| same) {
-        Some(Provider::Codex) => "Codex ",
-        Some(Provider::Claude) => "Claude ",
-        None => "",
-    };
+    let cli_of = |l: &Launch| l.cli.or(l.provider.map(LaneCli::of));
+    let p = cli_of(started.first()?);
+    let same = started.iter().all(|l| cli_of(l) == p);
+    let who = p.filter(|_| same).map(|c| format!("{} ", c.short())).unwrap_or_default();
     Some(format!("running {} {who}helper{}", started.len(), if started.len() == 1 { "" } else { "s" }))
 }
 
@@ -1001,6 +1066,7 @@ mod tests {
             tool: tool.into(),
             index: 0,
             provider: Provider::Codex,
+            cli: None,
             model: Some(model.into()),
             cwd: Some(cwd.into()),
             brief: String::new(),
@@ -1088,9 +1154,41 @@ mod tests {
         let cmd = r#"cd /tmp/s && for p in tasks bench; do (codex exec -C /tmp/wt/$p "x" > /tmp/s/log-$p.txt 2>&1; echo "exit $?" >> /tmp/s/log-$p.txt) & done"#;
         let lanes = lanes_of("t", cmd, None, true, T0);
         let wait = "until grep -q '^exit' /tmp/s/log-tasks.txt 2>/dev/null && grep -q '^exit' /tmp/s/log-bench.txt 2>/dev/null; do sleep 20; done; tail -1 /tmp/s/log-tasks.txt";
-        assert_eq!(waits_on(wait, &lanes), Some((2, Some(Provider::Codex))));
-        assert_eq!(waits_label(2, Some(Provider::Codex)), "waiting for 2 Codex helpers");
+        assert_eq!(waits_on(wait, &lanes), Some((2, Some(LaneCli::Codex))));
+        assert_eq!(waits_label(2, Some(LaneCli::Codex)), "waiting for 2 Codex helpers");
         assert_eq!(waits_on("until [ -f /tmp/other ]; do sleep 5; done", &lanes), None);
         assert_eq!(waits_on("tail -f /tmp/s/log-tasks.txt", &lanes), None);
+    }
+
+    #[test]
+    fn opencode_and_gemini_launches_behind_the_wall() {
+        let w = "'/Applications/coool.app/Contents/MacOS/coool' --coool-lane-wall workspace-write \"/tmp/wt/a\" -- opencode run -m opencode-go/deepseek-v4-pro --dir \"/tmp/wt/a\" --agent build --format default \"Write the parser. Keep to src/.\" < /dev/null > /tmp/s/oc-a.txt";
+        let l = one(w);
+        assert_eq!((l.provider, l.cli), (None, Some(LaneCli::Opencode)));
+        assert_eq!(l.model.as_deref(), Some("opencode-go/deepseek-v4-pro"));
+        assert_eq!(l.cwd.as_deref(), Some("/tmp/wt/a"));
+        assert_eq!(l.brief, "Write the parser. Keep to src/.");
+        assert_eq!(l.files, vec!["/tmp/s/oc-a.txt".to_string()]);
+        // Bare, and an unquoted message of several words; a dev build's path.
+        let l = one("opencode run -m opencode-go/glm-5.2 summarise the README");
+        assert_eq!((l.brief.as_str(), l.cwd.as_deref()), ("summarise the README", Some("/w")));
+        let l = one("/Users/x/coool/target/debug/coool-app --coool-lane-wall read-only /p opencode run --agent plan 'review the diff'");
+        assert_eq!((l.cli, l.cwd.as_deref(), l.brief.as_str()), (Some(LaneCli::Opencode), Some("/p"), "review the diff"));
+        // Gemini: the prompt is the -p value; its folder is the last cd.
+        let l = one(r#"cd /tmp/wt/b && gemini -m flash --approval-mode plan -s -o text -p "Classify these rows" < /dev/null > /tmp/s/g.txt"#);
+        assert_eq!((l.cli, l.model.as_deref(), l.cwd.as_deref()), (Some(LaneCli::Gemini), Some("flash"), Some("/tmp/wt/b")));
+        assert_eq!(l.brief, "Classify these rows");
+        assert_eq!(one("gemini --prompt='hi there' -m pro").brief, "hi there");
+        // A lane record: the CLI is kept, and it is never paired with a session.
+        let lanes = lanes_of("t", w, Some("/w"), false, T0);
+        assert_eq!(lanes[0].cli(), LaneCli::Opencode);
+        assert!(assign(&[("/w", &lanes[0])], &[Child { provider: Some(Provider::Codex), ..child("/tmp/wt/a", "", T0 + 500) }], |_, _| true).is_empty());
+        let info = LaneInfo::new("p", &lanes[0], None, true, T0 + 1000);
+        assert_eq!((info.cli, info.state), (LaneCli::Opencode, Running));
+        assert_eq!(shell_label(w, &[]).as_deref(), Some("running 1 OpenCode helper"));
+        // Not launches: interactive forms, status commands.
+        for c in ["gemini", "gemini -m pro", "opencode", "opencode models opencode-go", "opencode auth list", "echo opencode run", "gemini --version"] {
+            assert!(parse(c, None).is_empty(), "{c}");
+        }
     }
 }

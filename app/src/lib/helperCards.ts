@@ -68,9 +68,11 @@ export function shortDir(dir: string | null | undefined): string {
   return parts.slice(-2).join("/");
 }
 
+const LANE_HOW: Record<NonNullable<LaneInfo["cli"]>, string> = { codex: "codex exec", claude: "claude -p", opencode: "opencode run", gemini: "gemini -p" };
+
 /** "codex exec · spike-wt/bench": how it was started and where (its worktree when one was given). */
-export function laneKind(l: Pick<LaneInfo, "provider" | "cwd">, parentCwd?: string | null): string {
-  const how = l.provider === "codex" ? "codex exec" : "claude -p";
+export function laneKind(l: Pick<LaneInfo, "provider" | "cwd" | "cli">, parentCwd?: string | null): string {
+  const how = LANE_HOW[l.cli ?? l.provider];
   const where = l.cwd && l.cwd !== parentCwd ? shortDir(l.cwd) : "";
   return where ? `${how} · ${where}` : how;
 }

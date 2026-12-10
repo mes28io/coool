@@ -227,6 +227,8 @@ export interface LaneInfo {
   tool: string;
   index: number;
   provider: Provider;
+  /** Which CLI ran it: a chat provider's, or a helper-only one (`opencode run`, `gemini -p`). Absent from an older backend. */
+  cli?: "claude" | "codex" | "opencode" | "gemini";
   model: string | null;
   cwd: string | null;
   brief: string;

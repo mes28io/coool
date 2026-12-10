@@ -38,7 +38,7 @@ fn login_shell_path() -> Option<String> {
 fn fallback_dirs() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(h) = dirs::home_dir() {
-        for d in [".local/bin", ".npm-global/bin", ".bun/bin", ".cargo/bin", ".volta/bin", ".claude/local", "bin"] {
+        for d in [".local/bin", ".npm-global/bin", ".bun/bin", ".cargo/bin", ".volta/bin", ".claude/local", ".opencode/bin", "bin"] {
             v.push(h.join(d));
         }
     }
