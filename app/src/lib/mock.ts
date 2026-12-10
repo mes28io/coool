@@ -25,6 +25,7 @@ import { committing, relPath } from "./mission";
 import { mockMac } from "./mockMac";
 import { mockView3d } from "./mockView3d";
 import { mockHistory } from "./mockHistory";
+import { seedTriage, type Mark } from "./triage";
 import { mockName, mockRename } from "./mockTitles";
 import { CTX_DEMO_ID, ctxAgentMap, ctxCompacting, ctxDemoMap } from "./mockContext";
 import type { Activity, ActivityKind, Agent, ArtifactInfo, ChatEvent, InsightsStatus, LaneInfo, PlanUsage, PlatformKey, Provider, Session, Snapshot, Tokens, UsageWindow } from "./types";
@@ -620,6 +621,10 @@ export function mockBackend(): Backend {
       "coool",
     ),
   );
+  // The sidebar's Settled and Snoozed lines (lib/triage.ts): a few settled, one snoozed for three hours.
+  const oldMark = (i: number, m: Partial<Mark>): Mark => ({ k: "settled", at: now, act: now - (25 + i * 47) * 60_000, prompt: null, snap: { t: OLD_TITLES[i], p: coool, c: coool, v: i % 4 === 3 ? "codex" : "claude" }, ...m });
+  const oldKey = (i: number) => `${i % 4 === 3 ? "codex" : "claude"}:old${pad(i)}`;
+  seedTriage(Object.fromEntries([[oldKey(1), oldMark(1, {})], [oldKey(3), oldMark(3, {})], [oldKey(5), oldMark(5, {})], [oldKey(2), oldMark(2, { k: "snoozed", until: now + 3 * 3600_000 })]]));
   // Runs other tools and agents started: hidden unless Settings says otherwise.
   for (let i = 0; i < 7; i++) {
     add(

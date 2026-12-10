@@ -57,6 +57,9 @@ export const SHORTCUTS: Shortcut[] = [
   { id: "deny", group: "In a chat", label: "Deny the permission request", keys: ["⌘", "⌫"], where: "SessionView" },
   { id: "launch", group: "In sheets and lists", label: "Start the new session", keys: ["⌘", "↵"], where: "Sheets" },
   { id: "back", group: "In sheets and lists", label: "Close a sheet, the palette or Settings", keys: ["Esc"], terms: "back", where: "Sheets, Palette, SettingsPage" },
+  { id: "settle", group: "In sheets and lists", label: "Settle the selected or open chat (again: back to Recent)", keys: ["E"], terms: "done clear inbox sidebar recent", where: "lib/triage useTriageKeys" },
+  { id: "snooze", group: "In sheets and lists", label: "Snooze the selected or open chat", keys: ["H"], terms: "later remind sidebar recent", where: "lib/triage useTriageKeys" },
+  { id: "undo-triage", group: "In sheets and lists", label: "Undo the last settle, snooze or archive (outside text fields)", keys: ["⌘", "Z"], terms: "undo sidebar", where: "lib/triage useTriageKeys" },
 ];
 
 /** The global shortcut this key event is, if any (first match in table order). */

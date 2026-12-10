@@ -76,6 +76,8 @@ export interface Toast {
   id: number;
   text: string;
   tone: "info" | "error" | "done";
+  /** One button on the toast (the sidebar's Undo); pressing it runs this and dismisses the toast. */
+  action?: { label: string; run: () => void };
 }
 
 const MAX_PANES = 4;
@@ -339,7 +341,8 @@ interface State {
   setSystemTheme(): void;
   setPalette(v: boolean): void;
   setSheet(s: Sheet): void;
-  toast(text: string, tone?: Toast["tone"]): void;
+  /** `opts.ms` overrides how long it stays. */
+  toast(text: string, tone?: Toast["tone"], opts?: { action?: Toast["action"]; ms?: number }): void;
   dismissToast(id: number): void;
   setSidebarWidth(w: number): void;
   toggleSidebar(): void;
@@ -942,10 +945,10 @@ export const useStore = create<State>((set, get) => ({
   },
   setPalette: (v) => set({ palette: v }),
   setSheet: (sheet) => set({ sheet }),
-  toast(text, tone = "info") {
+  toast(text, tone = "info", opts) {
     const id = ++uid;
-    set((s) => ({ toasts: [...s.toasts.slice(-2), { id, text, tone }] }));
-    setTimeout(() => get().dismissToast(id), tone === "error" ? 6000 : tone === "done" ? 5000 : 3200);
+    set((s) => ({ toasts: [...s.toasts.slice(-2), { id, text, tone, action: opts?.action }] }));
+    setTimeout(() => get().dismissToast(id), opts?.ms ?? (tone === "error" ? 6000 : tone === "done" ? 5000 : 3200));
   },
   dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
   toggleSidebar() {

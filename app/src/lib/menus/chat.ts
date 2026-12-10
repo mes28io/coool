@@ -20,12 +20,16 @@ export interface SessionMenuIn {
   /** Has a chat to hand to the terminal. */
   chat: boolean;
   a: { newTab: Act; split: Act; rename: Act; auto: Act; restart: Act; stop: Act; terminal: Act; reveal: Act; copy: Copy };
+  /** Settle / Snooze / Archive (lib/triage.ts `triageMenu`), after the open items. */
+  triage?: MenuEntry[];
 }
 
 export function sessionItems(d: SessionMenuIn): MenuEntry[] {
   return [
     { label: "Open in new tab", action: d.a.newTab },
     !d.visible && { label: "Open in split", action: d.a.split },
+    "-",
+    ...(d.triage ?? []),
     "-",
     { label: "Rename…", action: d.a.rename },
     d.pinned && { label: "Use automatic title", action: d.a.auto },

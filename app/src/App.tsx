@@ -342,6 +342,19 @@ function Toasts() {
             {t.tone === "error" && <IAlert size={14} className="mt-[2px] shrink-0 text-err" />}
             {t.tone === "done" && <ICheck size={14} className="mt-[2px] shrink-0 text-done-text" />}
             <span className="selectable min-w-0 flex-1 break-words py-[1px]">{t.text}</span>
+            {t.action && (
+              <button
+                type="button"
+                data-toast-action={t.action.label}
+                className="-my-px shrink-0 rounded-[6px] px-1.5 py-px font-medium text-fg hover:bg-hover"
+                onClick={() => {
+                  t.action!.run();
+                  dismiss(t.id);
+                }}
+              >
+                {t.action.label}
+              </button>
+            )}
             <button className="flex size-[20px] shrink-0 items-center justify-center rounded-[5px] text-faint hover:bg-hover hover:text-fg" onClick={() => dismiss(t.id)}>
               <IClose size={11} />
             </button>

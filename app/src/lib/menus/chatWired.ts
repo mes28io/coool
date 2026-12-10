@@ -8,6 +8,7 @@ import { leaves, useStore } from "../../store";
 import { useChats } from "../chat";
 import { sessionKey, type Session } from "../types";
 import { renameSession } from "../../components/TitleEdit";
+import { subjectOfKey, triageMenu } from "../triage";
 import { agentItems, codeItems, turnFilesItems, fileItems, linkItems, messageItems, projectItems, sessionItems, stepItems, tabItems, type StepMenuIn } from "./chat";
 
 const toast = (e: unknown) => useStore.getState().toast(e instanceof Error ? e.message : String(e), "error");
@@ -44,6 +45,7 @@ export function sessionMenu(s: Session, rename: () => void): MenuEntry[] {
     visible,
     folder: s.cwd || null,
     chat: s.chat != null,
+    triage: s.nested ? [] : triageMenu(subjectOfKey(key)),
     a: {
       newTab: () => st.open(target, { newTab: true }),
       split: () => {
