@@ -96,6 +96,8 @@ pub struct Inputs {
     /// OpenCode's own local statistics (`opencode stats --days 30`): information only, never a limit.
     pub opencode_spend: Option<LocalSpend>,
     pub image: ImageCap,
+    /// `ffmpeg` is on the login PATH (for `can video`'s alternative: frames read as images).
+    pub ffmpeg: bool,
     pub load: Load,
     /// Helpers coool's `spawn` is running now (all chats).
     pub running: u32,
@@ -405,6 +407,7 @@ pub fn first_choices(i: &Inputs) -> String {
 /// The `budget` tool's answer.
 pub fn report(i: &Inputs) -> Value {
     let img = preflight(i, Lane::Image);
+    let vid = preflight(i, Lane::Video);
     let advice = advice(i);
     json!({
         "lead": { "provider": i.provider.label(), "model": if i.model.is_empty() { i.ladder.lead.clone() } else { i.model.clone() }, "relative_cost": cost(i.provider, &i.model) },
@@ -412,6 +415,7 @@ pub fn report(i: &Inputs) -> Value {
         "models": models(i),
         "route": route(i),
         "image_generation": { "available": img.ok, "lane": i.ladder.image.as_ref().map(|l| format!("{} {}", l.provider.label(), l.model)), "why": img.reason },
+        "video_understanding": { "available": vid.ok, "lane": i.ladder.video_model().map(|m| format!("antigravity {m}")), "why": vid.reason },
         "load": { "load1": (i.load.load1 * 100.0).round() / 100.0, "cores": i.load.cores, "thermal": i.load.thermal, "low_power": i.load.low_power, "on_battery": i.load.on_battery, "strained": i.load.strained() },
         "helpers": { "running": i.running, "parallel_cap_now": i.cap(), "max_depth": i.ladder.depth, "your_depth": i.ladder.helper.map(|h| h.depth).unwrap_or(0) },
         "reserve_percent": i.reserve,
@@ -454,6 +458,8 @@ fn advice(i: &Inputs) -> String {
 pub enum Lane {
     /// An image through the image lane.
     Image,
+    /// Watching a video file through an Antigravity lane (Gemini; Claude and GPT models can't).
+    Video,
     /// Any request on this provider (a cross-provider lane, or a spawn on it).
     Provider(Provider),
     /// A lane on a helper-only CLI (OpenCode, Antigravity).
@@ -466,6 +472,7 @@ impl Lane {
     pub fn parse(s: &str) -> Option<Lane> {
         match s.trim().to_lowercase().as_str() {
             "image" | "images" | "image_generation" => Some(Lane::Image),
+            "video" | "videos" | "video_understanding" => Some(Lane::Video),
             "codex" | "gpt" | "openai" => Some(Lane::Provider(Provider::Codex)),
             "claude" | "anthropic" => Some(Lane::Provider(Provider::Claude)),
             "opencode" | "opencode-go" | "opencode go" => Some(Lane::Helper(LaneCli::Opencode)),
@@ -694,6 +701,22 @@ pub fn preflight(i: &Inputs, lane: Lane) -> Verdict {
                 None => no("coool has not checked Codex's image tool yet", "try `can` again in a minute"),
             }
         }
+        Lane::Video => {
+            let instead = if i.ffmpeg {
+                "extract frames with ffmpeg (for example `ffmpeg -i <video> -vf fps=1 <scratch>/frame-%03d.png`) and read them as images"
+            } else {
+                "ask the person for screenshots of the moments that matter"
+            };
+            let v = cli_ok(i, LaneCli::Antigravity, instead);
+            if !v.ok {
+                return v;
+            }
+            let Some(cmd) = super::video_command(&i.ladder) else {
+                return no("Antigravity lanes are off for this chat (Settings > Ladder) or it has no Gemini model for them; Claude and GPT models can't watch video", instead);
+            };
+            let unknown = if v.reason.contains("usage unknown") { "; usage unknown: on its first limit or quota error stop (don't retry)" } else { "" };
+            Verdict { ok: true, reason: format!("Antigravity can watch a video file{unknown}. Run {cmd}. Copy the video inside <dir> first (the project or a scratch folder inside it) and name its path; read-only, no --mode"), instead: String::new() }
+        }
         Lane::Provider(p) => {
             let instead = if p == i.provider { "do the piece yourself or on a cheaper tier" } else { "use another lane `budget`'s `route` lists, or do it yourself" };
             provider_ok(i, p, instead)
@@ -844,6 +867,7 @@ mod tests {
             usage_antigravity: Vec::new(),
             opencode_spend: None,
             image: ImageCap { version: Some("0.171.0".into()), available: Some(true) },
+            ffmpeg: false,
             load: Load { load1: 3.0, cores: 12, thermal: "nominal".into(), ..Default::default() },
             running: 0,
             reserve: DEFAULT_RESERVE,
@@ -1178,6 +1202,56 @@ mod tests {
         let mut a = spread();
         a.usage_antigravity = vec![win("Gemini 4 Neon", 96.0, 3_600_000)];
         assert!(preflight(&a, Lane::Helper(LaneCli::Antigravity)).reason.contains("usage too low"));
+    }
+
+    #[test]
+    fn can_video_yes_names_the_lane_and_no_names_the_alternative() {
+        assert_eq!(Lane::parse("video"), Some(Lane::Video));
+        assert_eq!(Lane::parse("Video_Understanding"), Some(Lane::Video));
+        // Antigravity installed, signed in, room, the wall: yes, with the exact form.
+        let mut i = spread();
+        i.usage_antigravity = vec![win("Weekly", 20.0, 3_600_000 * 72)];
+        let v = preflight(&i, Lane::Video);
+        println!("CAN_VIDEO yes {}", serde_json::to_string(&v).unwrap());
+        assert!(v.ok, "{v:?}");
+        assert!(v.reason.starts_with("Antigravity can watch a video file. Run `'/Applications/coool.app/Contents/MacOS/coool' --coool-lane-wall read-only \"<dir>\" -- agy -p \"Watch the video file <its path inside dir>. <question> Give timestamps.\" --model gemini-4-neon-xhigh --output-format text --print-timeout 240s < /dev/null`."), "{}", v.reason);
+        assert!(v.reason.contains("Copy the video inside <dir> first"));
+        // Usage unknown: still yes, with the rule.
+        let u = preflight(&spread(), Lane::Video);
+        assert!(u.ok && u.reason.contains("usage unknown"), "{u:?}");
+        let r = report(&i);
+        assert_eq!(r["video_understanding"]["available"], true);
+        assert_eq!(r["video_understanding"]["lane"], "antigravity gemini-4-neon-xhigh");
+        // Each no, with the alternative: frames through ffmpeg only when it is there, else screenshots.
+        let mut a = spread();
+        a.antigravity.installed = false;
+        let v = preflight(&a, Lane::Video);
+        println!("CAN_VIDEO no-ffmpeg {}", serde_json::to_string(&v).unwrap());
+        assert!(!v.ok && v.reason.contains("Antigravity isn't installed") && v.instead == "ask the person for screenshots of the moments that matter", "{v:?}");
+        a.ffmpeg = true;
+        let v = preflight(&a, Lane::Video);
+        println!("CAN_VIDEO no-ffmpeg-present {}", serde_json::to_string(&v).unwrap());
+        assert!(v.instead.starts_with("extract frames with ffmpeg") && v.instead.contains("read them as images"), "{v:?}");
+        let mut s = spread();
+        s.antigravity.logged_in = Some(false);
+        let v = preflight(&s, Lane::Video);
+        assert!(!v.ok && v.reason.contains("not logged in") && v.instead.contains("agy login") && v.instead.contains("screenshots"), "{v:?}");
+        let mut w = spread();
+        w.ladder.wall.clear();
+        let v = preflight(&w, Lane::Video);
+        println!("CAN_VIDEO no-wall {}", serde_json::to_string(&v).unwrap());
+        assert!(!v.ok && v.reason.contains("wall"), "{v:?}");
+        assert_eq!(report(&w)["video_understanding"]["available"], false);
+        assert_eq!(report(&w)["video_understanding"]["lane"], Value::Null);
+        let mut t = spread();
+        t.usage_antigravity = vec![win("Weekly", 95.0, 3_600_000)];
+        let v = preflight(&t, Lane::Video);
+        assert!(!v.ok && v.reason.contains("usage too low") && v.instead.contains("wait for the reset"), "{v:?}");
+        let mut off = spread();
+        off.ladder.extra.retain(|e| e.cli != LaneCli::Antigravity);
+        let v = preflight(&off, Lane::Video);
+        println!("CAN_VIDEO no-off {}", serde_json::to_string(&v).unwrap());
+        assert!(!v.ok && v.reason.contains("off for this chat") && v.reason.contains("can't watch video"), "{v:?}");
     }
 
     #[test]

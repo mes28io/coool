@@ -101,7 +101,7 @@ function ProviderRows({ provider }: { provider: Provider }) {
 const EXTRA_LINE: Record<ExtraCli, string> = {
   opencode: "opencode run on your OpenCode Go plan, always inside coool's wall: it writes only the chat's folder (never git's settings or hooks, nor CLAUDE.md, AGENTS.md or skills) and never reads ~/.ssh, cloud or CLI logins.",
   antigravity:
-    "agy -p on your Google account (Free, AI Pro or Ultra), always inside coool's wall: it reads and edits the files a brief names and runs no shell command at all. The wall lets it reach only its own login in the Keychain and its folder in ~/.gemini.",
+    "agy -p on your Google account (Free, AI Pro or Ultra), always inside coool's wall: it reads and edits the files a brief names and runs no shell command at all. The wall lets it reach only its own login in the Keychain and its folder in ~/.gemini. Video files go to it too: Claude and GPT can't watch video, Gemini can.",
 };
 
 /** A command with a copy button (the install and sign-in steps). */

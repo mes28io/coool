@@ -7,7 +7,8 @@ import { useStore } from "../store";
 import { api, isNotAvailable } from "./backend";
 import { useChats, type PermissionAnswer } from "./chat";
 import { getChatDefaults, seenModelsNow } from "./prefs";
-import { chatLadderOf, ladderOptions, noteLaunched, setChatLadder, type ChatLadder } from "./ladder";
+import { chatLadderOf, ladderOptions, launchedLadderNow, noteLaunched, setChatLadder, type ChatLadder } from "./ladder";
+import { restartLadder } from "./restartRules";
 import { contextOptions, noteContextLaunched } from "./agentContext";
 import { estimateSize } from "./termlite";
 import { setDraft } from "./drafts";
@@ -125,7 +126,13 @@ export async function restartChat(id: number, message = ""): Promise<boolean> {
   if (r.on[id]) return false;
   r.set(id, true);
   try {
-    await api().chatRestart(id, message.trim() || null);
+    // Its Ladder as a new chat on the same provider and model would get it now (APP_SPEC "Ladder 3.1").
+    const c = useChats.getState().chats[id];
+    const launched = launchedLadderNow(id);
+    const ladder = c ? restartLadder(launched, chatLadderOf({ id, provider: c.provider, sessionId: c.sessionId }), (own) => ladderOptions(c.provider, c.model ?? null, seenModelsNow(), own)) : null;
+    await api().chatRestart(id, message.trim() || null, ladder);
+    // What it now runs with, as far as the page can tell (the backend keeps a chat with Ladder off, off).
+    if (ladder && launched) noteLaunched(id, ladder);
     return true;
   } catch (e) {
     if (isNotAvailable(e)) {

@@ -77,6 +77,13 @@ codex exec -m <image lane model> -c model_reasoning_effort="low" -s workspace-wr
 ```
 The brief names the subject, style, size in pixels, background (transparent or a colour), how many variants, and the exact output path inside this project (for example `assets/icon.png`). Tell it: "Use your built-in image generation tool. Save the final PNG at <path> (copy it from where it is generated). Reply with only the path and its pixel size." Then open the file and look at it before reporting. Files go inside this project or its worktree, never elsewhere. One image takes about half a minute.
 
+## 6b. Watching a video
+Claude and GPT models can't watch a video file; Gemini can, through an Antigravity lane. Call `can` with `video` first; if it says no, take the alternative it names. The lane reads only files named by path inside the folder it runs on, so copy the video into the project or a scratch folder inside it, and name that path:
+```
+<wall> read-only "<project or scratch folder>" -- agy -p "Watch the video file <its path inside that folder>. <question> Give timestamps." --model <strongest Gemini> --output-format text --print-timeout 240s < /dev/null > "<scratch>/video.txt"
+```
+Use the strongest Gemini the account has (the Antigravity `peer` model; `agy models` lists them). Ask for timestamps; when the answer matters, check its account against a few frames you extract and look at yourself. This is for video files only.
+
 ## 7. Budget: plans, usage, resets, load
 Before planning a job of several parts, call `budget`. It returns your model, each account's plan (Claude, Codex, OpenCode, Antigravity: installed, signed in, usage or "usage unknown", plus OpenCode's local spend when it has any), the usage of every limit window with its reset time, the models on each provider with a relative cost, `route` (per role, the lanes ranked by room), whether image generation is available, and the machine's load. Then adapt:
 - **Room and time matters** (windows under about 50%, machine idle): go wide, up to the parallel cap, on the tiers the work needs.

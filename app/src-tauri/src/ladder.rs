@@ -109,7 +109,21 @@ pub struct Status {
     pub antigravity_models: Vec<ModelOption>,
     /// Antigravity's limits from `agy usage --json`; None: not read, or a shape coool doesn't recognise.
     pub antigravity_usage: Option<Vec<coool_core::usage::UsageWindow>>,
+    /// `ffmpeg` is on the login PATH (`can video`'s alternative when no Antigravity lane can watch it).
+    pub ffmpeg: bool,
     pub checked_ms: u64,
+    /// When OpenCode's and Antigravity's own readings were last taken (the full read, or the usage views' refresh
+    /// button, [`State::refresh_cli`]).
+    pub opencode_checked_ms: u64,
+    pub antigravity_checked_ms: u64,
+}
+
+/// Presses of a usage view's refresh button closer than this to the last read of that CLI are ignored.
+pub const REFRESH_GAP_MS: u64 = 5_000;
+
+/// Whether a refresh pressed at `now` should read the CLI again (its last read, or press, was at `last`).
+pub fn refresh_due(last: u64, now: u64) -> bool {
+    last == 0 || now.saturating_sub(last) >= REFRESH_GAP_MS
 }
 
 #[derive(Default)]
@@ -123,6 +137,8 @@ pub struct State {
     helpers: Mutex<HashMap<usize, Helper>>,
     status: Mutex<Status>,
     refreshing: Mutex<bool>,
+    /// When the usage views' refresh button last read each helper-only CLI ([`State::refresh_cli`]).
+    pressed: Mutex<HashMap<coool_core::ladder::LaneCli, u64>>,
     /// Serialises spawns, so two concurrent calls can't both take the last slot.
     spawning: Mutex<()>,
 }
@@ -187,6 +203,17 @@ impl State {
                 collected: h["collected"].as_bool().unwrap_or(false),
             },
         );
+    }
+
+    /// A chat restarted with its Ladder renewed (APP_SPEC "Ladder 3.1"): `budget`, `can` and `spawn` answer from what
+    /// its CLI now runs with (`opts`: its options after the restart, as its host or this process started it). Its token
+    /// stays: a restart gives the CLI the same MCP servers. Nothing for a chat without the server.
+    pub fn relaunched(&self, chat: usize, opts: &ChatOptions) {
+        let Some(l) = opts.ladder.as_ref() else { return };
+        if let Some(x) = self.chats.lock().unwrap().get_mut(&chat) {
+            x.ladder = l.clone();
+            x.model = opts.model.clone();
+        }
     }
 
     /// The chat a connection's first line (`{"token": …}`) belongs to; None: refused.
@@ -259,8 +286,55 @@ impl State {
         let opencode_models = if opencode.installed { opencode_models() } else { Vec::new() };
         let opencode_spend = if opencode.installed { opencode_spend() } else { None };
         let (antigravity, antigravity_models, antigravity_usage) = agy_status();
-        *self.status.lock().unwrap() = Status { claude, codex, opencode, antigravity, image, codex_models, opencode_models, opencode_spend, antigravity_models, antigravity_usage, checked_ms: now_ms() };
+        let ffmpeg = crate::env::which("ffmpeg").is_some();
+        let now = now_ms();
+        *self.status.lock().unwrap() = Status { claude, codex, opencode, antigravity, image, codex_models, opencode_models, opencode_spend, antigravity_models, antigravity_usage, ffmpeg, checked_ms: now, opencode_checked_ms: now, antigravity_checked_ms: now };
         *self.refreshing.lock().unwrap() = false;
+    }
+
+    /// The usage views' refresh button for OpenCode or Antigravity: reads that one CLI again now (OpenCode: its
+    /// sign-in, `opencode auth list`, and `opencode stats --days 30`; Antigravity: `agy usage --json` and `agy models`,
+    /// which also give its sign-in), leaving the others as they are. A press within [`REFRESH_GAP_MS`] of that CLI's
+    /// last read or press reads nothing. Returns the status as it is then.
+    pub fn refresh_cli(&self, cli: coool_core::ladder::LaneCli) -> Status {
+        use coool_core::ladder::LaneCli;
+        let now = now_ms();
+        {
+            let mut p = self.pressed.lock().unwrap();
+            let s = self.status.lock().unwrap();
+            let read = match cli {
+                LaneCli::Opencode => s.opencode_checked_ms,
+                LaneCli::Antigravity => s.antigravity_checked_ms,
+                _ => return s.clone(),
+            };
+            let last = read.max(p.get(&cli).copied().unwrap_or(0));
+            if !refresh_due(last, now) {
+                return s.clone();
+            }
+            p.insert(cli, now);
+        }
+        match cli {
+            LaneCli::Opencode => {
+                let o = opencode_status();
+                let spend = if o.installed { opencode_spend() } else { None };
+                let mut s = self.status.lock().unwrap();
+                s.opencode = o;
+                s.opencode_spend = spend;
+                s.opencode_checked_ms = now_ms();
+            }
+            _ => {
+                let (a, models, usage) = agy_status();
+                let mut s = self.status.lock().unwrap();
+                s.antigravity = a;
+                // A failed `agy models` keeps the list read before.
+                if !models.is_empty() {
+                    s.antigravity_models = models;
+                }
+                s.antigravity_usage = usage;
+                s.antigravity_checked_ms = now_ms();
+            }
+        }
+        self.status.lock().unwrap().clone()
     }
 
     /// Whether this Codex can generate images: the cache for its version, else its own feature list (no usage).
@@ -309,6 +383,7 @@ impl State {
             usage_antigravity: st.antigravity_usage.unwrap_or_default(),
             opencode_spend: st.opencode_spend,
             image: st.image,
+            ffmpeg: st.ffmpeg,
             load: load(),
             running,
             reserve: l.ladder.reserve,
@@ -510,6 +585,7 @@ pub fn first_choices(core: &Core, provider: Provider, model: Option<&str>, l: &L
         usage_antigravity: st.antigravity_usage.unwrap_or_default(),
         opencode_spend: st.opencode_spend,
         image: st.image,
+        ffmpeg: st.ffmpeg,
         load: load(),
         running: 0,
         reserve: l.reserve,
@@ -619,8 +695,8 @@ const INSTRUCTIONS: &str = "Ladder's planning tools (coool). Call `budget` befor
 
 fn tools() -> Value {
     json!([
-        { "name": "budget", "description": "Plans, usage per limit window with reset times (Claude, Codex, OpenCode, Antigravity; \"usage unknown\" when a CLI can't say), models per provider with relative cost, `route`: per role the lanes ranked by room (use the first), image generation availability, machine load, helpers running and the parallel cap now. Read it before planning a multi-part job.", "inputSchema": { "type": "object", "properties": {} } },
-        { "name": "can", "description": "Preflight before a request: `image` (image generation through Codex), `codex`, `claude`, `opencode` or `antigravity` (a cross-provider lane or helper). Returns ok, the reason, and what to do instead. Never send the request when ok is false.", "inputSchema": { "type": "object", "properties": { "what": { "type": "string", "enum": ["image", "codex", "claude", "opencode", "antigravity"] } }, "required": ["what"] } },
+        { "name": "budget", "description": "Plans, usage per limit window with reset times (Claude, Codex, OpenCode, Antigravity; \"usage unknown\" when a CLI can't say), models per provider with relative cost, `route`: per role the lanes ranked by room (use the first), image generation and video understanding availability, machine load, helpers running and the parallel cap now. Read it before planning a multi-part job.", "inputSchema": { "type": "object", "properties": {} } },
+        { "name": "can", "description": "Preflight before a request: `image` (image generation through Codex), `video` (watching a video file through an Antigravity lane), `codex`, `claude`, `opencode` or `antigravity` (a cross-provider lane or helper). Returns ok, the reason (with the exact lane form when it names one), and what to do instead. Never send the request when ok is false.", "inputSchema": { "type": "object", "properties": { "what": { "type": "string", "enum": ["image", "video", "codex", "claude", "opencode", "antigravity"] } }, "required": ["what"] } },
         { "name": "spawn", "description": "Start a helper as a full coool chat (shown to the person as your child, stoppable). Give an explicit model at or below yours, and the whole brief. `worktree: true` gives it its own git worktree and branch (for edits that must not collide). Refused past the depth or concurrency limit, when the provider can't take it, or when usage is under the reserve. Returns the helper id; collect its result with `wait`.", "inputSchema": { "type": "object", "properties": { "model": { "type": "string" }, "brief": { "type": "string" }, "provider": { "type": "string", "enum": ["claude", "codex"] }, "worktree": { "type": "boolean" }, "title": { "type": "string" } }, "required": ["model", "brief"] } },
         { "name": "wait", "description": "Wait for your helpers (all running ones, or the ids given) to finish their turn, up to `timeout_s` (default 600). Returns each one's last message, whether it ended ok, and its worktree and branch.", "inputSchema": { "type": "object", "properties": { "helpers": { "type": "array", "items": { "type": "integer" } }, "timeout_s": { "type": "integer" } } } },
         { "name": "helpers", "description": "Your helpers: id, model, state, worktree.", "inputSchema": { "type": "object", "properties": {} } },
@@ -663,7 +739,7 @@ pub fn call(core: &Arc<Core>, chat: usize, name: &str, a: &Value) -> Result<Valu
         }
         "can" => {
             let what = a["what"].as_str().unwrap_or("");
-            let lane = Lane::parse(what).ok_or_else(|| format!("can: unknown `what` {what:?} (image, codex, claude, opencode or antigravity)"))?;
+            let lane = Lane::parse(what).ok_or_else(|| format!("can: unknown `what` {what:?} (image, video, codex, claude, opencode or antigravity)"))?;
             let (i, _, _) = st.inputs(core, chat)?;
             Ok(serde_json::to_value(budget::preflight(&i, lane)).unwrap_or_default())
         }
@@ -929,6 +1005,18 @@ pub fn ladder_status(core: tauri::State<'_, Arc<Core>>) -> Status {
     core.ladder.status(true)
 }
 
+/// The usage views' refresh button for a helper-only plan: `cli` is `opencode` or `antigravity` ([`State::refresh_cli`]).
+#[tauri::command(async)]
+pub fn ladder_refresh(core: tauri::State<'_, Arc<Core>>, cli: String) -> Result<Status, String> {
+    use coool_core::ladder::LaneCli;
+    let c = match cli.as_str() {
+        "opencode" => LaneCli::Opencode,
+        "antigravity" => LaneCli::Antigravity,
+        other => return Err(format!("no refresh for {other:?}")),
+    };
+    Ok(core.ladder.refresh_cli(c))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -964,6 +1052,38 @@ mod tests {
         let t2 = st.server_for(2, &opts(true)).unwrap().env.iter().find(|(k, _)| k == TOKEN_ENV).unwrap().1.clone();
         assert_ne!(t2, token);
         assert_eq!(st.authorize(&json!({ "token": t2 }).to_string()), Some(2));
+    }
+
+    #[test]
+    fn a_refresh_press_soon_after_a_read_reads_nothing() {
+        assert!(refresh_due(0, 1_000), "never read");
+        assert!(!refresh_due(10_000, 10_000 + REFRESH_GAP_MS - 1));
+        assert!(refresh_due(10_000, 10_000 + REFRESH_GAP_MS));
+        let st = State::default();
+        st.status.lock().unwrap().antigravity_checked_ms = now_ms();
+        let s = st.refresh_cli(coool_core::ladder::LaneCli::Antigravity);
+        assert!(!s.antigravity.installed && st.pressed.lock().unwrap().is_empty(), "read a moment ago: no `agy` call");
+        // Only OpenCode and Antigravity have the button.
+        let s = st.refresh_cli(coool_core::ladder::LaneCli::Codex);
+        assert!(!s.codex.installed && st.pressed.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_restart_replaces_what_budget_and_can_answer_from() {
+        let st = State::default();
+        let _ = st.socket.set(PathBuf::from("/tmp/x.sock"));
+        let token = st.server_for(4, &opts(true)).unwrap().env.iter().find(|(k, _)| k == TOKEN_ENV).unwrap().1.clone();
+        assert!(st.chats.lock().unwrap()[&4].ladder.wall.is_empty(), "launched by an older coool: no wall");
+        let renewed = Ladder { tools: true, wall: "'/x/coool' --coool-lane-wall".into(), first: "bulk to Antigravity `gemini-4-hydrogen-medium`".into(), ..Default::default() };
+        st.relaunched(4, &ChatOptions { model: Some("opus".into()), ladder: Some(renewed.clone()), ..opts(true) });
+        let l = st.chats.lock().unwrap()[&4].clone();
+        assert_eq!((l.ladder, l.model.as_deref()), (renewed, Some("opus")));
+        assert_eq!(st.authorize(&json!({ "token": token }).to_string()), Some(4), "the same token goes on");
+        // A chat without the server, or with Ladder off: nothing is added.
+        st.relaunched(9, &opts(true));
+        assert!(!st.chats.lock().unwrap().contains_key(&9));
+        st.relaunched(4, &ChatOptions { ladder: None, ..opts(true) });
+        assert!(st.chats.lock().unwrap()[&4].ladder.tools);
     }
 
     #[test]
@@ -1071,13 +1191,14 @@ mod tests {
             usage_codex: mon.get(Provider::Codex),
             usage_antigravity: agy_usage.unwrap_or_default(),
             opencode_spend: opencode_spend(),
+            ffmpeg: crate::env::which("ffmpeg").is_some(),
             load: load(),
             running: 0,
             reserve: ladder.reserve,
         };
         println!("BUDGET {}", serde_json::to_string_pretty(&budget::report(&i)).unwrap());
         println!("FIRST {}", budget::first_choices(&i));
-        for what in ["opencode", "antigravity", "gemini", "codex"] {
+        for what in ["opencode", "antigravity", "gemini", "codex", "video"] {
             println!("CAN {what} {}", serde_json::to_string(&budget::preflight(&i, Lane::parse(what).unwrap())).unwrap());
         }
     }

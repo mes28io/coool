@@ -810,4 +810,52 @@ r claude "$H/.claude/token"
         assert_eq!(std::fs::read_to_string(proj.join("hello.txt")).unwrap().trim(), "hi");
         let _ = std::fs::remove_dir_all(&proj);
     }
+
+    /// The real Antigravity watching a video file inside the wall, read-only, as `can video` tells a lead to run it (APP_SPEC
+    /// "Ladder 3.1"): a 4 s clip made here with ffmpeg (2 s red, then 2 s blue). The cheapest model first; the strongest
+    /// only if that one can't (one prompt each at most). Skipped without `agy` or `ffmpeg`. Ignored by default:
+    /// `cargo test --lib real_agy_watches -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_agy_watches_a_video_inside_the_wall() {
+        crate::env::adopt_login_path();
+        let home = dirs::home_dir().unwrap();
+        let bin = home.join(".local/bin/agy");
+        let Some(ffmpeg) = crate::env::which("ffmpeg") else {
+            println!("no ffmpeg: skipped");
+            return;
+        };
+        if !bin.exists() {
+            println!("no agy: skipped");
+            return;
+        }
+        let proj = canonical(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("agy-video-{}", std::process::id())));
+        std::fs::create_dir_all(&proj).unwrap();
+        let made = std::process::Command::new(&ffmpeg)
+            .args(["-v", "error", "-f", "lavfi", "-i", "color=c=red:s=160x120:d=2:r=10", "-f", "lavfi", "-i", "color=c=blue:s=160x120:d=2:r=10", "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0", "-pix_fmt", "yuv420p", "-y"])
+            .arg(proj.join("clip.mp4"))
+            .status()
+            .unwrap();
+        assert!(made.success(), "ffmpeg made the clip");
+        println!("clip: {} bytes", std::fs::metadata(proj.join("clip.mp4")).unwrap().len());
+        let bin = bin.to_string_lossy().into_owned();
+        let dir = proj.to_string_lossy().into_owned();
+        let mut seen = None;
+        for model in ["gemini-4-hydrogen-low", "gemini-4-neon-high"] {
+            let a: Vec<String> = ["read-only", dir.as_str(), "--", bin.as_str(), "-p", "Watch the video file clip.mp4 in the current folder. Which solid colours does it show, in order, and at what timestamps does each start? Answer in one short line.", "--model", model, "--output-format", "text", "--print-timeout", "240s"].iter().map(|s| s.to_string()).collect();
+            let p = plan(&a, &home).unwrap();
+            let t0 = std::time::Instant::now();
+            let out = std::process::Command::new(SANDBOX_EXEC).args(&p.args).current_dir(&p.cwd).stdin(std::process::Stdio::null()).output().unwrap();
+            let (o, e) = (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
+            println!("== {model} exit {:?} in {:?}\n{o}\n-- stderr\n{e}", out.status.code(), t0.elapsed());
+            let l = o.to_lowercase();
+            if out.status.success() && l.contains("red") && l.contains("blue") && l.find("red") < l.find("blue") {
+                seen = Some(model);
+                break;
+            }
+        }
+        let _ = std::fs::remove_dir_all(&proj);
+        println!("VIDEO watched by: {seen:?}");
+        assert!(seen.is_some(), "no model described the clip");
+    }
 }

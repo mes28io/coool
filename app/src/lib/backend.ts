@@ -208,8 +208,10 @@ export interface Backend extends SettingsBackend, FoldersBackend, HistoryBackend
   /** Answers to a `question` event: per question, in order, the picked labels and/or typed text. */
   chatRespondQuestion(id: number, requestId: string, answers: string[][]): Promise<void>;
   chatStop(id: number): Promise<void>;
-  /** Restart the chat's CLI on the same conversation, in the same chat (CHAT_SPEC "Restart"); `message` is sent once it is back. */
-  chatRestart(id: number, message?: string | null): Promise<void>;
+  /** Restart the chat's CLI on the same conversation, in the same chat (CHAT_SPEC "Restart"); `message` is sent once it is back.
+   *  `ladder`: the chat's Ladder rebuilt from today's Settings and CLIs (APP_SPEC "Ladder 3.1"); the backend applies it
+   *  only to a chat whose Ladder is on. */
+  chatRestart(id: number, message?: string | null, ladder?: import("./ladderTiers").LadderOptions | null): Promise<void>;
   chatReplay(id: number): Promise<{ events: ChatEvent[]; seq: number }>;
   /** Opens the chat's session in a PTY via resume; returns the PTY id. */
   openInTerminal(id: number): Promise<number>;
@@ -249,6 +251,8 @@ export interface Backend extends SettingsBackend, FoldersBackend, HistoryBackend
   motionHints(): Promise<MotionHints | null>;
   /** Ladder: the CLIs (installed, version, logged in), Codex's image tool and model list (APP_SPEC "Ladder"). */
   ladderStatus(): Promise<import("./ladder").LadderStatus | null>;
+  /** A usage view's refresh button: reads that helper-only CLI again now (ignored within a few seconds of its last read). */
+  ladderRefresh(cli: "opencode" | "antigravity"): Promise<import("./ladder").LadderStatus>;
   onMotionHints(cb: (h: MotionHints) => void): Unlisten;
 
   /** Whether each artifact's local page is still on disk (by claude.ai URL). */
@@ -748,7 +752,7 @@ async function tauriBackend(): Promise<Backend> {
     chatRespondPermission: (id, requestId, allow, always, remember) => soft("chat_respond_permission", { id, requestId, allow, always, remember: remember ?? null }),
     chatRespondQuestion: (id, requestId, answers) => soft("chat_respond_question", { id, requestId, answers }),
     chatStop: (id) => soft("chat_stop", { id }),
-    chatRestart: (id, message) => soft("chat_restart", { id, message: message?.trim() || null }),
+    chatRestart: (id, message, ladder) => soft("chat_restart", { id, message: message?.trim() || null, ladder: ladder ?? null }),
     chatReplay: (id) => soft("chat_replay", { id }),
     openInTerminal: (id) => soft("open_in_terminal", { id }),
     onChatEvent: (cb) => sub<ChatBatch>("chat-event", cb),
@@ -899,6 +903,7 @@ async function tauriBackend(): Promise<Backend> {
     onConfirmQuit: (cb) => sub<null>("confirm-quit", () => cb()),
     motionHints: () => soft<MotionHints>("motion_hints").catch(() => null),
     ladderStatus: () => soft<import("./ladder").LadderStatus>("ladder_status").catch(() => null),
+    ladderRefresh: (cli) => soft<import("./ladder").LadderStatus>("ladder_refresh", { cli }),
     onMotionHints: (cb) => sub<MotionHints>("motion-hints", cb),
     artifactStatus: (urls) => invoke("artifact_status", { urls }),
     artifactWindow: (url) => invoke("artifact_window", { url }),

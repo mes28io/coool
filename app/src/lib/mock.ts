@@ -1900,7 +1900,16 @@ export function mockBackend(): Backend {
         antigravity_models: [],
         antigravity_usage: null,
         checked_ms: Date.now(),
+        // Read a few minutes ago, so the usage views say "Updated 3 min ago" until their refresh button is pressed.
+        opencode_checked_ms: Date.now() - 3 * 60_000,
+        antigravity_checked_ms: Date.now() - 3 * 60_000,
       };
+    },
+    // A usage view's refresh button: that one CLI read again (the others as they were), after a moment.
+    async ladderRefresh(cli) {
+      await delay(900);
+      const s = await this.ladderStatus();
+      return { ...s!, [`${cli}_checked_ms`]: Date.now() };
     },
     // Artifacts: the guide's local copy is "there" (served from app/public/mock-artifact), the release notes' is gone.
     async artifactStatus(urls) {
