@@ -20,7 +20,31 @@ import { useMoveKeys, useStableOrder } from "../lib/stable";
 import type { ChatInfo, Provider, PtyInfo, Session } from "../lib/types";
 import { sessionKey } from "../lib/types";
 import { useStore } from "../store";
-import { IChevron } from "./icons";
+import { IBack, ICheck, IChevron } from "./icons";
+import {
+  bringBack,
+  DAY,
+  factsOfRow,
+  FOLD_PAGE,
+  HOUR,
+  isSettled,
+  noteRows,
+  placeOf,
+  pruneTriage,
+  reconcileTriage,
+  rowOfMark,
+  settle,
+  settledCount,
+  subjectOfRow,
+  subjectOfSession,
+  triageMenu,
+  untilShort,
+  useMinute,
+  useStorePlaces,
+  useTriage,
+  type Place,
+  type Subject,
+} from "../lib/triage";
 import { AutoTag, cx, ease, ProviderMark, StatusDot, type UiStatus } from "./primitives";
 import { childItems, disclosure, OtherToolsLine, OverlapMark, Slot, useSelectedKey, type Item } from "./Sidebar";
 import { SidebarSkeleton } from "./Skeletons";
@@ -87,8 +111,8 @@ function useStoreSide(digest: ChatDigest): StoreSide {
 
 /** Rows asked for per page. */
 const FETCH = 40;
-/** The last answer, kept across switches of the view (no empty flash when it comes back). */
-const tail: { rows: HistoryRow[]; total: number } = { rows: [], total: -1 };
+/** The last answer, kept across switches of the view (no empty flash when it comes back). `ready`: History's index was complete. */
+const tail: { rows: HistoryRow[]; total: number; ready?: boolean } = { rows: [], total: -1 };
 
 /**
  * History's rows after the store's: loads pages until `want` rows the store does not know are loaded (or History has
@@ -115,6 +139,7 @@ function useHistoryTail(known: Set<string>, want: number, open: boolean) {
       .historyQuery({ limit })
       .then((p) => {
         if (my !== seq.current) return;
+        tail.ready = p.status.ready;
         set({ rows: reuseRows(tail.rows, p.rows), total: p.total });
         // The index is still being built: ask again shortly.
         if (!p.status.ready) setTimeout(() => my === seq.current && refresh(), 3000);
@@ -158,7 +183,7 @@ function useHistoryTail(known: Set<string>, want: number, open: boolean) {
       });
   }, [open, unknown, want, more, st, set]);
 
-  return { rows: st.rows, more, loading: more && unknown < want };
+  return { rows: st.rows, more, loading: more && unknown < want, ready: !!tail.ready };
 }
 
 // ---------- the view ----------
@@ -180,9 +205,25 @@ export function RecentView({ open, onKeyDown }: { open: boolean; onKeyDown: (e: 
   const [hover, setHover] = useState(false);
   // Rows wanted in all (store and History); "Show older" adds a page. This run only.
   const [wanted, setWanted] = useState(RECENT_PAGE);
-  const history = useHistoryTail(side.known, historyNeeded(side.top.length, wanted), open);
-  const entries = useMemo(() => mergeRecent(side.top, history.rows, side.known), [side.top, history.rows, side.known]);
+  // History rows (the store does not know) to have loaded: set after each render from what the lists need.
+  const [want, setWant] = useState(() => historyNeeded(side.top.length, RECENT_PAGE));
+  const history = useHistoryTail(side.known, want, open);
+  const all = useMemo(() => mergeRecent(side.top, history.rows, side.known), [side.top, history.rows, side.known]);
+  // Settled, snoozed and archived chats leave the list (lib/triage.ts): to the folded lines at its end.
+  const tri = useTriageSplit(all, side, digest, history, open);
+  const entries = tri.main;
   const cut = recentCut(entries, wanted);
+  const [settledOpen, setSettledOpen] = useState(false);
+  const [settledShown, setSettledShown] = useState(FOLD_PAGE);
+  const [snoozedOpen, setSnoozedOpen] = useState(false);
+  const loadedUnknown = all.length - side.top.length;
+  // Main list: enough History rows for `wanted` visible ones, but not past the auto-settle cutoff (all settled
+  // there). The open Settled line: enough for its page.
+  const mainHist = entries.reduce((n, e) => n + (e.from === "history" ? 1 : 0), 0);
+  const mainWant = tri.pastCutoff ? 0 : historyNeeded(entries.length - mainHist, wanted) + (loadedUnknown - mainHist);
+  const settledWant = settledOpen && settledShown > tri.settled.length ? loadedUnknown + (settledShown - tri.settled.length) : 0;
+  const nextWant = Math.max(mainWant, settledWant);
+  useEffect(() => setWant(nextWant), [nextWant]);
   const lines: Line[] = useMemo(
     () => [...side.startingChats.map((c) => ({ kind: "chat" as const, key: `chat:${c.id}`, c })), ...side.starting.map((p) => ({ kind: "pty" as const, key: `pty:${p.id}`, p })), ...entries.slice(0, cut).map((e) => ({ kind: "entry" as const, key: e.key, e }))],
     [side.startingChats, side.starting, entries, cut],
@@ -219,8 +260,14 @@ export function RecentView({ open, onKeyDown }: { open: boolean; onKeyDown: (e: 
     }
   }
   const slotKey = useMoveKeys(items.map((it) => it.key));
-  const older = entries.length > cut || history.more;
-  const empty = items.length === 0 && !history.more;
+  const older = entries.length > cut || (history.more && !tri.pastCutoff);
+  const empty = items.length === 0 && !history.more && tri.settled.length === 0 && tri.snoozed.length === 0;
+  const foldRow = (e: Entry<Session, HistoryRow>, place: Place, until?: number | null) =>
+    e.from === "store" ? (
+      <RecentSessionRow s={e.s} att={side.att.get(e.s)!} selected={selected === e.key} auto={showAutomation && e.s.origin === "automation"} place={place} until={until} />
+    ) : (
+      <HistoryLine r={e.r} place={place} until={until} />
+    );
 
   return (
     <>
@@ -255,6 +302,25 @@ export function RecentView({ open, onKeyDown }: { open: boolean; onKeyDown: (e: 
                 {history.loading && entries.length <= cut ? "Loading older sessions…" : "Show older"}
               </button>
             )}
+            {tri.snoozed.length > 0 && (
+              <Fold label="Snoozed" count={tri.snoozed.length} open={snoozedOpen} onToggle={() => setSnoozedOpen(!snoozedOpen)} data={{ "data-snoozed-line": String(tri.snoozed.length) }}>
+                {tri.snoozed.map((x) => (
+                  <Slot key={x.e.key}>{foldRow(x.e, "snoozed", x.until)}</Slot>
+                ))}
+              </Fold>
+            )}
+            {tri.count > 0 && (
+              <Fold label="Settled" count={tri.count} open={settledOpen} onToggle={() => setSettledOpen(!settledOpen)} data={{ "data-settled-line": String(tri.count) }}>
+                {tri.settled.slice(0, settledShown).map((x) => (
+                  <Slot key={x.e.key}>{foldRow(x.e, x.place)}</Slot>
+                ))}
+                {(tri.settled.length > settledShown || (history.more && tri.count > tri.settled.length)) && (
+                  <button key="more" type="button" data-nav data-settled-more onClick={() => setSettledShown((n) => n + FOLD_PAGE)} className={cx(disclosure, "mt-px w-full pl-[34px]")}>
+                    {history.loading && settledShown > tri.settled.length ? "Loading…" : "Show more settled"}
+                  </button>
+                )}
+              </Fold>
+            )}
           </div>
         )}
       </div>
@@ -267,6 +333,115 @@ export function RecentView({ open, onKeyDown }: { open: boolean; onKeyDown: (e: 
 }
 
 const pathOf = (cwd: string) => shortPath(homeShort(cwd), "~");
+
+// ---------- settled, snoozed, archived (lib/triage.ts) ----------
+
+type Folded = { e: Entry<Session, HistoryRow>; place: Place; until?: number | null };
+
+/** History's count of sessions older than the auto-settle cutoff (the Settled line stands for them too). */
+function useOldTotal(cutoff: number | null, open: boolean): number | null {
+  const [n, setN] = useState<number | null>(null);
+  useEffect(() => {
+    if (cutoff === null || !open) return;
+    let live = true;
+    api()
+      .historyQuery({ to_ms: cutoff, limit: 1 })
+      .then((p) => live && setN(p.total))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [cutoff, open]);
+  return cutoff === null ? null : n;
+}
+
+/**
+ * The list split by place: what stays in Recent, the Snoozed line (soonest back first) and the Settled line (newest
+ * first; by hand or by auto-settle), archived ones nowhere. Chats in neither the store nor the loaded History rows are
+ * listed from their mark's snapshot. Also keeps the marks of History rows in step, and the stored map bounded.
+ */
+function useTriageSplit(all: Entry<Session, HistoryRow>[], side: StoreSide, digest: ChatDigest, history: { rows: HistoryRow[]; more: boolean; ready: boolean }, open: boolean) {
+  const { places } = useStorePlaces(digest);
+  const marks = useTriage((t) => t.marks);
+  const auto = useTriage((t) => t.auto);
+  const minute = useMinute();
+  const { rows, more, ready } = history;
+  // On the hour, so the count below is asked again at most hourly.
+  const cutoff = auto > 0 ? Math.floor((minute * 60_000 - auto * DAY) / HOUR) * HOUR : null;
+  const oldTotal = useOldTotal(cutoff, open);
+  const rowFacts = useMemo(() => new Map(rows.filter((r) => !side.known.has(r.key)).map((r) => [r.key, factsOfRow(r)])), [rows, side.known]);
+  useEffect(() => reconcileTriage(rowFacts), [rowFacts]);
+  useEffect(() => noteRows(rows), [rows]);
+  useEffect(() => {
+    if (!open) return;
+    const have = new Set(rows.map((r) => r.key));
+    const oldest = rows.reduce((m, r) => Math.min(m, r.last_ms), Infinity);
+    pruneTriage((k) => side.known.has(k) || have.has(k), !ready ? null : more ? (Number.isFinite(oldest) ? oldest : null) : 0);
+  }, [open, rows, side.known, ready, more]);
+
+  return useMemo(() => {
+    const t = Math.max(Date.now(), minute * 60_000);
+    const main: Entry<Session, HistoryRow>[] = [];
+    const settled: Folded[] = [];
+    const snoozed: Folded[] = [];
+    const old = new Set<string>();
+    for (const e of all) {
+      const place = e.from === "store" ? (places.get(e.key) ?? "recent") : placeOf(marks[e.key], rowFacts.get(e.key) ?? factsOfRow(e.r), t, auto);
+      if (cutoff !== null && e.at < cutoff) old.add(e.key);
+      if (place === "recent") main.push(e);
+      else if (place === "snoozed") snoozed.push({ e, place, until: marks[e.key]?.until ?? null });
+      else if (isSettled(place)) settled.push({ e, place });
+    }
+    for (const r of rows) if (cutoff !== null && r.last_ms < cutoff) old.add(r.key);
+    const have = new Set(all.map((e) => e.key));
+    for (const [key, m] of Object.entries(marks)) {
+      if (have.has(key) || side.known.has(key)) continue;
+      if (cutoff !== null && m.act < cutoff) old.add(key);
+      if (m.k !== "settled" && m.k !== "snoozed") continue;
+      const place = placeOf(m, { needs: false, busy: false, act: m.act }, t, auto);
+      if (place !== m.k) continue;
+      const e = { key, at: m.act, from: "history" as const, r: rowOfMark(key, m) };
+      if (m.k === "snoozed") snoozed.push({ e, place, until: m.until ?? null });
+      else settled.push({ e, place });
+    }
+    settled.sort((a, b) => b.e.at - a.e.at || (a.e.key < b.e.key ? -1 : 1));
+    snoozed.sort((a, b) => (a.until ?? Infinity) - (b.until ?? Infinity) || b.e.at - a.e.at);
+    const pastCutoff = cutoff !== null && rows.some((r) => !side.known.has(r.key) && r.last_ms < cutoff);
+    const count = cutoff === null ? settled.length : settledCount(settled.length, oldTotal, old.size);
+    return { main, settled, snoozed, count, pastCutoff };
+  }, [all, places, marks, auto, minute, rows, rowFacts, side.known, cutoff, oldTotal]);
+}
+
+/** A folded line at the end of the list ("Snoozed 1", "Settled 214"): the `disclosure` style, opening in place. */
+function Fold({ label, count, open, onToggle, data, children }: { label: string; count: number; open: boolean; onToggle: () => void; data: Record<string, string>; children: ReactNode }) {
+  return (
+    <div className="mt-px flex flex-col">
+      <button type="button" data-nav {...data} aria-expanded={open} onClick={onToggle} className={cx(disclosure, "w-full gap-1.5 pl-[34px] pr-2.5")}>
+        <span>{label}</span>
+        <span className="tnum">{count}</span>
+        <motion.span animate={{ rotate: open ? 90 : 0 }} transition={{ duration: reducedMotion() ? 0 : 0.18, ease }} className="ml-auto flex">
+          <IChevron size={12} />
+        </motion.span>
+      </button>
+      <AnimatePresence initial={false}>
+        {open && (
+          <motion.div key="rows" initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: reducedMotion() ? 0 : 0.2, ease }} className="overflow-hidden">
+            <div className="flex flex-col">
+              <AnimatePresence initial={false}>{children}</AnimatePresence>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+/** The row's one hover action: settle (a check), or for a settled row, back to Recent. */
+function quickFor(place: Place, needs: boolean, sub: () => Subject): RowQuick | undefined {
+  if (needs || place === "archived") return undefined;
+  if (place === "settled" || place === "auto") return { kind: "back", run: () => bringBack(sub()) };
+  return { kind: "settle", run: () => settle(sub()) };
+}
 
 // ---------- rows ----------
 
@@ -308,6 +483,7 @@ function RecentRow({
   mark,
   nest,
   data,
+  quick,
 }: {
   selected: boolean;
   onClick: () => void;
@@ -327,9 +503,12 @@ function RecentRow({
   mark?: ReactNode;
   nest?: { open: boolean; onToggle: () => void };
   data?: Record<string, string | undefined>;
+  /** The hover action at the right of the first line (settle, or back to Recent). */
+  quick?: RowQuick;
 }) {
   const dot = status === "busy" || status === "starting" || status === "needs" || status === "idle";
   const name = folderName(project);
+  const quickLabel = quick?.kind === "back" ? "Move back to Recent" : "Settle: done with this chat (E)";
   return (
     <button
       type="button"
@@ -353,7 +532,7 @@ function RecentRow({
           <Badge project={project} />
         </span>
         <span className="min-w-0 flex-1 truncate text-dim">{name}</span>
-        <span className="ml-1 flex shrink-0 items-center gap-1.5">
+        <span className={cx("ml-1 flex shrink-0 items-center gap-1.5", quick && "group-hover:invisible")}>
           {mark}
           {dot ? <StatusDot status={status} size={8} /> : <span className="tnum whitespace-nowrap text-faint">{age}</span>}
         </span>
@@ -388,20 +567,42 @@ function RecentRow({
           </motion.span>
         </span>
       )}
+      {quick && (
+        <span
+          role="button"
+          tabIndex={-1}
+          aria-label={quickLabel}
+          title={quickLabel}
+          data-settle={quick.kind}
+          onClick={(e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            quick.run();
+          }}
+          onDoubleClick={(e) => e.stopPropagation()}
+          className="absolute right-[5px] top-[3px] flex size-[22px] items-center justify-center rounded-[6px] text-faint opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-press hover:text-fg group-hover:opacity-100"
+        >
+          {quick.kind === "back" ? <IBack size={13} /> : <ICheck size={13} />}
+        </span>
+      )}
     </button>
   );
 }
 
-type SessionRowProps = { s: Session; att: Attention; selected: boolean; auto?: boolean; nest?: "open" | "closed" };
-const sameRow = (a: SessionRowProps, b: SessionRowProps) => a.s === b.s && a.selected === b.selected && a.auto === b.auto && a.nest === b.nest && sameAttention(a.att, b.att);
+type RowQuick = { kind: "settle" | "back"; run: () => void };
 
-const RecentSessionRow = memo(function RecentSessionRow({ s, att, selected, auto, nest }: SessionRowProps) {
+/** `place`: where the row is listed (Recent, or a folded line); `until`: a snoozed row's wake time (null: when it needs you). */
+type SessionRowProps = { s: Session; att: Attention; selected: boolean; auto?: boolean; nest?: "open" | "closed"; place?: Place; until?: number | null };
+const sameRow = (a: SessionRowProps, b: SessionRowProps) =>
+  a.s === b.s && a.selected === b.selected && a.auto === b.auto && a.nest === b.nest && a.place === b.place && a.until === b.until && sameAttention(a.att, b.att);
+
+const RecentSessionRow = memo(function RecentSessionRow({ s, att, selected, auto, nest, place = "recent", until }: SessionRowProps) {
   countRender("Sidebar.RecentRow");
   const open = useStore((st) => st.open);
   const setKidsOpen = useStore((st) => st.setKidsOpen);
   const key = sessionKey(s);
-  // The age re-renders the row only when its text changes.
-  const age = useClock((now) => shortAge(s.last_event ?? s.updated, now));
+  // The age re-renders the row only when its text changes. A snoozed row shows when it comes back instead.
+  const age = useClock((now) => (place === "snoozed" ? untilShort(until, now) : shortAge(s.last_event ?? s.updated, now)));
   const unseen = useUnseen(s);
   const status = att.needs ? "needs" : att.status === "idle" && !unseen ? "ended" : att.status;
   const edit = useTitleEdit(s);
@@ -423,7 +624,8 @@ const RecentSessionRow = memo(function RecentSessionRow({ s, att, selected, auto
         tip={tip}
         nest={nest ? { open: nest === "open", onToggle: () => setKidsOpen(key, nest !== "open") } : undefined}
         mark={<OverlapMark sessionKey={key} />}
-        data={{ "data-session-row": key, "data-needs": att.needs ? "1" : undefined, "data-origin": s.origin ?? "user", "data-background": att.background ?? undefined, "data-title-source": s.name?.source }}
+        quick={quickFor(place, !!att.needs, () => subjectOfSession(s, att))}
+        data={{ "data-session-row": key, "data-needs": att.needs ? "1" : undefined, "data-origin": s.origin ?? "user", "data-background": att.background ?? undefined, "data-title-source": s.name?.source, "data-place": place, "data-snooze": place === "snoozed" ? String(until ?? "needs") : undefined }}
       />
       {edit.editing && <TitleInput s={s} onDone={edit.stop} className="absolute left-[30px] right-2 top-[22px] h-[22px] text-base" />}
     </div>
@@ -438,16 +640,16 @@ const makeFolder = (cwd: string) =>
     .catch((e) => useStore.getState().toast(String(e), "error"));
 
 /** An older session from History, in the same row; opening it does what History's rows do. */
-const HistoryLine = memo(function HistoryLine({ r }: { r: HistoryRow }) {
+const HistoryLine = memo(function HistoryLine({ r, place = "recent", until }: { r: HistoryRow; place?: Place; until?: number | null }) {
   countRender("Sidebar.RecentHistoryRow");
-  const age = useClock((now) => shortAge(r.last_ms, now));
+  const age = useClock((now) => (place === "snoozed" ? untilShort(until, now) : shortAge(r.last_ms, now)));
   const [opening, setOpening] = useState(false);
   const go = (newTab: boolean) => {
     setOpening(true);
     void openHistoryRow(r, { newTab }).finally(() => setOpening(false));
   };
   return (
-    <div className="relative" onContextMenu={onContext(() => historyMenu({ row: r, open: go, reveal, makeFolder }))}>
+    <div className="relative" onContextMenu={onContext(() => [...triageMenu(subjectOfRow(r)), "-", ...historyMenu({ row: r, open: go, reveal, makeFolder })])}>
       <RecentRow
         selected={false}
         onClick={() => go(false)}
@@ -461,7 +663,8 @@ const HistoryLine = memo(function HistoryLine({ r }: { r: HistoryRow }) {
         ended
         missing={r.missing}
         tip={r.missing ? null : r.via ? `last in ${r.via}` : null}
-        data={{ "data-session-row": r.key, "data-from-history": "", "data-origin": "user" }}
+        quick={quickFor(place, false, () => subjectOfRow(r))}
+        data={{ "data-session-row": r.key, "data-from-history": "", "data-origin": "user", "data-place": place, "data-snooze": place === "snoozed" ? String(until ?? "needs") : undefined }}
       />
     </div>
   );

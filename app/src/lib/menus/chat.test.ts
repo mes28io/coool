@@ -29,6 +29,11 @@ test("session menu: pinned, running chat", () => {
   assert.ok(!l.includes("Open in split"));
 });
 
+test("session menu: settle / snooze / archive after the open items", () => {
+  const l = labels(sessionItems({ ...base, triage: [{ label: "Settle", action: nop }, { label: "Archive", action: nop }] }));
+  assert.deepEqual(l.slice(0, 6), ["Open in new tab", "Open in split", "-", "Settle", "Archive", "-"]);
+});
+
 test("session menu copies the title and the id", () => {
   const got: string[] = [];
   const m = sessionItems({ ...base, a: { ...base.a, copy: (t) => void got.push(t) } });

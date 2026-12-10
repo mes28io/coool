@@ -6,6 +6,7 @@ import { setChatDefault, setDefaultCli, updateAppPrefs, useAppPrefs, useChatDefa
 import type { MenuBarMode, NotifySounds, PowerStatus } from "../../lib/settingsTypes";
 import { loginText, notifyText, useLoginItem, useNotifyPermission } from "../../lib/systemPerms";
 import type { Provider } from "../../lib/types";
+import { AUTO_CHOICES, setAutoSettle, useTriage, type AutoDays } from "../../lib/triage";
 import { useStore } from "../../store";
 import { PERMISSION_MODES } from "../ChatComposer";
 import { IAlert, ICheck, IPlay } from "../icons";
@@ -287,12 +288,35 @@ export function General() {
           }
           control={<Switch label="Show runs started by agents or other tools" on={showAutomation} onChange={setShowAutomation} />}
         />
+        <AutoSettleRow />
       </Group>
       {unavailable && <p className="px-1 pt-3 text-small text-faint">This build of coool can’t save these options yet.</p>}
       <div className="px-1 pt-2">
         <ErrorLine>{err ?? loginErr}</ErrorLine>
       </div>
     </>
+  );
+}
+
+/** The sidebar's auto-settle (lib/triage.ts): ended or idle chats with no activity for N days leave Recent. */
+function AutoSettleRow() {
+  const auto = useTriage((t) => t.auto);
+  return (
+    <Row
+      attr="auto-settle"
+      label="Settle quiet chats by themselves"
+      k="settle archive snooze recent sidebar inbox clear old idle ended"
+      desc="An ended or idle chat with no activity for this long leaves the sidebar’s Recent list for its Settled line. Working chats and chats that need you never do."
+      control={
+        <Select<string>
+          label="Settle quiet chats by themselves"
+          value={String(auto)}
+          width={180}
+          options={AUTO_CHOICES.map((d) => ({ value: String(d), label: d === 0 ? "Off" : `After ${d} days` }))}
+          onChange={(v) => setAutoSettle(Number(v) as AutoDays)}
+        />
+      }
+    />
   );
 }
 

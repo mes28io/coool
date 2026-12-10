@@ -24,6 +24,7 @@ import { reducedMotion } from "./StepRail";
 import { AnimateScope } from "../lib/motion";
 import { countRender, markOnce } from "../lib/perfCount";
 import { byAgent, useHistoryCounts } from "../lib/history";
+import { useHiddenKeys, useTriageKeys } from "../lib/triage";
 
 export interface Project {
   cwd: string;
@@ -182,6 +183,9 @@ export function Sidebar() {
   const view = useStore((s) => s.sidebarView);
   const shownProjects = useStableOrder(projects, (p) => p.cwd, hover);
   const selected = useSelectedKey();
+  // Settled, snoozed and archived chats (lib/triage.ts) leave both views; E / H / ⌘Z work from here.
+  const hidden = useHiddenKeys();
+  useTriageKeys();
   useEffect(() => {
     if (projects.length) markOnce("coool-sidebar");
   }, [projects.length]);
@@ -245,8 +249,8 @@ export function Sidebar() {
         ) : (
           <>
             {/* Projects that change places snap (a tall group gliding across another would draw rows over rows). */}
-            {shownProjects.map((p) => (
-              <ProjectGroup key={p.cwd} p={p} selected={selected} digest={digest} frozen={hover} />
+            {shownProjects.filter((p) => p.starting.length + p.startingChats.length > 0 || [...p.live, ...p.ended].some((s) => !hidden.has(sessionKey(s)) || sessionKey(s) === selected)).map((p) => (
+              <ProjectGroup key={p.cwd} p={p} selected={selected} digest={digest} frozen={hover} hidden={hidden} />
             ))}
             {loading && <SidebarSkeleton groups={1} />}
             <OtherToolsLine />
@@ -413,8 +417,13 @@ function Summary({ p }: { p: Project }) {
 
 export type Item = { key: string; el: ReactNode };
 
-const ProjectGroup = memo(function ProjectGroup({ p, selected, digest, frozen }: { p: Project; selected: string | null; digest: ChatDigest; frozen: boolean }) {
+const ProjectGroup = memo(function ProjectGroup({ p: all, selected, digest, frozen, hidden }: { p: Project; selected: string | null; digest: ChatDigest; frozen: boolean; hidden: Set<string> }) {
   countRender("Sidebar.ProjectGroup");
+  // Settled, snoozed and archived chats are left out here too (the open one stays).
+  const p = useMemo(() => {
+    const keep = (s: Session) => !hidden.has(sessionKey(s)) || sessionKey(s) === selected;
+    return all.live.every(keep) && all.ended.every(keep) ? all : { ...all, live: all.live.filter(keep), ended: all.ended.filter(keep) };
+  }, [all, hidden, selected]);
   const live = useStableOrder(p.live, sessionKey, frozen);
   const collapsed = useStore((s) => !!s.collapsed[p.cwd]);
   const revealed = useStore((s) => s.revealed[p.cwd] ?? 0);
