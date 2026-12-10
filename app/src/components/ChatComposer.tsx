@@ -122,6 +122,12 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
   // Starts with what was typed here before and not sent (kept across project and chat switches: lib/drafts.ts).
   const [text, setText] = useState(() => draftOf(chat.id));
   useEffect(() => setDraft(chat.id, text), [chat.id, text]);
+  // A message offered for this chat (lib/drafts.ts `offerDraft`: the PR notice's Tell the agent) lands in the box.
+  useEffect(() => {
+    const on = (e: Event) => (e as CustomEvent<{ chat: number }>).detail?.chat === chat.id && setText(draftOf(chat.id));
+    window.addEventListener("coool-draft", on);
+    return () => window.removeEventListener("coool-draft", on);
+  }, [chat.id]);
   const [sel, setSel] = useState(0);
   const [menuHidden, setMenuHidden] = useState(false);
   const [pop, setPop] = useState<null | "model" | "mode" | "info">(null);

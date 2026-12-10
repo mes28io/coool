@@ -3,7 +3,7 @@
 // boot, for a click that launched coool) and opens:
 // - "needs you" (a permission request, a question, a plan to approve): the Needs you page with that session picked,
 //   while it still waits; once answered (or gone from the list), its chat instead, never an empty page;
-// - "finished" / "failed": that chat;
+// - "finished" / "failed", and "pr" (a watched pull request needs the person): that chat;
 // - "new" (the menu bar item's New session): the New session sheet;
 // - anything else (the Settings test, a notification of an older build): nothing more, coool just comes forward.
 // `destination` is pure (unit-tested in notifyRoute.test.ts); `useNotifyClicks` runs it against the store.
@@ -39,7 +39,8 @@ export function destination(c: NotifyClick, ctx: RouteContext): Destination {
   const chatKnown = c.chat != null && ctx.chats.includes(c.chat);
   // The menu bar item's New session (menubar/).
   if (c.kind === "new") return { to: "new" };
-  if (c.kind !== "needs" && c.kind !== "finished" && c.kind !== "failed") return { to: "app" };
+  // "pr": a watched pull request needs the person (pr.rs): its chat, like finished / failed.
+  if (c.kind !== "needs" && c.kind !== "finished" && c.kind !== "failed" && c.kind !== "pr") return { to: "app" };
   if (c.kind === "needs" && key && ctx.needs.includes(key)) return { to: "needs", key };
   if (key) return { to: "session", key };
   if (chatKnown) return { to: "chat", id: c.chat! };

@@ -12,3 +12,13 @@ export function setDraft(chat: number | string, text: string) {
 export function draftOf(chat: number | string): string {
   return drafts.get(chat) ?? "";
 }
+
+/**
+ * Puts `text` in a chat's composer for the person to read and send (never sent from here), after what is typed there
+ * already. An open composer takes it at once (`coool-draft`); a closed one finds it when it opens.
+ */
+export function offerDraft(chat: number, text: string) {
+  const cur = draftOf(chat).trimEnd();
+  setDraft(chat, cur ? `${cur}\n\n${text}` : text);
+  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("coool-draft", { detail: { chat } }));
+}

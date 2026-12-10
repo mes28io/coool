@@ -21,10 +21,14 @@
         },
         {
           "url": "https://opencode.ai/console/go"
+        },
+        {
+          "url": "https://github.com/*/*/pull/*"
         }
       ]
     },
     "allow-changes-load", "allow-changes-undo", "allow-changes-keep", "allow-changes-told", "allow-changes-commit", "allow-changes-preview", "allow-changes-open",
+    "allow-pr-state", "allow-pr-push", "allow-pr-draft", "allow-pr-create", "allow-pr-watch", "allow-pr-unwatch",
     "allow-view3d-open", "allow-view3d-close", "allow-view3d-state", "allow-view3d-restart", "allow-view3d-stop", "allow-view3d-reveal", "allow-view3d-open-blender",
     "allow-view3d-view-open", "allow-view3d-view-bounds", "allow-view3d-view-navigate", "allow-view3d-view-close", "allow-view3d-view-messages",
     "allow-attach-paths", "allow-attach-bytes", "allow-attach-image", "allow-attach-preview", "allow-attach-reveal", "allow-media-grant", "allow-media-reveal", "allow-media-copy",

@@ -27,6 +27,9 @@ test("needs you, already answered: its chat, never an empty page", () => {
 test("finished and failed open the chat; the test and unknown kinds only bring coool forward", () => {
   assert.deepEqual(destination(click({ kind: "finished" }), ctx()), { to: "session", key: "claude:abc" });
   assert.deepEqual(destination(click({ kind: "failed", session: "codex:x", chat: null }), ctx()), { to: "session", key: "codex:x" });
+  // A watched PR's notice: its chat.
+  assert.deepEqual(destination(click({ kind: "pr", request: null }), ctx()), { to: "session", key: "claude:abc" });
+  assert.deepEqual(destination(click({ kind: "pr", session: null, request: null }), ctx({ sessions: [] })), { to: "chat", id: 3 });
   assert.deepEqual(destination(click({ kind: "test", chat: null, session: null }), ctx()), { to: "app" });
   assert.deepEqual(destination(click({ kind: "app" }), ctx()), { to: "app" });
 });

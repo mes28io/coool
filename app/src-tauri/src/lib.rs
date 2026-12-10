@@ -31,6 +31,7 @@ mod motion;
 mod notify;
 mod perf;
 mod power;
+mod pr;
 mod prefs;
 mod remote;
 mod selftest;
@@ -2421,6 +2422,12 @@ pub fn run() {
             changes::changes_commit,
             changes::changes_preview,
             changes::changes_open,
+            pr::pr_state,
+            pr::pr_push,
+            pr::pr_draft,
+            pr::pr_create,
+            pr::pr_watch,
+            pr::pr_unwatch,
             chatctx::chat_context,
             chatctx::chat_context_read,
             chatctx::chat_context_save,
