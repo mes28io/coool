@@ -55,6 +55,8 @@ export const SHORTCUTS: Shortcut[] = [
   { id: "allow", group: "In a chat", label: "Allow the permission request", keys: ["⌘", "↵"], terms: "approve", where: "SessionView" },
   { id: "always", group: "In a chat", label: "Always allow in this chat", keys: ["⌘", "⇧", "↵"], terms: "remember approve", where: "SessionView" },
   { id: "deny", group: "In a chat", label: "Deny the permission request", keys: ["⌘", "⌫"], where: "SessionView" },
+  { id: "review-note", group: "In a chat", label: "Review note on the selected lines (Changes panel)", keys: ["C"], terms: "comment diff line review", where: "ChangesPanel" },
+  { id: "review-send", group: "In a chat", label: "Save a review note and send every note", keys: ["⌘", "↵"], terms: "comment diff review", where: "ReviewNotes" },
   { id: "launch", group: "In sheets and lists", label: "Start the new session", keys: ["⌘", "↵"], where: "Sheets" },
   { id: "back", group: "In sheets and lists", label: "Close a sheet, the palette or Settings", keys: ["Esc"], terms: "back", where: "Sheets, Palette, SettingsPage" },
 ];

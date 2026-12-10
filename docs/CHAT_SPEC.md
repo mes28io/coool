@@ -331,6 +331,23 @@ What each CLI gets: images (PNG, JPEG, GIF, WebP; larger than 3.75 MB scaled dow
 
 What the person selects and pins in the chat's 3D panel (APP_SPEC "3D panel (Davids View)") shows as small chips at the top of the composer, like the attachment tray: the selection as one chip ("Tree_Pine.012 +3", the names in its tooltip) and one per pin ("① (2.4, −1.0, 0.0)", world metres, one decimal), each with ×. They follow the page: a new selection replaces the chip, an emptied one removes it. The next message (not a slash command) carries them as one line after the person's text, before any attachment lines: `<view3d selection="Tree_Pine.012 (MESH, 2 × 2 × 6.1 m), Rock.003" pins="1 at (2.4, -1, 0) m"/>`, and the chips clear. The prompt bubble shows that line as the same chips, not as text (`lib/view3dRules.ts` `splitContext`, for live prompts and transcripts alike), and the composer's ↑ history leaves it out. The agent can also ask for the current pick with `get_view_context`.
 
+### Review notes
+
+Notes the person writes on diff lines (APP_SPEC "Changes panel: review notes on lines") show at the top of that chat's composer as one chip, "3 review notes"; it opens a list (file:lines in mono and the note's first words, each removable with ×) and has "Clear" beside it. With nothing typed, "Send notes" sends them alone (Enter and the send button too). The next message that isn't a slash command carries them after the person's text (before a 3D pick line), and they clear once it went; a refused or failed send keeps them; notes written meanwhile stay. While a turn runs they go with the steering note. For an ended chat they ride on the ended-session box's continue (its first message, or the notes alone). Nothing is sent without the person pressing send (or ⌘Enter in a note field). The text, built by `lib/reviewRules.ts` `withReviewNotes`:
+
+```
+Review notes on your changes:
+1. src/format.ts:8-9 (new side)
+   > // getMonth() is zero-based: March is 2.
+   > const month = d.getMonth() + 1;
+   Pad with the month + 1 here; getMonth() is zero-based.
+2. src/legacy/period.ts:1 (old side, removed lines)
+   > // Deprecated: use formatPeriod from ../format.
+   Keep this export: the CLI still imports it.
+```
+
+Ordered by path, then line (the old side first on the same line). The quote is the selected lines as they were, common indentation removed, each cut at 160 characters, at most six lines (a longer selection keeps its first four and last line around "… (N more lines)"). A selection over removed and added lines is "(new side; quote marks removed lines -, added +)" with each quoted line signed. A path with spaces, colons or quotes is quoted as a JSON string (`"docs/My Notes.md":3`). The composer's `data-review-text` holds the block (self-tests read it).
+
 ### Media
 
 Pictures, movies, sounds, PDFs and explainers show inside the chat, in the flow of the agent's reply: there is no separate media tab. Rules: `lib/mediaRules.ts` (unit-tested), URLs: `lib/media.ts`, screens: `components/Media.tsx`, core: `crates/core/src/media.rs`, app: `app/src-tauri/src/media/` (serving, key frames, captures; `native.rs`: AVFoundation, ImageIO, the pasteboard).

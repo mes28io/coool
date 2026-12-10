@@ -1229,11 +1229,11 @@ function Approval({ item, chat }: { item: Perm; chat: Chat }) {
   const edit = dev ? null : editPairs(item.tool, item.input);
   const patch = dev || edit ? null : patchFiles(item.input);
   const editDiff = edit ? (
-    <InlineDiff path={edit.path} pairs={edit.pairs} root={chat.cwd} preview={{ tool: item.tool, input: item.input }} />
+    <InlineDiff path={edit.path} pairs={edit.pairs} root={chat.cwd} review={chat.id} preview={{ tool: item.tool, input: item.input }} />
   ) : patch ? (
     <>
       {patch.map((f) => (
-        <InlineDiff key={f.path} path={f.movePath ?? f.path} pairs={patchPairs(f)} root={chat.cwd} preview={{ tool: "apply_patch", input: { changes: [{ path: f.path, kind: f.kind, move_path: f.movePath, diff: f.diff }] } }} />
+        <InlineDiff key={f.path} path={f.movePath ?? f.path} pairs={patchPairs(f)} root={chat.cwd} review={chat.id} preview={{ tool: "apply_patch", input: { changes: [{ path: f.path, kind: f.kind, move_path: f.movePath, diff: f.diff }] } }} />
       ))}
     </>
   ) : null;

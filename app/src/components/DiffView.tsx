@@ -2,8 +2,13 @@
 // changed words inside a changed line marked (lib/mission.ts `wordDiff`, as InlineDiff does), the unchanged lines
 // between hunks folded behind "Show N unchanged lines". Unified, or side by side when the pane is wide enough.
 // Used by the Changes panel (ChangesPanel.tsx) and for a pending edit in a permission request (InlineDiff.tsx).
+// With `review` (a chat's key, lib/reviewNotes.ts): a "+" in the gutter on hover, click or drag for a note to the
+// agent on those lines; notes show under their lines (ReviewNotes.tsx).
 
-import { memo, useMemo, useState, type ReactNode } from "react";
+import { Fragment, memo, useMemo, useRef, useState, type ReactNode } from "react";
+import { openDraft, useReviewDraft, useReviewNotes, type ReviewKey } from "../lib/reviewNotes";
+import { anchorOf, pickedLines } from "../lib/reviewRules";
+import { GutterPlus, NoteCard, NoteField, SEL_BG } from "./ReviewNotes";
 import { onContext, type MenuEntry } from "../lib/contextMenu";
 import { colorize, type Tok } from "../lib/attachRules";
 import { gaps, partners, splitRows, textLines, type DiffLine, type FileChange, type HunkView } from "../lib/changesRules";
@@ -59,14 +64,35 @@ function Code({ line, partner, toks, name }: { line: DiffLine; partner: DiffLine
 
 const num = "select-none px-1.5 text-right tnum text-faint/80";
 
+/** Review notes in a diff: the gutter's handlers (one object for the whole file, so hunks stay memoized). */
+interface Gutter {
+  down: (hi: number, i: number, pick: "-" | "+" | null) => void;
+  enter: (hi: number, i: number) => void;
+}
+/** A hunk's review marks: the lines selected (dragging, or under the open note field) and what goes under a line. */
+interface Marks {
+  sel: Set<number> | null;
+  pick: "-" | "+" | null;
+  after: Map<number, ReactNode>;
+}
+
 /** Lines of one hunk, unified. */
-const UnifiedHunk = memo(function UnifiedHunk({ h, name, wide }: { h: HunkView; name: string; wide: number }) {
+const UnifiedHunk = memo(function UnifiedHunk({ h, hi, name, wide, gut, marks }: { h: HunkView; hi: number; name: string; wide: number; gut: Gutter | null; marks?: Marks }) {
   const toks = useMemo(() => colorize(h.lines.map((l) => l.t).join("\n"), name), [h, name]);
   const pair = useMemo(() => partners(h.lines), [h]);
   return (
     <>
       {h.lines.map((l, i) => (
-        <div key={i} className={cx("grid", ROW_BG[l.k])} style={{ gridTemplateColumns: `${wide}ch ${wide}ch 1.6ch minmax(0,1fr)` }} data-diff-line={l.k === " " ? "ctx" : l.k === "-" ? "del" : "add"}>
+        <Fragment key={i}>
+        <div
+          className={cx("grid", ROW_BG[l.k], gut && "group/ln relative")}
+          style={{ gridTemplateColumns: `${wide}ch ${wide}ch 1.6ch minmax(0,1fr)`, ...(marks?.sel?.has(i) ? SEL_BG : null) }}
+          data-diff-line={l.k === " " ? "ctx" : l.k === "-" ? "del" : "add"}
+          data-line-index={i}
+          data-review-sel={marks?.sel?.has(i) || undefined}
+          onMouseEnter={gut ? () => gut.enter(hi, i) : undefined}
+        >
+          {gut && <GutterPlus onDown={() => gut.down(hi, i, null)} />}
           <span className={num}>{l.o ?? ""}</span>
           <span className={num}>{l.n ?? ""}</span>
           <span className={cx("select-none text-center", SIGN_TX[l.k])}>{l.k === " " ? "" : l.k === "-" ? "−" : "+"}</span>
@@ -77,34 +103,50 @@ const UnifiedHunk = memo(function UnifiedHunk({ h, name, wide }: { h: HunkView; 
             {l.noeol && <span className="ml-1 select-none text-faint" title="No newline at end of file">⏎̸</span>}
           </span>
         </div>
+        {marks?.after.get(i)}
+        </Fragment>
       ))}
     </>
   );
 });
 
 /** Lines of one hunk, side by side. */
-const SplitHunk = memo(function SplitHunk({ h, name, wide }: { h: HunkView; name: string; wide: number }) {
+const SplitHunk = memo(function SplitHunk({ h, hi, name, wide, gut, marks }: { h: HunkView; hi: number; name: string; wide: number; gut: Gutter | null; marks?: Marks }) {
   const rows = useMemo(() => splitRows(h.lines), [h]);
+  const at = useMemo(() => new Map(h.lines.map((l, i) => [l, i])), [h]);
   const cell = (l: DiffLine | null, other: DiffLine | null, side: "-" | "+") => {
     if (!l) return [<span key="n" className={cx(num, "bg-[color-mix(in_oklab,var(--dim)_6%,transparent)]")} />, <span key="c" className="bg-[color-mix(in_oklab,var(--dim)_6%,transparent)]" />];
     const k = l.k === " " ? " " : side;
-    return [
-      <span key="n" className={cx(num, ROW_BG[k])}>
+    const i = at.get(l) ?? -1;
+    const sel = marks?.sel?.has(i) && (marks.pick === null || marks.pick === side) ? SEL_BG : undefined;
+    const spans = [
+      <span key="n" className={cx(num, ROW_BG[k], gut && "relative")} style={sel}>
+        {gut && <GutterPlus onDown={() => gut.down(hi, i, side)} />}
         {side === "-" ? l.o : l.n}
       </span>,
-      <span key="c" className={cx("whitespace-pre-wrap break-all pr-3 text-fg/90", ROW_BG[k])} data-diff-code>
+      <span key="c" className={cx("whitespace-pre-wrap break-all pr-3 text-fg/90", ROW_BG[k])} style={sel && { backgroundImage: sel.backgroundImage }} data-diff-code data-line-index={i} data-line-side={side}>
         <Code line={l} partner={l.k !== " " && other && other.k !== " " ? other : null} toks={colorize(l.t, name)[0] ?? []} name={name} />
       </span>,
     ];
+    // Each side hovers on its own (a `contents` box still matches :hover), so its "+" picks that side's lines.
+    return gut ? [<div key={side} className="group/ln contents" onMouseEnter={() => gut.enter(hi, i)}>{spans}</div>] : spans;
   };
   return (
     <>
-      {rows.map((r, i) => (
-        <div key={i} className="grid" style={{ gridTemplateColumns: `${wide}ch minmax(0,1fr) ${wide}ch minmax(0,1fr)` }} data-diff-row>
-          {cell(r.left, r.right, "-")}
-          {cell(r.right, r.left, "+")}
-        </div>
-      ))}
+      {rows.map((r, i) => {
+        const li = r.left ? (at.get(r.left) ?? -1) : -1;
+        const ri = r.right ? (at.get(r.right) ?? -1) : -1;
+        return (
+          <Fragment key={i}>
+            <div className="grid" style={{ gridTemplateColumns: `${wide}ch minmax(0,1fr) ${wide}ch minmax(0,1fr)` }} data-diff-row>
+              {cell(r.left, r.right, "-")}
+              {cell(r.right, r.left, "+")}
+            </div>
+            {li >= 0 && marks?.after.get(li)}
+            {ri >= 0 && ri !== li && marks?.after.get(ri)}
+          </Fragment>
+        );
+      })}
     </>
   );
 });
@@ -165,9 +207,10 @@ export interface HunkSlots {
   menu?: (h: HunkView, i: number, at: { selection: string; line: string | null }) => MenuEntry[];
 }
 
-/** A file's hunks. `split`: side by side. Kept hunks fold to one line (`foldKept`). */
-export function DiffBody({ file, split, slots, foldKept }: { file: Pick<FileChange, "rel" | "hunks" | "text" | "status">; split: boolean; slots?: HunkSlots; foldKept?: boolean }) {
+/** A file's hunks. `split`: side by side. Kept hunks fold to one line (`foldKept`). `review`: notes on lines, for this chat. */
+export function DiffBody({ file, split, slots, foldKept, review = null }: { file: Pick<FileChange, "rel" | "hunks" | "text" | "status">; split: boolean; slots?: HunkSlots; foldKept?: boolean; review?: ReviewKey | null }) {
   const name = file.rel.split("/").pop() ?? file.rel;
+  const rv = useReviewMarks(file, review);
   // A new or deleted file is all one hunk: nothing unchanged around it.
   const whole = file.status === "added" || file.status === "deleted";
   const text = useMemo(() => (file.text != null && !whole ? textLines(file.text) : null), [file.text, whole]);
@@ -226,14 +269,88 @@ export function DiffBody({ file, split, slots, foldKept }: { file: Pick<FileChan
               )}
               <span className="ml-auto flex shrink-0 items-center gap-1">{slots?.actions?.(h, i)}</span>
             </div>
-            {!folded && (split ? <SplitHunk h={h} name={name} wide={wide} /> : <UnifiedHunk h={h} name={name} wide={wide} />)}
+            {!folded && (split ? <SplitHunk h={h} hi={i} name={name} wide={wide} gut={rv.gut} marks={rv.marks.get(h.id)} /> : <UnifiedHunk h={h} hi={i} name={name} wide={wide} gut={rv.gut} marks={rv.marks.get(h.id)} />)}
             {slots?.below?.(h, i)}
           </div>
         );
       })}
+      {rv.orphans}
       {g.after && !whole && file.hunks.length > 0 && <Gap range={g.after} text={text} name={name} wide={wide} split={split} offset={file.hunks[file.hunks.length - 1].new_start + file.hunks[file.hunks.length - 1].new_count - (file.hunks[file.hunks.length - 1].old_start + file.hunks[file.hunks.length - 1].old_count)} edge="end" />}
     </div>
   );
+}
+
+/**
+ * The review notes of one file's diff: the gutter's handlers (click or drag over lines of one hunk opens a note field
+ * under them), each hunk's marks, and notes whose lines aren't in the diff any more (shown at its end).
+ */
+function useReviewMarks(file: Pick<FileChange, "rel" | "hunks">, key: ReviewKey | null) {
+  const all = useReviewNotes(key);
+  const draft = useReviewDraft(key);
+  const [drag, setDragState] = useState<{ hi: number; a: number; b: number; pick: "-" | "+" | null } | null>(null);
+  const live = useRef({ drag, file });
+  live.current.file = file;
+  const gut = useMemo<Gutter | null>(() => {
+    if (key === null) return null;
+    const setDrag = (d: typeof drag) => {
+      live.current.drag = d;
+      setDragState(d);
+    };
+    return {
+      down: (hi, i, pick) => {
+        setDrag({ hi, a: i, b: i, pick });
+        const up = () => {
+          window.removeEventListener("mouseup", up);
+          const d = live.current.drag;
+          setDrag(null);
+          const f = live.current.file;
+          const h = d ? f.hunks[d.hi] : undefined;
+          const a = d && h ? anchorOf(f.rel, h, d.a, d.b, d.pick) : null;
+          if (a) openDraft(key, a);
+        };
+        window.addEventListener("mouseup", up);
+      },
+      enter: (hi, i) => {
+        const d = live.current.drag;
+        if (d && d.hi === hi && i >= 0 && d.b !== i) setDrag({ ...d, b: i });
+      },
+    };
+  }, [key]);
+  return useMemo(() => {
+    const marks = new Map<string, Marks>();
+    let orphans: ReactNode = null;
+    if (key === null) return { gut, marks, orphans };
+    const mine = all.filter((n) => n.file === file.rel);
+    const open = draft && draft.anchor.file === file.rel ? draft : null;
+    const of = (id: string) => {
+      let m = marks.get(id);
+      if (!m) marks.set(id, (m = { sel: null, pick: null, after: new Map() }));
+      return m;
+    };
+    const push = (m: Marks, i: number, node: ReactNode) => m.after.set(i, <>{m.after.get(i)}{node}</>);
+    const ids = new Set(file.hunks.map((h) => h.id));
+    for (const n of mine) {
+      if (!ids.has(n.hunk)) continue;
+      push(of(n.hunk), n.to, open?.edit === n.id ? <NoteField key={n.id} k={key} draft={open} /> : <NoteCard key={n.id} k={key} note={n} />);
+    }
+    if (open && !open.edit && ids.has(open.anchor.hunk)) push(of(open.anchor.hunk), open.anchor.to, <NoteField key="new" k={key} draft={open} />);
+    const hl = drag ?? (open ? { hi: file.hunks.findIndex((h) => h.id === open.anchor.hunk), a: open.anchor.from, b: open.anchor.to, pick: open.anchor.pick } : null);
+    const hh = hl ? file.hunks[hl.hi] : undefined;
+    if (hl && hh) {
+      const m = of(hh.id);
+      m.sel = new Set(pickedLines(hh, hl.a, hl.b, hl.pick));
+      m.pick = hl.pick;
+    }
+    const gone = mine.filter((n) => !ids.has(n.hunk));
+    if (gone.length)
+      orphans = (
+        <div className="border-t border-hairline py-1" data-review-orphans={gone.length}>
+          <div className="px-3 pt-1 font-sans text-small text-faint">Notes on lines that changed since</div>
+          {gone.map((n) => (open?.edit === n.id ? <NoteField key={n.id} k={key} draft={open} /> : <NoteCard key={n.id} k={key} note={n} />))}
+        </div>
+      );
+    return { gut, marks, orphans };
+  }, [key, gut, all, draft, drag, file.rel, file.hunks]);
 }
 
 /** "A", "M", "D", "R" in a small tinted square. */
