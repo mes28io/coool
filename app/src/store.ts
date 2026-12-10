@@ -24,6 +24,8 @@ export interface Tab {
 }
 export type ViewMode = "activity" | "terminal";
 export type ThemePref = "system" | "dark" | "light";
+/** The sidebar's list: one flat list by latest activity (the default), or sessions grouped under project folders. */
+export type SidebarView = "recent" | "projects";
 export type Sheet =
   | null
   | { kind: "new"; cwd?: string; provider?: Provider }
@@ -341,6 +343,12 @@ interface State {
   dismissToast(id: number): void;
   setSidebarWidth(w: number): void;
   toggleSidebar(): void;
+  /** Recent (flat, newest activity first) or Projects (folders); persisted. */
+  sidebarView: SidebarView;
+  setSidebarView(v: SidebarView): void;
+  /** The Recent view's pinned Working strip folded to its header; persisted. */
+  workingFolded: boolean;
+  setWorkingFolded(v: boolean): void;
 }
 
 export interface Seen {
@@ -386,6 +394,24 @@ export const seenAt = (s: { last_event?: number | null; updated: number }) => s.
 export const isUnseen = (seen: Seen, key: string, updated: number) => updated > (seen.m[key] ?? seen.base);
 
 const COLLAPSED_KEY = "coool.collapsedProjects";
+const SIDEBAR_VIEW_KEY = "coool.sidebarView";
+const WORKING_FOLDED_KEY = "coool.workingFolded";
+
+function readSidebarView(): SidebarView {
+  try {
+    return localStorage.getItem(SIDEBAR_VIEW_KEY) === "projects" ? "projects" : "recent";
+  } catch {
+    return "recent";
+  }
+}
+
+function readFlag(k: string): boolean {
+  try {
+    return localStorage.getItem(k) === "1";
+  } catch {
+    return false;
+  }
+}
 function readCollapsed(): Record<string, true> {
   try {
     const v: unknown = JSON.parse(localStorage.getItem(COLLAPSED_KEY) || "[]");
@@ -929,6 +955,20 @@ export const useStore = create<State>((set, get) => ({
       localStorage.setItem(sidebarKeys(layoutMode()).open, v ? "1" : "0");
     } catch {}
     set({ sidebarOpen: v });
+  },
+  sidebarView: readSidebarView(),
+  setSidebarView(v) {
+    try {
+      localStorage.setItem(SIDEBAR_VIEW_KEY, v);
+    } catch {}
+    set({ sidebarView: v });
+  },
+  workingFolded: readFlag(WORKING_FOLDED_KEY),
+  setWorkingFolded(v) {
+    try {
+      localStorage.setItem(WORKING_FOLDED_KEY, v ? "1" : "0");
+    } catch {}
+    set({ workingFolded: v });
   },
   setSidebarWidth(w) {
     const v = Math.round(Math.min(420, Math.max(220, w)));

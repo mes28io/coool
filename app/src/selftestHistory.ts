@@ -167,6 +167,9 @@ export function historyScenarios(k: HistoryKit): Record<string, () => Promise<vo
       });
 
       await step("history: the sidebar lists the person's sessions; agents' runs under theirs; one line for the rest", async () => {
+        // "Show N more" per project folder is the Projects view's.
+        const view = useStore.getState().sidebarView;
+        useStore.getState().setSidebarView("projects");
         const relayDir = `${dir}/relay`;
         const leadKey = lead!.key;
         const s = await waitFor("the lead in the sidebar, its runs under it", () => {
@@ -195,6 +198,7 @@ export function historyScenarios(k: HistoryKit): Record<string, () => Promise<vo
         $(`[data-session-row="${leadKey}"]`)?.scrollIntoView({ block: "center" });
         await sleep(500);
         await shot("sidebar-agents-hidden");
+        useStore.getState().setSidebarView(view);
         return `${got} = ${relay.total} (${relay.agents} agents' left out); "${line.textContent}"`;
       });
 
@@ -325,6 +329,8 @@ export function historyScenarios(k: HistoryKit): Record<string, () => Promise<vo
 
       await step("history: the sidebar's Show N more opens History on that project", async () => {
         useStore.getState().closeHistory();
+        const view = useStore.getState().sidebarView;
+        useStore.getState().setSidebarView("projects");
         const more = await waitFor("a Show N more", () => $("[data-project] [data-show-more]"), 20_000);
         const project = more.closest<HTMLElement>("[data-project]")!.dataset.project!;
         more.click();
@@ -334,6 +340,7 @@ export function historyScenarios(k: HistoryKit): Record<string, () => Promise<vo
         }, 20_000);
         const p = await q({ project, limit: 1 });
         useStore.getState().closeHistory();
+        useStore.getState().setSidebarView(view);
         return `${more.textContent} -> ${p.total} sessions in ${project.split("/").pop()}`;
       });
     },

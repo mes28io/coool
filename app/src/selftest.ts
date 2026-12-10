@@ -2223,6 +2223,9 @@ const scenarios: Record<string, (ctx: Ctx) => Promise<void>> = {
 
   async pty(ctx) {
     await step("a starting terminal session is grouped under its project", async () => {
+      // Grouping by project is the Projects view's.
+      const view = useStore.getState().sidebarView;
+      useStore.getState().setSidebarView("projects");
       const id = (await invoke("spawn_session", { req: { provider: "claude", cwd: ctx.cfg.dir, rows: 30, cols: 100 } })) as number;
       try {
         const info = await waitFor("the terminal row", () => useStore.getState().ptys[id] ?? null, 10_000);
@@ -2237,6 +2240,7 @@ const scenarios: Record<string, (ctx: Ctx) => Promise<void>> = {
         return `cwd …/${raw}; project ${info.project ?? "(none)"}; sidebar shows "${want}"${want !== raw ? `, not "${raw}"` : ""}`;
       } finally {
         await invoke("stop_session", { managed: id, pid: null }).catch(() => {});
+        useStore.getState().setSidebarView(view);
         await sleep(1500);
       }
     });

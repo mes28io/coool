@@ -1,0 +1,568 @@
+// The sidebar's Recent view (APP_SPEC "Sidebar"): one flat list of sessions, newest activity first, no folders. The
+// store's sessions come first-hand (live state, child runs under their parent); the list then continues into History
+// (lib/history.ts `historyQuery`) in the same rows, so a session that leaves the store (older than a day) stays at
+// its place in time and nothing leaves without a trace. A pinned "Working" strip at the bottom lists what works or
+// needs the person. The pure rules (order, merge, badge, short times) are lib/sidebarRules.ts.
+
+import { AnimatePresence, motion } from "motion/react";
+import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
+import { api } from "../lib/backend";
+import { useChats } from "../lib/chat";
+import { useClock } from "../lib/clock";
+import { onContext } from "../lib/contextMenu";
+import { displayTitle, folderName, homeShort, projectOf, titleWas } from "../lib/format";
+import { openHistoryRow, type HistoryRow } from "../lib/history";
+import { attention, sameAttention, useChatDigest, useUnseen, type Attention, type ChatDigest } from "../lib/live";
+import { historyMenu } from "../lib/menus/misc";
+import { countRender } from "../lib/perfCount";
+import { appendRows, badgeHue, badgeInitials, historyNeeded, mergeRecent, RECENT_PAGE, recentCut, reuseRows, shortAge, shortPath, stampOrder, workingFor, workingOrder, type Entry, type Stamp } from "../lib/sidebarRules";
+import { useMoveKeys, useStableOrder } from "../lib/stable";
+import type { ChatInfo, Provider, PtyInfo, Session } from "../lib/types";
+import { sessionKey } from "../lib/types";
+import { useStore } from "../store";
+import { IChevron } from "./icons";
+import { AutoTag, cx, ease, ProviderMark, StatusDot, type UiStatus } from "./primitives";
+import { childItems, disclosure, OtherToolsLine, OverlapMark, Slot, useSelectedKey, type Item } from "./Sidebar";
+import { SidebarSkeleton } from "./Skeletons";
+import { reducedMotion } from "./StepRail";
+import { TitleInput, useTitleEdit } from "./TitleEdit";
+
+// ---------- the store's part ----------
+
+interface StoreSide {
+  /** Top-level sessions with their sort time (see `stampOrder`). */
+  top: { key: string; at: number; s: Session }[];
+  att: Map<Session, Attention>;
+  children: Map<string, Session[]>;
+  /** Every session key the store has (hidden runs too): History never lists these again. */
+  known: Set<string>;
+  startingChats: ChatInfo[];
+  starting: PtyInfo[];
+}
+
+/** Sort times kept across renders (the "order changes only when a status changes" rule). */
+let stamps = new Map<string, Stamp>();
+
+function useStoreSide(digest: ChatDigest): StoreSide {
+  const sessions = useStore((s) => s.sessions);
+  const all = useStore((s) => s.allSessions);
+  const pending = useStore((s) => s.pending);
+  const ptys = useStore((s) => s.ptys);
+  const pendingChats = useStore((s) => s.pendingChats);
+  const chatInfos = useStore((s) => s.chatInfos);
+  const known = useMemo(() => new Set(all.map(sessionKey)), [all]);
+  const side = useMemo(() => {
+    const att = new Map<Session, Attention>();
+    const parentOf = new Map(sessions.filter((s) => !s.nested).map((s) => [s.id, s]));
+    const children = new Map<string, Session[]>();
+    const top: Session[] = [];
+    for (const s of sessions) {
+      att.set(s, attention(s, digest));
+      const parent = s.nested && s.parent ? parentOf.get(s.parent) : undefined;
+      if (parent) {
+        const list = children.get(parent.id) ?? [];
+        list.push(s);
+        children.set(parent.id, list);
+      } else top.push(s);
+    }
+    stamps = stampOrder(
+      stamps,
+      top.map((s) => {
+        const a = att.get(s)!;
+        return { key: sessionKey(s), sig: `${a.status}|${a.needs ? 1 : 0}|${s.last_prompt ?? ""}`, at: s.last_event ?? s.updated };
+      }),
+    );
+    return {
+      top: top.map((s) => ({ key: sessionKey(s), at: stamps.get(sessionKey(s))!.at, s })),
+      att,
+      children,
+      startingChats: pendingChats.map((id) => chatInfos[id]).filter(Boolean),
+      starting: pending.map((id) => ptys[id]).filter(Boolean),
+    };
+  }, [sessions, digest, pending, ptys, pendingChats, chatInfos]);
+  return useMemo(() => ({ ...side, known }), [side, known]);
+}
+
+// ---------- History's part ----------
+
+/** Rows asked for per page. */
+const FETCH = 40;
+/** The last answer, kept across switches of the view (no empty flash when it comes back). */
+const tail: { rows: HistoryRow[]; total: number } = { rows: [], total: -1 };
+
+/**
+ * History's rows after the store's: loads pages until `want` rows the store does not know are loaded (or History has
+ * no more), and refreshes from the top when the sidebar opens or a session ends or leaves the store. A refresh keeps
+ * the old rows on screen until the answer is in, and keeps the objects of unchanged rows.
+ */
+function useHistoryTail(known: Set<string>, want: number, open: boolean) {
+  const [st, setSt] = useState(tail);
+  const seq = useRef(0);
+  const busy = useRef(false);
+  // A request finished: look again whether more is wanted.
+  const [, bump] = useReducer((x: number) => x + 1, 0);
+  const set = useCallback((v: { rows: HistoryRow[]; total: number }) => {
+    tail.rows = v.rows;
+    tail.total = v.total;
+    setSt({ ...v });
+  }, []);
+
+  const refresh = useCallback(() => {
+    const my = ++seq.current;
+    busy.current = true;
+    const limit = Math.min(500, Math.max(FETCH, tail.rows.length));
+    api()
+      .historyQuery({ limit })
+      .then((p) => {
+        if (my !== seq.current) return;
+        set({ rows: reuseRows(tail.rows, p.rows), total: p.total });
+        // The index is still being built: ask again shortly.
+        if (!p.status.ready) setTimeout(() => my === seq.current && refresh(), 3000);
+      })
+      .catch(() => my === seq.current && set({ rows: tail.rows, total: tail.rows.length }))
+      .finally(() => {
+        if (my === seq.current) busy.current = false;
+        bump();
+      });
+  }, [set]);
+
+  // Refresh when the sidebar opens, and (a moment later, once) when a session ends or leaves the store.
+  const endedSig = useStore((s) => `${s.sessions.length}:${s.sessions.reduce((n, x) => n + (x.status === "ended" ? 1 : 0), 0)}`);
+  const first = useRef(true);
+  useEffect(() => {
+    if (!open) return;
+    const now = first.current && tail.total < 0;
+    first.current = false;
+    const t = setTimeout(refresh, now ? 0 : 900);
+    return () => clearTimeout(t);
+  }, [open, endedSig, refresh]);
+
+  const unknown = useMemo(() => st.rows.filter((r) => !known.has(r.key)).length, [st.rows, known]);
+  const more = st.total < 0 || st.rows.length < st.total;
+  useEffect(() => {
+    if (!open || busy.current || unknown >= want || !more || st.total < 0) return;
+    const my = seq.current;
+    busy.current = true;
+    api()
+      .historyQuery({ offset: tail.rows.length, limit: Math.max(FETCH, want - unknown + 10) })
+      .then((p) => {
+        if (my !== seq.current) return;
+        // Nothing new came back: stop asking (the total is what was found).
+        const rows = appendRows(tail.rows, p.rows);
+        set({ rows, total: rows.length === tail.rows.length ? rows.length : p.total });
+      })
+      .catch(() => my === seq.current && set({ rows: tail.rows, total: tail.rows.length }))
+      .finally(() => {
+        if (my === seq.current) busy.current = false;
+        bump();
+      });
+  }, [open, unknown, want, more, st, set]);
+
+  return { rows: st.rows, more, loading: more && unknown < want };
+}
+
+// ---------- the view ----------
+
+type Line =
+  | { kind: "chat"; key: string; c: ChatInfo }
+  | { kind: "pty"; key: string; p: PtyInfo }
+  | { kind: "entry"; key: string; e: Entry<Session, HistoryRow> };
+
+export function RecentView({ open, onKeyDown }: { open: boolean; onKeyDown: (e: React.KeyboardEvent) => void }) {
+  countRender("Sidebar.Recent");
+  const digest = useChatDigest();
+  const side = useStoreSide(digest);
+  const ready = useStore((s) => s.ready);
+  const loading = useStore((s) => s.loading);
+  const selected = useSelectedKey();
+  const showAutomation = useStore((s) => s.showAutomation);
+  const kidsOpen = useStore((s) => s.kidsOpen);
+  const [hover, setHover] = useState(false);
+  // Rows wanted in all (store and History); "Show older" adds a page. This run only.
+  const [wanted, setWanted] = useState(RECENT_PAGE);
+  const history = useHistoryTail(side.known, historyNeeded(side.top.length, wanted), open);
+  const entries = useMemo(() => mergeRecent(side.top, history.rows, side.known), [side.top, history.rows, side.known]);
+  const cut = recentCut(entries, wanted);
+  const lines: Line[] = useMemo(
+    () => [...side.startingChats.map((c) => ({ kind: "chat" as const, key: `chat:${c.id}`, c })), ...side.starting.map((p) => ({ kind: "pty" as const, key: `pty:${p.id}`, p })), ...entries.slice(0, cut).map((e) => ({ kind: "entry" as const, key: e.key, e }))],
+    [side.startingChats, side.starting, entries, cut],
+  );
+  // Rows hold still under the pointer (useStableOrder); the new order lands when it leaves.
+  const shown = useStableOrder(lines, (l) => l.key, hover);
+  const [allJobs, setAllJobs] = useState<Record<string, boolean>>({});
+
+  const items: Item[] = [];
+  for (const l of shown) {
+    if (l.kind === "chat") {
+      const c = l.c;
+      const proj = c.project || c.cwd;
+      items.push({
+        key: l.key,
+        el: <RecentRow selected={selected === l.key} onClick={() => useStore.getState().open({ kind: "chat", id: c.id })} project={proj} title={`New ${c.provider === "claude" ? "Claude Code" : "Codex"} chat`} status={c.state === "idle" ? "idle" : "starting"} provider={c.provider} age="now" path={pathOf(c.cwd)} />,
+      });
+    } else if (l.kind === "pty") {
+      const p = l.p;
+      items.push({
+        key: l.key,
+        el: <RecentRow selected={selected === l.key} onClick={() => useStore.getState().open({ kind: "pty", id: p.id })} project={p.project || p.cwd} title={`New ${p.provider} session`} status="starting" provider={p.provider} age="now" path={pathOf(p.cwd)} />,
+      });
+    } else if (l.e.from === "history") {
+      items.push({ key: l.key, el: <HistoryLine r={l.e.r} /> });
+    } else {
+      const s = l.e.s;
+      const key = l.key;
+      const kids = side.children.get(s.id) ?? [];
+      const liveKids = kids.some((k) => side.att.get(k)?.status !== "ended");
+      const kOpen = kidsOpen[key] ?? (liveKids || kids.some((k) => sessionKey(k) === selected));
+      items.push({ key, el: <RecentSessionRow s={s} att={side.att.get(s)!} selected={selected === key} auto={showAutomation && s.origin === "automation"} nest={kids.length ? (kOpen ? "open" : "closed") : undefined} /> });
+      if (kOpen && kids.length) items.push(...childItems(key, kids, selected, digest, !!allJobs[key], (all) => setAllJobs((m) => ({ ...m, [key]: all }))));
+    }
+  }
+  const slotKey = useMoveKeys(items.map((it) => it.key));
+  const older = entries.length > cut || history.more;
+  const empty = items.length === 0 && !history.more;
+
+  return (
+    <>
+      <div className="scroll min-h-0 flex-1 px-2 pb-3" onKeyDown={onKeyDown} onPointerEnter={() => setHover(true)} onPointerLeave={() => setHover(false)} data-recent-list>
+        {!ready || (loading && items.length === 0) ? (
+          <SidebarSkeleton />
+        ) : empty ? (
+          <div className="mx-1 mt-2 rounded-[10px] border border-dashed border-line px-3 py-4 text-center text-base text-dim">
+            No sessions yet.
+            <br />
+            <button className="mt-1 font-medium text-fg hover:underline" onClick={() => useStore.getState().setSheet({ kind: "new" })}>
+              Start one
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-col" data-recent-rows>
+            <AnimatePresence initial={false}>
+              {items.map((it) => (
+                <Slot key={slotKey(it.key)}>{it.el}</Slot>
+              ))}
+            </AnimatePresence>
+            {older && (
+              <button
+                type="button"
+                data-nav
+                data-show-older
+                disabled={history.loading && entries.length <= cut}
+                onClick={() => setWanted((w) => w + RECENT_PAGE)}
+                title="Older sessions, from History"
+                className={cx(disclosure, "mt-px w-full pl-[34px]")}
+              >
+                {history.loading && entries.length <= cut ? "Loading older sessions…" : "Show older"}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      <WorkingStrip side={side} selected={selected} />
+      <div className="shrink-0 px-2 empty:hidden">
+        <OtherToolsLine />
+      </div>
+    </>
+  );
+}
+
+const pathOf = (cwd: string) => shortPath(homeShort(cwd), "~");
+
+// ---------- rows ----------
+
+/** A rounded square with the project's first letter or two, in the project's own colour. */
+function Badge({ project, size = 16 }: { project: string; size?: number }) {
+  const name = folderName(project);
+  return (
+    <span
+      aria-hidden
+      className="proj-badge flex shrink-0 items-center justify-center rounded-[5px] font-semibold leading-none"
+      style={{ width: size, height: size, fontSize: Math.round(size * 0.56), ["--badge-h" as string]: badgeHue(project) }}
+      data-project-badge={project}
+    >
+      {badgeInitials(name)}
+    </span>
+  );
+}
+
+const rowBg = { background: "linear-gradient(var(--row-tint), var(--row-tint)), var(--bg)" };
+
+/**
+ * One session in three short lines: the project (badge and name) with the state or age at the right; the title; the
+ * folder (dim) with the CLI's mark at the right.
+ */
+function RecentRow({
+  selected,
+  onClick,
+  onAux,
+  project,
+  title,
+  status,
+  provider,
+  age,
+  path,
+  ended,
+  auto,
+  missing,
+  tip,
+  mark,
+  nest,
+  data,
+}: {
+  selected: boolean;
+  onClick: () => void;
+  /** Middle click: open in a new tab. */
+  onAux?: () => void;
+  project: string;
+  title: string;
+  status: UiStatus;
+  provider: Provider;
+  age: string;
+  path: string;
+  ended?: boolean;
+  auto?: boolean;
+  /** Its folder is gone (from History). */
+  missing?: boolean;
+  tip?: string | null;
+  mark?: ReactNode;
+  nest?: { open: boolean; onToggle: () => void };
+  data?: Record<string, string | undefined>;
+}) {
+  const dot = status === "busy" || status === "starting" || status === "needs" || status === "idle";
+  const name = folderName(project);
+  return (
+    <button
+      type="button"
+      data-nav
+      data-recent-row
+      {...data}
+      onClick={onClick}
+      onAuxClick={(e) => {
+        if (e.button === 1 && onAux) {
+          e.preventDefault();
+          onAux();
+        }
+      }}
+      title={[title, tip, `${name} · ${path}`, missing && "Its folder isn't there any more"].filter(Boolean).join(" · ")}
+      aria-label={[title, name, tip].filter(Boolean).join(", ")}
+      className={cx("group relative flex w-full flex-col rounded-[9px] px-2.5 py-[5px] text-left", selected ? "[--row-tint:var(--hover)]" : "[--row-tint:transparent] hover:[--row-tint:var(--hover)]")}
+      style={rowBg}
+    >
+      <span className="flex min-w-0 items-center gap-2 text-small leading-[18px]">
+        <span className={cx("flex", nest && "group-hover:invisible", (auto || missing) && "opacity-70")}>
+          <Badge project={project} />
+        </span>
+        <span className="min-w-0 flex-1 truncate text-dim">{name}</span>
+        <span className="ml-1 flex shrink-0 items-center gap-1.5">
+          {mark}
+          {dot ? <StatusDot status={status} size={8} /> : <span className="tnum whitespace-nowrap text-faint">{age}</span>}
+        </span>
+      </span>
+      <span className={cx("min-w-0 truncate pl-6 text-base", selected ? "text-fg" : ended ? "text-fg/75 group-hover:text-fg" : "text-fg", auto && "opacity-80")}>{title}</span>
+      <span className="flex min-w-0 items-center gap-1.5 pl-6 text-small leading-[18px] text-faint">
+        <span className="min-w-0 flex-1 truncate">{path}</span>
+        {missing && (
+          <span className="shrink-0 rounded-[4px] bg-[color-mix(in_oklab,var(--busy)_16%,transparent)] px-1 text-micro font-medium text-busy-text" data-recent-missing>
+            folder gone
+          </span>
+        )}
+        {auto && <AutoTag />}
+        <ProviderMark provider={provider} size={12} className="opacity-80" />
+      </span>
+      {nest && (
+        <span
+          role="button"
+          tabIndex={-1}
+          aria-label={nest.open ? "Hide agents and jobs" : "Show agents and jobs"}
+          aria-expanded={nest.open}
+          title={nest.open ? "Hide agents and jobs" : "Show agents and jobs"}
+          data-nest-toggle
+          onClick={(e) => {
+            e.stopPropagation();
+            nest.onToggle();
+          }}
+          className="absolute left-[7px] top-[4px] flex size-[20px] items-center justify-center rounded-[6px] text-faint opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-press hover:text-fg group-hover:opacity-100"
+        >
+          <motion.span animate={{ rotate: nest.open ? 90 : 0 }} transition={{ duration: 0.18, ease }} className="flex">
+            <IChevron size={13} />
+          </motion.span>
+        </span>
+      )}
+    </button>
+  );
+}
+
+type SessionRowProps = { s: Session; att: Attention; selected: boolean; auto?: boolean; nest?: "open" | "closed" };
+const sameRow = (a: SessionRowProps, b: SessionRowProps) => a.s === b.s && a.selected === b.selected && a.auto === b.auto && a.nest === b.nest && sameAttention(a.att, b.att);
+
+const RecentSessionRow = memo(function RecentSessionRow({ s, att, selected, auto, nest }: SessionRowProps) {
+  countRender("Sidebar.RecentRow");
+  const open = useStore((st) => st.open);
+  const setKidsOpen = useStore((st) => st.setKidsOpen);
+  const key = sessionKey(s);
+  // The age re-renders the row only when its text changes.
+  const age = useClock((now) => shortAge(s.last_event ?? s.updated, now));
+  const unseen = useUnseen(s);
+  const status = att.needs ? "needs" : att.status === "idle" && !unseen ? "ended" : att.status;
+  const edit = useTitleEdit(s);
+  const tip = [att.needs ?? att.background, titleWas(s)].filter(Boolean).join(" · ") || null;
+  return (
+    <div className="relative" onDoubleClick={edit.start} onContextMenu={edit.onContextMenu}>
+      <RecentRow
+        selected={selected}
+        onClick={() => open({ kind: "session", key })}
+        onAux={() => open({ kind: "session", key }, { newTab: true })}
+        project={projectOf(s) || s.cwd}
+        title={displayTitle(s)}
+        status={status}
+        provider={s.provider}
+        age={age}
+        path={pathOf(s.cwd)}
+        ended={att.status === "ended"}
+        auto={auto}
+        tip={tip}
+        nest={nest ? { open: nest === "open", onToggle: () => setKidsOpen(key, nest !== "open") } : undefined}
+        mark={<OverlapMark sessionKey={key} />}
+        data={{ "data-session-row": key, "data-needs": att.needs ? "1" : undefined, "data-origin": s.origin ?? "user", "data-background": att.background ?? undefined, "data-title-source": s.name?.source }}
+      />
+      {edit.editing && <TitleInput s={s} onDone={edit.stop} className="absolute left-[30px] right-2 top-[22px] h-[22px] text-base" />}
+    </div>
+  );
+}, sameRow);
+
+const reveal = (path: string) => void api().attachReveal(path).catch(() => {});
+const makeFolder = (cwd: string) =>
+  void api()
+    .historyMakeFolder(cwd)
+    .then(() => useStore.getState().toast("Folder made again", "info"))
+    .catch((e) => useStore.getState().toast(String(e), "error"));
+
+/** An older session from History, in the same row; opening it does what History's rows do. */
+const HistoryLine = memo(function HistoryLine({ r }: { r: HistoryRow }) {
+  countRender("Sidebar.RecentHistoryRow");
+  const age = useClock((now) => shortAge(r.last_ms, now));
+  const [opening, setOpening] = useState(false);
+  const go = (newTab: boolean) => {
+    setOpening(true);
+    void openHistoryRow(r, { newTab }).finally(() => setOpening(false));
+  };
+  return (
+    <div className="relative" onContextMenu={onContext(() => historyMenu({ row: r, open: go, reveal, makeFolder }))}>
+      <RecentRow
+        selected={false}
+        onClick={() => go(false)}
+        onAux={() => go(true)}
+        project={r.project || r.cwd}
+        title={r.title || r.prompt || folderName(r.cwd)}
+        status={opening ? "starting" : "ended"}
+        provider={r.provider}
+        age={age}
+        path={pathOf(r.cwd)}
+        ended
+        missing={r.missing}
+        tip={r.missing ? null : r.via ? `last in ${r.via}` : null}
+        data={{ "data-session-row": r.key, "data-from-history": "", "data-origin": "user" }}
+      />
+    </div>
+  );
+});
+
+// ---------- the Working strip ----------
+
+/** What works or needs the person, pinned at the bottom (needs you first); folds to its header (remembered). */
+function WorkingStrip({ side, selected }: { side: StoreSide; selected: string | null }) {
+  const folded = useStore((s) => s.workingFolded);
+  const setFolded = useStore((s) => s.setWorkingFolded);
+  const chatStarts = useChats((st) => {
+    let out = "";
+    for (const c of Object.values(st.chats)) if (c.turnStart !== null) out += `${c.id}=${c.turnStart},`;
+    return out;
+  });
+  const list = useMemo(() => {
+    const starts = new Map(chatStarts.split(",").filter(Boolean).map((p) => p.split("=").map(Number) as [number, number]));
+    const out = side.top
+      .filter((x) => {
+        const a = side.att.get(x.s)!;
+        return !!a.needs || a.status === "busy";
+      })
+      .map((x) => {
+        const a = side.att.get(x.s)!;
+        const since = a.needs ? x.at : ((x.s.chat != null ? starts.get(x.s.chat) : undefined) ?? x.s.tokens?.turn_start ?? x.at);
+        return { key: x.key, s: x.s, att: a, needs: !!a.needs, since };
+      });
+    return workingOrder(out);
+  }, [side, chatStarts]);
+  if (list.length === 0) return null;
+  const needs = list.filter((x) => x.needs).length;
+  return (
+    <div className="shrink-0 border-t border-hairline px-2 pb-1 pt-1" data-working-strip={list.length}>
+      <button
+        type="button"
+        data-nav
+        aria-expanded={!folded}
+        data-working-toggle
+        onClick={() => setFolded(!folded)}
+        className="flex h-[28px] w-full items-center gap-1.5 rounded-[8px] px-2.5 text-left text-small text-dim transition-colors duration-150 hover:bg-hover hover:text-fg"
+      >
+        <span className="font-medium">Working</span>
+        <span className="tnum text-faint">{list.length}</span>
+        {needs > 0 && (
+          <span className="tnum flex items-center gap-1 text-needs-text">
+            <span aria-hidden>·</span>
+            {needs} {needs === 1 ? "needs" : "need"} you
+          </span>
+        )}
+        <motion.span animate={{ rotate: folded ? 0 : 90 }} transition={{ duration: reducedMotion() ? 0 : 0.18, ease }} className="ml-auto flex text-faint">
+          <IChevron size={12} />
+        </motion.span>
+      </button>
+      <AnimatePresence initial={false}>
+        {!folded && (
+          <motion.div
+            key="rows"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: reducedMotion() ? 0 : 0.2, ease }}
+            className="overflow-hidden"
+          >
+            <div className="scroll flex max-h-[152px] flex-col gap-px pb-0.5">
+              {list.map((x) => (
+                <WorkingRow key={x.key} s={x.s} att={x.att} since={x.since} selected={selected === x.key} />
+              ))}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+type WorkingRowProps = { s: Session; att: Attention; since: number; selected: boolean };
+const sameWorking = (a: WorkingRowProps, b: WorkingRowProps) => a.s === b.s && a.since === b.since && a.selected === b.selected && sameAttention(a.att, b.att);
+
+const WorkingRow = memo(function WorkingRow({ s, att, since, selected }: WorkingRowProps) {
+  countRender("Sidebar.WorkingRow");
+  const open = useStore((st) => st.open);
+  const key = sessionKey(s);
+  // Seconds tick only while under a minute; minutes after.
+  const state = useClock((now) => (att.needs ? "Needs you" : `Working ${workingFor(now - since)}`));
+  return (
+    <button
+      type="button"
+      data-nav
+      data-working-row={key}
+      data-needs={att.needs ? "1" : undefined}
+      onClick={() => open({ kind: "session", key })}
+      onAuxClick={(e) => e.button === 1 && open({ kind: "session", key }, { newTab: true })}
+      title={[displayTitle(s), att.needs, folderName(projectOf(s) || s.cwd)].filter(Boolean).join(" · ")}
+      className={cx("group flex h-[28px] w-full shrink-0 items-center gap-2 rounded-[8px] px-2.5 text-left text-base", selected ? "[--row-tint:var(--hover)]" : "[--row-tint:transparent] hover:[--row-tint:var(--hover)]")}
+      style={rowBg}
+    >
+      <Badge project={projectOf(s) || s.cwd} size={14} />
+      <span className="min-w-0 flex-1 truncate text-fg">{displayTitle(s)}</span>
+      {/* The state in words, needs you in its own colour (the rows are short: no dot beside it). */}
+      <span className={cx("tnum shrink-0 whitespace-nowrap text-small", att.needs ? "font-medium text-needs-text" : "text-dim")}>{state}</span>
+    </button>
+  );
+}, sameWorking);

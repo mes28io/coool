@@ -305,6 +305,16 @@ body {
 .tnum {
   font-variant-numeric: tabular-nums;
 }
+/* The sidebar's project badge (lib/sidebarRules.ts `badgeHue`): one hue per project path, a soft fill with its own
+   darker (light theme) or lighter (dark theme) letter, so it reads on either background. */
+.proj-badge {
+  background: oklch(0.9 0.055 var(--badge-h));
+  color: oklch(0.42 0.11 var(--badge-h));
+}
+:root[data-theme="dark"] .proj-badge {
+  background: oklch(0.38 0.07 var(--badge-h));
+  color: oklch(0.9 0.07 var(--badge-h));
+}
 button {
   cursor: default;
 }

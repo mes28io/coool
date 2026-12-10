@@ -1,0 +1,136 @@
+// Unit tests for lib/sidebarRules.ts: `node --test app/src/lib/sidebarRules.test.ts` (Node 22.6+ strips the types).
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { appendRows, badgeHue, badgeInitials, historyNeeded, mergeRecent, recentCut, reuseRows, shortAge, shortPath, stampOrder, workingFor, workingOrder, type Stamp } from "./sidebarRules.ts";
+
+const NOW = 1_800_000_000_000;
+const MIN = 60_000;
+const DAY = 86_400_000;
+const row = (key: string, last_ms: number, extra: Partial<{ title: string; missing: boolean; cwd: string }> = {}) => ({ key, last_ms, title: key, missing: false, cwd: "/w", ...extra });
+
+test("stampOrder: a transcript write keeps the stamp; a new prompt or status moves the session up", () => {
+  let m = stampOrder(new Map(), [{ key: "a", sig: "busy|p1", at: NOW - 10 * MIN }]);
+  assert.equal(m.get("a")!.at, NOW - 10 * MIN);
+  // Same state, newer activity time (a transcript write): unchanged.
+  m = stampOrder(m, [{ key: "a", sig: "busy|p1", at: NOW - MIN }]);
+  assert.equal(m.get("a")!.at, NOW - 10 * MIN);
+  // A status change takes the new time.
+  m = stampOrder(m, [{ key: "a", sig: "idle|p1", at: NOW - MIN }]);
+  assert.equal(m.get("a")!.at, NOW - MIN);
+  // A new prompt too.
+  m = stampOrder(m, [{ key: "a", sig: "idle|p2", at: NOW }]);
+  assert.equal(m.get("a")!.at, NOW);
+});
+
+test("stampOrder: keys that left are dropped, the same object is kept when nothing changed", () => {
+  const first = stampOrder(new Map(), [
+    { key: "a", sig: "x", at: 1 },
+    { key: "b", sig: "y", at: 2 },
+  ]);
+  const next = stampOrder(first, [{ key: "a", sig: "x", at: 5 }]);
+  assert.equal(next.size, 1);
+  assert.equal(next.get("a"), first.get("a") as Stamp);
+});
+
+test("mergeRecent: one list newest first; History rows the store knows are dropped (hidden ones too)", () => {
+  const store = [
+    { key: "claude:a", at: NOW - 5 * MIN, s: "A" },
+    { key: "codex:b", at: NOW - 2 * DAY + MIN, s: "B" },
+  ];
+  const history = [row("claude:a", NOW - 5 * MIN), row("claude:h1", NOW - DAY), row("claude:hidden", NOW - 3 * DAY), row("codex:h2", NOW - 4 * DAY), row("claude:h1", NOW - DAY)];
+  const known = new Set(["claude:a", "codex:b", "claude:hidden"]);
+  const out = mergeRecent(store, history, known);
+  assert.deepEqual(
+    out.map((e) => `${e.from}:${e.key}`),
+    ["store:claude:a", "history:claude:h1", "store:codex:b", "history:codex:h2"],
+  );
+  // Ties: by key, so the order never flips between renders.
+  const tie = mergeRecent([{ key: "b", at: 1, s: 0 }, { key: "a", at: 1, s: 0 }], [], new Set());
+  assert.deepEqual(tie.map((e) => e.key), ["a", "b"]);
+});
+
+test("recentCut: the wanted count, never cutting a store session off", () => {
+  const e = (from: string) => ({ from });
+  const list = [e("store"), e("history"), e("history"), e("store"), e("history"), e("history")];
+  assert.equal(recentCut(list, 2), 4);
+  assert.equal(recentCut(list, 5), 5);
+  assert.equal(recentCut(list, 30), 6);
+  assert.equal(recentCut([e("history"), e("history")], 1), 1);
+  assert.equal(recentCut([], 30), 0);
+});
+
+test("historyNeeded: what History must fill in", () => {
+  assert.equal(historyNeeded(12, 30), 18);
+  assert.equal(historyNeeded(40, 30), 0);
+});
+
+test("reuseRows / appendRows: unchanged rows keep their object; pages never duplicate a key", () => {
+  const a = row("k:a", 10);
+  const b = row("k:b", 9);
+  const next = reuseRows([a, b], [row("k:a", 10), row("k:b", 11), row("k:c", 5)]);
+  assert.equal(next[0], a);
+  assert.notEqual(next[1], b);
+  assert.equal(next.length, 3);
+  const more = appendRows([a, b], [row("k:b", 9), row("k:d", 1)]);
+  assert.deepEqual(more.map((r) => r.key), ["k:a", "k:b", "k:d"]);
+});
+
+test("workingOrder: needs you first (newest first), then working (longest running first)", () => {
+  const out = workingOrder([
+    { key: "w1", needs: false, since: NOW - MIN },
+    { key: "n1", needs: true, since: NOW - 10 * MIN },
+    { key: "w2", needs: false, since: NOW - 10 * MIN },
+    { key: "n2", needs: true, since: NOW - MIN },
+  ]);
+  assert.deepEqual(out.map((x) => x.key), ["n2", "n1", "w2", "w1"]);
+});
+
+test("badgeInitials: one or two letters from the name", () => {
+  assert.equal(badgeInitials("conqr-android-wt"), "CA");
+  assert.equal(badgeInitials("pocket_ledger"), "PL");
+  assert.equal(badgeInitials("atlasApi"), "AA");
+  assert.equal(badgeInitials("coool"), "C");
+  assert.equal(badgeInitials("relay docs"), "RD");
+  assert.equal(badgeInitials("2048-game"), "2G");
+  assert.equal(badgeInitials("éclair"), "É");
+  assert.equal(badgeInitials("---"), "-");
+  assert.equal(badgeInitials(""), "?");
+});
+
+test("badgeHue: stable per path, spread, in range", () => {
+  assert.equal(badgeHue("/Users/you/code/atlas"), badgeHue("/Users/you/code/atlas"));
+  assert.notEqual(badgeHue("/Users/you/code/atlas"), badgeHue("/Users/you/code/relay"));
+  const hues = new Set(["atlas-api", "notes-ios", "pixelforge", "relay", "relay-docs", "pocket-ledger", "coool", "harbor"].map((p) => Math.floor(badgeHue(`/u/${p}`) / 30)));
+  assert.ok(hues.size >= 4, `only ${hues.size} hue bands`);
+  for (const p of ["", "/", "/a/b/c"]) {
+    const h = badgeHue(p);
+    assert.ok(Number.isInteger(h) && h >= 0 && h < 360);
+  }
+});
+
+test("shortAge: now, minutes, hours, days, weeks, years", () => {
+  assert.equal(shortAge(NOW - 10_000, NOW), "now");
+  assert.equal(shortAge(NOW + 5_000, NOW), "now");
+  assert.equal(shortAge(NOW - 7 * MIN, NOW), "7m");
+  assert.equal(shortAge(NOW - 2 * 3600_000 - 5 * MIN, NOW), "2h");
+  assert.equal(shortAge(NOW - 3 * DAY, NOW), "3d");
+  assert.equal(shortAge(NOW - 20 * DAY, NOW), "2w");
+  assert.equal(shortAge(NOW - 800 * DAY, NOW), "2y");
+});
+
+test("workingFor: seconds, minutes, hours", () => {
+  assert.equal(workingFor(18_400), "18s");
+  assert.equal(workingFor(4 * MIN + 10_000), "4m");
+  assert.equal(workingFor(65 * MIN), "1h 5m");
+  assert.equal(workingFor(120 * MIN), "2h");
+  assert.equal(workingFor(-5), "0s");
+});
+
+test("shortPath: the last two folders, home as ~", () => {
+  assert.equal(shortPath("/Users/me/code/conqr-android-wt/build14", "/Users/me"), "conqr-android-wt/build14");
+  assert.equal(shortPath("/Users/me/notes/", "/Users/me"), "~/notes");
+  assert.equal(shortPath("/Users/me", "/Users/me"), "~");
+  assert.equal(shortPath("/tmp", ""), "/tmp");
+  assert.equal(shortPath("/Users/me/code/coool/.claude/worktrees/agent-7a1f", "/Users/me"), "worktrees/agent-7a1f");
+});

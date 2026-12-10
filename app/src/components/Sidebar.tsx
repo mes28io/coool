@@ -11,7 +11,8 @@ import type { ChatInfo, PtyInfo, Session, Status } from "../lib/types";
 import type { UiStatus } from "./primitives";
 import { sessionKey } from "../lib/types";
 import { useMoveKeys, useStableOrder } from "../lib/stable";
-import { seenAt, isUnseen, leaves, resolveTarget, useStore } from "../store";
+import { seenAt, isUnseen, leaves, resolveTarget, useStore, type SidebarView } from "../store";
+import { RecentView } from "./SidebarRecent";
 import { IChevron, ICompose, IFolder, IFolderOpen, IOverlap, IPlus } from "./icons";
 import { useGitTrail } from "../lib/gitTrail";
 import { authorOf, overlaps, type Change, type OverlapSession } from "../lib/mission";
@@ -151,7 +152,7 @@ function sameProject(a: Project, b: Project): boolean {
   return true;
 }
 
-function useSelectedKey(): string | null {
+export function useSelectedKey(): string | null {
   return useStore((st) => {
     const tab = st.tabs.find((t) => t.id === st.activeTab);
     if (!tab) return null;
@@ -178,6 +179,7 @@ export function Sidebar() {
   const loading = useStore((s) => s.loading);
   const [hover, setHover] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const view = useStore((s) => s.sidebarView);
   const shownProjects = useStableOrder(projects, (p) => p.cwd, hover);
   const selected = useSelectedKey();
   useEffect(() => {
@@ -196,8 +198,8 @@ export function Sidebar() {
     }
   };
 
-  const projectsView = (
-    <div className="flex h-full flex-col" data-sidebar-view="projects">
+  const header = (
+    <>
       <div data-tauri-drag-region className="flex h-[48px] shrink-0 items-center justify-between pl-4 pr-2">
         <Wordmark size={24} />
       </div>
@@ -214,7 +216,13 @@ export function Sidebar() {
         </button>
       </div>
 
-      <div className="px-4 pb-1 pt-5 text-small text-dim">Projects</div>
+      <ViewSwitch view={view} />
+    </>
+  );
+
+  const projectsView = (
+    <div className="flex h-full flex-col" data-sidebar-view="projects">
+      {header}
 
       <div className="scroll min-h-0 flex-1 px-2 pb-4" onKeyDown={onKeyDown} onPointerEnter={() => setHover(true)} onPointerLeave={() => setHover(false)}>
         {!ready || (loading && projects.length === 0) ? (
@@ -256,18 +264,51 @@ export function Sidebar() {
       className="relative h-full shrink-0 overflow-hidden"
       aria-hidden={!open}
       inert={!open}
-      data-sidebar-open={open ? "projects" : "closed"}
+      data-sidebar-open={open ? view : "closed"}
       data-anim-static
     >
       {/* Rows show activity static: it animates only in the open session (lib/motion.ts). */}
       <AnimateScope enabled={false}>
       {open && <OverlapWatch />}
       <div className="absolute inset-y-0 left-0 overflow-hidden border-r border-hairline bg-bg" style={{ width }}>
-        <div className="absolute inset-0">{projectsView}</div>
+        <div className="absolute inset-0">
+          {view === "recent" ? (
+            <div className="flex h-full flex-col" data-sidebar-view="recent">
+              {header}
+              <RecentView open={open} onKeyDown={onKeyDown} />
+            </div>
+          ) : (
+            projectsView
+          )}
+        </div>
         <ResizeHandle width={width} onChange={setWidth} onDragging={setDragging} />
       </div>
       </AnimateScope>
     </motion.aside>
+  );
+}
+
+/** Recent (one flat list, newest activity first) or Projects (folders): two words in the place of the list's label. */
+function ViewSwitch({ view }: { view: SidebarView }) {
+  const set = useStore((s) => s.setSidebarView);
+  const item = (v: SidebarView, label: string, tip: string) => (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={view === v}
+      data-sidebar-switch={v}
+      title={tip}
+      onClick={() => set(v)}
+      className={cx("rounded-[6px] px-1.5 py-0.5 text-small transition-colors duration-150", view === v ? "bg-hover font-medium text-fg" : "text-faint hover:text-dim")}
+    >
+      {label}
+    </button>
+  );
+  return (
+    <div role="tablist" aria-label="Sidebar list" className="flex items-center gap-0.5 px-2.5 pb-1 pt-4">
+      {item("recent", "Recent", "Every session, newest activity first")}
+      {item("projects", "Projects", "Sessions grouped by project folder")}
+    </div>
   );
 }
 
@@ -293,7 +334,7 @@ function ResizeHandle({ width, onChange, onDragging }: { width: number; onChange
 }
 
 /** "12 runs started by agents or other tools hidden · Show": nothing the setting hides vanishes without a trace. */
-function OtherToolsLine() {
+export function OtherToolsLine() {
   const hidden = useStore((s) => s.hiddenAutomation);
   const show = useStore((s) => s.showAutomation);
   const shown = useStore((s) => (s.showAutomation ? s.sessions.filter(byAgent).length : 0));
@@ -370,7 +411,7 @@ function Summary({ p }: { p: Project }) {
   );
 }
 
-type Item = { key: string; el: ReactNode };
+export type Item = { key: string; el: ReactNode };
 
 const ProjectGroup = memo(function ProjectGroup({ p, selected, digest, frozen }: { p: Project; selected: string | null; digest: ChatDigest; frozen: boolean }) {
   countRender("Sidebar.ProjectGroup");
@@ -504,7 +545,7 @@ const ProjectGroup = memo(function ProjectGroup({ p, selected, digest, frozen }:
  * One row's place in its project's list. It opens and closes by height (in flow, never by transform), so the
  * rows around it move with it frame by frame. A closing slot keeps showing its row, fading, and is inert.
  */
-function Slot({ children }: { children: ReactNode }) {
+export function Slot({ children }: { children: ReactNode }) {
   const present = useIsPresent();
   const t = reducedMotion() ? { duration: 0 } : { height: { duration: 0.24, ease }, opacity: { duration: 0.18 } };
   return (
@@ -527,7 +568,7 @@ function Slot({ children }: { children: ReactNode }) {
 const KIDS_ENDED = 2;
 
 /** A session's nested block: live child runs, then the most recent ended ones. */
-function childItems(parentKey: string, kids: Session[], selected: string | null, digest: ChatDigest, all: boolean, setAll: (all: boolean) => void): Item[] {
+export function childItems(parentKey: string, kids: Session[], selected: string | null, digest: ChatDigest, all: boolean, setAll: (all: boolean) => void): Item[] {
   const live = kids.filter((k) => attention(k, digest).status !== "ended").sort((a, b) => b.updated - a.updated);
   const ended = kids.filter((k) => attention(k, digest).status === "ended").sort((a, b) => b.updated - a.updated);
   const shown = all ? ended : ended.filter((k, i) => i < KIDS_ENDED || sessionKey(k) === selected);
@@ -545,7 +586,7 @@ function childItems(parentKey: string, kids: Session[], selected: string | null,
   return out;
 }
 
-const disclosure = "flex h-[28px] items-center rounded-[8px] text-left text-small text-faint transition-colors duration-150 hover:bg-hover hover:text-dim";
+export const disclosure = "flex h-[28px] items-center rounded-[8px] text-left text-small text-faint transition-colors duration-150 hover:bg-hover hover:text-dim";
 
 /**
  * One session: title only. State is a single dot at the right edge (blue spinner working,
@@ -700,7 +741,7 @@ const SessionRow = memo(function SessionRow({ s, att, selected, auto, nested, ne
  * A tiny overlap mark on a session row: another live session has pending edits to a file this one has too
  * (lib/mission.ts `overlaps`). Yellow when they edit the same copy, grey when they are in separate worktrees.
  */
-function OverlapMark({ sessionKey: key }: { sessionKey: string }) {
+export function OverlapMark({ sessionKey: key }: { sessionKey: string }) {
   const list = useSessionOverlaps(key);
   // Each other author's name: another session's title, or (an agent of this one) its description.
   const titles = useStore(
