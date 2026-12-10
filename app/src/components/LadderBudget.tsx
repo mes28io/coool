@@ -4,7 +4,8 @@
 
 import { useClock } from "../lib/clock";
 import { useLadderStatus } from "../lib/ladder";
-import { budgetLine, EXTRA_NAME, type ExtraCli } from "../lib/ladderTiers";
+import { budgetLine } from "../lib/ladderTiers";
+import { budgetExtraLine, extraPlanRows } from "../lib/planRows";
 import type { Provider } from "../lib/types";
 import { useStore } from "../store";
 import { ProviderMark } from "./primitives";
@@ -30,17 +31,13 @@ export function LadderBudget({ reserve, compact }: { reserve: number; compact?: 
           </div>
         );
       })}
-      {(["opencode", "gemini"] as ExtraCli[]).map((c) => {
-        const s = st?.[c];
-        if (!s?.installed) return null;
-        const ready = s.logged_in === true;
-        return (
-          <div key={c} className="flex items-baseline gap-2 text-small" data-ladder-budget-row={c}>
-            <span className="w-[64px] shrink-0 text-dim">{EXTRA_NAME[c].replace(" CLI", "")}</span>
-            <span className="text-dim">{ready ? `${s.plan ? `${s.plan} · ` : ""}usage unknown` : "not signed in"}</span>
-          </div>
-        );
-      })}
+      {/* OpenCode and Antigravity, only when installed. */}
+      {extraPlanRows(st).map((r) => (
+        <div key={r.cli} className="flex items-baseline gap-2 text-small" data-ladder-budget-row={r.cli}>
+          <span className="w-[64px] shrink-0 truncate text-dim">{r.name}</span>
+          <span className="min-w-0 text-dim">{budgetExtraLine(r)}</span>
+        </div>
+      ))}
       {!compact && (
         <div className="text-small text-faint" data-ladder-image-status>
           Images: {st == null ? "not checked yet" : st.image.available ? `Codex ${st.image.version ?? ""} has its image tool` : st.codex.installed ? "this Codex has no image tool" : "needs Codex"}

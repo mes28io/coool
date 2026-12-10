@@ -3,12 +3,16 @@
 // budget picture the lead plans with.
 
 import { DEPTHS, LADDER, LADDER_LINE, MAX_PARALLEL, RESERVES, defaultLead, setLadderCap, setLadderPick, setLadderPrefs, useLadderPrefs, useLadderPreview, useLadderStatus } from "../../lib/ladder";
-import { candidates, EXTRA_NAME, geminiTable, modelRank, opencodeTable, ROLE_LINE, ROLE_WORK, ROLES, roleWord, rolesWord, tierRows, tierTable, type ExtraCli, type LadderCap, type LadderRole } from "../../lib/ladderTiers";
+import { antigravityTable, candidates, EXTRA_NAME, modelRank, opencodeTable, ROLE_LINE, ROLE_WORK, ROLES, roleWord, rolesWord, tierRows, tierTable, type ExtraCli, type LadderCap, type LadderRole } from "../../lib/ladderTiers";
 import { useSeenModels } from "../../lib/prefs";
 import { LadderBudget } from "../LadderBudget";
 import { CONTEXT_LABEL, CONTEXT_LINE, setContextPref, useContextPref } from "../../lib/agentContext";
 import type { Provider } from "../../lib/types";
-import { ProviderMark } from "../primitives";
+import { useState } from "react";
+import { copyText } from "../../lib/contextMenu";
+import { cliState, SETUP, STATE_WORD } from "../../lib/planRows";
+import { ICheck, ICopy } from "../icons";
+import { IconButton, ProviderMark } from "../primitives";
 import { Group, Note, Row, Select, Switch, type Option } from "./ui";
 
 const AUTO = "__auto__";
@@ -96,22 +100,56 @@ function ProviderRows({ provider }: { provider: Provider }) {
 /** What a helper-only CLI's lanes are for, and how they run. */
 const EXTRA_LINE: Record<ExtraCli, string> = {
   opencode: "opencode run on your OpenCode Go plan, always inside coool's wall: it writes only the chat's folder (never git's settings or hooks, nor CLAUDE.md, AGENTS.md or skills) and never reads ~/.ssh, cloud or CLI logins.",
-  gemini: "gemini -p with its own sandbox (-s) and approval mode: plan for read-only, auto_edit to edit. Never yolo.",
-};
-const EXTRA_SETUP: Record<ExtraCli, string> = {
-  opencode: "Install: curl -fsSL https://opencode.ai/install | bash, then opencode auth login and choose OpenCode Go.",
-  gemini: "Install: npm i -g @google/gemini-cli, then run gemini once and sign in (or set GEMINI_API_KEY). Since June 2026 it serves API-key, Vertex and Gemini Code Assist Standard/Enterprise accounts.",
+  antigravity:
+    "agy -p on your Google account (Free, AI Pro or Ultra), always inside coool's wall: --mode plan to read, --mode accept-edits to edit, never auto or skip-permissions. The wall lets it reach only its own login in the Keychain and its folder in ~/.gemini.",
 };
 
-/** One helper-only CLI (OpenCode, Gemini CLI): its switch, whether it is ready, and its tiers with the default lead. */
+/** A command with a copy button (the install and sign-in steps). */
+function CopyLine({ label, cmd, note }: { label: string; cmd: string; note?: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="flex items-center gap-2" data-ladder-setup-step={label}>
+      <span className="w-[52px] shrink-0 text-small text-dim">{label}</span>
+      <code className="min-w-0 flex-1 truncate rounded-[6px] border border-line bg-bg px-2 py-1 font-mono text-mono-small text-fg/90" title={cmd}>
+        {cmd}
+      </code>
+      <IconButton
+        title={copied ? "Copied" : `Copy: ${cmd}`}
+        onClick={() =>
+          void copyText(cmd).then(() => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          })
+        }
+      >
+        {copied ? <ICheck size={13} /> : <ICopy size={13} />}
+      </IconButton>
+      {note && <span className="hidden shrink-0 text-small text-faint sm:inline">{note}</span>}
+    </div>
+  );
+}
+
+/** One helper-only CLI (OpenCode, Antigravity): its switch, its status (Ready / Not installed / Not signed in) with the
+ * exact steps when it isn't ready, and its tiers with the default lead. */
 function ExtraRows({ cli }: { cli: ExtraCli }) {
   const prefs = useLadderPrefs();
   const st = useLadderStatus();
   const s = st?.[cli];
   const name = EXTRA_NAME[cli];
   const lead = defaultLead("claude");
-  const tiers = cli === "opencode" ? opencodeTable("claude", lead, st?.opencode_models ?? []) : geminiTable("claude", lead);
-  const state = st == null ? "Not checked yet" : !s?.installed ? "Not installed" : s.logged_in !== true ? "Installed, not signed in: its lanes are not offered" : `Ready${s.version ? ` (${s.version})` : ""}${s.plan ? ` · ${s.plan}` : ""} · usage unknown: small pieces, stop on its first limit error`;
+  const tiers = cli === "opencode" ? opencodeTable("claude", lead, st?.opencode_models ?? []) : antigravityTable("claude", lead, st?.antigravity_models ?? []);
+  const state = cliState(st, cli);
+  const setup = SETUP[cli];
+  const ready = state === "ready";
+  const detail = ready
+    ? `${s?.version ? `Version ${s.version}` : "Installed"}${s?.plan ? ` · ${s.plan}` : ""}. Usage unknown to the lead: small pieces first, and it stops on the first limit error.`
+    : state === "missing"
+      ? `Install it, then sign in${setup.signInNote ? ` (${setup.signInNote})` : ""}. Its lanes are offered once it is ready.`
+      : state === "signed-out"
+        ? `Installed. Sign in${setup.signInNote ? ` (${setup.signInNote})` : ""}; its lanes are offered once it is ready.`
+        : state === "unknown"
+          ? `Installed, but coool couldn't tell whether it is signed in (it reads that from ${cli === "antigravity" ? "agy usage and agy models" : "opencode auth list"}). Sign in again if its lanes don't appear.`
+          : "coool reads it shortly after launch.";
   return (
     <Group label={name} attr={`ladder-${cli}`}>
       <Row
@@ -119,17 +157,31 @@ function ExtraRows({ cli }: { cli: ExtraCli }) {
         label={`${name} lanes`}
         desc={EXTRA_LINE[cli]}
         k={`${LADDER} ${name} lanes helper ${cli}`}
-        control={<Switch label={`${name} lanes`} on={prefs[cli]} onChange={(v) => setLadderPrefs(cli === "opencode" ? { opencode: v } : { gemini: v })} />}
+        control={<Switch label={`${name} lanes`} on={prefs[cli]} onChange={(v) => setLadderPrefs(cli === "opencode" ? { opencode: v } : { antigravity: v })} />}
       />
-      <Row attr={`ladder-${cli}-state`} label="Status" desc={s?.installed && s.logged_in === true ? state : `${state}. ${EXTRA_SETUP[cli]}`} k={`${LADDER} ${name} installed signed in`} />
+      <Row
+        attr={`ladder-${cli}-state`}
+        label={<span data-ladder-cli-state={state}>{STATE_WORD[state]}</span>}
+        desc={detail}
+        k={`${LADDER} ${name} status installed signed in install sign in`}
+      >
+        {(state === "missing" || state === "signed-out" || state === "unknown") && (
+          <div className="flex flex-col gap-1.5" data-ladder-setup={cli}>
+            {state === "missing" && <CopyLine label="Install" cmd={setup.install} />}
+            <CopyLine label="Sign in" cmd={setup.signIn} />
+          </div>
+        )}
+      </Row>
       {tiers.length ? (
         <Row
           attr={`ladder-${cli}-tiers`}
           label={`With ${lead ? lead : "the default model"} leading`}
           k={`${LADDER} ${name} tiers models`}
-          desc={tierRows(tiers)
-            .map((r) => `${rolesWord(r.roles)}: ${r.label} (${r.roles.map((x) => ROLE_LINE[x]).join("; ").toLowerCase()})`)
-            .join(" · ")}
+          desc={
+            tierRows(tiers)
+              .map((r) => `${rolesWord(r.roles)}: ${r.label} (${r.roles.map((x) => ROLE_LINE[x]).join("; ").toLowerCase()})`)
+              .join(" · ") + (cli === "antigravity" && !(st?.antigravity_models ?? []).length ? ". The documented models until agy models lists this account's." : "")
+          }
         />
       ) : null}
     </Group>
@@ -160,7 +212,7 @@ export function LadderSettings() {
       {(["claude", "codex"] as Provider[]).map((p) => (
         <ProviderRows key={p} provider={p} />
       ))}
-      {(["opencode", "gemini"] as ExtraCli[]).map((c) => (
+      {(["opencode", "antigravity"] as ExtraCli[]).map((c) => (
         <ExtraRows key={c} cli={c} />
       ))}
       <Group label="Helpers">

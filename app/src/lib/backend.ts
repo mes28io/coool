@@ -70,6 +70,9 @@ export interface QuitCounts {
   keep: number;
 }
 
+/** Plan pages coool may open in the person's browser (also in src-tauri/capabilities/default.json). */
+export const PLAN_PAGES = ["https://opencode.ai/console/go"];
+
 export interface Backend extends SettingsBackend, FoldersBackend, HistoryBackend {
   kind: "tauri" | "mock";
   listSessions(): Promise<Snapshot>;
@@ -233,6 +236,8 @@ export interface Backend extends SettingsBackend, FoldersBackend, HistoryBackend
   artifactWindow(url: string): Promise<boolean>;
   /** Open a claude.ai artifact link in the default browser (the opener plugin, scoped to https://claude.ai/*). */
   openArtifact(url: string): Promise<void>;
+  /** Open a plan's own usage page in the default browser (only the pages in `PLAN_PAGES`; the opener plugin is scoped to them). */
+  openPlanPage(url: string): Promise<void>;
 
   // ---- In-app browser (APP_SPEC "Browser panel"; app/src-tauri/src/browser.rs) ----
   /** Whether web pages show in a native child webview (Tauri); the browser mock frames them instead. */
@@ -868,6 +873,11 @@ async function tauriBackend(): Promise<Backend> {
     artifactWindow: (url) => invoke("artifact_window", { url }),
     openArtifact: async (url) => {
       if (!url.startsWith("https://claude.ai/")) return;
+      const { openUrl } = await import("@tauri-apps/plugin-opener");
+      await openUrl(url);
+    },
+    openPlanPage: async (url) => {
+      if (!PLAN_PAGES.includes(url)) return;
       const { openUrl } = await import("@tauri-apps/plugin-opener");
       await openUrl(url);
     },

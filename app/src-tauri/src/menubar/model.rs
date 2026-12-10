@@ -160,6 +160,16 @@ pub struct Usage {
     pub stale: bool,
 }
 
+/// A helper-only plan's row (OpenCode, Antigravity): its name, the sign-in state or plan, and what coool can say of
+/// its use.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PlanRow {
+    pub id: String,
+    pub name: String,
+    pub value: String,
+    pub detail: Option<String>,
+}
+
 /// Everything the menu is built from.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Reading {
@@ -186,6 +196,7 @@ pub struct Reading {
     pub agents_cpu: Option<f64>,
     pub agents: Agents,
     pub usage: Vec<Usage>,
+    pub plans: Vec<PlanRow>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -435,6 +446,9 @@ pub fn rows(r: &Reading) -> Vec<Row> {
         };
         out.push(stat(id, u.cli.name(), v, detail, "Plan usage left, as the usage ring in the app shows it."));
     }
+    for p in &r.plans {
+        out.push(stat(&p.id, &p.name, p.value.clone(), p.detail.clone(), "A plan Ladder's helpers can use. Its limits show only when its CLI reports them; OpenCode's line is what it spent through this Mac, from its own statistics."));
+    }
 
     out.push(Row::Sep);
     out.push(Row::Action { id: "open".into(), title: "Open coool".into() });
@@ -448,7 +462,7 @@ pub fn rows(r: &Reading) -> Vec<Row> {
     out
 }
 
-fn capital(s: &str) -> String {
+pub fn capital(s: &str) -> String {
     let mut c = s.chars();
     match c.next() {
         Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
@@ -500,6 +514,7 @@ pub fn demo_readings() -> Vec<(&'static str, Reading)> {
         agents_cpu: None,
         agents: Agents { working: 0, needs: 0, done: 2, ..Default::default() },
         usage: usage.clone(),
+        plans: vec![PlanRow { id: "use:opencode".into(), name: "OpenCode".into(), value: "OpenCode Go".into(), detail: Some("$1.20 used through this Mac in the last 30 days (4 sessions)".into()) }],
     };
     let busy = Reading {
         cpu: Some(0.86),
@@ -626,6 +641,11 @@ mod tests {
         assert!(stat("mem").unwrap().1.contains("Activity Monitor"));
         assert!(stat("disk").unwrap().1.contains("df"));
         assert_eq!(stat("agents").unwrap().0, "2 working · 2 need you · 3 done");
+        // A helper-only plan whose CLI is installed: its own row after Claude's and Codex's.
+        assert_eq!(stat("use:opencode").unwrap().0, "OpenCode Go");
+        let ids: Vec<String> = r.iter().map(|x| x.id()).collect();
+        assert!(ids.iter().position(|i| i == "use:codex") < ids.iter().position(|i| i == "use:opencode"));
+        assert!(stat("use:antigravity").is_none(), "no row for a CLI that isn't installed");
         let needs: Vec<_> = r.iter().filter_map(|x| if let Row::Need { title, open, .. } = x { Some((title.clone(), open.key.clone())) } else { None }).collect();
         assert_eq!(needs[0], ("Clear the shader cache — pixelforge".to_string(), Some("claude:a".to_string())));
         // No battery, no network reading, no memory: no rows that would make one up.

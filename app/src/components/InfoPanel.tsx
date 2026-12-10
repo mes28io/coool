@@ -14,7 +14,7 @@ import { contextWindow, modelLabel } from "../lib/models";
 import { ModelsBreakdown } from "./Models";
 import { PERMISSION_MODES } from "./ChatComposer";
 import { cx, ease, Segmented } from "./primitives";
-import { UsageBlock } from "./Usage";
+import { ExtraPlanBlocks, UsageBlock } from "./Usage";
 import { useStore } from "../store";
 
 export type InfoTab = "context" | "status" | "usage" | "changes";
@@ -157,6 +157,10 @@ function UsageTab({ chat }: { chat: Chat }) {
       {/* The plan windows for this chat's provider, the same rows as the rail popover. */}
       <div className="border-b border-hairline px-3 pb-1 pt-1.5">
         <UsageBlock provider={chat.provider} usage={planUsage} bare />
+      </div>
+      {/* The helper-only plans this chat's helpers may use (installed ones only). */}
+      <div className="border-b border-hairline px-3 empty:hidden">
+        <ExtraPlanBlocks bare />
       </div>
       <div className="border-b border-hairline bg-raised px-3 py-2">
         <div className="text-small text-faint">Turns</div>

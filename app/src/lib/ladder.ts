@@ -4,7 +4,7 @@
 
 import { useSyncExternalStore } from "react";
 import { chatDefaultsIgnored, getChatDefaults, useSeenModels } from "./prefs";
-import { crossTable, geminiTable, imageLane, opencodeTable, sameTier, tierTable, type ExtraLanes, type LadderCap, type LadderOptions, type LadderRole, type LadderTier, type ModelChoice } from "./ladderTiers";
+import { antigravityTable, crossTable, imageLane, opencodeTable, sameTier, tierTable, type ExtraLanes, type LadderCap, type LadderOptions, type LadderRole, type LadderTier, type ModelChoice } from "./ladderTiers";
 import { modelLabel } from "./models";
 import type { Provider } from "./types";
 
@@ -27,8 +27,8 @@ export interface LadderPrefs {
   image: boolean;
   /** OpenCode lanes (`opencode run` inside coool's wall) when it is installed and signed in to OpenCode Go. */
   opencode: boolean;
-  /** Gemini CLI lanes (`gemini -p`, its own sandbox) when it is installed and signed in. */
-  gemini: boolean;
+  /** Antigravity lanes (`agy -p` inside coool's wall) when it is installed and signed in. */
+  antigravity: boolean;
   /** Helper nesting depth (1: helpers start none). */
   depth: number;
   swarm: boolean;
@@ -65,7 +65,7 @@ export const LADDER_DEFAULTS: LadderPrefs = {
   cross: true,
   image: true,
   opencode: true,
-  gemini: true,
+  antigravity: true,
   depth: 2,
   swarm: true,
   tools: true,
@@ -187,23 +187,39 @@ export interface LadderStatus {
   codex: CliStatus;
   /** Absent from an older backend. */
   opencode?: CliStatus;
-  gemini?: CliStatus;
+  antigravity?: CliStatus;
   image: { version: string | null; available: boolean | null };
   codex_models: ModelChoice[];
   /** OpenCode Go's models (`opencode models opencode-go`), without "contributor" ones. */
   opencode_models?: ModelChoice[];
+  /** What OpenCode spent through this Mac in the last 30 days (`opencode stats --days 30`); null: not read. */
+  opencode_spend?: LocalSpend | null;
+  /** Antigravity's model ids (`agy models`). */
+  antigravity_models?: ModelChoice[];
+  /** Antigravity's limits from `agy usage --json`; null: not read, or a shape coool doesn't recognise. */
+  antigravity_usage?: import("./types").UsageWindow[] | null;
   checked_ms: number;
 }
 
+/** OpenCode's own local statistics (crates/core/src/ladder/budget.rs `LocalSpend`). */
+export interface LocalSpend {
+  days: number;
+  cost_usd: number;
+  sessions: number;
+  messages: number;
+  input_tokens: number;
+  output_tokens: number;
+}
+
 /**
- * The helper-only lanes (OpenCode, Gemini CLI) a chat gets: only for a CLI the backend says is installed and signed
+ * The helper-only lanes (OpenCode, Antigravity) a chat gets: only for a CLI the backend says is installed and signed
  * in (a lane that isn't is simply not offered), and switched on in Settings.
  */
 export function extraLanes(provider: Provider, lead: string | null, p: LadderPrefs, st: LadderStatus | null): ExtraLanes[] {
   const ready = (c: CliStatus | undefined) => !!c && c.installed && c.logged_in === true;
   const out: ExtraLanes[] = [];
   if (p.opencode && ready(st?.opencode)) out.push({ cli: "opencode", tiers: opencodeTable(provider, lead, st?.opencode_models ?? []) });
-  if (p.gemini && ready(st?.gemini)) out.push({ cli: "gemini", tiers: geminiTable(provider, lead) });
+  if (p.antigravity && ready(st?.antigravity)) out.push({ cli: "antigravity", tiers: antigravityTable(provider, lead, st?.antigravity_models ?? []) });
   return out.filter((e) => e.tiers.length);
 }
 const status = box<LadderStatus | null>(

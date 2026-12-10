@@ -172,6 +172,14 @@
         "tip": "Plan usage left, as the usage ring in the app shows it."
       },
       {
+        "kind": "stat",
+        "id": "use:opencode",
+        "label": "OpenCode",
+        "value": "OpenCode Go",
+        "detail": "$1.20 used through this Mac in the last 30 days (4 sessions)",
+        "tip": "A plan Ladder's helpers can use. Its limits show only when its CLI reports them; OpenCode's line is what it spent through this Mac, from its own statistics."
+      },
+      {
         "kind": "sep"
       },
       {
@@ -398,6 +406,14 @@
         "value": "88% left",
         "detail": "5-hour 97% left · Weekly 88% left",
         "tip": "Plan usage left, as the usage ring in the app shows it."
+      },
+      {
+        "kind": "stat",
+        "id": "use:opencode",
+        "label": "OpenCode",
+        "value": "OpenCode Go",
+        "detail": "$1.20 used through this Mac in the last 30 days (4 sessions)",
+        "tip": "A plan Ladder's helpers can use. Its limits show only when its CLI reports them; OpenCode's line is what it spent through this Mac, from its own statistics."
       },
       {
         "kind": "sep"
@@ -648,6 +664,14 @@
         "tip": "Plan usage left, as the usage ring in the app shows it."
       },
       {
+        "kind": "stat",
+        "id": "use:opencode",
+        "label": "OpenCode",
+        "value": "OpenCode Go",
+        "detail": "$1.20 used through this Mac in the last 30 days (4 sessions)",
+        "tip": "A plan Ladder's helpers can use. Its limits show only when its CLI reports them; OpenCode's line is what it spent through this Mac, from its own statistics."
+      },
+      {
         "kind": "sep"
       },
       {
@@ -830,6 +854,14 @@
         "value": "No usage data yet",
         "detail": null,
         "tip": "Plan usage left, as the usage ring in the app shows it."
+      },
+      {
+        "kind": "stat",
+        "id": "use:opencode",
+        "label": "OpenCode",
+        "value": "OpenCode Go",
+        "detail": "$1.20 used through this Mac in the last 30 days (4 sessions)",
+        "tip": "A plan Ladder's helpers can use. Its limits show only when its CLI reports them; OpenCode's line is what it spent through this Mac, from its own statistics."
       },
       {
         "kind": "sep"

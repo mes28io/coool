@@ -514,7 +514,7 @@ impl Core {
         // The menu bar item's own counts (menubar/), from the same rows.
         {
             let rows: Vec<_> = chats.iter().map(|c| (c.id, c.state, c.running, c.pid, c.provider)).collect();
-            menubar::on_sessions(&sessions, &rows, [usage.claude.as_ref(), usage.codex.as_ref()], show_automation);
+            menubar::on_sessions(&sessions, &rows, [usage.claude.as_ref(), usage.codex.as_ref()], menubar::plan_rows(&self.ladder.status(false)), show_automation);
         }
         // Working agents coool runs: chats mid-turn, and its terminal sessions the transcript shows busy.
         let working = chats.iter().filter(|c| c.state == ChatState::Working).count()
@@ -963,8 +963,10 @@ fn start_chat_with(app: &AppHandle, core: &Core, opts: ChatOptions) -> Res<usize
     // Ladder: the lead knows its plans, usage, resets and the machine's load from the start (APP_SPEC "Ladder 2").
     if let Some(l) = opts.ladder.as_mut() {
         l.snapshot = ladder::snapshot(core, opts.provider, l);
-        // OpenCode lanes run only inside coool's wall: the exact wrapper the policy gives the lead.
+        // OpenCode and Antigravity lanes run only inside coool's wall: the exact wrapper the policy gives the lead.
         l.wall = lanewall::prefix();
+        // The first lane per role now, from the same ranking as `budget`'s `route` (APP_SPEC "Ladder 3").
+        l.first = ladder::first_choices(core, opts.provider, opts.model.as_deref(), l);
     }
     opts.cwd = private_alias(&expand_tilde(&opts.cwd));
     check_launch(opts.provider, &opts.cwd)?;

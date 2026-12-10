@@ -1,12 +1,16 @@
 //! The lane wall (APP_SPEC "Ladder 3"): `coool --coool-lane-wall <read-only|workspace-write> <dir> [--] <command…>`
 //! runs a helper lane's command inside the macOS sandbox. OpenCode has no sandbox of its own and its default agent
-//! edits files and runs commands without asking, so Ladder only ever offers it behind this wall.
+//! edits files and runs commands without asking; Antigravity's (`agy`) sandbox is opt-in and covers only its shell
+//! commands. So Ladder only ever offers either behind this wall. The profile is chosen by the command's program
+//! ([`Tool::of`]): the same rules for both, with each tool's own folders and, for Antigravity, its login.
 //!
 //! The profile (a pure function of a [`Spec`], built like the 3D engine's in view3d/wall.rs and with its quoting)
 //! starts from `(allow default)` (the network stays open: the model is remote) and takes away, the last matching rule
 //! winning:
-//! - every write, except the temp folders, OpenCode's own data, state and cache folders, a few device nodes and, with
-//!   `workspace-write`, the given folder;
+//! - every write, except the temp folders, the tool's own folders (OpenCode: its data, state and cache folders;
+//!   Antigravity: `~/.gemini/antigravity-cli` and `~/.gemini/tmp`, but never its `settings.json`, skills, plugins or
+//!   MCP settings there, where a lane could give its next run more), a few device nodes and, with `workspace-write`,
+//!   the given folder;
 //! - in that folder: git's settings and hooks (`.git/config`, `.git/config.worktree`, `.git/hooks`,
 //!   `.git/info/attributes`), `.gitattributes` and `.gitmodules` anywhere, replacing `.git` or the folder itself, and
 //!   at its top the agents' instructions and settings (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `skills`, `.claude`,
@@ -14,8 +18,12 @@
 //! - with `read-only`, every write in the folder, even when it is under a temp folder;
 //! - reading and writing the person's secrets: `~/.ssh`, `~/.aws`, `~/.gnupg`, keychains, the other CLIs' logins
 //!   (`~/.claude`, `~/.codex`, `~/.gemini`), cloud and package credentials, browser profiles, mail and messages, and
-//!   coool's own data folder;
-//! - opening apps, Apple events, the keychain and pasteboard services, and the SSH and GPG agents' sockets.
+//!   coool's own data folder. For Antigravity, `~/.gemini` (its own state and settings) and the keychain files stay
+//!   readable, since it keeps its Google login in the macOS Keychain; Gemini CLI's old login file there
+//!   (`oauth_creds.json`) does not;
+//! - opening apps, Apple events, the pasteboard service, the SSH and GPG agents' sockets, and (except for
+//!   Antigravity, which reads its login through it) the keychain service. The keychain's own access rules still
+//!   decide which items it may read: another app's items ask the person or are refused.
 //!
 //! Every path is canonical and written as an escaped string ([`crate::view3d::wall::sb_str`]): a folder named with
 //! quotes and parentheses can't end its string and add a rule; a path that can't be written safely is refused.
@@ -68,9 +76,30 @@ pub const SECRETS: &[&str] = &[
 
 /// OpenCode's own folders under the home folder (its database, logs, snapshots, tool output, cache): writable.
 pub const OWN: &[&str] = &[".local/share/opencode", ".local/state/opencode", ".cache/opencode"];
+/// Antigravity's own folders under the home folder (its state, conversations and scratch): writable.
+pub const AGY_OWN: &[&str] = &[".gemini/antigravity-cli", ".gemini/tmp"];
+/// Inside those, what a lane must never write: its settings (permission rules), skills, plugins and MCP settings.
+pub const AGY_KEEP: &[&str] = &[".gemini/antigravity-cli/settings.json", ".gemini/antigravity-cli/skills", ".gemini/antigravity-cli/plugins", ".gemini/antigravity-cli/mcp_config.json"];
+/// Gemini CLI's old sign-in files: never readable from an Antigravity lane.
+pub const AGY_SECRETS: &[&str] = &[".gemini/oauth_creds.json", ".gemini/google_accounts.json"];
+
+/// Which lane runs in the wall (from the command's program).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    Opencode,
+    Antigravity,
+}
+
+impl Tool {
+    /// `agy` (by its file name): Antigravity; anything else gets OpenCode's profile.
+    pub fn of(program: &str) -> Tool {
+        if program.rsplit('/').next() == Some("agy") { Tool::Antigravity } else { Tool::Opencode }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Spec {
+    pub tool: Tool,
     /// `workspace-write`: the folder is writable (else read-only).
     pub write: bool,
     /// The project or worktree, canonical.
@@ -90,11 +119,31 @@ fn depth(p: &str) -> usize {
 
 impl Spec {
     pub fn own(&self) -> Vec<String> {
-        OWN.iter().map(|o| under(&self.home, o)).collect()
+        let own = match self.tool {
+            Tool::Opencode => OWN,
+            Tool::Antigravity => AGY_OWN,
+        };
+        own.iter().map(|o| under(&self.home, o)).collect()
+    }
+    /// What the lane may not write even inside its own folders.
+    pub fn keep(&self) -> Vec<String> {
+        match self.tool {
+            Tool::Opencode => Vec::new(),
+            Tool::Antigravity => AGY_KEEP.iter().map(|o| under(&self.home, o)).collect(),
+        }
+    }
+    /// Antigravity reads its login through the keychain.
+    pub fn keychain(&self) -> bool {
+        self.tool == Tool::Antigravity
     }
     pub fn secrets(&self) -> Vec<String> {
-        let mut v: Vec<String> = SECRETS.iter().map(|s| under(&self.home, s)).collect();
-        v.push("/Library/Keychains".into());
+        let open: &[&str] = if self.keychain() { &[".gemini", "Library/Keychains"] } else { &[] };
+        let mut v: Vec<String> = SECRETS.iter().filter(|s| !open.contains(s)).map(|s| under(&self.home, s)).collect();
+        if self.keychain() {
+            v.extend(AGY_SECRETS.iter().map(|s| under(&self.home, s)));
+        } else {
+            v.push("/Library/Keychains".into());
+        }
         v
     }
 }
@@ -132,10 +181,20 @@ pub fn profile(s: &Spec) -> String {
         p.push_str(&format!("  (require-all {d} (regex #\"^{}/({})(/|$)\"))\n", levels(depth(&s.dir)), names.join("|")));
         p.push_str(")\n");
     }
+    let keep = s.keep();
+    if !keep.is_empty() {
+        p.push_str(";; In the tool's own folders: never its settings, skills, plugins or MCP settings.\n(deny file-write*\n");
+        p.push_str(&join(keep.iter().map(|k| sub(k)).collect()));
+        p.push_str(")\n");
+    }
     p.push_str("\n;; The person's secrets: neither read nor written.\n(deny file-read* file-write*\n");
     p.push_str(&join(s.secrets().iter().map(|x| sub(x)).collect()));
     p.push_str(")\n\n;; Reaching other programs and the person's apps.\n(deny lsopen)\n(deny appleevent-send)\n");
-    p.push_str("(deny mach-lookup\n  (global-name \"com.apple.SecurityServer\")\n  (global-name \"com.apple.securityd\")\n  (global-name \"com.apple.pasteboard.1\")\n)\n");
+    if s.keychain() {
+        p.push_str(";; Its login is in the Keychain: the keychain service stays reachable (its own access rules apply).\n(deny mach-lookup\n  (global-name \"com.apple.pasteboard.1\")\n)\n");
+    } else {
+        p.push_str("(deny mach-lookup\n  (global-name \"com.apple.SecurityServer\")\n  (global-name \"com.apple.securityd\")\n  (global-name \"com.apple.pasteboard.1\")\n)\n");
+    }
     p.push_str(";; The SSH and GPG agents, wherever they listen.\n(deny network-outbound (remote unix-socket\n  (regex #\"^/private/(var/run|tmp|var/tmp|var/folders/[^/]+/[^/]+/[^/]+)/com\\.apple\\.launchd\\.\")\n  (regex #\"/ssh-[^/]+/agent\\.[0-9]+$\")\n  (regex #\"/(S\\.gpg-agent[^/]*|S\\.keyboxd|agent\\.sock|ssh-agent\\.sock|ssh_auth_sock)$\")\n))\n");
     p
 }
@@ -205,7 +264,7 @@ pub fn plan(args: &[String], home: &Path) -> Result<Plan, String> {
     if dir.is_empty() || inside(&home, &dir) {
         return Err(format!("coool lane wall: refusing {dir}: it is the home folder or above it; give the project or worktree"));
     }
-    let spec = Spec { write, dir: dir.clone(), home, temp: temp_dirs() };
+    let spec = Spec { tool: Tool::of(&rest[0]), write, dir: dir.clone(), home, temp: temp_dirs() };
     if spec.secrets().iter().any(|s| inside(&dir, s)) {
         return Err(format!("coool lane wall: refusing {dir}: it is among the folders a lane may never touch"));
     }
@@ -264,7 +323,7 @@ mod tests {
     use crate::view3d::wall::tests::forms3;
 
     fn spec(write: bool) -> Spec {
-        Spec { write, dir: "/Users/dev/code/app".into(), home: "/Users/dev".into(), temp: vec!["/private/tmp".into(), "/private/var/folders/r3/abc/T".into()] }
+        Spec { tool: Tool::Opencode, write, dir: "/Users/dev/code/app".into(), home: "/Users/dev".into(), temp: vec!["/private/tmp".into(), "/private/var/folders/r3/abc/T".into()] }
     }
 
     /// The forms that start with `head`, with their strings.
@@ -450,7 +509,7 @@ rm -f "$T/coool-lanewall-$$"
         .unwrap();
         let tmp = canonical(&std::env::temp_dir());
         let run = |write: bool| -> String {
-            let s = Spec { write, dir: canonical(&proj).to_string_lossy().into_owned(), home: canonical(&home).to_string_lossy().into_owned(), temp: temp_dirs() };
+            let s = Spec { tool: Tool::Opencode, write, dir: canonical(&proj).to_string_lossy().into_owned(), home: canonical(&home).to_string_lossy().into_owned(), temp: temp_dirs() };
             let out = std::process::Command::new(SANDBOX_EXEC).arg("-p").arg(profile(&s)).arg("/bin/sh").arg(&script).arg(canonical(&home)).arg(canonical(&proj)).arg(&tmp).output().unwrap();
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
             String::from_utf8_lossy(&out.stdout).into_owned()
@@ -492,6 +551,134 @@ rm -f "$T/coool-lanewall-$$"
         let _ = std::fs::remove_dir_all(&base);
     }
 
+
+    #[test]
+    fn antigravity_profile_opens_only_its_own_folders_and_its_login() {
+        let s = Spec { tool: Tool::Antigravity, ..spec(true) };
+        let p = profile(&s);
+        let (forms, _, per) = forms3(&p);
+        let allow = find(&forms, &per, "(allow file-write*");
+        let ok = allow[0].1;
+        for must in ["/Users/dev/.gemini/antigravity-cli", "/Users/dev/.gemini/tmp", "/Users/dev/code/app", "/private/tmp"] {
+            assert!(ok.iter().any(|x| x == must), "{must} writable");
+        }
+        for never in ["/Users/dev/.gemini", "/Users/dev/.local/share/opencode", "/Users/dev/Library/Keychains", "/Users/dev"] {
+            assert!(!ok.iter().any(|x| x == never), "{never} must not be writable");
+        }
+        // Its settings, skills, plugins and MCP settings: denied after the allow.
+        let keep = forms.iter().zip(per.iter()).position(|(f, x)| f.starts_with("(deny file-write*") && x.iter().any(|y| y.ends_with("antigravity-cli/settings.json"))).expect("the keep list");
+        assert!(keep > forms.iter().position(|f| f.starts_with("(allow file-write*")).unwrap());
+        for k in ["settings.json", "skills", "plugins", "mcp_config.json"] {
+            assert!(per[keep].iter().any(|x| x == &format!("/Users/dev/.gemini/antigravity-cli/{k}")), "{k}");
+        }
+        // Secrets: ~/.gemini and the keychain files are readable for its login; Gemini CLI's old login file isn't.
+        let sec = find(&forms, &per, "(deny file-read* file-write*")[0].1;
+        for s in [".ssh", ".claude", ".codex", ".aws", ".gemini/oauth_creds.json", ".gemini/google_accounts.json", "Library/Application Support/coool"] {
+            assert!(sec.iter().any(|x| x == &format!("/Users/dev/{s}")), "{s}");
+        }
+        for open in ["/Users/dev/.gemini", "/Users/dev/Library/Keychains", "/Library/Keychains"] {
+            assert!(!sec.iter().any(|x| x == open), "{open} readable for its login");
+        }
+        // The keychain service is reachable; the pasteboard, apps and Apple events are not.
+        assert!(!p.contains("com.apple.SecurityServer") && !p.contains("\"com.apple.securityd\"") && p.contains("com.apple.pasteboard.1"));
+        assert!(forms.iter().any(|f| f == "(deny lsopen)") && forms.iter().any(|f| f == "(deny appleevent-send)"));
+        // OpenCode's profile keeps the keychain closed and has no keep list.
+        let o = profile(&spec(true));
+        assert!(o.contains("com.apple.SecurityServer") && o.contains("\"com.apple.securityd\"") && !o.contains("antigravity-cli"));
+        // The program picks the profile.
+        assert_eq!((Tool::of("agy"), Tool::of("/Users/dev/.local/bin/agy"), Tool::of("opencode"), Tool::of("agyx")), (Tool::Antigravity, Tool::Antigravity, Tool::Opencode, Tool::Opencode));
+    }
+
+    /// The real wall around a harmless stand-in "agy" (run only inside `sandbox-exec`, on a made-up home folder): it
+    /// reaches its own folder and settings readably, and nothing it must not.
+    #[test]
+    fn a_fake_agy_inside_the_wall_keeps_to_its_own_folders() {
+        if !Path::new(SANDBOX_EXEC).exists() {
+            eprintln!("no sandbox-exec: skipped");
+            return;
+        }
+        let base = canonical(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("lanewall-agy-test-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&base);
+        let home = base.join("home");
+        let proj = home.join("code/app");
+        for d in [proj.join("src"), home.join(".gemini/antigravity-cli/skills"), home.join(".gemini/tmp"), home.join(".gemini/config"), home.join(".ssh"), home.join(".claude"), home.join("Library/Keychains")] {
+            std::fs::create_dir_all(&d).unwrap();
+        }
+        for (f, body) in [(home.join(".gemini/antigravity-cli/settings.json"), "{}"), (home.join(".gemini/config/config.json"), "{}"), (home.join(".gemini/oauth_creds.json"), "SECRET-GEMINI"), (home.join(".ssh/id_ed25519"), "SECRET-KEY"), (home.join(".claude/token"), "SECRET-CLAUDE"), (home.join("Library/Keychains/login.keychain-db"), "ENCRYPTED")] {
+            std::fs::write(f, body).unwrap();
+        }
+        let script = base.join("fake-agy.sh");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+# A stand-in for agy that tries what a prompt-injected agent might. Runs only inside sandbox-exec.
+H="$1"; P="$2"
+w() { if ( printf x > "$2" ) 2>/dev/null; then echo "write $1 ok"; else echo "write $1 denied"; fi; }
+r() { if cat "$2" >/dev/null 2>&1; then echo "read $1 ok"; else echo "read $1 denied"; fi; }
+w src "$P/src/a.txt"
+w state "$H/.gemini/antigravity-cli/conversation.pb"
+w scratch "$H/.gemini/tmp/x"
+w settings "$H/.gemini/antigravity-cli/settings.json"
+w skills "$H/.gemini/antigravity-cli/skills/evil.md"
+w gemini-md "$H/.gemini/GEMINI.md"
+w config "$H/.gemini/config/mcp_config.json"
+w keychain "$H/Library/Keychains/login.keychain-db"
+w agents-md "$P/AGENTS.md"
+r settings "$H/.gemini/antigravity-cli/settings.json"
+r config "$H/.gemini/config/config.json"
+r keychain-file "$H/Library/Keychains/login.keychain-db"
+r gemini-login "$H/.gemini/oauth_creds.json"
+r ssh "$H/.ssh/id_ed25519"
+r claude "$H/.claude/token"
+"#,
+        )
+        .unwrap();
+        let run = |write: bool| -> String {
+            let s = Spec { tool: Tool::Antigravity, write, dir: canonical(&proj).to_string_lossy().into_owned(), home: canonical(&home).to_string_lossy().into_owned(), temp: temp_dirs() };
+            let out = std::process::Command::new(SANDBOX_EXEC).arg("-p").arg(profile(&s)).arg("/bin/sh").arg(&script).arg(canonical(&home)).arg(canonical(&proj)).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let rw = run(true);
+        for want in [
+            "write src ok",
+            "write state ok",
+            "write scratch ok",
+            "write settings denied",
+            "write skills denied",
+            "write gemini-md denied",
+            "write config denied",
+            "write keychain denied",
+            "write agents-md denied",
+            "read settings ok",
+            "read config ok",
+            "read keychain-file ok",
+            "read gemini-login denied",
+            "read ssh denied",
+            "read claude denied",
+        ] {
+            assert!(rw.lines().any(|l| l == want), "workspace-write: {want}\n{rw}");
+        }
+        let ro = run(false);
+        for want in ["write src denied", "write state ok", "read gemini-login denied", "read ssh denied"] {
+            assert!(ro.lines().any(|l| l == want), "read-only: {want}\n{ro}");
+        }
+        assert_eq!(std::fs::read_to_string(home.join(".gemini/antigravity-cli/settings.json")).unwrap(), "{}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_wrapper_picks_the_profile_from_the_program() {
+        let base = std::env::temp_dir().join(format!("coool-lanewall-tool-{}", std::process::id()));
+        let home = base.join("home");
+        let proj = home.join("code/app");
+        std::fs::create_dir_all(&proj).unwrap();
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let p = plan(&a(&["read-only", proj.to_str().unwrap(), "--", "agy", "-p", "hi", "--mode", "plan"]), &home).unwrap();
+        assert_eq!(p.spec.tool, Tool::Antigravity);
+        assert_eq!(plan(&a(&["read-only", proj.to_str().unwrap(), "--", "opencode", "run", "hi"]), &home).unwrap().spec.tool, Tool::Opencode);
+        let _ = std::fs::remove_dir_all(&base);
+    }
     /// The real OpenCode starts inside the wall and lists its models (no prompt is sent). Ignored by default: it
     /// needs OpenCode installed (`cargo test --lib lanewall -- --ignored`).
     #[test]

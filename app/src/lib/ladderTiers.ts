@@ -10,7 +10,7 @@ import type { Provider } from "./types";
 /** The feature's name everywhere it shows (rename here and in crates/core/src/ladder/mod.rs). */
 export const LADDER = "Ladder";
 /** What it does for the person, in one line (mechanism only: no claimed savings). */
-export const LADDER_LINE = "The chat's model plans and checks; helpers on the cheapest model that can carry each piece (Claude, Codex, OpenCode or Gemini) do the work, several at once, spread over the plan with the most room, and results are checked before they are reported.";
+export const LADDER_LINE = "The chat's model plans and checks; helpers on the cheapest model that can carry each piece (Claude, Codex, OpenCode or Antigravity) do the work, several at once, spread over the plan with the most room, and results are checked before they are reported.";
 
 export type LadderRole = "mid" | "small" | "bulk";
 export const ROLES: LadderRole[] = ["mid", "small", "bulk"];
@@ -46,7 +46,7 @@ export interface LadderOptions {
   tiers: LadderTier[];
   /** The other CLI's lanes (`codex exec` / `claude -p`). */
   cross?: LadderTier[];
-  /** Helper-only lanes: OpenCode (`opencode run`, inside coool's wall) and Gemini CLI (`gemini -p`). */
+  /** Helper-only lanes, both inside coool's wall: OpenCode (`opencode run`) and Antigravity (`agy -p`). */
   extra?: ExtraLanes[];
   /** Image generation (Codex's built-in image tool). */
   image?: ImageLane | null;
@@ -62,10 +62,14 @@ export interface LadderOptions {
   bypass_helpers?: boolean;
 }
 
-/** A CLI that only ever runs as a lane, never leads a chat. */
-export type ExtraCli = "opencode" | "gemini";
-export const EXTRA_CLIS: ExtraCli[] = ["opencode", "gemini"];
-export const EXTRA_NAME: Record<ExtraCli, string> = { opencode: "OpenCode", gemini: "Gemini CLI" };
+/** A CLI that only ever runs as a lane, never leads a chat. Antigravity is Google's `agy` (it replaced Gemini CLI
+ * for personal Google accounts). */
+export type ExtraCli = "opencode" | "antigravity";
+export const EXTRA_CLIS: ExtraCli[] = ["opencode", "antigravity"];
+export const EXTRA_NAME: Record<ExtraCli, string> = { opencode: "OpenCode", antigravity: "Antigravity" };
+/** Any CLI a helper runs on: a chat provider's, or a helper-only one. */
+export type LaneCliId = Provider | ExtraCli;
+export const CLI_NAME: Record<LaneCliId, string> = { claude: "Claude", codex: "Codex", ...EXTRA_NAME };
 
 export interface ExtraLanes {
   cli: ExtraCli;
@@ -249,7 +253,7 @@ export function imageLane(provider: Provider, lead: string | null, codexSeen: Mo
   return c ? { provider: "codex", model: c.model, label: c.label } : null;
 }
 
-// ---------- helper-only lanes: OpenCode and Gemini CLI ----------
+// ---------- helper-only lanes: OpenCode and Antigravity ----------
 
 /** Which lane roles a lead may hand to a helper-only CLI, never above it: an Opus/Fable or top Codex lead gets peer,
  * exec and bulk; a Sonnet or Terra lead exec and bulk; a Haiku or Luna lead bulk only. */
@@ -297,18 +301,34 @@ export function opencodeTable(provider: Provider, lead: string | null, listed: M
   });
 }
 
-/** Gemini CLI's lanes, by the model aliases it documents: peer = `pro` (its strongest), bulk = `flash`. */
-export function geminiTable(provider: Provider, lead: string | null): LadderTier[] {
-  const all: LadderTier[] = [
-    { role: "peer", model: "pro", label: "Gemini Pro" },
-    { role: "bulk", model: "flash", label: "Gemini Flash" },
-  ];
-  const ok = extraRoles(provider, lead);
-  return all.filter((t) => ok.includes(t.role));
+/** The model ids Antigravity documents (https://antigravity.google/docs/models/, /docs/cli/headless/). */
+export const AGY_DOCUMENTED = { peer: "gemini-4-neon-xhigh", bulk: "gemini-4-hydrogen-medium" } as const;
+
+/** "gemini-4-neon-xhigh" -> "Gemini 4 Neon"; "gemini-3.8-flash" -> "Gemini 3.8 Flash". */
+export function agyLabel(id: string): string {
+  const parts = id.split("-").filter((w) => !/^(x?high|medium|low|minimal)$/.test(w));
+  return parts.map((w) => (w[0] && /[a-z]/.test(w[0]) ? w[0].toUpperCase() + w.slice(1) : w)).join(" ");
+}
+
+/**
+ * Antigravity's lanes. With the ids `agy models` listed: peer = a Neon (its strongest Gemini), else Carbon, else a Pro;
+ * bulk = the newest Flash, else Hydrogen (every plan has it). With nothing listed: the documented ids only. Only the
+ * roles `extraRoles` allows for this lead.
+ */
+export function antigravityTable(provider: Provider, lead: string | null, listed: ModelChoice[] = []): LadderTier[] {
+  const ids = listed.map((m) => m.id).filter((id) => /^gemini-/.test(id));
+  const first = (re: RegExp, pref?: string) => (pref && ids.includes(pref) ? pref : ids.filter((id) => re.test(id)).sort((a, b) => version(b) - version(a))[0]);
+  const pick: Partial<Record<TierRole, string | undefined>> = ids.length
+    ? { peer: first(/neon/, AGY_DOCUMENTED.peer) ?? first(/carbon/) ?? first(/pro/), bulk: first(/flash/) ?? first(/hydrogen/, AGY_DOCUMENTED.bulk) }
+    : { peer: AGY_DOCUMENTED.peer, bulk: AGY_DOCUMENTED.bulk };
+  return extraRoles(provider, lead).flatMap((role) => {
+    const id = pick[role];
+    return id ? [{ role, model: id, label: agyLabel(id) }] : [];
+  });
 }
 
 /** The role a delegate's model plays in a chat's table (the first role it holds), or null when it is off the table. */
-export function roleOf(tiers: LadderTier[] | null | undefined, model: string | null | undefined, provider: Provider): TierRole | null {
+export function roleOf(tiers: LadderTier[] | null | undefined, model: string | null | undefined, provider: LaneCliId): TierRole | null {
   if (!tiers?.length || !model) return null;
   const exact = tiers.find((t) => t.model === model);
   if (exact) return exact.role;
@@ -351,9 +371,9 @@ export interface Delegate {
   id: string;
   model: string | null;
   role: TierRole | "image" | null;
-  /** Which CLI ran it: the lead's own (Agent tool / spawn_agent), the other one (`codex exec`, `claude -p`), or a
-   * `spawn`ed coool chat on either. */
-  provider: Provider;
+  /** Which CLI ran it: the lead's own (Agent tool / spawn_agent), the other one (`codex exec`, `claude -p`), a
+   * helper-only one (`opencode run`, `agy -p`), or a `spawn`ed coool chat on Claude or Codex. */
+  provider: LaneCliId;
   /** How it ran: a native sub-agent, a shell lane, or a coool chat. */
   via: "agent" | "lane" | "spawn";
   tokens: number;
@@ -365,7 +385,7 @@ export interface Delegate {
 export interface Tally {
   delegates: Delegate[];
   /** Per model, in first-seen order: how many delegates and their tokens. */
-  byModel: { model: string; role: TierRole | "image" | null; provider: Provider; count: number; tokens: number }[];
+  byModel: { model: string; role: TierRole | "image" | null; provider: LaneCliId; count: number; tokens: number }[];
   /** Delegates whose model is not cheaper than the lead's (should not happen with Ladder on). */
   onLead: number;
   /**
@@ -380,8 +400,9 @@ export interface Tally {
 const AGENT = /^(task|agent|subagent|spawn_agent)$/i;
 /** coool's own helper tool (`mcp__coool-ladder__spawn`, Codex's `coool-ladder.spawn`). */
 const SPAWN = /coool-ladder(__|\.|\/)spawn$/i;
-/** A cross-provider lane run from the shell: `codex exec -m <model> …` or `claude -p … --model <model>`. */
-export function laneOf(cmd: string): { provider: Provider; model: string | null; image: boolean } | null {
+/** A lane run from the shell: `codex exec -m <model> …`, `claude -p … --model <model>`, `opencode run -m <model> …`
+ * or `agy -p … --model <model>` (the last two inside coool's wall). */
+export function laneOf(cmd: string): { provider: LaneCliId; model: string | null; image: boolean } | null {
   const c = cmd.replace(/\\\n/g, " ");
   const codex = /(^|[\s;&|(])codex\s+(exec|e)\b/.exec(c);
   if (codex) {
@@ -392,6 +413,16 @@ export function laneOf(cmd: string): { provider: Provider; model: string | null;
   if (claude) {
     const m = /\s--model[=\s]+["']?([\w.:-]+)/.exec(c.slice(claude.index));
     return { provider: "claude", model: m ? m[1] : null, image: false };
+  }
+  const oc = /(^|[\s;&|('"])(?:[\w./~-]*\/)?opencode\s+run\b/.exec(c);
+  if (oc) {
+    const m = /\s(?:-m|--model)[=\s]+["']?([\w.:/-]+)/.exec(c.slice(oc.index));
+    return { provider: "opencode", model: m ? m[1] : null, image: false };
+  }
+  const agy = /(^|[\s;&|('"])(?:[\w./~-]*\/)?agy\s+(?:[^;&|]*\s)?(-p|--print|--prompt)\b/.exec(c);
+  if (agy) {
+    const m = /\s--model[=\s]+["']?([\w.:/-]+)/.exec(c.slice(agy.index));
+    return { provider: "antigravity", model: m ? m[1] : null, image: false };
   }
   return null;
 }
@@ -427,7 +458,7 @@ export interface TallyExtra {
    * The lead's shell helpers by the call that started them (`Session.lanes`, crates/core/src/lanes.rs): one per
    * launch (a loop of two is two), with the model it ran on, how it stands, when it ended and its tokens.
    */
-  lanes?: Record<string, { provider: Provider; model: string | null; image: boolean; state: string; ended: number | null; tokens?: number }[]>;
+  lanes?: Record<string, { provider: LaneCliId; model: string | null; image: boolean; state: string; ended: number | null; tokens?: number }[]>;
   /** Background Agent calls by call id: when the helper returned (null while it runs), whether it succeeded, its model and tokens. */
   returned?: Record<string, { end: number | null; ok: boolean | null; model?: string | null; tokens?: number }>;
   /** Items after the turn, up to the next helper launch: the lead's checks after a background helper returned land there. */
@@ -459,11 +490,11 @@ const askedModel = (input: unknown): string | null => {
  * really answered on when the CLI reported it, else the one asked for), their tokens (Claude Code's count per
  * delegate), and the lead's own test runs, diffs and reads after the first delegate began. Nothing is estimated.
  */
-export function turnTally(items: TallyItem[], agents: Record<string, TallyAgentUse | undefined>, o: { provider: Provider; lead: string | null; tiers: LadderTier[] | null; cross?: LadderTier[] | null }, extra: TallyExtra = {}): Tally {
+export function turnTally(items: TallyItem[], agents: Record<string, TallyAgentUse | undefined>, o: { provider: Provider; lead: string | null; tiers: LadderTier[] | null; cross?: LadderTier[] | null; extra?: ExtraLanes[] | null }, extra: TallyExtra = {}): Tally {
   const tools = items.filter((i): i is Extract<TallyItem, { kind: "tool" }> => i.kind === "tool");
   const top = tools.filter((t) => t.parent === null);
   const calls = top.filter((t) => AGENT.test(t.name));
-  type Lane = { t: (typeof top)[number]; lane: { provider: Provider; model: string | null; image: boolean }; via: "lane" | "spawn" };
+  type Lane = { t: (typeof top)[number]; lane: { provider: LaneCliId; model: string | null; image: boolean }; via: "lane" | "spawn" };
   const lanes = top.flatMap((t): Lane[] => {
     if (SPAWN.test(t.name)) {
       const i = (t.input ?? {}) as { model?: unknown; provider?: unknown };
@@ -491,8 +522,8 @@ export function turnTally(items: TallyItem[], agents: Record<string, TallyAgentU
     const ok = background ? (bg ? bg.ok : null) : t.endTs === null ? null : t.ok;
     return { id: t.id, model, role: roleOf(o.tiers, model, o.provider), provider: o.provider, via: "agent", tokens: bg?.tokens || use?.total || sum, ok, tests: kids.length };
   });
-  const roleFor = (lane: { provider: Provider; model: string | null; image: boolean }) =>
-    lane.image ? "image" : roleOf(lane.provider === o.provider ? o.tiers : (o.cross ?? null), lane.model, lane.provider);
+  const roleFor = (lane: { provider: LaneCliId; model: string | null; image: boolean }) =>
+    lane.image ? "image" : roleOf(tableFor(lane.provider, o), lane.model, lane.provider);
   const crossed: Delegate[] = lanes.flatMap(({ t, lane, via }): Delegate[] => {
     // Each launch once: a loop or `a & b` starts several from one call (as the backend read them).
     const known = via === "lane" ? extra.lanes?.[t.id] : undefined;
@@ -511,10 +542,11 @@ export function turnTally(items: TallyItem[], agents: Record<string, TallyAgentU
   const delegates = [...native, ...crossed].sort((a, b) => callTs(a.id) - callTs(b.id));
   const byModel: Tally["byModel"] = [];
   // One row per model; Claude's alias and full id of one family ("haiku", "claude-haiku-5-5") are the same row.
-  const same = (a: string, b: string) => a === b || (o.provider === "claude" && a !== "unknown" && b !== "unknown" && modelFamily(a) === modelFamily(b));
+  // Only Claude's: two Codex or OpenCode models are never one row.
+  const same = (a: string, b: string, p: LaneCliId) => a === b || (p === "claude" && a !== "unknown" && b !== "unknown" && modelFamily(a) === modelFamily(b));
   for (const d of delegates) {
     const k = d.model ?? "unknown";
-    const row = byModel.find((r) => r.provider === d.provider && (r.role === "image") === (d.role === "image") && same(r.model, k));
+    const row = byModel.find((r) => r.provider === d.provider && (r.role === "image") === (d.role === "image") && same(r.model, k, d.provider));
     if (row) {
       row.count++;
       row.tokens += d.tokens;
@@ -553,24 +585,38 @@ export function turnTally(items: TallyItem[], agents: Record<string, TallyAgentU
   };
 }
 
+/** The tier table a lane on `cli` was launched with: the lead's own, the other provider's, or a helper-only CLI's. */
+function tableFor(cli: LaneCliId, o: { provider: Provider; tiers: LadderTier[] | null; cross?: LadderTier[] | null; extra?: ExtraLanes[] | null }): LadderTier[] | null {
+  if (cli === o.provider) return o.tiers;
+  if (cli === "claude" || cli === "codex") return o.cross ?? null;
+  return o.extra?.find((e) => e.cli === cli)?.tiers ?? null;
+}
+
 /** "2 on Haiku 5.5, 1 on Sonnet 5.5" from a tally (labels via the tier table when the model is on it). */
-export function tallyModels(t: Tally, tiers: LadderTier[] | null, cross?: LadderTier[] | null, lead?: Provider): string {
+export function tallyModels(t: Tally, tiers: LadderTier[] | null, cross?: LadderTier[] | null, lead?: Provider, extra?: ExtraLanes[] | null): string {
   return t.byModel
     .map((r) => {
       if (r.role === "image") return `${r.count} image · ${r.provider === "codex" ? "GPT" : "Claude"}`;
-      const table = lead && r.provider !== lead ? cross : tiers;
-      const label = table?.find((x) => x.role === r.role && x.model === r.model)?.label ?? table?.find((x) => x.role === r.role)?.label ?? (r.model === "unknown" ? "an unreported model" : modelLabel(r.model));
-      const where = lead && r.provider !== lead ? ` (${r.provider === "codex" ? "Codex" : "Claude"})` : "";
+      const table = lead ? tableFor(r.provider, { provider: lead, tiers, cross, extra }) : tiers;
+      const label =
+        table?.find((x) => x.role === r.role && x.model === r.model)?.label ??
+        table?.find((x) => x.role === r.role)?.label ??
+        (r.model === "unknown" ? "an unreported model" : r.provider === "opencode" ? opencodeLabel(r.model) : r.provider === "antigravity" ? agyLabel(r.model) : modelLabel(r.model));
+      const where = lead && r.provider !== lead ? ` (${CLI_NAME[r.provider]})` : "";
       return `${r.count}${r.role ? ` ${r.role}` : ""} on ${label}${where}`;
     })
     .join(", ");
 }
 
-/** Helpers per provider ("3 Claude, 1 Codex"); empty when all ran on the lead's own CLI. */
-export function tallyProviders(t: Tally, lead: Provider): string {
-  const n = (p: Provider) => t.delegates.filter((d) => d.provider === p).length;
-  if (!t.delegates.some((d) => d.provider !== lead)) return "";
-  return (["claude", "codex"] as Provider[]).filter((p) => n(p)).map((p) => `${n(p)} ${p === "claude" ? "Claude" : "Codex"}`).join(", ");
+/** Helpers per provider, most first: "2 on Codex, 1 on Claude", or "3 on Claude" when all ran on one. */
+export function tallyProviders(t: Tally): string {
+  const counts = new Map<LaneCliId, number>();
+  for (const d of t.delegates) counts.set(d.provider, (counts.get(d.provider) ?? 0) + 1);
+  const order: LaneCliId[] = ["codex", "claude", "opencode", "antigravity"];
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || order.indexOf(a[0]) - order.indexOf(b[0]))
+    .map(([p, n]) => `${n} on ${CLI_NAME[p]}`)
+    .join(", ");
 }
 
 /**

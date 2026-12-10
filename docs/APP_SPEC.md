@@ -519,6 +519,49 @@ The content area is a `Surface`, so a second kind can come: the engine drawing w
 
 **Ladder** (the name is one constant: `LADDER` in `app/src/lib/ladderTiers.ts`, `NAME` in `crates/core/src/ladder/mod.rs`): the chat's own model leads and checks; cheaper models do the pieces, several at once, and results are checked before they are reported. coool hands every chat it starts a short delegation policy and a tier table at launch, through the CLI's own per-launch mechanisms (CHAT_SPEC "Ladder (launch)"); nothing in `~/.claude`, `~/.codex` or the project changes, and sessions run in the person's own terminal are never touched. On by default for new chats.
 
+### Ladder 3.1 (2026-12-10): Antigravity, every plan in the usage views, routing as a rule
+
+It changes Ladder 3 below where they differ. Owner feedback: Codex was barely used, OpenCode didn't show in usage, and there was no Google lane a personal account could use.
+
+- **Antigravity replaces Gemini CLI.** Since 2026-06-18 Gemini CLI doesn't serve personal Google accounts; they use Google's Antigravity CLI (`agy`). There is one Google provider everywhere: id `antigravity`, shown "Antigravity", binary `agy` (`LaneCli::Antigravity`). The `gemini` lane, its command and its Settings group are gone.
+  - An older chat's options with `"cli":"gemini"` still load: that entry is dropped (`Ladder.extra`), and an old lane record's CLI reads as unknown (`Lane.cli`).
+  - `can` with `gemini` answers no, "Gemini CLI lanes were replaced by Antigravity in this coool", and names `can antigravity`.
+  - Built from the docs only; `agy` is not installed on the owner's Mac. Sources: [install](https://antigravity.google/docs/install/), [headless](https://antigravity.google/docs/cli/headless/), [CLI reference](https://antigravity.google/docs/cli/reference/), [models](https://antigravity.google/docs/models/), [sandbox](https://antigravity.google/docs/sandbox?tab=cli), [README](https://github.com/google-antigravity/antigravity-cli), [the transition post](https://developers.googleblog.com/en/an-important-update-transitioning-gemini-cli-to-antigravity-cli/).
+  - Install: `curl -fsSL https://antigravity.google/cli/install.sh | bash`. Sign in: run `agy` once (it opens Google sign-in). Its login lives in the macOS Keychain; its state and settings live under `~/.gemini`.
+- **The Antigravity lane**, always inside coool's wall. Its own sandbox is opt-in and covers only its shell commands, so it can't confine the lane.
+  - The form: `'<coool>' --coool-lane-wall <read-only|workspace-write> "<dir>" -- agy -p "<brief>" --model <model> --mode <plan|accept-edits> --output-format text < /dev/null`.
+  - `read-only` goes with `--mode plan`. `workspace-write` goes with `--mode accept-edits`, which approves file edits; a headless run refuses anything else it would ask about. Only documented flags are used.
+  - The text never names `--dangerously-skip-permissions`, `--mode auto` or `always-proceed`; a test checks the policy for them.
+  - Models: peer `gemini-4-neon-xhigh` and bulk `gemini-4-hydrogen-medium` are the documented ids.
+    - When `agy models` has listed the account's ids, peer is a Neon (else Carbon, else a Pro) and bulk is the newest Flash (else Hydrogen). The usual "never above the lead" roles apply.
+    - The playbook tells the lead to run `agy models` once before its first Antigravity lane.
+  - The Jobs panel recognises `agy … -p/--print/--prompt …` (bare or behind the wall) and labels it "agy -p".
+- **The wall's Antigravity profile** (`lanewall.rs`, `Tool::of`: chosen when the command's program is `agy`). It has the same rules as OpenCode's, with these differences:
+  - Writable: `~/.gemini/antigravity-cli` and `~/.gemini/tmp`, not OpenCode's folders.
+  - Never writable, even there: its `settings.json` (permission rules), `skills`, `plugins` and `mcp_config.json`. `~/.gemini/GEMINI.md` and `~/.gemini/config` are readable, not writable.
+  - `~/.gemini` and the keychain files are readable. Gemini CLI's old `oauth_creds.json` and `google_accounts.json` are not.
+  - The keychain service (`com.apple.SecurityServer`, `com.apple.securityd`) is reachable, because its login is there. The keychain's own access rules still decide which items it may read: another app's items ask the person or are refused.
+  - Tests: the profile forms, and a harmless stand-in "agy" run only inside `sandbox-exec`.
+  - Not tested without the binary: whether the real `agy` reads and refreshes its Keychain login inside the wall. Keychain files are read-only there, and a refresh that writes the file directly would fail.
+- **Status** (`ladder_status`, every 10 minutes; no credential file is opened).
+  - Antigravity: `agy --version`, `agy usage --json` and `agy models`. It documents no status command, so it counts as signed in when either answers, as not signed in when either says authentication is required, and as unknown otherwise. Unknown is not offered.
+  - `agy usage --json`'s shape is undocumented. Its limits are read only when coool recognises the shape: a list of `{name|label|model, used_percent|remaining_fraction|remaining_percent, reset_time?}`. Otherwise the row says "Usage can't be read from here".
+  - OpenCode: also `opencode stats --days 30`, which is local and sends no prompt. coool reads Sessions, Messages, Total Cost, Input and Output.
+    - On 2026-12-10 it printed 0 sessions and $0.00.
+    - `budget` shows it as the account's `local_activity`, e.g. "$1.20 used through this Mac in the last 30 days (4 sessions)". Routing still treats OpenCode's usage as unknown; no percentage is made up.
+- **Usage views.** Each installed helper-only CLI gets a block after Claude's and Codex's: its name, plan, signed-in state and use (`lib/planRows.ts`, menubar `plan_rows`).
+  - The blocks appear in Settings > Usage, the rail's usage panel, the chat's Usage tab, Settings > Ladder's budget lines and the menu bar's plan rows.
+  - OpenCode's use is its local spend, with "Open console" (https://opencode.ai/console/go, the one page the opener may open besides claude.ai).
+  - A CLI that isn't installed has no block, so the Claude and Codex rows never move.
+- **Settings > Ladder.** OpenCode and Antigravity each show a status line: Ready / Not installed / Not signed in / Sign-in unknown. When a CLI isn't ready, the exact install and sign-in commands follow, each with a copy button.
+- **Routing is a rule.**
+  - The launch text names the current first lane per role, from the same ranking as `budget`'s `route` (`budget::first_choices`, set by the app in `Ladder.first` at launch). An example: "Now: exec and small to Codex `gpt-6.2-sol`; peer to Codex `gpt-6.2-astra`; bulk to Codex `gpt-6-luna`; mid stays on Claude `sonnet`. This changes: re-check `budget` before a multi-part job."
+  - A small, exec, bulk or peer piece goes to the first lane unless it can't be put in a self-contained brief. A diff review of finished work goes to another provider's peer lane.
+  - The rule now sits right under the tier table, before the per-helper rules.
+  - Chats started before the update keep their old text.
+  - Cost by the 4-characters rule: 1,040 tokens with Codex lanes and the tools (981 before); 1,332 with OpenCode and Antigravity lanes (1,232 with Gemini before). The playbook is 3,568 (3,303 before).
+- **Tally.** The turn line counts helpers by provider, most first ("5 helpers (2 on Codex, 1 on Claude, 1 on OpenCode, 1 on Antigravity)"), including OpenCode and Antigravity lanes, which it used to leave out. When all ran on one provider it says so ("3 on Claude"). Two different Codex models are no longer folded into one row.
+
 ### Ladder 3 (2026-12-10)
 
 Ladder 3 adds two helper-only lanes, OpenCode and Gemini CLI, and spreads work across every plan the person pays for, instead of leaning on the lead's own. It changes Ladder 2 where they differ.

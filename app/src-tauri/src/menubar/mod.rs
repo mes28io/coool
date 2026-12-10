@@ -24,7 +24,7 @@ pub mod stats;
 mod ui;
 
 use agents::{Agents, ChatIn, ChatRun, Cli, In, Run};
-use model::{Mode, Prefs, Reading, Usage};
+use model::{Mode, PlanRow, Prefs, Reading, Usage};
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex};
@@ -40,6 +40,8 @@ struct State {
     open: bool,
     agents: Agents,
     usage: Vec<Usage>,
+    /// The helper-only plans (OpenCode, Antigravity) whose CLI is installed.
+    plans: Vec<PlanRow>,
     reading: Reading,
     /// What the sampler did: samples taken, time spent in them (ns), its current interval (ms, 0: none).
     samples: u64,
@@ -71,7 +73,7 @@ pub fn hidden_by_env() -> bool {
 pub fn init(app: &AppHandle, prefs: Prefs, test: bool, enabled: bool) {
     let _ = APP.set(app.clone());
     let hidden = test || hidden_by_env();
-    *STATE.lock().unwrap() = Some(State { prefs: prefs.clone(), hidden, test, shown: false, open: false, agents: Agents::default(), usage: Vec::new(), reading: Reading::default(), samples: 0, busy_ns: 0, interval_ms: 0, seq: 0 });
+    *STATE.lock().unwrap() = Some(State { prefs: prefs.clone(), hidden, test, shown: false, open: false, agents: Agents::default(), usage: Vec::new(), plans: Vec::new(), reading: Reading::default(), samples: 0, busy_ns: 0, interval_ms: 0, seq: 0 });
     if !enabled {
         return;
     }
@@ -116,7 +118,7 @@ pub fn shutdown() {
 }
 
 /// From each refresh: coool's sessions and chats, and plan usage.
-pub(crate) fn on_sessions(rows: &[(String, coool_core::model::Session, Option<coool_core::insights::Insight>)], chats: &[(usize, coool_core::chat::ChatState, bool, Option<u32>, coool_core::model::Provider)], usage: [Option<&coool_core::usage::PlanUsage>; 2], show_automation: bool) {
+pub(crate) fn on_sessions(rows: &[(String, coool_core::model::Session, Option<coool_core::insights::Insight>)], chats: &[(usize, coool_core::chat::ChatState, bool, Option<u32>, coool_core::model::Provider)], usage: [Option<&coool_core::usage::PlanUsage>; 2], plans: Vec<PlanRow>, show_automation: bool) {
     use coool_core::chat::ChatState;
     use coool_core::model::{Origin, Provider, Status};
     if STATE.lock().map(|g| g.as_ref().is_none_or(|s| !s.shown)).unwrap_or(true) {
@@ -171,9 +173,10 @@ pub(crate) fn on_sessions(rows: &[(String, coool_core::model::Session, Option<co
         .collect();
     with(|s| {
         let changed = s.agents != a;
-        if changed || s.usage != usage {
+        if changed || s.usage != usage || s.plans != plans {
             s.agents = a;
             s.usage = usage;
+            s.plans = plans;
             kick(s);
         }
     });
@@ -299,6 +302,7 @@ fn sampler() {
         let (model, busy) = with(|s| {
             r.agents = s.agents.clone();
             r.usage = s.usage.clone();
+            r.plans = s.plans.clone();
             s.reading = r.clone();
             if due {
                 s.samples += 1;
@@ -490,4 +494,28 @@ fn compare() -> Result<serde_json::Value, String> {
         "disk_free": { "ours": disk.free, "df": df_free },
         "load": stats::load_avg(),
     }))
+}
+
+/// The menu's rows for the helper-only plans (OpenCode, Antigravity) from Ladder's CLI status: only a CLI that is
+/// installed has a row, so Claude's and Codex's rows stay where they are otherwise.
+pub(crate) fn plan_rows(st: &crate::ladder::Status) -> Vec<PlanRow> {
+    let mut out = Vec::new();
+    let sign = |c: &coool_core::ladder::budget::Cli, plan: &str| match c.logged_in {
+        Some(true) => c.plan.clone().unwrap_or_else(|| plan.to_string()),
+        Some(false) => "Not signed in".to_string(),
+        None => "Sign-in unknown".to_string(),
+    };
+    if st.opencode.installed {
+        let detail = match &st.opencode_spend {
+            Some(s) => model::capital(&s.line()),
+            None => "Usage can't be read from here".into(),
+        };
+        out.push(PlanRow { id: "use:opencode".into(), name: "OpenCode".into(), value: sign(&st.opencode, "OpenCode Go"), detail: Some(detail) });
+    }
+    if st.antigravity.installed {
+        let ws: Vec<String> = st.antigravity_usage.iter().flatten().filter_map(|w| w.used_percent.map(|p| format!("{} {}% left", w.label, (100.0 - p.clamp(0.0, 100.0)).round()))).collect();
+        let detail = if ws.is_empty() { "Usage can't be read from here".to_string() } else { ws.join(" · ") };
+        out.push(PlanRow { id: "use:antigravity".into(), name: "Antigravity".into(), value: sign(&st.antigravity, "Signed in"), detail: Some(detail) });
+    }
+    out
 }
