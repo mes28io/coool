@@ -12,6 +12,7 @@ import { useMotion } from "./lib/motion";
 import { coverOf, useUpdates, watchUpdates } from "./lib/update";
 import { UpdateScreen } from "./components/UpdateScreen";
 import { matchShortcut } from "./lib/shortcuts";
+import { useFlowKeys } from "./lib/flow";
 import { syncWindow } from "./lib/boot";
 import { glassActive, useGlassHoles } from "./lib/glass";
 import { Backdrop } from "./components/Backdrop";
@@ -236,6 +237,7 @@ export default function App() {
   const historyOpen = useStore((s) => s.history !== null);
   const covered = settingsOpen || needsOpen || historyOpen;
   useShortcuts();
+  useFlowKeys();
   useBackendEvents();
   useMarkSeen();
   const reduceMotion = useMotion().reduce;

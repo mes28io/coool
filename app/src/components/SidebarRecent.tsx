@@ -67,6 +67,8 @@ interface StoreSide {
 
 /** Sort times kept across renders (the "order changes only when a status changes" rule). */
 let stamps = new Map<string, Stamp>();
+/** A session's sort time in Recent (lib/flow.ts walks the list in this order), or null before the view has listed it. */
+export const recentStampAt = (key: string): number | null => stamps.get(key)?.at ?? null;
 
 function useStoreSide(digest: ChatDigest): StoreSide {
   const sessions = useStore((s) => s.sessions);
