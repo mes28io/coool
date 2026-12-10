@@ -294,6 +294,25 @@ impl Notifier {
     }
 }
 
+impl Notifier {
+    /// A watched pull request needs the person (pr.rs: failed checks, changes requested, a comment, conflicts): goes
+    /// out like a "needs you" one (that switch, its sound, "only when coool isn't in front"); a click opens the chat.
+    pub fn on_pr(&self, chat: usize, session: Option<&str>, title: &str, body: &str) {
+        let p = self.prefs.lock().unwrap().clone();
+        if !should(Kind::NeedsYou, &p, self.focused.load(std::sync::atomic::Ordering::Relaxed)) {
+            return;
+        }
+        let sound = self.sound_now(Kind::NeedsYou);
+        let target = Target { kind: "pr".into(), chat: Some(chat), session: session.map(str::to_string), request: None, pid: std::process::id() };
+        let (t, b) = (title.to_string(), body.to_string());
+        std::thread::spawn(move || {
+            if let Err(e) = post(&t, &b, &sound, &target) {
+                log(&format!("post failed: {e}"));
+            }
+        });
+    }
+}
+
 /// What a notification points at, kept in its `userInfo` (JSON under [`INFO_KEY`]) for a click.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Target {

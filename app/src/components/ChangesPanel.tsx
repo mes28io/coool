@@ -21,6 +21,7 @@ import { ago } from "../lib/format";
 import { useStore } from "../store";
 import { DiffBody, StatusMark } from "./DiffView";
 import { IAlert, ICheck, IChevron, IClose, ICommit, ICopy, IExternal, IGear, IReturn, ISplitRight } from "./icons";
+import { ChatPrChip, PrAutoToggle, ShipActions } from "./PrShip";
 import { Button, cx, IconButton, Popover, Segmented } from "./primitives";
 
 
@@ -154,12 +155,13 @@ export function ChangesPanel({
         <Segmented size="sm" value={turnN ? ("turn" as string) : scope} options={[...scopeOpts, ...(turnN ? [{ value: "turn", label: <span>Turn {turnN}</span>, title: turn?.prompt ?? "" }] : [])]} onChange={(v) => v !== "turn" && onScope(v as Scope)} />
         <TurnPicker data={data} scope={scope} onScope={onScope} />
         <span className="flex-1" />
+        <ChatPrChip chat={chat} cwd={target?.cwd ?? data?.root ?? null} compact />
         {canSplit && (
           <IconButton title={sideBySide ? "Unified view" : "Side by side"} active={sideBySide} onClick={() => (setSplit(!split), setSplitPref(!split))}>
             <ISplitRight size={15} />
           </IconButton>
         )}
-        <PanelMenu />
+        <PanelMenu chat={chat} />
         <IconButton title="Close (Esc)" onClick={onClose}>
           <IClose size={14} />
         </IconButton>
@@ -326,7 +328,7 @@ function TurnPicker({ data, scope, onScope }: { data: ChangeSet | null; scope: S
   );
 }
 
-function PanelMenu() {
+function PanelMenu({ chat }: { chat: Chat | null }) {
   const [open, setOpen] = useState(false);
   const [tell, setTell] = useState(tellAgentPref);
   return (
@@ -351,6 +353,7 @@ function PanelMenu() {
             <span className="block text-dim">A short note so it doesn't redo what you took out: at its next step while it works, or with its next turn.</span>
           </span>
         </label>
+        {chat && <PrAutoToggle chat={chat} />}
       </Popover>
     </div>
   );
@@ -701,7 +704,10 @@ function FileMenu({ f, onCopied, onOpen, root }: { f: FileChange; onCopied: () =
   );
 }
 
-/** Staged files and the commit message; Commit only on the person's click, never a push. */
+/**
+ * Staged files and the commit message; Commit only on the person's click. The ship buttons under it (PrShip.tsx: commit
+ * and push, push, open a pull request) are each the person's click too (APP_SPEC "Push and pull requests").
+ */
 function CommitBox({ data, chat, cwd, readOnly, onDone }: { data: ChangeSet; chat: Chat | null; cwd: string; readOnly: boolean; onDone: (o: Outcome) => void }) {
   const staged = data.git?.staged ?? [];
   const [msg, setMsg] = useState("");
@@ -723,11 +729,24 @@ function CommitBox({ data, chat, cwd, readOnly, onDone }: { data: ChangeSet; cha
     }
     setAsked(null);
   }, [asked, items]);
+  // The commit itself (also the first step of the ship buttons, which then say what happened after it).
+  const commitNow = async () => {
+    const o = await api().changesCommit(cwd, msg);
+    if (o.ok) {
+      setMsg("");
+      setDrafted(false);
+    }
+    return o;
+  };
+  const ship = <ShipActions cwd={cwd} chat={chat} staged={staged.length} msg={msg} readOnly={readOnly || busy} commit={commitNow} onDone={(d) => onDone({ ok: d.ok, message: d.message, done: [], refused: [] })} />;
   if (!staged.length && !msg) {
     return (
-      <div className="flex shrink-0 items-center gap-2 border-t border-hairline px-3.5 py-2 text-small text-faint" data-commit-box="empty">
-        <ICommit size={13} />
-        <span className="min-w-0 flex-1 truncate">{data.git?.branch ? `On ${data.git.branch}. ` : ""}Keep and stage files to commit them here.</span>
+      <div className="shrink-0 border-t border-hairline px-3.5 py-2" data-commit-box="empty">
+        <div className="flex items-center gap-2 text-small text-faint">
+          <ICommit size={13} />
+          <span className="min-w-0 flex-1 truncate">{data.git?.branch ? `On ${data.git.branch}. ` : ""}Keep and stage files to commit them here.</span>
+        </div>
+        {ship}
       </div>
     );
   }
@@ -735,11 +754,7 @@ function CommitBox({ data, chat, cwd, readOnly, onDone }: { data: ChangeSet; cha
   const commit = async () => {
     setBusy(true);
     try {
-      const o = await api().changesCommit(cwd, msg);
-      if (o.ok) {
-        setMsg("");
-        setDrafted(false);
-      }
+      const o = await commitNow();
       onDone(o.ok ? { ...o, message: `${o.message} on ${data.git?.branch ?? "this branch"} · not pushed` } : o);
     } catch (e) {
       onDone({ ok: false, message: String(e instanceof Error ? e.message : e), done: [], refused: [] });
@@ -781,6 +796,7 @@ function CommitBox({ data, chat, cwd, readOnly, onDone }: { data: ChangeSet; cha
         </Button>
       </div>
       {drafted && <div className="mt-1 text-small text-faint">Drafted by the agent: check it before you commit.</div>}
+      {ship}
     </div>
   );
 }

@@ -37,6 +37,7 @@ import { changesTarget, useChanges, useChangesOpen } from "../lib/changes";
 import { nearestTurn, type Scope } from "../lib/changesRules";
 import { useChangeNotes } from "../lib/changeNotes";
 import { ChatComposer } from "./ChatComposer";
+import { ChatPrChip, PrNotices } from "./PrShip";
 import { WallBackdrop } from "./WallBackdrop";
 import { ChatTimeline } from "./Chat";
 import { Composer } from "./Composer";
@@ -651,6 +652,7 @@ export function SessionView({
             )}
           </button>
         )}
+        {chat && <ChatPrChip chat={chat} cwd={chat.cwd || null} compact={compact} />}
         {panelOn && panelKey && <AgentsButton cards={cards} shells={shells.length} open={agentsOpen} onToggle={() => toggleRight("agents")} compact={compact} />}
         {/* Model and context sit at the right end, after the Jobs and browser buttons. */}
         {session?.loaded === false && !chat ? (
@@ -724,7 +726,10 @@ export function SessionView({
           {mode === "terminal" && hasTerm ? (
             <Composer key={pty!} pty={pty!} provider={provider} disabled={!running} compact={compact} />
           ) : chat ? (
-            <ChatComposer key={chat.id} chat={chat} compact={compact} focused={focused} />
+            <>
+              <PrNotices chat={chat} />
+              <ChatComposer key={chat.id} chat={chat} compact={compact} focused={focused} />
+            </>
           ) : hasTerm ? (
             <Composer key={pty!} pty={pty!} provider={provider} disabled={!running} compact={compact} />
           ) : external ? (
