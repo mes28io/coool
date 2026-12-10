@@ -602,19 +602,36 @@ impl Hub {
     /// otherwise, or when its host is from before restarts, it restarts inside this process. Its Ladder helpers are
     /// left alone (see [`Hub::is_restarting`]). The hub is held only for the bookkeeping, never while the CLI exits.
     pub fn restart_chat_in(hub: &std::sync::Mutex<Hub>, id: usize) -> Result<()> {
+        Self::restart_chat_with(hub, id, None)
+    }
+
+    /// A rewind (APP_SPEC "Checkpoints and rewind"): restart Claude chat `id` resuming its conversation only up to
+    /// message `at` (`--resume-session-at`), so the turns after it are dropped. Always in this process (a chat host
+    /// restarts with the options it has), so a hosted chat now runs inside coool.
+    pub fn rewind_chat_in(hub: &std::sync::Mutex<Hub>, id: usize, at: &str) -> Result<()> {
+        Self::restart_chat_with(hub, id, Some(at))
+    }
+
+    fn restart_chat_with(hub: &std::sync::Mutex<Hub>, id: usize, at: Option<&str>) -> Result<()> {
         let lock = || hub.lock().unwrap_or_else(|e| e.into_inner());
         let (hosted, keep, handle) = {
             let mut h = lock();
             if h.restarting.contains(&id) {
                 anyhow::bail!("this chat is already restarting");
             }
-            let keep = h.host.as_ref().is_some_and(|c| c.is_alive());
+            let keep = at.is_none() && h.host.as_ref().is_some_and(|c| c.is_alive());
             let c = h.chat(id).context("no such chat")?;
+            if let Some(at) = at {
+                if c.provider != Provider::Claude {
+                    anyhow::bail!("only Claude Code chats can be rewound");
+                }
+                crate::chat::resume_at_once(&c.session_id().context("the chat has no session yet")?, at);
+            }
             let r = (c.host_proxy(), keep, c.handle());
             h.restarting.insert(id);
             r
         };
-        let r = Self::restart_steps(hub, id, hosted, keep, &handle);
+        let r = Self::restart_steps(hub, id, hosted, keep, &handle, at.map(|_| "it was rewound"));
         let mut h = lock();
         h.restarting.remove(&id);
         if r.is_ok() {
@@ -623,7 +640,7 @@ impl Hub {
         r
     }
 
-    fn restart_steps(hub: &std::sync::Mutex<Hub>, id: usize, hosted: Option<Chat>, keep: bool, handle: &crate::chat::ChatHandle) -> Result<()> {
+    fn restart_steps(hub: &std::sync::Mutex<Hub>, id: usize, hosted: Option<Chat>, keep: bool, handle: &crate::chat::ChatHandle, why: Option<&str>) -> Result<()> {
         let lock = || hub.lock().unwrap_or_else(|e| e.into_inner());
         let mut moved: Option<String> = None;
         if let Some(mut proxy) = hosted {
@@ -654,7 +671,7 @@ impl Hub {
                     None => {}
                 }
             }
-            moved.get_or_insert_with(|| "“Keep chats running when coool quits” is off".into());
+            moved.get_or_insert_with(|| why.unwrap_or("“Keep chats running when coool quits” is off").into());
             // Stop it in the host; the mirror says when it is gone.
             proxy.stop();
         } else if let Some(c) = lock().chat_mut(id) {

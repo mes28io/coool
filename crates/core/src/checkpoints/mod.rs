@@ -1,0 +1,495 @@
+//! Checkpoints (APP_SPEC "Checkpoints and rewind"): the chat folder's working tree recorded as a git commit at the
+//! start and at the end of every turn, so a turn's files can be compared, and a chat rewound, without the transcript.
+//!
+//! **Where.** Commit objects in the folder's own repository, each under a hidden ref
+//! `refs/coool/checkpoints/<chat>/<ms>-<start|end|rewind>` (`<chat>` is the session key with `:` as `-`). Nothing
+//! under `refs/heads`, `refs/tags` or `refs/stash`, so they never show in the person's branches, tags, stash or
+//! plain `git log` (`git log --all` and `gitk --all` do list them: the price of keeping them safe from `git gc`).
+//! The commits have no parent (so dropping a ref frees its snapshot) and say `coool checkpoint <kind> head <sha>`.
+//!
+//! **How.** Never the person's index, HEAD, stash or files: a temporary index (`GIT_INDEX_FILE`, seeded with a copy
+//! of the person's index so only changed files are hashed), `git add -u` and the untracked files that aren't
+//! ignored, `git write-tree`, `git commit-tree`, `git update-ref`. Bounds ([`Limits`]): untracked files over 5 MB are
+//! left out (each), more than 20,000 untracked files skips the snapshot, and the whole thing gives up after 10 s.
+//! Skipped too: a folder that isn't in a repository, the home folder, a 3D engine's data folder. When the tree and
+//! HEAD are what the chat's latest snapshot has, that commit is used again (no new object).
+//!
+//! **Kept.** The last [`KEEP_TURNS`] turns of each chat ([`to_prune`]); a chat whose transcript is gone loses its refs
+//! on a slow cadence (the app's recorder). coool never runs `git gc`: the person's own gc frees what was dropped.
+
+pub mod rewind;
+
+use serde::Serialize;
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+pub const PREFIX: &str = "refs/coool/checkpoints/";
+/// Turns whose snapshots are kept per chat.
+pub const KEEP_TURNS: usize = 50;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Untracked files larger than this are left out of a snapshot.
+    pub max_file: u64,
+    /// More untracked (not ignored) files than this: no snapshot.
+    pub max_files: usize,
+    /// The whole snapshot, every git call included.
+    pub deadline: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits { max_file: 5 * 1024 * 1024, max_files: 20_000, deadline: Duration::from_secs(10) }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Start,
+    End,
+    /// The files as they were right before a rewind (what "Undo rewind" brings back).
+    Rewind,
+}
+
+impl Kind {
+    pub fn word(self) -> &'static str {
+        match self {
+            Kind::Start => "start",
+            Kind::End => "end",
+            Kind::Rewind => "rewind",
+        }
+    }
+    fn parse(s: &str) -> Option<Kind> {
+        Some(match s {
+            "start" => Kind::Start,
+            "end" => Kind::End,
+            "rewind" => Kind::Rewind,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Snap {
+    pub ts: u64,
+    pub kind: Kind,
+    pub commit: String,
+    pub tree: String,
+    /// HEAD when it was taken ("-": none yet).
+    pub head: String,
+    pub refname: String,
+}
+
+/// Why no snapshot was taken (shown in the Checkpoints card).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Skip {
+    NotRepo,
+    Home,
+    EngineData,
+    TooMany(usize),
+    TooSlow,
+    Failed(String),
+}
+
+impl Skip {
+    pub fn reason(&self) -> String {
+        match self {
+            Skip::NotRepo => "This folder isn't in a git repository, so coool can't keep checkpoints of its files.".into(),
+            Skip::Home => "This chat runs in your home folder: coool doesn't keep checkpoints of it.".into(),
+            Skip::EngineData => "This folder is a 3D engine's data folder: coool doesn't run git there.".into(),
+            Skip::TooMany(n) => format!("{n} untracked files here (over 20,000): coool doesn't keep checkpoints of a folder this big."),
+            Skip::TooSlow => "Recording the folder took over 10 seconds, so coool stopped (no checkpoint this time).".into(),
+            Skip::Failed(e) => format!("git couldn't record a checkpoint: {e}"),
+        }
+    }
+}
+
+/// `key` ("claude:<id>") as one ref name component.
+pub fn key_component(key: &str) -> String {
+    let mut s: String = key.chars().map(|c| if c == ':' { '-' } else if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' }).collect();
+    while s.contains("..") {
+        s = s.replace("..", "__");
+    }
+    if s.starts_with('.') || s.is_empty() {
+        s.insert(0, '_');
+    }
+    if s.ends_with(".lock") || s.ends_with('.') {
+        s.push('_');
+    }
+    s
+}
+
+pub fn ref_name(key: &str, ts: u64, kind: Kind) -> String {
+    format!("{PREFIX}{}/{ts:013}-{}", key_component(key), kind.word())
+}
+
+/// (chat component, ts, kind) of a checkpoint ref.
+pub fn parse_ref(r: &str) -> Option<(String, u64, Kind)> {
+    let rest = r.strip_prefix(PREFIX)?;
+    let (chat, leaf) = rest.rsplit_once('/')?;
+    let (ts, kind) = leaf.split_once('-')?;
+    Some((chat.to_string(), ts.parse().ok()?, Kind::parse(kind)?))
+}
+
+// ------------------------------------------------------------------------------------------------ git
+
+#[derive(Debug)]
+pub enum GitErr {
+    Timeout,
+    Failed(String),
+}
+
+impl std::fmt::Display for GitErr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            GitErr::Timeout => write!(f, "git took too long"),
+            GitErr::Failed(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+/// One git call in `dir`, killed at `deadline`. Never prompts, never runs hooks or fsmonitor programs.
+pub fn git(dir: &Path, args: &[&str], env: &[(&str, &str)], input: Option<Vec<u8>>, deadline: Instant) -> Result<Vec<u8>, GitErr> {
+    crate::changes::git::SPAWNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut c = Command::new("git");
+    c.arg("-c").arg("core.fsmonitor=false").arg("-c").arg("core.hooksPath=/dev/null").arg("-C").arg(dir).args(args);
+    c.env("GIT_TERMINAL_PROMPT", "0").env("GIT_EDITOR", "true").env("GIT_OPTIONAL_LOCKS", "0");
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    c.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut ch = c.spawn().map_err(|e| GitErr::Failed(format!("couldn't run git: {e}")))?;
+    if let Some(i) = input {
+        let mut w = ch.stdin.take().unwrap();
+        std::thread::spawn(move || {
+            let _ = w.write_all(&i);
+        });
+    }
+    let mut so = ch.stdout.take().unwrap();
+    let mut se = ch.stderr.take().unwrap();
+    let out = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = so.read_to_end(&mut b);
+        b
+    });
+    let err = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = se.read_to_end(&mut b);
+        b
+    });
+    let status = loop {
+        match ch.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = ch.kill();
+                let _ = ch.wait();
+                return Err(GitErr::Timeout);
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(2)),
+            Err(e) => return Err(GitErr::Failed(e.to_string())),
+        }
+    };
+    let out = out.join().unwrap_or_default();
+    let err = err.join().unwrap_or_default();
+    if !status.success() {
+        return Err(GitErr::Failed(format!("git {}: {}", args.first().unwrap_or(&""), String::from_utf8_lossy(&err).trim())));
+    }
+    Ok(out)
+}
+
+fn soon() -> Instant {
+    Instant::now() + Duration::from_secs(10)
+}
+
+fn text(b: Vec<u8>) -> String {
+    String::from_utf8_lossy(&b).trim().to_string()
+}
+
+/// The repository a chat folder is in.
+#[derive(Clone, Debug)]
+pub struct Repo {
+    pub top: PathBuf,
+    pub git_dir: PathBuf,
+    /// The chat's folder, relative to `top` ("" when it is the top).
+    pub rel: String,
+}
+
+impl Repo {
+    /// The pathspec of the chat's folder (from the top).
+    fn scope(&self) -> String {
+        if self.rel.is_empty() { ".".into() } else { format!(":(top,literal){}", self.rel) }
+    }
+    /// A path from the top, as a full path.
+    pub fn abs(&self, path: &str) -> PathBuf {
+        self.top.join(path)
+    }
+}
+
+/// The folder's repository. None when it isn't in one.
+pub fn repo_of(folder: &Path) -> Option<Repo> {
+    if crate::project::in_engine_data(folder) {
+        return None;
+    }
+    let o = String::from_utf8_lossy(&git(folder, &["rev-parse", "--show-toplevel", "--absolute-git-dir", "--show-prefix"], &[], None, soon()).ok()?).into_owned();
+    let mut l = o.lines();
+    let top = PathBuf::from(l.next()?);
+    let git_dir = PathBuf::from(l.next()?);
+    let rel = l.next().unwrap_or("").trim().trim_end_matches('/').to_string();
+    Some(Repo { top, git_dir, rel })
+}
+
+/// The chat's snapshots, oldest first.
+pub fn list(folder: &Path, key: &str) -> Vec<Snap> {
+    list_prefix(folder, &format!("{PREFIX}{}/", key_component(key)))
+}
+
+fn list_prefix(folder: &Path, prefix: &str) -> Vec<Snap> {
+    let Ok(o) = git(folder, &["for-each-ref", "--format=%(refname)%00%(objectname)%00%(tree)%00%(subject)", prefix], &[], None, soon()) else { return Vec::new() };
+    let mut v: Vec<Snap> = String::from_utf8_lossy(&o)
+        .lines()
+        .filter_map(|l| {
+            let mut p = l.split('\0');
+            let (r, c, t, s) = (p.next()?, p.next()?, p.next()?, p.next().unwrap_or(""));
+            let (_, ts, kind) = parse_ref(r)?;
+            let head = s.split(" head ").nth(1).unwrap_or("-").trim().to_string();
+            Some(Snap { ts, kind, commit: c.into(), tree: t.into(), head, refname: r.into() })
+        })
+        .collect();
+    v.sort_by_key(|s| (s.ts, s.kind));
+    v
+}
+
+/// A temporary index file, removed when dropped.
+struct TempIndex(PathBuf);
+impl Drop for TempIndex {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn temp_index() -> TempIndex {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    TempIndex(std::env::temp_dir().join(format!("coool-checkpoint-{}-{}-{n}.index", std::process::id(), crate::changes::now_ms())))
+}
+
+/// The folder's working tree as a tree object (tracked changes and untracked files that aren't ignored, within
+/// `folder`; the rest of the repository as the person's index has it). Writes blobs and trees, nothing else.
+pub fn write_tree(folder: &Path, git_dir: &Path, lim: &Limits, deadline: Instant) -> Result<String, Skip> {
+    let fail = |e: GitErr| match e {
+        GitErr::Timeout => Skip::TooSlow,
+        GitErr::Failed(m) => Skip::Failed(m),
+    };
+    let attempt = |seed: bool| -> Result<String, Skip> {
+        let idx = temp_index();
+        let person = git_dir.join("index");
+        if seed && person.is_file() {
+            std::fs::copy(&person, &idx.0).map_err(|e| Skip::Failed(format!("couldn't copy the index: {e}")))?;
+        }
+        let ip = idx.0.to_string_lossy().into_owned();
+        let env = [("GIT_INDEX_FILE", ip.as_str())];
+        match git(folder, &["add", "-u", "--", "."], &env, None, deadline) {
+            // Nothing tracked here yet.
+            Err(GitErr::Failed(m)) if m.contains("did not match any file") => {}
+            r => {
+                r.map_err(fail)?;
+            }
+        }
+        let others = git(folder, &["ls-files", "-z", "--others", "--exclude-standard", "--", "."], &env, None, deadline).map_err(fail)?;
+        let names: Vec<&[u8]> = others.split(|&b| b == 0).filter(|n| !n.is_empty() && !n.ends_with(b"/")).collect();
+        if names.len() > lim.max_files {
+            return Err(Skip::TooMany(names.len()));
+        }
+        let mut list = Vec::new();
+        for n in names {
+            let rel = Path::new(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(n));
+            match std::fs::symlink_metadata(folder.join(rel)) {
+                Ok(m) if m.is_file() && m.len() > lim.max_file => continue,
+                Ok(_) => {}
+                Err(_) => continue,
+            }
+            list.extend_from_slice(n);
+            list.push(0);
+        }
+        if !list.is_empty() {
+            let env2 = [("GIT_INDEX_FILE", ip.as_str()), ("GIT_LITERAL_PATHSPECS", "1")];
+            git(folder, &["add", "--pathspec-from-file=-", "--pathspec-file-nul"], &env2, Some(list), deadline).map_err(fail)?;
+        }
+        Ok(text(git(folder, &["write-tree"], &env, None, deadline).map_err(fail)?))
+    };
+    match attempt(true) {
+        // A copy of an index that leans on files beside it (a split index) can't be read from elsewhere: start empty.
+        Err(Skip::Failed(_)) => attempt(false),
+        r => r,
+    }
+}
+
+/// Records the folder for chat `key` (see the module doc). `record`: under a ref; else only the commit (a preview).
+pub fn snapshot(folder: &Path, key: &str, kind: Kind, ts: u64, lim: &Limits, record: bool) -> Result<(Snap, bool), Skip> {
+    let deadline = Instant::now() + lim.deadline;
+    if dirs::home_dir().is_some_and(|h| crate::changes::canonical_root(&h) == crate::changes::canonical_root(folder)) || folder == Path::new("/") {
+        return Err(Skip::Home);
+    }
+    if crate::project::in_engine_data(folder) {
+        return Err(Skip::EngineData);
+    }
+    let Some(repo) = repo_of(folder) else { return Err(Skip::NotRepo) };
+    let tree = write_tree(folder, &repo.git_dir, lim, deadline)?;
+    let head = git(folder, &["rev-parse", "-q", "--verify", "HEAD^{commit}"], &[], None, deadline).map(text).unwrap_or_else(|_| "-".into());
+    let head = if head.is_empty() { "-".to_string() } else { head };
+    let refname = ref_name(key, ts, kind);
+    let last = list(folder, key).into_iter().filter(|s| s.kind != Kind::Rewind).next_back();
+    let (commit, reused) = match last {
+        Some(l) if l.tree == tree && l.head == head => (l.commit, true),
+        _ => {
+            let msg = format!("coool checkpoint {} head {head}", kind.word());
+            let env = [("GIT_AUTHOR_NAME", "coool"), ("GIT_AUTHOR_EMAIL", "checkpoints@coool.invalid"), ("GIT_COMMITTER_NAME", "coool"), ("GIT_COMMITTER_EMAIL", "checkpoints@coool.invalid")];
+            let c = git(folder, &["commit-tree", "--no-gpg-sign", &tree, "-m", &msg], &env, None, deadline).map_err(|e| Skip::Failed(e.to_string()))?;
+            (text(c), false)
+        }
+    };
+    if record {
+        git(folder, &["update-ref", &refname, &commit], &[], None, deadline).map_err(|e| Skip::Failed(e.to_string()))?;
+    }
+    Ok((Snap { ts, kind, commit, tree, head, refname }, reused))
+}
+
+/// Points a ref of chat `key` at a commit made before the chat's key was known.
+pub fn put_ref(folder: &Path, key: &str, s: &Snap) -> Result<(), GitErr> {
+    git(folder, &["update-ref", &ref_name(key, s.ts, s.kind), &s.commit], &[], None, soon()).map(|_| ())
+}
+
+fn delete_refs(folder: &Path, refs: &[String]) -> Result<(), GitErr> {
+    if refs.is_empty() {
+        return Ok(());
+    }
+    let input: String = refs.iter().map(|r| format!("delete {r}\n")).collect();
+    git(folder, &["update-ref", "--stdin"], &[], Some(input.into_bytes()), soon()).map(|_| ())
+}
+
+/// The refs to drop so only the last `keep` turns (counted by their start snapshots) remain.
+pub fn to_prune(snaps: &[Snap], keep: usize) -> Vec<String> {
+    let starts: Vec<u64> = snaps.iter().filter(|s| s.kind == Kind::Start).map(|s| s.ts).collect();
+    if starts.len() <= keep {
+        return Vec::new();
+    }
+    let from = starts[starts.len() - keep];
+    snaps.iter().filter(|s| s.ts < from).map(|s| s.refname.clone()).collect()
+}
+
+/// Drops chat `key`'s oldest snapshots past [`KEEP_TURNS`].
+pub fn prune(folder: &Path, key: &str, keep: usize) -> usize {
+    let d = to_prune(&list(folder, key), keep);
+    if delete_refs(folder, &d).is_ok() { d.len() } else { 0 }
+}
+
+/// Drops every snapshot of chats that are gone (`alive(component)` false) and whose newest snapshot is older than
+/// `older_ms` before `now`. Returns how many chats were dropped.
+pub fn prune_gone(folder: &Path, alive: &dyn Fn(&str) -> bool, now: u64, older_ms: u64) -> usize {
+    let mut by: HashMap<String, Vec<Snap>> = HashMap::new();
+    for s in list_prefix(folder, PREFIX) {
+        if let Some((c, ..)) = parse_ref(&s.refname) {
+            by.entry(c).or_default().push(s);
+        }
+    }
+    let mut n = 0;
+    for (c, v) in by {
+        let newest = v.iter().map(|s| s.ts).max().unwrap_or(0);
+        if !alive(&c) && newest + older_ms < now {
+            let refs: Vec<String> = v.into_iter().map(|s| s.refname).collect();
+            if delete_refs(folder, &refs).is_ok() {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+// ------------------------------------------------------------------------------------------------ turns
+
+/// A turn's snapshots: taken as its prompt was sent, and as it ended.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TurnSnaps {
+    pub start: Option<Snap>,
+    pub end: Option<Snap>,
+}
+
+/// How far before the transcript's time of a prompt its start snapshot may be (the app sees the prompt first).
+const START_SLACK: u64 = 30_000;
+
+/// The snapshots of each turn (`turns`: the prompts' times, oldest first). A turn's start is the start snapshot
+/// nearest its prompt (from a little before it up to the next prompt); its end, the last end snapshot before the
+/// next prompt. A turn without a start snapshot uses the previous turn's end.
+pub fn match_turns(turns: &[u64], snaps: &[Snap]) -> Vec<TurnSnaps> {
+    let mut out: Vec<TurnSnaps> = Vec::with_capacity(turns.len());
+    for (i, &t) in turns.iter().enumerate() {
+        let next = turns.get(i + 1).copied().unwrap_or(u64::MAX);
+        let prev = if i == 0 { 0 } else { turns[i - 1] };
+        let lo = t.saturating_sub(START_SLACK).max(prev);
+        let start = snaps.iter().filter(|s| s.kind == Kind::Start && s.ts >= lo && s.ts < next).min_by_key(|s| s.ts.abs_diff(t)).cloned();
+        let end = snaps.iter().filter(|s| s.kind == Kind::End && s.ts >= t.min(start.as_ref().map_or(t, |s| s.ts)) && s.ts < next).next_back().cloned();
+        let start = start.or_else(|| out.last().and_then(|p| p.end.clone()));
+        out.push(TurnSnaps { start, end });
+    }
+    out
+}
+
+/// One path's change between two trees.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Delta {
+    /// 'A' (only in the second), 'D' (only in the first), 'M', 'T' (type changed).
+    pub status: char,
+    /// Relative to the repository's top.
+    pub path: String,
+}
+
+/// What differs between two trees, within the chat's folder (paths relative to the repository's top).
+pub fn diff_trees(repo: &Repo, a: &str, b: &str) -> Result<Vec<Delta>, GitErr> {
+    if a == b {
+        return Ok(Vec::new());
+    }
+    let scope = repo.scope();
+    let o = git(&repo.top, &["diff-tree", "-r", "--no-renames", "--name-status", "-z", a, b, "--", &scope], &[], None, soon())?;
+    let mut it = o.split(|&c| c == 0).filter(|x| !x.is_empty());
+    let mut v = Vec::new();
+    while let (Some(s), Some(p)) = (it.next(), it.next()) {
+        v.push(Delta { status: s.first().map(|&c| c as char).unwrap_or('M'), path: String::from_utf8_lossy(p).into_owned() });
+    }
+    Ok(v)
+}
+
+/// (mode, blob id) of each of `paths` (from the top) that is in `tree`.
+pub fn entries(repo: &Repo, tree: &str, paths: &[&str]) -> HashMap<String, (String, String)> {
+    let mut out = HashMap::new();
+    for chunk in paths.chunks(500) {
+        let mut args = vec!["ls-tree", "-r", "-z", tree, "--"];
+        args.extend(chunk.iter().copied());
+        let Ok(o) = git(&repo.top, &args, &[("GIT_LITERAL_PATHSPECS", "1")], None, soon()) else { continue };
+        for line in o.split(|&c| c == 0).filter(|x| !x.is_empty()) {
+            let s = String::from_utf8_lossy(line);
+            let Some((meta, path)) = s.split_once('\t') else { continue };
+            let mut m = meta.split(' ');
+            if let (Some(mode), Some(_), Some(id)) = (m.next(), m.next(), m.next()) {
+                out.insert(path.to_string(), (mode.to_string(), id.to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// The tree of a checkpoint commit.
+pub fn tree_of(repo: &Repo, commit: &str) -> Option<String> {
+    let t = text(git(&repo.top, &["rev-parse", "--verify", "-q", &format!("{commit}^{{tree}}")], &[], None, soon()).ok()?);
+    (!t.is_empty()).then_some(t)
+}
+
+pub fn blob(repo: &Repo, id: &str) -> Option<Vec<u8>> {
+    git(&repo.top, &["cat-file", "blob", id], &[], None, soon()).ok()
+}
+
+#[cfg(test)]
+mod tests;

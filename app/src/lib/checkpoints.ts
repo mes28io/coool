@@ -1,5 +1,6 @@
 // Checkpoints: one per turn of a chat (a user prompt up to the turn's end), derived
-// from the chat items the timeline already has. Nothing here is stored.
+// from the chat items the timeline already has. Nothing here is stored: the files of each turn are recorded by the
+// backend (crates/core/src/checkpoints), which rewinds read through lib/rewind.ts.
 
 import { type Chat, type ChatItem, isAgentTool } from "./chat";
 import { shortTitle } from "./format";

@@ -150,6 +150,10 @@ pub struct FileChange {
     /// Why the file can't be undone now.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked: Option<String>,
+    /// Changed by a command of the turn (`sed -i`, codegen, `rm`), not by an edit the transcript records: seen by
+    /// comparing the turn's checkpoints (crate::checkpoints).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub by_command: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -209,6 +213,39 @@ pub struct Review {
     /// Undos per file: when, and the last edit then (to see the agent edit it again).
     #[serde(default)]
     pub undone: HashMap<String, Undone>,
+    /// Rewinds of the chat (crate::checkpoints::rewind): the turns from `from` to `to` are out of its changes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rewound: Vec<Rewound>,
+}
+
+/// One rewind: the turns sent from `from` (epoch ms) up to the rewind at `to` left the chat (or, `files_only`, only
+/// their files went back).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rewound {
+    /// The turn rewound to (1-based, as the chat counted then).
+    pub turn: usize,
+    pub from: u64,
+    pub to: u64,
+    #[serde(default)]
+    pub files_only: bool,
+    /// The snapshot of the files right before the rewind (what "Undo rewind" brings back).
+    #[serde(default)]
+    pub before: Option<String>,
+    /// The snapshot the files went back to.
+    #[serde(default)]
+    pub target: Option<String>,
+    /// "Undo rewind" brought the files back.
+    #[serde(default)]
+    pub undone: bool,
+}
+
+/// The time ranges rewound out of a chat (a files-only rewind that was undone put everything back).
+fn ranges(r: &Review) -> Vec<(u64, u64)> {
+    r.rewound.iter().filter(|w| !(w.files_only && w.undone)).map(|w| (w.from, w.to)).collect()
+}
+
+fn in_ranges(rw: &[(u64, u64)], ts: u64) -> bool {
+    rw.iter().any(|&(a, b)| ts >= a && ts < b)
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -393,8 +430,9 @@ fn said_after<'a>(c: &Chain, last: usize, turns: &[record::Turn], said: &'a [rec
 
 impl Sess {
     /// Reads what was appended to each transcript; rebuilds the chains of files that got new edits.
-    fn refresh(&mut self, req: &Request, git: Option<&git::GitInfo>) {
+    fn refresh(&mut self, req: &Request, git: Option<&git::GitInfo>, rw: &[(u64, u64)]) {
         let mut key = Vec::new();
+        key.push((PathBuf::new(), rw.len(), rw.last().map(|r| format!("{r:?}")), 0));
         let mut busy = HashSet::new();
         for s in req.sources {
             let len = std::fs::metadata(&s.path).map(|m| m.len()).unwrap_or(0);
@@ -413,8 +451,10 @@ impl Sess {
             }
             key.push((s.path.clone(), r.edits.len(), r.edits.last().map(|e| e.tool_id.clone()), r.turns.len()));
             if s.agent.is_none() {
-                if r.turns.len() != self.turns.len() || r.turns.last().map(|t| t.ts) != self.turns.last().map(|t| t.ts) {
-                    self.turns = r.turns.clone();
+                // Turns a rewind took out of the chat aren't its turns any more.
+                let kept: Vec<&record::Turn> = r.turns.iter().filter(|t| !in_ranges(rw, t.ts)).collect();
+                if kept.len() != self.turns.len() || kept.last().map(|t| t.ts) != self.turns.last().map(|t| t.ts) {
+                    self.turns = kept.into_iter().cloned().collect();
                 }
                 if r.said.len() != self.said.len() || r.said.last().map(|t| t.ts) != self.said.last().map(|t| t.ts) {
                     self.said = r.said.clone();
@@ -430,16 +470,17 @@ impl Sess {
             return;
         }
         self.chains_key = key;
-        self.rebuild(req, git);
+        self.rebuild(req, git, rw);
     }
 
     /// The chains from the readers' edits, oldest first; a file's chain is kept as it was while its edits are.
-    fn rebuild(&mut self, req: &Request, git: Option<&git::GitInfo>) {
-        let mut all: Vec<&Edit> = req.sources.iter().filter_map(|s| self.readers.get(&s.path)).flat_map(|r| r.edits.iter()).collect();
+    fn rebuild(&mut self, req: &Request, git: Option<&git::GitInfo>, rw: &[(u64, u64)]) {
+        let mut all: Vec<&Edit> = req.sources.iter().filter_map(|s| self.readers.get(&s.path)).flat_map(|r| r.edits.iter()).filter(|e| !in_ranges(rw, e.ts)).collect();
         all.sort_by(|a, b| a.ts.cmp(&b.ts).then(a.seq.cmp(&b.seq)));
         let turns = &self.turns;
-        // Turns by time (subagents' edits fall into the turn that ran them).
-        let turn_of = |e: &Edit| if e.agent.is_some() || e.turn == 0 { turns.iter().take_while(|t| t.ts <= e.ts || t.ts == 0).count() } else { e.turn };
+        // Turns by time (subagents' edits fall into the turn that ran them; after a rewind, every edit: the
+        // transcript's own count still has the rewound turns).
+        let turn_of = |e: &Edit| if e.agent.is_some() || e.turn == 0 || !rw.is_empty() { turns.iter().take_while(|t| t.ts <= e.ts || t.ts == 0).count() } else { e.turn };
         let cache = &mut self.resolved;
         let mut res = |p: &Path| -> PathBuf {
             if let Some(r) = cache.get(p) {
@@ -596,8 +637,9 @@ impl Changes {
         let arc = self.sess(req.key);
         let mut guard = arc.lock().unwrap_or_else(|e| e.into_inner());
         let s = &mut *guard;
-        s.refresh(req, gi.as_ref());
         s.load_review(self, req.key);
+        let rw = ranges(&s.review.as_ref().expect("loaded above").1);
+        s.refresh(req, gi.as_ref(), &rw);
         let Sess { chains, turns, said, busy, memo, counts, review, turns_rev, sets, .. } = s;
         let review = &review.as_ref().expect("loaded above").1;
         let ctx = Ctx { root: &root, git: gi.as_ref(), busy, said, turns, review, external: req.external };
@@ -643,6 +685,18 @@ impl Changes {
                     ti.added += a;
                     ti.removed += r;
                 }
+            }
+        }
+        // One turn: also the files its commands changed, which the transcript's edits don't show (its checkpoints).
+        if let (Scope::Turn(t), false, Some(_)) = (req.scope, summary, gi.as_ref()) {
+            let edited: HashSet<PathBuf> = chains.iter().filter(|c| c.edits.iter().any(|e| e.turn == t)).flat_map(|c| std::iter::once(c.path.clone()).chain(c.from.clone())).collect();
+            let tts: Vec<u64> = turns.iter().map(|t| t.ts).collect();
+            for (mut f, after) in crate::checkpoints::rewind::command_changes(&root, req.key, &tts, t, &edited) {
+                if std::fs::read(&f.path).ok() != after {
+                    f.blocked = Some("It changed after that turn, so coool won't undo it on its own".into());
+                }
+                list.push((f.path.clone(), hash_of((&f.path, f.status, f.added, f.removed, &f.blocked, f.hunks.len()))));
+                files.push(WireFile::Full(f));
             }
         }
         // Views of files no longer in the chat are dropped now and then.
@@ -718,15 +772,36 @@ impl Changes {
         let arc = self.sess(req.key);
         let mut guard = arc.lock().unwrap_or_else(|e| e.into_inner());
         let s = &mut *guard;
-        s.refresh(req, gi.as_ref());
-        let (chains, turns, said, busy) = (&s.chains, &s.turns, &s.said, &s.busy);
         let mut review = self.review(req.key);
+        s.refresh(req, gi.as_ref(), &ranges(&review));
+        let (chains, turns, said, busy) = (&s.chains, &s.turns, &s.said, &s.busy);
         let ctx = Ctx { root: &root, git: gi.as_ref(), busy, said, turns, review: &review, external: req.external };
         let picked: Vec<&Chain> = chains.iter().filter(|c| file.is_none_or(|f| Path::new(f) == c.path)).collect();
+        let mut out = Outcome::default();
+        // A turn's files changed by its commands (from its checkpoints): back to the turn's start, file by file.
+        if let (Scope::Turn(t), None, false, Some(_)) = (req.scope, hunk, req.external, gi.as_ref()) {
+            let tts: Vec<u64> = turns.iter().map(|t| t.ts).collect();
+            let edited: HashSet<PathBuf> = chains.iter().filter(|c| c.edits.iter().any(|e| e.turn == t)).map(|c| c.path.clone()).collect();
+            let cmd: Vec<PathBuf> = match file {
+                Some(f) if picked.is_empty() => vec![PathBuf::from(f)],
+                Some(_) => Vec::new(),
+                None => crate::checkpoints::rewind::command_changes(&root, req.key, &tts, t, &edited).into_iter().map(|(f, _)| PathBuf::from(f.path)).collect(),
+            };
+            for p in cmd {
+                match crate::checkpoints::rewind::undo_command(&root, req.key, &tts, t, &p, trash) {
+                    Ok(rel) => out.done.push(rel),
+                    Err(e) => out.refused.push((rel_of(&root, &p), e)),
+                }
+            }
+            if picked.is_empty() && file.is_some() {
+                out.ok = !out.done.is_empty();
+                out.message = summary("Undid", &out);
+                return out;
+            }
+        }
         if picked.is_empty() {
             return refused("That file isn't among this chat's changes any more.".into());
         }
-        let mut out = Outcome::default();
         let mut undone_paths = Vec::new();
         for c in picked {
             let Some(v) = view(c, req.scope, &ctx) else { continue };
@@ -786,9 +861,9 @@ impl Changes {
         let arc = self.sess(req.key);
         let mut guard = arc.lock().unwrap_or_else(|e| e.into_inner());
         let s = &mut *guard;
-        s.refresh(req, gi.as_ref());
-        let (chains, turns, said, busy) = (&s.chains, &s.turns, &s.said, &s.busy);
         let mut review = self.review(req.key);
+        s.refresh(req, gi.as_ref(), &ranges(&review));
+        let (chains, turns, said, busy) = (&s.chains, &s.turns, &s.said, &s.busy);
         let mut out = Outcome::default();
         let mut to_stage = Vec::new();
         {
@@ -860,6 +935,35 @@ impl Changes {
             }
         }
         let _ = self.save_review(&mut guard, key, &r);
+    }
+
+    /// The chat's rewinds, oldest first.
+    pub fn rewound(&self, key: &str) -> Vec<Rewound> {
+        self.review(key).rewound
+    }
+
+    /// Records a rewind: its turns leave the chat's changes.
+    pub fn add_rewound(&self, key: &str, w: Rewound) -> Result<()> {
+        let arc = self.sess(key);
+        let mut guard = arc.lock().unwrap_or_else(|e| e.into_inner());
+        let mut r = self.review(key);
+        r.rewound.push(w);
+        // Bounded: the last 50.
+        let n = r.rewound.len();
+        if n > 50 {
+            r.rewound.drain(..n - 50);
+        }
+        self.save_review(&mut guard, key, &r)
+    }
+
+    /// Marks the latest rewind as undone (its files came back) or, `files_only`, as having kept the conversation.
+    pub fn update_last_rewound(&self, key: &str, f: impl FnOnce(&mut Rewound)) -> Result<()> {
+        let arc = self.sess(key);
+        let mut guard = arc.lock().unwrap_or_else(|e| e.into_inner());
+        let mut r = self.review(key);
+        let Some(w) = r.rewound.last_mut() else { bail!("no rewind to change") };
+        f(w);
+        self.save_review(&mut guard, key, &r)
     }
 }
 
@@ -975,6 +1079,7 @@ fn view(c: &Chain, scope: Scope, ctx: &Ctx) -> Option<View> {
         hunks: Vec::new(),
         text: None,
         blocked: None,
+        by_command: false,
     };
     if let Some(u) = ctx.review.undone.get(&key) {
         let after_undo = c.edits.iter().position(|e| e.tool_id == u.last_tool).map(|p| p + 1 < c.edits.len()).unwrap_or(false);
@@ -1407,6 +1512,7 @@ pub fn preview(cwd: &Path, tool: &str, input: &serde_json::Value) -> Vec<FileCha
             hunks: Vec::new(),
             text: None,
             blocked: None,
+            by_command: false,
         };
         if diff::too_large(&a) || diff::too_large(&b) {
             f.large = Some("Too large to show as a diff".into());

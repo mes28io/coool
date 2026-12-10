@@ -22,3 +22,17 @@ export function offerDraft(chat: number, text: string) {
   setDraft(chat, cur ? `${cur}\n\n${text}` : text);
   if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("coool-draft", { detail: { chat } }));
 }
+
+const fills = new Set<(chat: number | string, text: string) => void>();
+
+/** Puts `text` in a chat's composer, open or not (a rewind hands back the rewound turn's prompt to edit and retry). */
+export function fillDraft(chat: number | string, text: string) {
+  setDraft(chat, text);
+  for (const f of fills) f(chat, text);
+}
+
+/** An open composer follows `fillDraft`. Returns the unsubscribe. */
+export function onFillDraft(f: (chat: number | string, text: string) => void): () => void {
+  fills.add(f);
+  return () => fills.delete(f);
+}

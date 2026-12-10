@@ -1786,6 +1786,10 @@ export function mockBackend(): Backend {
       return (await import("./mockChanges")).changesKeepMock(t.cwd, t.scope, file, hunk, stage, unkeep);
     },
     async changesTold() {},
+    checkpointsState: (t) => import("./mockRewind").then((m) => m.mockRewind.state(t)),
+    rewindPlan: (t, at) => import("./mockRewind").then((m) => m.mockRewind.plan(t, at)),
+    rewindApply: (t, at, filesOnly) => import("./mockRewind").then((m) => m.mockRewind.apply(t, at, filesOnly)),
+    rewindUndo: (t) => import("./mockRewind").then((m) => m.mockRewind.undo(t)),
     async changesCommit(cwd, message) {
       await delay(300);
       return (await import("./mockChanges")).changesCommitMock(cwd, message);

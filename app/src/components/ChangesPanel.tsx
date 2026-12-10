@@ -526,6 +526,7 @@ function FileCard({
         )}
         <span className="flex shrink-0 items-center gap-1">
           {f.busy && <Tag tone="live">editing</Tag>}
+          {f.by_command && <Tag title="A command of this turn changed it (not an edit the transcript records): seen from the turn's checkpoints">by a command</Tag>}
           {f.diverged && !f.busy && !gone && <Tag tone="warn" title="On disk isn't what the agent left: you (or another tool) changed it since">edited since</Tag>}
           {f.staged && <Tag>staged</Tag>}
           {f.kept && !gone && <Tag tone="ok">kept</Tag>}
