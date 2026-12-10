@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LadderStatus } from "./ladder";
-import { budgetExtraLine, cliState, extraPlanRows, OPENCODE_CONSOLE, SETUP, spendLine } from "./planRows.ts";
+import { budgetExtraLine, cliState, extraCheckedMs, extraPlanRows, OPENCODE_CONSOLE, REFRESH_GAP_MS, refreshAllowed, SETUP, spendLine } from "./planRows.ts";
 
 const base: LadderStatus = {
   claude: { installed: true, version: "2.1.341", logged_in: true },
@@ -47,6 +47,26 @@ test("Antigravity: its windows when agy usage was recognised, else one line; sig
   assert.equal(cliState(ag(null), "antigravity"), "unknown");
   assert.equal(cliState(null, "antigravity"), "unchecked");
   assert.equal(cliState(base, "antigravity"), "missing");
+});
+
+test("each block says when its own CLI was last read; a refresh press is ignored while one reads or right after one", () => {
+  assert.equal(extraCheckedMs(null, "opencode"), null);
+  assert.equal(extraCheckedMs({ ...base, checked_ms: 50 }, "antigravity"), 50, "an older backend: the whole status's time");
+  const st = { ...base, checked_ms: 50, opencode_checked_ms: 70, antigravity_checked_ms: 90 };
+  assert.equal(extraCheckedMs(st, "opencode"), 70);
+  assert.equal(extraCheckedMs(st, "antigravity"), 90);
+  const rows = extraPlanRows({ ...st, opencode: { installed: true, version: "1", logged_in: true }, antigravity: { installed: true, version: "1", logged_in: false } });
+  assert.deepEqual(
+    rows.map((r) => [r.cli, r.checkedMs]),
+    [
+      ["opencode", 70],
+      ["antigravity", 90],
+    ],
+  );
+  assert.equal(refreshAllowed(null, 1_000, false), true);
+  assert.equal(refreshAllowed(null, 1_000, true), false, "a read is running");
+  assert.equal(refreshAllowed(10_000, 10_000 + REFRESH_GAP_MS - 1, false), false);
+  assert.equal(refreshAllowed(10_000, 10_000 + REFRESH_GAP_MS, false), true);
 });
 
 test("the setup steps are the documented commands", () => {

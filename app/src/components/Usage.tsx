@@ -3,8 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { usageRefresh, usageResetCodex } from "../lib/actions";
 import { api } from "../lib/backend";
-import { useLadderStatus } from "../lib/ladder";
-import { extraPlanRows, STATE_WORD } from "../lib/planRows";
+import { setLadderStatus, useLadderStatus } from "../lib/ladder";
+import { extraPlanRows, refreshAllowed, STATE_WORD, type PlanRow } from "../lib/planRows";
 import { useNow } from "../lib/clock";
 import { ago } from "../lib/format";
 import type { PlanUsage, Provider, ResetOutcome, UsageWindow } from "../lib/types";
@@ -365,35 +365,72 @@ export function useUsageProviders(only?: Provider): Provider[] {
  */
 export function ExtraPlanBlocks({ bare, framed }: { bare?: boolean; framed?: boolean }) {
   const st = useLadderStatus();
-  const now = useNow();
   const rows = extraPlanRows(st);
   if (!rows.length) return null;
   return (
     <>
       {rows.map((r) => (
-        <section key={r.cli} data-usage-provider={r.cli} className={cx(!bare && !framed && "px-3 py-2.5", framed && "rounded-[12px] border border-line bg-raised px-3 py-2.5")}>
-          <div className="flex h-[28px] items-center gap-2">
-            <span className="text-base font-medium text-fg">{r.name}</span>
-            <span className="min-w-0 truncate text-small text-dim">{r.plan}</span>
-            <span className={cx("ml-auto shrink-0 text-small", r.state === "ready" ? "text-faint" : "text-dim")} data-usage-extra-state={r.state}>
-              {r.state === "ready" ? "Signed in" : STATE_WORD[r.state]}
-            </span>
-          </div>
-          {r.use.kind === "windows" ? (
-            r.use.windows.map((w) => <UsageRow key={w.id} w={w} now={now} />)
-          ) : (
-            <div className="flex items-center gap-2 py-1.5 text-small text-dim" data-usage-extra-line>
-              <span className="min-w-0 flex-1">{r.use.text}</span>
-              {r.use.link && (
-                <Button variant="ghost" className="h-[24px] shrink-0 px-2 text-small" onClick={() => void api().openPlanPage(r.use.kind === "line" ? (r.use.link ?? "") : "")} title={r.use.link}>
-                  Open console <IExternal size={12} />
-                </Button>
-              )}
-            </div>
-          )}
-        </section>
+        <ExtraPlanBlock key={r.cli} r={r} bare={bare} framed={framed} />
       ))}
     </>
+  );
+}
+
+/** Which helper-only CLIs are being read again, and when each was last pressed (shared across views, so a press in a
+ *  second view while one reads, or within a few seconds of the last, does nothing). */
+const extraBusy = new Set<string>();
+const extraPressed = new Map<string, number>();
+
+/**
+ * One helper-only plan, with the same refresh control as Claude's and Codex's: it reads that CLI again now
+ * (`ladder_refresh`: OpenCode's sign-in and `opencode stats`, Antigravity's `agy usage` and sign-in), spins while it
+ * reads, and says when it was last read.
+ */
+function ExtraPlanBlock({ r, bare, framed }: { r: PlanRow; bare?: boolean; framed?: boolean }) {
+  const now = useNow();
+  const [st, setSt] = useState<Refresh>({ state: "idle" });
+  const busy = st.state === "checking" || extraBusy.has(r.cli);
+  const refresh = () => {
+    if (!refreshAllowed(extraPressed.get(r.cli) ?? null, Date.now(), busy)) return;
+    extraPressed.set(r.cli, Date.now());
+    extraBusy.add(r.cli);
+    setSt({ state: "checking", base: r.checkedMs });
+    api()
+      .ladderRefresh(r.cli)
+      .then((s) => {
+        setLadderStatus(s);
+        setSt({ state: "idle" });
+      })
+      .catch((e) => setSt({ state: "error", text: e instanceof Error ? e.message : String(e) }))
+      .finally(() => extraBusy.delete(r.cli));
+  };
+  const note = st.state === "checking" ? "Checking…" : st.state === "error" ? st.text : r.checkedMs ? `Updated ${ago(r.checkedMs, now)}` : null;
+  return (
+    <section data-usage-provider={r.cli} className={cx(!bare && !framed && "px-3 py-2.5", framed && "rounded-[12px] border border-line bg-raised px-3 py-2.5")}>
+      <div className="flex h-[28px] items-center gap-2">
+        <span className="text-base font-medium text-fg">{r.name}</span>
+        <span className="min-w-0 truncate text-small text-dim">{r.plan}</span>
+        <span className={cx("ml-auto shrink-0 text-small", r.state === "ready" ? "text-faint" : "text-dim")} data-usage-extra-state={r.state}>
+          {r.state === "ready" ? "Signed in" : STATE_WORD[r.state]}
+        </span>
+        <IconButton title={`Refresh ${r.name} usage`} onClick={refresh} className="-mr-1 text-faint">
+          <IRefresh size={16} className={cx(busy && "spin")} />
+        </IconButton>
+      </div>
+      {r.use.kind === "windows" ? (
+        r.use.windows.map((w) => <UsageRow key={w.id} w={w} now={now} />)
+      ) : (
+        <div className="flex items-center gap-2 py-1.5 text-small text-dim" data-usage-extra-line>
+          <span className="min-w-0 flex-1">{r.use.text}</span>
+          {r.use.link && (
+            <Button variant="ghost" className="h-[24px] shrink-0 px-2 text-small" onClick={() => void api().openPlanPage(r.use.kind === "line" ? (r.use.link ?? "") : "")} title={r.use.link}>
+              Open console <IExternal size={12} />
+            </Button>
+          )}
+        </div>
+      )}
+      {note && <div className="pt-2 text-small text-faint">{note}</div>}
+    </section>
   );
 }
 

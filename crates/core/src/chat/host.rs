@@ -84,7 +84,15 @@ pub enum Call {
     /// Stop the chat's CLI and start it again on the same conversation, in the same chat (its events carry on, the
     /// app's mirror with them). Answers the chat's [`Entry`] as it is now. A host from before this call answers "bad
     /// call": the app then restarts the chat itself.
-    Restart,
+    ///
+    /// `ladder`: the chat's Ladder renewed by the app (APP_SPEC "Ladder 3.1"), started with in place of the one it had;
+    /// only for a chat whose Ladder is on (one with it off keeps it off). Absent: the options it had. A host from before
+    /// this field ignores it (an internally tagged unit variant skips unknown fields) and restarts with the old one; the
+    /// app tells from the [`Entry`]'s options which one the chat got.
+    Restart {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ladder: Option<crate::ladder::Ladder>,
+    },
     /// A choice on the chat's usage-limit notice ([`Chat::limit_action`]). A host from before this call answers "bad call".
     Limit {
         action: super::limit::LimitAction,
@@ -644,7 +652,7 @@ impl Server {
                 return Ok(json!(rid));
             }
             // Waits for the CLI to exit: never with the map held (every other chat's events and calls need it).
-            Call::Restart => return self.restart(key),
+            Call::Restart { ladder } => return self.restart(key, ladder),
             _ => {}
         }
         let mut chats = self.chats.lock().unwrap_or_else(|e| e.into_inner());
@@ -664,18 +672,19 @@ impl Server {
                 Ok(Value::Null)
             }
             Call::Limit { action } => c.limit_action(&action).map(|_| Value::Null),
-            Call::Note { .. } | Call::Withdraw { .. } | Call::Ask { .. } | Call::Restart => unreachable!("handled above"),
+            Call::Note { .. } | Call::Withdraw { .. } | Call::Ask { .. } | Call::Restart { .. } => unreachable!("handled above"),
         }
     }
 
     /// [`Call::Restart`]: stop the CLI, wait for it to exit, start it again resuming its conversation, in the same
-    /// chat (same key, events numbered on).
-    fn restart(&self, key: &str) -> Result<Value> {
+    /// chat (same key, events numbered on), with `ladder` in place of its Ladder when it has one on.
+    fn restart(&self, key: &str, ladder: Option<crate::ladder::Ladder>) -> Result<Value> {
         let lock_chats = || self.chats.lock().unwrap_or_else(|e| e.into_inner());
         let (handle, req, id) = {
             let mut chats = lock_chats();
             let hc = chats.get_mut(key).with_context(|| format!("no such chat {key}"))?;
-            let opts = hc.chat.restart_options(Some(&hc.opts))?;
+            let mut opts = hc.chat.restart_options(Some(&hc.opts))?;
+            crate::chat::renew_ladder(&mut opts, ladder);
             hc.chat.stop();
             let req = StartReq { opts, client_name: hc.client_name.clone(), mcp: hc.mcp.clone(), ladder_root: hc.ladder_root.clone(), meta: hc.meta.clone() };
             (hc.chat.handle(), req, hc.chat.id)
@@ -1284,7 +1293,7 @@ mod tests {
         let m = c.mirror(&e.key, &e.info);
         let old = e.pid.unwrap();
         wait_until("the first start", || lines(&m) == [format!("line-up-{old}")]);
-        let after: Entry = serde_json::from_value(c.call(&e.key, &Call::Restart).unwrap()).unwrap();
+        let after: Entry = serde_json::from_value(c.call(&e.key, &Call::Restart { ladder: None }).unwrap()).unwrap();
         let new = after.pid.unwrap();
         assert_eq!(after.key, e.key, "the same chat");
         assert_ne!(old, new, "a new process");
@@ -1312,6 +1321,58 @@ mod tests {
         assert!(!h.is_restarting(id));
         drop(h);
         cleanup(&d, &s);
+    }
+
+    /// A restart with a renewed Ladder (APP_SPEC "Ladder 3.1"): a chat with Ladder on starts again with the new one (its
+    /// entry says so, so the app knows); one with Ladder off stays off; and through the hub the chat's options carry it.
+    #[test]
+    fn a_restart_can_renew_the_ladder_and_off_stays_off() {
+        use crate::ladder::Ladder;
+        let (d, s) = host("renew", "sleep 30", timing());
+        let c = client(&s);
+        let old = Ladder { snapshot: "old".into(), ..Default::default() };
+        let fresh = Ladder { wall: "'/x/coool' --coool-lane-wall".into(), first: "now".into(), ..Default::default() };
+        let mut on = req();
+        on.opts.ladder = Some(old.clone());
+        let e = c.start(&on).unwrap();
+        let after: Entry = serde_json::from_value(c.call(&e.key, &Call::Restart { ladder: Some(fresh.clone()) }).unwrap()).unwrap();
+        assert_eq!(after.opts.ladder.as_ref(), Some(&fresh), "renewed");
+        // Without a new one: the one it had.
+        let again: Entry = serde_json::from_value(c.call(&e.key, &Call::Restart { ladder: None }).unwrap()).unwrap();
+        assert_eq!(again.opts.ladder.as_ref(), Some(&fresh));
+        // Off stays off.
+        let e2 = c.start(&req()).unwrap();
+        let after: Entry = serde_json::from_value(c.call(&e2.key, &Call::Restart { ladder: Some(fresh.clone()) }).unwrap()).unwrap();
+        assert!(after.opts.ladder.is_none());
+        // Through the hub: the chat's options after the restart are the renewed ones.
+        let hub = Arc::new(Mutex::new(crate::hub::Hub::for_test(&d.join("home"))));
+        hub.lock().unwrap().set_host(Some(c.clone()));
+        let id = crate::hub::Hub::start_chat_in(&hub, on.opts.clone()).unwrap();
+        crate::hub::Hub::restart_chat_renewed(&hub, id, Some(fresh.clone())).unwrap();
+        let h = hub.lock().unwrap();
+        let ch = h.chat(id).unwrap();
+        assert!(ch.is_hosted());
+        assert_eq!(ch.ladder(), Some(&fresh));
+        drop(h);
+        cleanup(&d, &s);
+    }
+
+    /// The wire stays what older hosts and apps speak: a plain restart is `{"call":"restart"}`, and a host from before
+    /// `ladder` (its `Restart` a unit variant) still takes a restart that carries one, as a plain restart.
+    #[test]
+    fn restart_calls_stay_readable_both_ways() {
+        assert_eq!(serde_json::to_value(Call::Restart { ladder: None }).unwrap(), json!({"call": "restart"}));
+        assert_eq!(serde_json::from_value::<Call>(json!({"call": "restart"})).unwrap(), Call::Restart { ladder: None });
+        #[derive(Deserialize, Debug, PartialEq)]
+        #[serde(tag = "call", rename_all = "snake_case")]
+        enum OldCall {
+            Stop,
+            Restart,
+        }
+        let new = serde_json::to_value(Call::Restart { ladder: Some(crate::ladder::Ladder { wall: "w".into(), ..Default::default() }) }).unwrap();
+        assert!(new["ladder"].is_object());
+        assert_eq!(serde_json::from_value::<OldCall>(new).unwrap(), OldCall::Restart);
+        assert_eq!(serde_json::from_value::<OldCall>(json!({"call": "stop"})).unwrap(), OldCall::Stop);
     }
 
     #[test]

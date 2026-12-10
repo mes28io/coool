@@ -183,6 +183,22 @@ pub struct Ladder {
     pub first: String,
 }
 
+/// A restarted chat's Ladder (APP_SPEC "Ladder 3.1", CHAT_SPEC "Restart"): `fresh`, built now as a new chat on the
+/// same provider and model would get it (today's settings, CLIs and lanes), kept as this chat's own: a helper stays
+/// the same helper (its record, no swarm mode, its tools as `spawn` gave them), and the tools are named only while
+/// their server is attached (`server`: a restart gives the CLI the same MCP servers). The caller sets the launch's
+/// numbers (`snapshot`, `wall`, `first`). Only for a chat whose Ladder is on: one that had it off keeps it off.
+pub fn renewed(old: &Ladder, fresh: Ladder, server: bool) -> Ladder {
+    let mut l = fresh;
+    if old.helper.is_some() {
+        l.helper = old.helper;
+        l.swarm = false;
+        l.tools = old.tools;
+    }
+    l.tools = l.tools && server;
+    l
+}
+
 /// `extra` without the entries this coool can't read (a retired CLI), so an older chat's options still load.
 fn known_extra<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<ExtraLanes>, D::Error> {
     let v: Vec<serde_json::Value> = Deserialize::deserialize(d)?;
@@ -209,6 +225,12 @@ impl Default for Ladder {
 }
 
 impl Ladder {
+    /// The Antigravity model that watches a video file (APP_SPEC "Ladder 3.1"): the chat's strongest Gemini (its
+    /// Antigravity `peer` tier, else its first), when the chat is offered Antigravity lanes; None otherwise.
+    pub fn video_model(&self) -> Option<&str> {
+        let e = self.offered().find(|e| e.cli == LaneCli::Antigravity)?;
+        e.tiers.iter().find(|t| t.role == Role::Peer).or(e.tiers.first()).map(|t| t.model.as_str())
+    }
     /// No helper of any kind: the lead works alone.
     pub fn solo(&self) -> bool {
         self.tiers.is_empty() && self.cross.is_empty() && self.offered().next().is_none() && self.image.is_none() && !self.tools
@@ -437,6 +459,13 @@ pub fn extra_command(cli: LaneCli, wall: &str) -> String {
     }
 }
 
+/// The exact command that has Antigravity watch a video file (`can` with `video` names it): read-only, the file named
+/// by its path inside the folder the lane runs on. None: no Antigravity lane for this chat.
+pub fn video_command(l: &Ladder) -> Option<String> {
+    let m = l.video_model()?;
+    Some(format!("`{} read-only \"<dir>\" -- agy -p \"Watch the video file <its path inside dir>. <question> Give timestamps.\" --model {m} --output-format text --print-timeout 240s < /dev/null`", l.wall.trim()))
+}
+
 fn cross_lines(cli: Cli, l: &Ladder) -> String {
     let mut s = String::new();
     if !l.cross.is_empty() {
@@ -486,6 +515,15 @@ fn image_line(cli: Cli, l: &Ladder) -> String {
         // A Claude image lane doesn't exist; anything else is shown as given.
         _ => format!("\nImage generation: {label} (`{}`).", i.model),
     }
+}
+
+/// Watching a video (only when an Antigravity lane is offered): Claude and GPT models can't; Gemini can.
+fn video_line(l: &Ladder) -> String {
+    let Some(m) = l.video_model() else { return String::new() };
+    format!(
+        "\nVideo: you can't watch video or listen to audio; an Antigravity lane (`{m}`) can watch a video file.{} It reads only files named by path inside its folder: copy the video into the project or a scratch folder in it.",
+        if l.tools { " Call `can` with `video` first." } else { "" }
+    )
 }
 
 fn snapshot_line(l: &Ladder) -> String {
@@ -579,7 +617,7 @@ pub fn policy(cli: Cli, l: &Ladder, cwd: &Path, playbook: Playbook) -> String {
         .replace("{{LEAD}}", &lead)
         .replace("{{TIERS}}", &tiers)
         .replace("{{CROSS}}", &cross_lines(cli, l))
-        .replace("{{CAPS}}", &format!("{}{}{}", image_line(cli, l), helper_line(l), snapshot_line(l)))
+        .replace("{{CAPS}}", &format!("{}{}{}{}", image_line(cli, l), video_line(l), helper_line(l), snapshot_line(l)))
         .replace("{{ROUTE}}", &route_line(l))
         .replace("{{MODEL_FIELD}}", field)
         .replace("{{SAME}}", if l.tiers.iter().any(|t| t.role == Role::Same) { " Use `same` only to run medium-high pieces in parallel, never by default." } else { "" })
@@ -595,7 +633,7 @@ pub fn policy(cli: Cli, l: &Ladder, cwd: &Path, playbook: Playbook) -> String {
 /// The full playbook as the skill (and the Codex file) holds it.
 pub fn playbook_text() -> String {
     format!(
-        "---\nname: playbook\ndescription: {NAME} playbook: routing by difficulty, brief shape per tier, spreading work across providers, cross-provider lanes (codex exec / claude -p / opencode run / agy -p), image generation, budget-aware planning, nested helpers and swarm mode. Load before your first helper brief.\n---\n\n# {NAME} playbook\n\n{PLAYBOOK}"
+        "---\nname: playbook\ndescription: {NAME} playbook: routing by difficulty, brief shape per tier, spreading work across providers, cross-provider lanes (codex exec / claude -p / opencode run / agy -p), image generation, watching video, budget-aware planning, nested helpers and swarm mode. Load before your first helper brief.\n---\n\n# {NAME} playbook\n\n{PLAYBOOK}"
     )
 }
 
@@ -935,7 +973,7 @@ mod tests {
         }
         assert!(!p.contains("{{"));
         println!("LADDER_TOKENS policy(claude, every lane)={}", approx_tokens(&p));
-        assert!(approx_tokens(&p) < 1400, "{} tokens", approx_tokens(&p));
+        assert!(approx_tokens(&p) < 1450, "{} tokens (the video line included)", approx_tokens(&p));
         // Without the wall neither helper-only CLI is offered.
         let nowall = Ladder { wall: String::new(), ..with_extra() };
         let q = policy(Cli::Claude, &nowall, Path::new("/nope"), Playbook::Skill);
@@ -954,6 +992,61 @@ mod tests {
             assert!(pb.contains(form), "{form}");
         }
         assert!(!pb.contains("--auto ") && !pb.contains("--dangerously") && !pb.contains("gemini -m") && !pb.contains("Gemini CLI"));
+    }
+
+    #[test]
+    fn video_goes_to_the_strongest_gemini_only_when_antigravity_is_offered() {
+        let l = with_extra();
+        assert_eq!(l.video_model(), Some("gemini-4-neon-xhigh"));
+        let p = policy(Cli::Claude, &l, Path::new("/nope"), Playbook::Skill);
+        let line = "\nVideo: you can't watch video or listen to audio; an Antigravity lane (`gemini-4-neon-xhigh`) can watch a video file. Call `can` with `video` first. It reads only files named by path inside its folder: copy the video into the project or a scratch folder in it.";
+        assert!(p.contains(line), "{p}");
+        assert!(!p.to_lowercase().contains("audio file") && !p.contains("long video"), "audio and long videos are not claimed");
+        let with = approx_tokens(&p);
+        let without = with - approx_tokens(line);
+        println!("LADDER_TOKENS video line={} policy(claude, every lane) before={without} after={with}", approx_tokens(line));
+        assert!(approx_tokens(line) < 70);
+        // The exact form `can` names.
+        let c = video_command(&l).unwrap();
+        assert_eq!(c, "`'/Applications/coool.app/Contents/MacOS/coool' --coool-lane-wall read-only \"<dir>\" -- agy -p \"Watch the video file <its path inside dir>. <question> Give timestamps.\" --model gemini-4-neon-xhigh --output-format text --print-timeout 240s < /dev/null`");
+        // Without the tools: no `can`.
+        let off = Ladder { tools: false, ..with_extra() };
+        let q = policy(Cli::Claude, &off, Path::new("/nope"), Playbook::Skill);
+        assert!(q.contains("can watch a video file. It reads only") && !q.contains("`can`"), "{q}");
+        // No wall, no Antigravity lanes, or Antigravity off: no line, no command.
+        for l in [Ladder { wall: String::new(), ..with_extra() }, Ladder { extra: vec![with_extra().extra[0].clone()], ..with_extra() }, full()] {
+            assert!(l.video_model().is_none() && video_command(&l).is_none());
+            assert!(!policy(Cli::Claude, &l, Path::new("/nope"), Playbook::Skill).contains("Video:"));
+        }
+        // A Hydrogen-only account still has a lane: its first tier.
+        let h = Ladder { extra: vec![ExtraLanes { cli: LaneCli::Antigravity, tiers: vec![Tier { role: Role::Bulk, model: "gemini-4-hydrogen-medium".into(), label: String::new() }] }], ..with_extra() };
+        assert_eq!(h.video_model(), Some("gemini-4-hydrogen-medium"));
+        // The playbook has the section, with the command and the checks.
+        let pb = playbook_text();
+        for want in ["## 6b. Watching a video", "--print-timeout 240s", "strongest Gemini", "Ask for timestamps", "check its account against a few frames"] {
+            assert!(pb.contains(want), "{want}");
+        }
+        let sec = &pb[pb.find("## 6b.").unwrap()..pb.find("## 7.").unwrap()];
+        println!("LADDER_TOKENS playbook video section={} playbook before={} after={}", approx_tokens(sec), approx_tokens(&pb) - approx_tokens(sec), approx_tokens(&pb));
+    }
+
+    #[test]
+    fn a_restart_renews_the_ladder_as_the_chat_s_own() {
+        // An older launch: no wall, no helper-only lanes, no first picks.
+        let old = Ladder { snapshot: "old".into(), first: String::new(), ..full() };
+        let fresh = Ladder { max_parallel: 6, ..with_extra() };
+        let r = renewed(&old, fresh.clone(), true);
+        assert_eq!(r, fresh, "a lead takes everything from today's build");
+        assert_eq!(r.offered().count(), 2);
+        // The tools only while their server is attached.
+        assert!(!renewed(&old, fresh.clone(), false).tools);
+        let off = Ladder { tools: false, ..fresh.clone() };
+        assert!(!renewed(&old, off, true).tools, "Settings turned the tools off");
+        // A helper stays the same helper: its record, no swarm, its tools as spawn gave them.
+        let helper = Ladder { helper: Some(HelperOf { parent: 3, depth: 1 }), swarm: false, tools: true, ..old.clone() };
+        let r = renewed(&helper, Ladder { tools: false, swarm: true, ..fresh.clone() }, true);
+        assert_eq!((r.helper, r.swarm, r.tools), (Some(HelperOf { parent: 3, depth: 1 }), false, true));
+        assert_eq!(r.extra, fresh.extra, "its lanes follow today's settings");
     }
 
     #[test]

@@ -1010,14 +1010,7 @@ fn start_chat(app: AppHandle, core: State<'_, Arc<Core>>, opts: ChatOptions) -> 
 /// Starts a chat (the page's New session, or coool Remote's `start`).
 fn start_chat_with(app: &AppHandle, core: &Core, opts: ChatOptions) -> Res<usize> {
     let mut opts = opts;
-    // Ladder: the lead knows its plans, usage, resets and the machine's load from the start (APP_SPEC "Ladder 2").
-    if let Some(l) = opts.ladder.as_mut() {
-        l.snapshot = ladder::snapshot(core, opts.provider, l);
-        // OpenCode and Antigravity lanes run only inside coool's wall: the exact wrapper the policy gives the lead.
-        l.wall = lanewall::prefix();
-        // The first lane per role now, from the same ranking as `budget`'s `route` (APP_SPEC "Ladder 3").
-        l.first = ladder::first_choices(core, opts.provider, opts.model.as_deref(), l);
-    }
+    opts.ladder = opts.ladder.map(|l| launch_ladder(core, opts.provider, opts.model.as_deref(), l));
     opts.cwd = private_alias(&expand_tilde(&opts.cwd));
     check_launch(opts.provider, &opts.cwd)?;
     // Claude Platform: the page's choice (an id, "subscription", or none: the session's own account on a resume, else
@@ -1054,6 +1047,17 @@ fn start_chat_with(app: &AppHandle, core: &Core, opts: ChatOptions) -> Res<usize
     // The chat row (and a pending tab) shows up right away.
     core.publish(app);
     Ok(id)
+}
+
+/// A Ladder about to launch (a new chat, or a restart's renewed one): what only the backend knows, set now.
+fn launch_ladder(core: &Core, provider: Provider, model: Option<&str>, mut l: coool_core::ladder::Ladder) -> coool_core::ladder::Ladder {
+    // The lead knows its plans, usage, resets and the machine's load from the start (APP_SPEC "Ladder 2").
+    l.snapshot = ladder::snapshot(core, provider, &l);
+    // OpenCode and Antigravity lanes run only inside coool's wall: the exact wrapper the policy gives the lead.
+    l.wall = lanewall::prefix();
+    // The first lane per role now, from the same ranking as `budget`'s `route` (APP_SPEC "Ladder 3").
+    l.first = ladder::first_choices(core, provider, model, &l);
+    l
 }
 
 /// Davids installed? Remembered for a few seconds (every chat start asks).
@@ -1173,13 +1177,28 @@ fn chat_stop(core: State<'_, Arc<Core>>, id: usize) -> Res<()> {
 /// Restart a chat (CHAT_SPEC "Restart"): its CLI stops and starts again on the same conversation, in the same chat
 /// (id, tab and history stay), so it reads its settings, MCP config, permissions and instructions again. `message`
 /// (e.g. "continue") is sent once it is back. A hosted chat restarts in its host while the keep-alive setting is on.
+///
+/// Its Ladder is renewed as a new chat on the same provider and model would get it now (APP_SPEC "Ladder 3.1"):
+/// `ladder` is the page's build from today's Settings and CLIs (absent: the one it had), then the launch's numbers, the
+/// wall and the first picks are set here, and `coool-ladder` answers from it. A chat with Ladder off keeps it off.
 #[tauri::command(async)]
-fn chat_restart(app: AppHandle, core: State<'_, Arc<Core>>, id: usize, message: Option<String>) -> Res<()> {
+fn chat_restart(app: AppHandle, core: State<'_, Arc<Core>>, id: usize, message: Option<String>, ladder: Option<coool_core::ladder::Ladder>) -> Res<()> {
     // The person asked for it: the old CLI's exit is no failure to notify about.
     core.notifier.user_stopped(id);
-    let provider = core.hub.lock().unwrap().chat(id).map(|c| c.provider).ok_or("no such chat")?;
+    let (provider, renewed) = {
+        let hub = core.hub.lock().unwrap();
+        let c = hub.chat(id).ok_or("no such chat")?;
+        let server = c.mcp_servers().iter().any(|m| m.name == coool_core::ladder::SERVER);
+        let model = Some(c.info().model).filter(|m| !m.is_empty()).or_else(|| c.options().and_then(|o| o.model.clone()));
+        (c.provider, c.ladder().map(|old| (coool_core::ladder::renewed(old, ladder.unwrap_or_else(|| old.clone()), server), model)))
+    };
+    let renewed = renewed.map(|(l, model)| launch_ladder(&core, provider, model.as_deref(), l));
     update::hold(&app, provider);
-    Hub::restart_chat_in(&core.hub, id).map_err(|e| format!("couldn't restart {}: {e:#}", provider.label()))?;
+    Hub::restart_chat_renewed(&core.hub, id, renewed).map_err(|e| format!("couldn't restart {}: {e:#}", provider.label()))?;
+    // `budget` and `can` answer from what the CLI now runs with (a host from an earlier coool keeps the old one).
+    if let Some(o) = core.hub.lock().unwrap().chat(id).and_then(|c| c.options().cloned()) {
+        core.ladder.relaunched(id, &o);
+    }
     chat_restarted(&core, id, provider)?;
     if let Some(m) = message.filter(|m| !m.trim().is_empty()) {
         core.hub.lock().unwrap().note_typed(id);
@@ -2629,6 +2648,7 @@ pub fn run() {
             trace::trace_sessions,
             motion::motion_hints,
             ladder::ladder_status,
+            ladder::ladder_refresh,
             glass::glass_set,
             artifact::artifact_status,
             artifact::artifact_window,

@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { asksRestart, parseRestart, restartAsk, restartOffer } from "./restartRules.ts";
+import { asksRestart, parseRestart, restartAsk, restartLadder, restartOffer } from "./restartRules.ts";
 import type { ChatItem } from "./chat.ts";
+import type { ChatLadder } from "./ladder.ts";
 
 test("/restart, with or without a message", () => {
   assert.deepEqual(parseRestart("/restart"), { message: "" });
@@ -55,6 +56,21 @@ test("the offer sits under the last reply only, until something follows it", () 
   assert.equal(restartOffer([text("a", ASKING, { streaming: true })]), null, "not while it is still being written");
   assert.equal(restartOffer([text("a", "All set.")]), null);
   assert.equal(restartOffer([]), null);
+});
+
+test("a restart rebuilds the chat's Ladder with its own choices, on; a chat known to have it off sends none", () => {
+  const seen: ChatLadder[] = [];
+  const build = (own: ChatLadder) => (seen.push(own), own.on ? { built: own } : null);
+  // Launched with it on: rebuilt, on even when new chats now start with it off, the chat's own choices kept.
+  assert.deepEqual(restartLadder({ any: 1 }, { cap: "small", maxParallel: 2 }, build), { built: { cap: "small", maxParallel: 2, on: true } });
+  // The chip had turned it off for later starts: still on here (the backend keeps it as the chat started).
+  assert.deepEqual(restartLadder({ any: 1 }, { on: false }, build), { built: { on: true } });
+  // Not known to the page (an adopted chat, a reload): rebuilt too; the backend applies it only when the chat has it on.
+  assert.deepEqual(restartLadder(undefined, {}, build), { built: { on: true } });
+  // Known off: nothing is built or sent.
+  const n = seen.length;
+  assert.equal(restartLadder(null, { on: true }, build), null);
+  assert.equal(seen.length, n);
 });
 
 test("the confirmation names the CLI", () => {

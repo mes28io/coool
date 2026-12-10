@@ -57,6 +57,22 @@ export interface PlanRow {
   plan: string;
   state: CliState;
   use: PlanUse;
+  /** When this CLI was last read (its own time, else the whole status's); null: not known. */
+  checkedMs: number | null;
+}
+
+/** When a helper-only CLI was last read: its own reading's time (a refresh reads one), else the whole status's. */
+export function extraCheckedMs(st: LadderStatus | null, cli: ExtraCli): number | null {
+  const own = cli === "opencode" ? st?.opencode_checked_ms : st?.antigravity_checked_ms;
+  return own || st?.checked_ms || null;
+}
+
+/** A refresh button press this soon after the last one does nothing (the backend ignores it too: `REFRESH_GAP_MS`). */
+export const REFRESH_GAP_MS = 5_000;
+
+/** Whether a press at `now` reads the CLI again: not while a read runs, nor within the gap after the last press. */
+export function refreshAllowed(lastPress: number | null, now: number, busy: boolean): boolean {
+  return !busy && (lastPress === null || now - lastPress >= REFRESH_GAP_MS);
 }
 
 /**
@@ -79,7 +95,7 @@ export function extraPlanRows(st: LadderStatus | null): PlanRow[] {
       const ws = (st?.antigravity_usage ?? []).filter((w) => w.used_percent !== null);
       use = ws.length ? { kind: "windows", windows: ws } : { kind: "line", text: "Usage can't be read from here. agy usage in a terminal shows it." };
     }
-    out.push({ cli, name: EXTRA_NAME[cli], plan, state, use });
+    out.push({ cli, name: EXTRA_NAME[cli], plan, state, use, checkedMs: extraCheckedMs(st, cli) });
   }
   return out;
 }

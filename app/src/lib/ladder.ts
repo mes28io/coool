@@ -198,7 +198,12 @@ export interface LadderStatus {
   antigravity_models?: ModelChoice[];
   /** Antigravity's limits from `agy usage --json`; null: not read, or a shape coool doesn't recognise. */
   antigravity_usage?: import("./types").UsageWindow[] | null;
+  /** `ffmpeg` is on the login PATH (`can video`'s alternative: frames read as images). Absent from an older backend. */
+  ffmpeg?: boolean;
   checked_ms: number;
+  /** When OpenCode's and Antigravity's own readings were last taken (a usage view's refresh button reads one). */
+  opencode_checked_ms?: number;
+  antigravity_checked_ms?: number;
 }
 
 /** OpenCode's own local statistics (crates/core/src/ladder/budget.rs `LocalSpend`). */

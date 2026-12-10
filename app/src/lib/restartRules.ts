@@ -2,6 +2,18 @@
 // offer under a reply that asks for a restart. Pure, so they are unit-tested (restartRules.test.ts).
 
 import type { ChatItem } from "./chat";
+import type { ChatLadder } from "./ladder";
+
+/**
+ * The Ladder a restart sends (APP_SPEC "Ladder 3.1"): built now, from today's Settings and CLIs, as a new chat on the
+ * same provider and model would get it, with the chat's own choices (the composer chip) and on even when new chats now
+ * start with it off: it is the chat's own choice, and the backend applies it only to a chat whose Ladder is on.
+ * Null when the page knows the chat was launched with it off (nothing to rebuild). `build`: `ladderOptions` for this chat.
+ */
+export function restartLadder<T>(launched: object | null | undefined, own: ChatLadder, build: (own: ChatLadder) => T | null): T | null {
+  if (launched === null) return null;
+  return build({ ...own, on: true });
+}
 
 /** `/restart` (alone, or with a message to send once the CLI is back: `/restart continue`). Null: not a restart. */
 export function parseRestart(text: string): { message: string } | null {

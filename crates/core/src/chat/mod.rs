@@ -1628,9 +1628,20 @@ impl Chat {
         }
     }
 
-    /// A hosted chat's restart, run by its host (Some), or None for a chat of this process.
-    pub(crate) fn host_restart(&self) -> Option<Result<host::Entry>> {
-        self.host_call(host::Call::Restart).map(|r| r.and_then(|v| serde_json::from_value(v).context("the host's answer to restart")))
+    /// A hosted chat's restart, run by its host (Some), or None for a chat of this process. `ladder`: its renewed
+    /// Ladder (see [`host::Call::Restart`]).
+    pub(crate) fn host_restart(&self, ladder: Option<crate::ladder::Ladder>) -> Option<Result<host::Entry>> {
+        self.host_call(host::Call::Restart { ladder }).map(|r| r.and_then(|v| serde_json::from_value(v).context("the host's answer to restart")))
+    }
+
+    /// The Ladder this chat's CLI was (re)started with; None: off, or a chat started without options.
+    pub fn ladder(&self) -> Option<&crate::ladder::Ladder> {
+        self.opts.as_ref().and_then(|o| o.ladder.as_ref())
+    }
+
+    /// The options this chat's CLI was (re)started with (None: a chat started without them).
+    pub fn options(&self) -> Option<&ChatOptions> {
+        self.opts.as_ref()
     }
 
     fn signal(&self, sig: libc::c_int) {
@@ -1684,6 +1695,16 @@ impl Drop for Chat {
                 }
             }
         });
+    }
+}
+
+/// A restart's options with the chat's Ladder renewed (APP_SPEC "Ladder 3.1"): `ladder` replaces the one it had, only
+/// when it had one (a chat with Ladder off keeps it off). None: unchanged.
+pub(crate) fn renew_ladder(opts: &mut ChatOptions, ladder: Option<crate::ladder::Ladder>) {
+    if let Some(l) = ladder
+        && opts.ladder.is_some()
+    {
+        opts.ladder = Some(l);
     }
 }
 
@@ -2085,6 +2106,21 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// A restart's renewed Ladder (APP_SPEC "Ladder 3.1") replaces the one a chat had on; a chat with it off keeps it off.
+    #[test]
+    fn a_restart_renews_only_a_ladder_that_is_on() {
+        let fresh = crate::ladder::Ladder { wall: "w".into(), ..Default::default() };
+        let mut on = ladder_opts(Provider::Claude, "/tmp", true);
+        assert!(on.ladder.is_some());
+        renew_ladder(&mut on, Some(fresh.clone()));
+        assert_eq!(on.ladder.as_ref(), Some(&fresh));
+        renew_ladder(&mut on, None);
+        assert_eq!(on.ladder.as_ref(), Some(&fresh), "none asked: as it was");
+        let mut off = ChatOptions { ladder: None, ..on.clone() };
+        renew_ladder(&mut off, Some(fresh));
+        assert!(off.ladder.is_none());
     }
 
     /// A restart in this process: the options resume the conversation with the mode as the CLI last said, the new CLI
