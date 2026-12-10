@@ -454,3 +454,73 @@ pub fn claude_cut(transcript: &[u8], at: u64) -> Option<Cut> {
     }
     Some(cut)
 }
+
+// ------------------------------------------------------------------------------------------------ Codex
+
+/// Where a Codex thread is cut to drop a turn and everything after it (`thread/revert {threadId, beforeTurnId}`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodexCut {
+    /// The id of the turn the prompt started (`beforeTurnId`); None when the rollout doesn't record it.
+    pub turn: Option<String>,
+    /// The prompt's time (rollout).
+    pub ts: u64,
+    /// The thread keeps a paginated history (`session_meta.history_mode`): the only kind `thread/revert` takes
+    /// (Codex 0.175: "thread/revert only supports paginated threads"). Absent: an older, legacy thread.
+    pub paginated: bool,
+}
+
+/// Finds the person's prompt nearest `at` (within 2 minutes) in a Codex rollout and the id of the turn it started.
+/// A paginated rollout logs the prompt as the turn's first `UserMessage` item, with its `turn_id`; an older one as a
+/// `user_message` event inside the turn its `task_started` / `turn_context` names. Steering notes (later messages of
+/// the same turn) are not prompts.
+pub fn codex_cut(rollout: &[u8], at: u64) -> Option<CodexCut> {
+    let prompt_text = |s: &str| {
+        let t = s.trim();
+        !t.is_empty() && !t.starts_with('<')
+    };
+    let mut paginated = false;
+    let mut current: Option<String> = None;
+    let mut prompted: HashSet<String> = HashSet::new();
+    let mut best: Option<(u64, CodexCut)> = None;
+    for line in rollout.split(|&c| c == b'\n') {
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) else { continue };
+        let p = &v["payload"];
+        let found: Option<Option<String>> = match (v["type"].as_str().unwrap_or(""), p["type"].as_str().unwrap_or("")) {
+            ("session_meta", _) => {
+                paginated = p["history_mode"] == "paginated";
+                None
+            }
+            ("turn_context", _) => {
+                current = p["turn_id"].as_str().map(str::to_string).or(current);
+                None
+            }
+            ("event_msg", "task_started") => {
+                current = p["turn_id"].as_str().or(p["turn_attribution"]["turn_id"].as_str()).map(str::to_string).or(current);
+                None
+            }
+            ("event_msg", "item_completed") if p["item"]["type"] == "UserMessage" => {
+                let text: Vec<&str> = p["item"]["content"].as_array().map(|a| a.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect()).unwrap_or_default();
+                match p["turn_id"].as_str().filter(|t| !t.is_empty()) {
+                    Some(t) if prompt_text(&text.join(" ")) && prompted.insert(t.to_string()) => Some(Some(t.to_string())),
+                    _ => None,
+                }
+            }
+            // The turn's own prompt only: a second message in a turn that has one is a steer.
+            ("event_msg", "user_message") if prompt_text(p["message"].as_str().unwrap_or("")) => match current.clone() {
+                Some(t) if !prompted.insert(t.clone()) => None,
+                t => Some(t),
+            },
+            _ => None,
+        };
+        let Some(turn) = found else { continue };
+        let ts = v["timestamp"].as_str().and_then(crate::util::parse_rfc3339_ms).unwrap_or(0);
+        let d = ts.abs_diff(at);
+        if d <= 120_000 && best.as_ref().is_none_or(|(bd, _)| d <= *bd) {
+            best = Some((d, CodexCut { turn, ts, paginated: false }));
+        }
+    }
+    best.map(|(_, c)| CodexCut { paginated, ..c })
+}

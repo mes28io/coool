@@ -605,29 +605,34 @@ impl Hub {
         Self::restart_chat_with(hub, id, None)
     }
 
-    /// A rewind (APP_SPEC "Checkpoints and rewind"): restart Claude chat `id` resuming its conversation only up to
-    /// message `at` (`--resume-session-at`), so the turns after it are dropped. Always in this process (a chat host
-    /// restarts with the options it has), so a hosted chat now runs inside coool.
+    /// A rewind (APP_SPEC "Checkpoints and rewind"): restart chat `id` with the later turns dropped from its
+    /// conversation. Claude Code: resuming only up to message `at` (`--resume-session-at`); Codex: resuming its thread
+    /// and dropping turn `at` and every later one in place (`thread/revert`, same thread id; the outcome:
+    /// [`crate::chat::take_revert_outcome`]). Always in this process (a chat host restarts with the options it has),
+    /// so a hosted chat now runs inside coool.
     pub fn rewind_chat_in(hub: &std::sync::Mutex<Hub>, id: usize, at: &str) -> Result<()> {
         Self::restart_chat_with(hub, id, Some(at))
     }
 
     fn restart_chat_with(hub: &std::sync::Mutex<Hub>, id: usize, at: Option<&str>) -> Result<()> {
         let lock = || hub.lock().unwrap_or_else(|e| e.into_inner());
-        let (hosted, keep, handle) = {
+        let (hosted, keep, handle, cut) = {
             let mut h = lock();
             if h.restarting.contains(&id) {
                 anyhow::bail!("this chat is already restarting");
             }
             let keep = at.is_none() && h.host.as_ref().is_some_and(|c| c.is_alive());
             let c = h.chat(id).context("no such chat")?;
+            let mut cut = None;
             if let Some(at) = at {
-                if c.provider != Provider::Claude {
-                    anyhow::bail!("only Claude Code chats can be rewound");
+                let sid = c.session_id().context("the chat has no session yet")?;
+                match c.provider {
+                    Provider::Claude => crate::chat::resume_at_once(&sid, at),
+                    Provider::Codex => crate::chat::revert_once(&sid, at),
                 }
-                crate::chat::resume_at_once(&c.session_id().context("the chat has no session yet")?, at);
+                cut = Some(sid);
             }
-            let r = (c.host_proxy(), keep, c.handle());
+            let r = (c.host_proxy(), keep, c.handle(), cut);
             h.restarting.insert(id);
             r
         };
@@ -636,6 +641,9 @@ impl Hub {
         h.restarting.remove(&id);
         if r.is_ok() {
             h.chat_exited_at.remove(&id);
+        } else if let Some(sid) = cut {
+            // Not started: a later restart must not cut the conversation.
+            crate::chat::forget_cut(&sid);
         }
         r
     }

@@ -439,7 +439,7 @@ pub fn resume_at_once(session: &str, message: &str) {
     RESUME_AT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(session.to_string(), message.to_string());
 }
 
-fn take_resume_at(session: &str) -> Option<String> {
+pub(super) fn take_resume_at(session: &str) -> Option<String> {
     RESUME_AT.lock().unwrap_or_else(|e| e.into_inner()).as_mut()?.remove(session)
 }
 

@@ -323,3 +323,48 @@ fn claude_cut_follows_the_conversation_chain() {
     assert_eq!((c.prompt.as_str(), c.keep), ("u1", None), "the first turn has nothing before it");
     assert!(claude_cut(t.as_bytes(), ms("2026-12-10T12:00:00Z")).is_none(), "no prompt near that time");
 }
+
+/// CHAT_SPEC "Rewind": the Codex turn a prompt started, from a paginated rollout (its `UserMessage` items) and from an
+/// older one (`user_message` events inside `task_started` turns); steering notes are not prompts.
+#[test]
+fn codex_cut_finds_the_prompts_turn() {
+    use serde_json::json;
+    let ms = |s: &str| crate::util::parse_rfc3339_ms(s).unwrap();
+    let meta = |mode: Option<&str>| {
+        let mut p = json!({"id": "t", "cwd": "/w"});
+        if let Some(m) = mode {
+            p["history_mode"] = json!(m);
+        }
+        json!({"timestamp": "2026-12-10T10:00:00Z", "type": "session_meta", "payload": p}).to_string()
+    };
+    let item = |ts: &str, turn: &str, text: &str| json!({"timestamp": ts, "type": "event_msg", "payload": {"type": "item_completed", "thread_id": "t", "turn_id": turn, "item": {"type": "UserMessage", "id": "u", "content": [{"type": "text", "text": text}]}}}).to_string();
+    let t = [
+        meta(Some("paginated")),
+        item("2026-12-10T10:00:01Z", "turn-1", "first"),
+        item("2026-12-10T10:02:00Z", "turn-2", "second"),
+        // A steer 20 s into turn 2, nearer the asked time than its prompt: not a prompt.
+        item("2026-12-10T10:02:20Z", "turn-2", "and also"),
+        item("2026-12-10T10:05:00Z", "turn-3", "third"),
+    ]
+    .join("\n");
+    let c = codex_cut(t.as_bytes(), ms("2026-12-10T10:02:25Z")).unwrap();
+    assert_eq!((c.turn.as_deref(), c.ts, c.paginated), (Some("turn-2"), ms("2026-12-10T10:02:00Z"), true));
+    assert_eq!(codex_cut(t.as_bytes(), ms("2026-12-10T10:05:00.400Z")).unwrap().turn.as_deref(), Some("turn-3"));
+    assert!(codex_cut(t.as_bytes(), ms("2026-12-10T11:00:00Z")).is_none(), "no prompt near it");
+    // An older, legacy rollout: no history_mode; prompts are `user_message` events in the turn task_started names.
+    let ev = |ts: &str, p: serde_json::Value| json!({"timestamp": ts, "type": "event_msg", "payload": p}).to_string();
+    let old = [
+        meta(None),
+        ev("2026-12-10T10:00:00Z", json!({"type": "task_started", "turn_id": "a"})),
+        ev("2026-12-10T10:00:01Z", json!({"type": "user_message", "message": "<environment_context>…"})),
+        ev("2026-12-10T10:00:02Z", json!({"type": "user_message", "message": "first"})),
+        ev("2026-12-10T10:03:00Z", json!({"type": "task_started", "turn_id": "b"})),
+        ev("2026-12-10T10:03:01Z", json!({"type": "user_message", "message": "second"})),
+    ]
+    .join("\n");
+    let c = codex_cut(old.as_bytes(), ms("2026-12-10T10:03:01Z")).unwrap();
+    assert_eq!((c.turn.as_deref(), c.paginated), (Some("b"), false));
+    // No turn ids recorded at all: found, but nothing to cut at.
+    let bare = [meta(Some("paginated")), ev("2026-12-10T10:00:02Z", json!({"type": "user_message", "message": "hi"}))].join("\n");
+    assert_eq!(codex_cut(bare.as_bytes(), ms("2026-12-10T10:00:02Z")).unwrap().turn, None);
+}

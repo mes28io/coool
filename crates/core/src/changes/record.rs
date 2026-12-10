@@ -111,6 +111,9 @@ pub struct Reader {
     begun: HashMap<String, Value>,
     /// Codex calls already recorded (the end event and the output both say so).
     done: std::collections::HashSet<String>,
+    /// Codex: the turn ids that have their prompt (a paginated rollout logs each `UserMessage` item with its turn id;
+    /// the first of a turn is the prompt, later ones are steering notes).
+    prompted: std::collections::HashSet<String>,
     seq: usize,
 }
 
@@ -118,7 +121,7 @@ const EDIT_TOOLS: &[&str] = &["Edit", "MultiEdit", "Write"];
 
 impl Reader {
     pub fn new(kind: Kind, agent: Option<String>, cwd: &Path) -> Self {
-        Self { kind, agent, cwd: cwd.to_path_buf(), offset: 0, partial: Vec::new(), edits: Vec::new(), turns: Vec::new(), said: Vec::new(), open: HashMap::new(), begun: HashMap::new(), done: Default::default(), seq: 0 }
+        Self { kind, agent, cwd: cwd.to_path_buf(), offset: 0, partial: Vec::new(), edits: Vec::new(), turns: Vec::new(), said: Vec::new(), open: HashMap::new(), begun: HashMap::new(), done: Default::default(), prompted: Default::default(), seq: 0 }
     }
 
     /// Paths of edit calls still running.
@@ -150,7 +153,7 @@ impl Reader {
         let has = |n: &str| memchr::memmem::find(line, n.as_bytes()).is_some();
         match self.kind {
             Kind::Claude => has("\"type\":\"user\"") || (has("\"type\":\"assistant\"") && (has("\"text\"") || EDIT_TOOLS.iter().any(|t| has(&format!("\"name\":\"{t}\""))))),
-            Kind::Codex => has("apply_patch") || has("patch_apply") || has("user_message") || has("agent_message") || has("\"output\""),
+            Kind::Codex => has("apply_patch") || has("patch_apply") || has("user_message") || has("\"UserMessage\"") || has("agent_message") || has("\"output\""),
         }
     }
 
@@ -241,6 +244,17 @@ impl Reader {
             (Some("event_msg"), Some("user_message")) if self.agent.is_none() => {
                 let t = p["message"].as_str().unwrap_or("").trim();
                 if !t.is_empty() && !t.starts_with('<') {
+                    self.turns.push(Turn { ts, prompt: crate::util::one_line(t, 160) });
+                }
+            }
+            // Codex 0.145+ (paginated rollouts, verified on this Mac's 0.145-0.175 rollouts) logs no `user_message`
+            // event: the prompt is the turn's first `UserMessage` item (a later one in the same turn is a steer).
+            (Some("event_msg"), Some("item_completed")) if self.agent.is_none() && p["item"]["type"] == "UserMessage" => {
+                let Some(turn) = p["turn_id"].as_str().filter(|t| !t.is_empty()) else { return };
+                let text: Vec<&str> = p["item"]["content"].as_array().map(|a| a.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect()).unwrap_or_default();
+                let t = text.join(" ");
+                let t = t.trim();
+                if !t.is_empty() && !t.starts_with('<') && self.prompted.insert(turn.to_string()) {
                     self.turns.push(Turn { ts, prompt: crate::util::one_line(t, 160) });
                 }
             }
@@ -770,6 +784,19 @@ mod tests {
         assert_eq!(r.edits.len(), 2);
         assert_eq!(r.edits[1].after, Known::Text("hi\n".into()));
         assert!(matches!(r.edits[0].reverse, Reverse::Patch(_)));
+    }
+
+    #[test]
+    fn codex_paginated_rollout_prompts_are_turns() {
+        // Two turns; the second has a steering note (a second UserMessage in the same turn); a subagent's is not ours.
+        let item = |ts: &str, turn: &str, text: &str| serde_json::json!({"timestamp": ts, "type": "event_msg", "payload": {"type": "item_completed", "thread_id": "t", "turn_id": turn, "item": {"type": "UserMessage", "id": "u", "content": [{"type": "text", "text": text}]}}}).to_string();
+        let lines = [item("2026-12-10T10:00:00Z", "turn-1", "fix the greeting"), item("2026-12-10T10:01:00Z", "turn-2", "now the footer"), item("2026-12-10T10:01:30Z", "turn-2", "and keep the colour")];
+        let mut r = Reader::new(Kind::Codex, None, Path::new("/w"));
+        r.feed(format!("{}\n", lines.join("\n")).as_bytes());
+        assert_eq!(r.turns.iter().map(|t| t.prompt.as_str()).collect::<Vec<_>>(), ["fix the greeting", "now the footer"]);
+        let mut sub = Reader::new(Kind::Codex, Some("agent".into()), Path::new("/w"));
+        sub.feed(format!("{}\n", lines[0]).as_bytes());
+        assert!(sub.turns.is_empty());
     }
 
     #[test]

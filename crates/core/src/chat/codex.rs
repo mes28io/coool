@@ -7,7 +7,9 @@
 //!   `turn/steer` (add input to the running turn: taken in at its next model
 //!   request, reported as a `userMessage` item carrying the `clientUserMessageId`
 //!   it was sent with; it cannot be withdrawn), `turn/interrupt`,
-//!   `thread/compact/start`, `review/start`.
+//!   `thread/compact/start`, `review/start`; `thread/fork` (CHAT_SPEC "Carrying a chat on") and `thread/revert`
+//!   (CHAT_SPEC "Rewind": 0.175 `generate-ts`, `ThreadRevertParams {threadId, beforeTurnId}`, "Replace a paginated
+//!   thread's durable history with the prefix before one turn").
 //! - server -> client notifications: `turn/started|completed`,
 //!   `item/started|completed` (agentMessage, reasoning, commandExecution,
 //!   fileChange, mcpToolCall, collabAgentToolCall, ...), `item/agentMessage/delta`,
@@ -74,6 +76,31 @@ pub(crate) fn is_sandbox_mode(mode: &str) -> bool {
     SANDBOX_MODES.contains(&mode)
 }
 
+/// Rewinds waiting for their restart (CHAT_SPEC "Rewind"): thread id -> the turn to drop with every later one. Taken
+/// once, by the next start in this process that resumes that thread, so a later restart resumes it as it is.
+static REVERT: std::sync::Mutex<Option<HashMap<String, String>>> = std::sync::Mutex::new(None);
+/// What became of each rewind's `thread/revert`: Ok, or Codex's error. Read once by the rewind waiting for it.
+static REVERTED: std::sync::Mutex<Option<HashMap<String, std::result::Result<(), String>>>> = std::sync::Mutex::new(None);
+
+/// The next start of `thread` in this process drops turn `before` and every later turn from it (`thread/revert`).
+pub fn revert_once(thread: &str, before: &str) {
+    REVERTED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).remove(thread);
+    REVERT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(thread.to_string(), before.to_string());
+}
+
+pub(super) fn take_revert(thread: &str) -> Option<String> {
+    REVERT.lock().unwrap_or_else(|e| e.into_inner()).as_mut()?.remove(thread)
+}
+
+fn set_revert_outcome(thread: &str, r: std::result::Result<(), String>) {
+    REVERTED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(thread.to_string(), r);
+}
+
+/// Whether Codex has answered `thread`'s rewind yet (taken: asked once). None: not yet.
+pub fn take_revert_outcome(thread: &str) -> Option<std::result::Result<(), String>> {
+    REVERTED.lock().unwrap_or_else(|e| e.into_inner()).as_mut()?.remove(thread)
+}
+
 pub(crate) fn args() -> Vec<String> {
     vec!["app-server".into()]
 }
@@ -117,6 +144,8 @@ enum Req {
     /// `config/read` before the thread, for the person's own `developer_instructions` (Ladder appends to them).
     ConfigRead,
     Thread,
+    /// `thread/revert` of the thread just opened (its id), before anything else is sent on it (a rewind).
+    Revert(String),
     /// `turn/start`; with the note it carries, if any.
     Turn(Option<String>),
     /// `turn/steer` for a note.
@@ -139,6 +168,9 @@ pub(crate) struct Codex {
     resume: Option<String>,
     /// CHAT_SPEC "Carrying a chat on": `resume` is the thread to fork (`thread/fork`), not this chat's own.
     fork: Option<Fork>,
+    /// CHAT_SPEC "Rewind": once `resume` is open, drop this turn and every later one (`thread/revert`) before the
+    /// thread takes anything. Set by [`revert_once`] for this start only.
+    revert: Option<String>,
     thread_id: Option<String>,
     model: String,
     approval: String,
@@ -211,6 +243,7 @@ impl Codex {
             cwd: opts.cwd.clone(),
             resume: opts.resume.clone(),
             fork: opts.fork.clone().filter(|_| opts.resume.is_some()),
+            revert: opts.resume.as_deref().filter(|_| opts.fork.is_none()).and_then(take_revert),
             thread_id: None,
             model: opts.model.clone().unwrap_or_default(),
             approval: String::new(),
@@ -318,6 +351,16 @@ impl Codex {
 
     fn start_thread(&mut self, o: &mut Out) {
         self.start_thread_with(None, o);
+    }
+
+    /// The thread is open (and rewound, if asked): the chat is ready, and what waited for it goes.
+    fn opened(&mut self, o: &mut Out) {
+        self.ready(o);
+        for (_, _, input) in std::mem::take(&mut self.queue) {
+            self.start_turn_input(input, None, o);
+        }
+        self.flush_notes(o);
+        o.ev(ChatEventKind::State { state: self.state() });
     }
 
     /// `theirs`: the `developer_instructions` the person's config has (Ladder's policy goes after them, since
@@ -495,6 +538,14 @@ impl Codex {
                 }
                 // An older or limited CLI: the chips show the thread's own model, and any id can be typed.
                 Req::ModelList => return,
+                // The thread is open as it was: the chat goes on with the whole conversation, and says so.
+                Req::Revert(t) => {
+                    set_revert_outcome(&t, Err(msg.to_string()));
+                    o.ev(ChatEventKind::notice(NoticeLevel::Error, format!("Codex couldn't drop the rewound turns ({msg}): it still remembers them.")));
+                    self.thread_id = Some(t);
+                    self.opened(o);
+                    return;
+                }
                 Req::ConfigRead => {
                     // Could not read it: start the thread with the policy alone rather than not at all.
                     self.start_thread(o);
@@ -550,7 +601,7 @@ impl Codex {
                 self.ready(o);
             }
             Req::Thread => {
-                self.thread_id = r["thread"]["id"].as_str().map(str::to_string);
+                let tid = r["thread"]["id"].as_str().map(str::to_string);
                 if let Some(m) = r["model"].as_str() {
                     self.model = m.to_string();
                 }
@@ -558,12 +609,21 @@ impl Codex {
                 if let Some(s) = sandbox_name(&r["sandbox"]) {
                     self.sandbox = s;
                 }
-                self.ready(o);
-                for (_, _, input) in std::mem::take(&mut self.queue) {
-                    self.start_turn_input(input, None, o);
+                // A rewind: the later turns leave before the thread is ready, so nothing typed meanwhile reaches the
+                // conversation it had (prompts wait in the queue, as before any thread).
+                if let Some(t) = tid.clone().filter(|t| Some(t) == self.resume.as_ref())
+                    && let Some(before) = self.revert.take()
+                {
+                    self.request("thread/revert", json!({"threadId": t, "beforeTurnId": before}), Req::Revert(t), o);
+                    return;
                 }
-                self.flush_notes(o);
-                o.ev(ChatEventKind::State { state: self.state() });
+                self.thread_id = tid;
+                self.opened(o);
+            }
+            Req::Revert(t) => {
+                set_revert_outcome(&t, Ok(()));
+                self.thread_id = Some(t);
+                self.opened(o);
             }
             Req::Turn(_) => {
                 if let Some(t) = r["turn"]["id"].as_str() {
@@ -1729,6 +1789,71 @@ mod tests {
         c.on_line(r#"{"method":"turn/started","params":{"threadId":"t-new","turn":{"id":"turn-10"}}}"#, &mut o);
         c.on_line(r#"{"method":"turn/completed","params":{"threadId":"t-new","turn":{"id":"turn-10","status":"interrupted","durationMs":10}}}"#, &mut o);
         assert!(!o.events.iter().any(|e| matches!(e, ChatEventKind::ForkPoint { .. })));
+    }
+
+    /// CHAT_SPEC "Rewind": the restart after a rewind resumes the thread, then `thread/revert {threadId, beforeTurnId}`
+    /// before the chat is ready; a prompt typed meanwhile waits for it. Once only: the next start resumes it as it is.
+    #[test]
+    fn rewind_reverts_the_resumed_thread_before_it_is_ready() {
+        let sent = |o: &Out, method: &str| o.writes.iter().map(|w| serde_json::from_str::<Value>(w).unwrap()).find(|v| v["method"] == method);
+        revert_once("t-rw-ok", "turn-4");
+        let mut c = Codex::new(&ChatOptions { resume: Some("t-rw-ok".into()), ..opts() });
+        let mut o = Out::default();
+        c.start(&mut o);
+        c.on_line(r#"{"id":1,"result":{"userAgent":"coool/0.175.0"}}"#, &mut o);
+        let r = sent(&o, "thread/resume").unwrap();
+        assert!(sent(&o, "thread/revert").is_none(), "not before the thread is open");
+        let id = r["id"].as_u64().unwrap();
+        let mut o = Out::default();
+        c.on_line(&format!(r#"{{"id":{id},"result":{{"thread":{{"id":"t-rw-ok","historyMode":"paginated"}},"model":"gpt-5.6-luna","approvalPolicy":"untrusted","sandbox":{{"type":"readOnly"}}}}}}"#), &mut o);
+        let v = sent(&o, "thread/revert").unwrap();
+        assert_eq!(v["params"], json!({"threadId": "t-rw-ok", "beforeTurnId": "turn-4"}));
+        assert!(!o.events.iter().any(|e| matches!(e, ChatEventKind::Ready { .. })), "not ready until the turns are gone");
+        assert_eq!(take_revert_outcome("t-rw-ok"), None);
+        // Typed while Codex reverts: held, sent once it answers.
+        c.send("try again", &[], &mut o).unwrap();
+        assert!(sent(&o, "turn/start").is_none());
+        let rid = v["id"].as_u64().unwrap();
+        let mut o = Out::default();
+        c.on_line(&format!(r#"{{"id":{rid},"result":{{"thread":{{"id":"t-rw-ok","turns":[]}},"turnsBackwardsCursor":null,"itemsBackwardsCursor":null}}}}"#), &mut o);
+        assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::Ready { session_id, .. } if session_id == "t-rw-ok")));
+        assert_eq!(sent(&o, "turn/start").unwrap()["params"]["threadId"], "t-rw-ok");
+        assert_eq!(take_revert_outcome("t-rw-ok"), Some(Ok(())));
+        assert_eq!(take_revert_outcome("t-rw-ok"), None, "read once");
+        // The next start of that thread resumes it as it is.
+        let mut n = Codex::new(&ChatOptions { resume: Some("t-rw-ok".into()), ..opts() });
+        let mut o = Out::default();
+        n.start(&mut o);
+        n.on_line(r#"{"id":1,"result":{}}"#, &mut o);
+        let id = sent(&o, "thread/resume").unwrap()["id"].as_u64().unwrap();
+        n.on_line(&format!(r#"{{"id":{id},"result":{{"thread":{{"id":"t-rw-ok"}}}}}}"#), &mut o);
+        assert!(sent(&o, "thread/revert").is_none());
+        // A fork never reverts its source.
+        revert_once("t-rw-src", "turn-1");
+        let f = Codex::new(&ChatOptions { resume: Some("t-rw-src".into()), fork: Some(Fork::default()), ..opts() });
+        assert!(f.revert.is_none());
+        assert_eq!(take_revert("t-rw-src").as_deref(), Some("turn-1"));
+    }
+
+    /// A refused revert (a legacy thread: "thread/revert only supports paginated threads") leaves the thread whole: the
+    /// chat opens on it anyway and says the agent still remembers the turns; the rewind hears the error.
+    #[test]
+    fn a_refused_revert_opens_the_thread_whole_and_says_so() {
+        let sent = |o: &Out, method: &str| o.writes.iter().map(|w| serde_json::from_str::<Value>(w).unwrap()).find(|v| v["method"] == method);
+        revert_once("t-rw-no", "turn-2");
+        let mut c = Codex::new(&ChatOptions { resume: Some("t-rw-no".into()), ..opts() });
+        let mut o = Out::default();
+        c.start(&mut o);
+        c.on_line(r#"{"id":1,"result":{}}"#, &mut o);
+        let id = sent(&o, "thread/resume").unwrap()["id"].as_u64().unwrap();
+        c.on_line(&format!(r#"{{"id":{id},"result":{{"thread":{{"id":"t-rw-no"}}}}}}"#), &mut o);
+        let rid = sent(&o, "thread/revert").unwrap()["id"].as_u64().unwrap();
+        let mut o = Out::default();
+        c.on_line(&format!(r#"{{"id":{rid},"error":{{"code":-32600,"message":"thread/revert only supports paginated threads"}}}}"#), &mut o);
+        assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::Ready { session_id, .. } if session_id == "t-rw-no")));
+        assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::Notice { level: NoticeLevel::Error, text, .. } if text.contains("still remembers"))), "{:?}", o.events);
+        assert!(!o.close, "the chat goes on");
+        assert_eq!(take_revert_outcome("t-rw-no"), Some(Err("thread/revert only supports paginated threads".into())));
     }
 
     /// The owner's case: a resumed thread an older Codex can't read. The chat ends for good: no working state, the
