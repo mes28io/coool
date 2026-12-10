@@ -32,6 +32,7 @@ mod notify;
 mod perf;
 mod power;
 mod prefs;
+mod projectfile;
 mod remote;
 mod selftest;
 mod trace;
@@ -1780,7 +1781,10 @@ fn worktrees_list(project: String) -> prefs::worktrees::Worktrees {
 #[tauri::command(async)]
 fn worktree_remove(project: String, path: String) -> Res<prefs::worktrees::Worktrees> {
     let root = PathBuf::from(expand_tilde(&project));
-    prefs::worktrees::remove(&root, std::path::Path::new(&path))?;
+    // The project's approved cleanup (coool.json) runs once the removal checks pass, before git removes it.
+    prefs::worktrees::remove_with(&root, std::path::Path::new(&path), |wt| {
+        projectfile::cleanup(wt);
+    })?;
     Ok(prefs::worktrees::list(&root))
 }
 
@@ -2492,6 +2496,11 @@ pub fn run() {
             folders::folders_summary,
             folders::folders_create,
             folders::worktree_create,
+            projectfile::project_file_status,
+            projectfile::project_file_approve,
+            projectfile::project_file_revoke,
+            projectfile::worktree_prepare,
+            projectfile::worktree_clean,
             storage_status,
             storage_clear,
             history::history_query,
@@ -2650,6 +2659,13 @@ pub fn run() {
                 Some(t) => Some(t.dir().join(".coool-ladder-mcp")),
                 None => handle.path().app_local_data_dir().ok(),
             };
+            // The project file's approvals, run records and logs (projectfile.rs): coool's own data folder.
+            if let Some(dir) = match &c.selftest {
+                Some(t) => Some(t.dir().join(".coool-projectfile")),
+                None => handle.path().app_local_data_dir().ok(),
+            } {
+                projectfile::set_dir(dir);
+            }
             if let Some(dir) = ladder_dir
                 && let Err(e) = ladder::start(&c, &handle, &dir)
             {

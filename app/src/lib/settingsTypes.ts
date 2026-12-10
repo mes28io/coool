@@ -1,6 +1,8 @@
 // What the Settings page reads from and sends to the backend (app/src-tauri/src/lib.rs "Settings page", prefs/,
 // power.rs, notify.rs, login.rs, apps.rs). Field names are the backend's own.
 
+import type { ProjectFileStatus, ProjectOutcome } from "./projectFileRules";
+
 export interface NotifyPrefs {
   needs_you: boolean;
   finished: boolean;
@@ -279,6 +281,15 @@ export interface SettingsBackend {
   worktreesList(project: string): Promise<Worktrees>;
   /** Refused unless merged, clean and an agent worktree; never forced. */
   worktreeRemove(project: string, path: string): Promise<Worktrees>;
+  /** The project file (coool.json at the main checkout's top): its lists, approval and the last runs. */
+  projectFileStatus(project: string): Promise<ProjectFileStatus>;
+  /** Approves exactly the lists shown (`key` from the status); refused when the file changed since. */
+  projectFileApprove(project: string, key: string): Promise<ProjectFileStatus>;
+  projectFileRevoke(project: string): Promise<ProjectFileStatus>;
+  /** A new worktree's setup (copy, then the commands) when approved; never rejects for a failed command. */
+  worktreePrepare(path: string): Promise<ProjectOutcome>;
+  /** The approved cleanup commands in a worktree other than the main one; it stays. */
+  worktreeClean(project: string, path: string): Promise<ProjectOutcome>;
   storageStatus(): Promise<StorageStatus>;
   storageClear(id: string): Promise<StorageStatus>;
   /** Erases coool's own simulator (refuses any other). */

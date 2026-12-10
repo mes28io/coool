@@ -205,7 +205,14 @@ fn canonical(p: &Path) -> PathBuf {
 }
 
 /// Removes an agent worktree that is merged, clean and unlocked, then deletes its branch with `git branch -d`.
+#[cfg(test)]
 pub fn remove(project: &Path, path: &Path) -> Result<(), String> {
+    remove_with(project, path, |_| {})
+}
+
+/// [`remove`], with `before` run on the worktree once every check passed and before git removes it (the project
+/// file's cleanup, projectfile.rs).
+pub fn remove_with(project: &Path, path: &Path, before: impl FnOnce(&Path)) -> Result<(), String> {
     let wts = list(project);
     if let Some(e) = wts.error {
         return Err(e);
@@ -216,6 +223,7 @@ pub fn remove(project: &Path, path: &Path) -> Result<(), String> {
     if !w.removable {
         return Err(w.why_not.unwrap_or_else(|| "Can't be removed".into()));
     }
+    before(Path::new(&w.path));
     git(Some(Path::new(&root)), &["worktree", "remove", &w.path])?;
     if let Some(b) = &w.branch {
         // Safe delete: git refuses if the branch isn't merged. A failure here loses nothing.

@@ -72,6 +72,7 @@ import { bindingWindowId } from "./Usage";
 import { VoiceButton } from "./voice/VoiceButton";
 import { useVoiceField } from "./voice/VoiceHost";
 import { VoiceStrip } from "./voice/VoiceStrip";
+import { withSetupNote } from "../lib/projectFileRules";
 
 /** The sheet's attachments, before a chat exists (lib/attach.ts keys drafts by chat id). */
 export const SHEET_DRAFT = -4242;
@@ -325,14 +326,22 @@ export function NewSession({ initialCwd, initialProvider, close }: { initialCwd?
     setBusy(true);
     try {
       let cwd = where;
+      // APP_SPEC "Project file": a new worktree gets the project's approved coool.json setup before the chat starts;
+      // a failure or a skip doesn't block it, the agent gets one line above the first message.
+      let first = prompt;
       if (worktree && canWorktree) {
         const w = await api().worktreeCreate(where, prompt.trim().split(/\s+/).slice(0, 5).join(" ") || "chat");
         cwd = w.path;
         toast(`New worktree on ${w.branch}`);
+        const o = await api()
+          .worktreePrepare(w.path)
+          .catch(() => null);
+        if (o && o.state !== "none") toast(o.state === "ok" ? `Worktree set up (${o.summary})` : o.state === "skipped" ? "Setup skipped: approve coool.json in Settings > Git & worktrees" : `Setup ${o.state}: ${o.summary}`, o.state === "ok" ? undefined : "error");
+        first = withSetupNote(prompt, o?.note);
       }
       if (terminal) {
         const { rows, cols } = estimateSize();
-        const id = await api().spawnSession({ provider, cwd, args: prompt.trim() ? [prompt.trim()] : [], rows, cols });
+        const id = await api().spawnSession({ provider, cwd, args: first.trim() ? [first.trim()] : [], rows, cols });
         const st = useStore.getState();
         st.setMode({ kind: "pty", id }, "terminal");
         st.open({ kind: "pty", id });
@@ -345,7 +354,7 @@ export function NewSession({ initialCwd, initialProvider, close }: { initialCwd?
         await newChat({
           provider,
           cwd,
-          prompt,
+          prompt: first,
           model: model === undefined ? undefined : model,
           permissionMode: mode === undefined ? undefined : mode,
           account: showAccount && account !== undefined ? accountNow : undefined,

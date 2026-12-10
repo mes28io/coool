@@ -724,12 +724,32 @@ fn spawn(core: &Arc<Core>, chat: usize, a: &Value) -> Result<Value, String> {
     let app = st.app.get().ok_or("coool-ladder: not ready")?;
     let id = crate::start_chat_with(app, core, opts)?;
     st.helpers.lock().unwrap().insert(id, Helper { parent: chat, depth: plan.depth, provider: plan.provider, model: plan.model.clone(), title: title.clone(), worktree: worktree.clone(), started: Instant::now(), seq: 0, sent: false, last_text: String::new(), done: None, collected: false });
-    core.with_chat(id, |c| c.send_with(&brief, &[]))?;
-    if let Some(h) = st.helpers.lock().unwrap().get_mut(&id) {
-        h.sent = true;
+    // APP_SPEC "Project file": a new worktree of a project with a coool.json gets its setup before the helper's first
+    // turn, on a thread so `spawn` answers at once; a failure or a skip reaches the helper as one line above its brief.
+    let setup: Option<&(String, String)> = worktree.as_ref().filter(|w| crate::projectfile::main_root(Path::new(&w.0)).is_some_and(|r| r.join(crate::projectfile::FILE).exists()));
+    let has_setup = setup.is_some();
+    if let Some(w) = setup {
+        save_meta(core, id);
+        let (core, path) = (core.clone(), PathBuf::from(&w.0));
+        std::thread::Builder::new()
+            .name("coool-ladder setup".into())
+            .spawn(move || {
+                let o = crate::projectfile::setup(&path);
+                let brief = match o.note {
+                    Some(n) => format!("{n}\n\n{brief}"),
+                    None => brief,
+                };
+                send_brief(&core, id, &brief);
+            })
+            .map_err(|e| e.to_string())?;
+    } else {
+        core.with_chat(id, |c| c.send_with(&brief, &[]))?;
+        if let Some(h) = st.helpers.lock().unwrap().get_mut(&id) {
+            h.sent = true;
+        }
+        save_meta(core, id);
+        core.kick();
     }
-    save_meta(core, id);
-    core.kick();
     Ok(json!({
         "helper": id,
         "provider": plan.provider.label(),
@@ -738,8 +758,21 @@ fn spawn(core: &Arc<Core>, chat: usize, a: &Value) -> Result<Value, String> {
         "depth": plan.depth,
         "worktree": worktree.as_ref().map(|w| &w.0),
         "branch": worktree.as_ref().map(|w| &w.1),
+        "setup": has_setup.then_some("the project's coool.json setup runs in the worktree first; the brief follows it"),
         "next": "collect its result with `wait`",
     }))
+}
+
+/// Sends a helper its brief once its worktree's setup is done (a helper stopped meanwhile gets nothing).
+fn send_brief(core: &Arc<Core>, id: usize, brief: &str) {
+    if core.with_chat(id, |c| c.send_with(brief, &[])).is_err() {
+        return;
+    }
+    if let Some(h) = core.ladder.helpers.lock().unwrap().get_mut(&id) {
+        h.sent = true;
+    }
+    save_meta(core, id);
+    core.kick();
 }
 
 /// Keeps a helper's record with its chat in the chat host, so the app knows it again after a relaunch (APP_SPEC
