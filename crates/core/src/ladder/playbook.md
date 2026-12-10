@@ -62,9 +62,9 @@ OpenCode has no sandbox of its own and its default agent edits and runs commands
 
 Antigravity:
 ```
-<wall> <read-only|workspace-write> "<project or worktree>" -- agy -p "<brief>" --model <model> --mode <plan|accept-edits> --output-format text < /dev/null > "<scratch>/<name>.txt"
+<wall> <read-only|workspace-write> "<project or worktree>" -- agy -p "<brief>" --model <model> [--mode accept-edits] --output-format text < /dev/null > "<scratch>/<name>.txt"
 ```
-`read-only` with `--mode plan`; `workspace-write` with `--mode accept-edits` (file edits only; commands it would have to ask about are refused in a headless run), and only when this chat may edit without asking. The models in your instructions are the documented ids; the exact ids this account has come from `agy models` (it lists them and sends no prompt): run it once before the first Antigravity lane and pick the strongest for `peer`, a fast one for `bulk`. An unknown id ends the run with exit 1. Never pass a skip-permissions flag, `--mode auto` or an always-proceed permission. The wall lets it reach its own login (the macOS Keychain) and its folder under `~/.gemini`, nothing else of the person's.
+`read-only` without `--mode` (plan mode hands back a plan file, not an answer); `workspace-write` with `--mode accept-edits`, and only when this chat may edit without asking. Inside the wall it runs no shell command at all (it can't run tests) and has no file listing or search: its brief names every file to read or change by path (paste the paths, or a diff file's path for a review), and you run the checks afterwards. The models in your instructions are the documented ids; the exact ids this account has come from `agy models` (it lists them and sends no prompt): run it once before the first Antigravity lane and pick the strongest for `peer`, a fast one for `bulk`. An unknown id ends the run with exit 1. Never pass a skip-permissions flag, `--mode auto` or `--settings`: the wall refuses them. The wall lets it reach its own login (the macOS Keychain) and its folder under `~/.gemini`, nothing else of the person's.
 
 From inside a sandboxed shell (a Codex lead in `workspace-write`), the OpenCode and Antigravity lanes can't start coool's wall; Codex asks the person to run them outside it, as for any command.
 

@@ -328,6 +328,27 @@ pub fn parse_opencode_stats(out: &str, days: u32) -> Option<LocalSpend> {
 /// name and a used percent or remaining fraction, and optionally a reset time). None: not recognised (usage unknown).
 pub fn parse_agy_usage(out: &str, now_ms: u64) -> Option<Vec<UsageWindow>> {
     let v: Value = serde_json::from_str(out.trim()).ok()?;
+    // agy 1.5.28: {"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly"|"5h",
+    // "remaining_fraction":1,"reset_time":"…"}]}, {"name":"Claude and GPT models",…}]}}}. Only the Gemini group
+    // counts: lanes never use its other models.
+    if let Some(groups) = v.pointer("/command/data/groups").and_then(Value::as_array) {
+        let mut w = Vec::new();
+        for g in groups.iter().filter(|g| g["name"].as_str().is_some_and(|n| n.to_lowercase().starts_with("gemini"))) {
+            for b in g["buckets"].as_array().into_iter().flatten() {
+                let Some(f) = b["remaining_fraction"].as_f64().filter(|f| (0.0..=1.0).contains(f)) else { continue };
+                let (label, minutes) = match b["window"].as_str() {
+                    Some("weekly") => ("Weekly".to_string(), Some(7 * 24 * 60)),
+                    Some("5h") => ("5-hour".to_string(), Some(300)),
+                    other => (b["name"].as_str().or(other).unwrap_or("Limit").to_string(), None),
+                };
+                let id = format!("agy:{}", b["id"].as_str().unwrap_or(&label));
+                w.push(UsageWindow { id, label, kind: String::new(), used_percent: Some((1.0 - f) * 100.0), resets_ms: b["reset_time"].as_str().and_then(crate::util::parse_rfc3339_ms), window_minutes: minutes, model: None, severity: None, binding: None, as_of_ms: now_ms, detail: None });
+            }
+        }
+        if !w.is_empty() {
+            return Some(w);
+        }
+    }
     let lists: Vec<&Vec<Value>> = match &v {
         Value::Array(a) => vec![a],
         Value::Object(o) => ["quotas", "limits", "usage", "windows", "buckets", "models"].iter().filter_map(|k| o.get(*k).and_then(Value::as_array)).collect(),
@@ -473,7 +494,7 @@ pub fn install_hint(c: LaneCli) -> &'static str {
         LaneCli::Claude => "install Claude Code (npm i -g @anthropic-ai/claude-code), then run `claude` once and log in",
         LaneCli::Codex => "install Codex (npm i -g @openai/codex), then run `codex login`",
         LaneCli::Opencode => "install OpenCode (curl -fsSL https://opencode.ai/install | bash), then run `opencode auth login` and choose OpenCode Go",
-        LaneCli::Antigravity => "install Antigravity (curl -fsSL https://antigravity.google/cli/install.sh | bash), then run `agy` once in a terminal and sign in with Google",
+        LaneCli::Antigravity => "install Antigravity (curl -fsSL https://antigravity.google/cli/install.sh | bash), then run `agy login` in a terminal and sign in with Google",
     }
 }
 
@@ -483,7 +504,7 @@ fn login_hint(c: LaneCli) -> &'static str {
         LaneCli::Claude => "ask the person to log in to Claude Code in a terminal (`claude`, then /login)",
         LaneCli::Codex => "ask the person to log in to Codex in a terminal (`codex login`)",
         LaneCli::Opencode => "ask the person to run `opencode auth login` in a terminal and choose OpenCode Go",
-        LaneCli::Antigravity => "ask the person to run `agy` once in a terminal and sign in with Google",
+        LaneCli::Antigravity => "ask the person to run `agy login` in a terminal and sign in with Google",
     }
 }
 
@@ -1129,7 +1150,7 @@ mod tests {
         assert!(preflight(&i, Lane::Helper(LaneCli::Antigravity)).ok);
         i.antigravity.installed = false;
         let v = preflight(&i, Lane::Helper(LaneCli::Antigravity));
-        assert!(!v.ok && v.reason.contains("Antigravity isn't installed: install Antigravity (curl -fsSL https://antigravity.google/cli/install.sh | bash), then run `agy` once"), "{v:?}");
+        assert!(!v.ok && v.reason.contains("Antigravity isn't installed: install Antigravity (curl -fsSL https://antigravity.google/cli/install.sh | bash), then run `agy login`"), "{v:?}");
         i.opencode.logged_in = Some(false);
         let v = preflight(&i, Lane::Helper(LaneCli::Opencode));
         assert!(!v.ok && v.instead.contains("opencode auth login"), "{v:?}");
@@ -1171,6 +1192,16 @@ mod tests {
         assert_eq!((s.sessions, s.messages, s.input_tokens, s.output_tokens), (12, 1204, 1_200_000, 85_400));
         assert_eq!(s.line(), "$3.47 used through this Mac in the last 30 days (12 sessions)");
         assert_eq!(parse_opencode_stats("Error: something else", 30), None);
+    }
+
+    #[test]
+    fn agy_usage_real_shape() {
+        let out = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.75,"reset_time":"2026-12-17T16:42:13Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1,"reset_time":"2026-12-10T21:42:13Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":0}]}]}}}"#;
+        let w = parse_agy_usage(out, 5).unwrap();
+        assert_eq!(w.len(), 2);
+        assert_eq!((w[0].label.as_str(), w[0].used_percent, w[0].window_minutes), ("Weekly", Some(25.0), Some(10080)));
+        assert_eq!((w[1].label.as_str(), w[1].used_percent, w[1].window_minutes), ("5-hour", Some(0.0), Some(300)));
+        assert!(w[0].resets_ms.is_some());
     }
 
     #[test]

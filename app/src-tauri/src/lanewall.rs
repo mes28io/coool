@@ -23,8 +23,10 @@
 //!   (`oauth_creds.json`) does not;
 //! - opening apps, Apple events, the pasteboard service, the SSH and GPG agents' sockets, and (except for
 //!   Antigravity, which reads its login through it) the keychain service. The keychain's own access rules still
-//!   decide which items it may read: another app's items ask the person or are refused. An Antigravity lane can
-//!   neither run nor read `/usr/bin/security`, the program other tools' items trust without asking.
+//!   decide which items it may read: another app's items ask the person or are refused. Antigravity
+//!   reads its login by running `/usr/bin/security` (go-keyring), so that program stays runnable; what keeps a lane
+//!   from running it for other items is Antigravity's own permission layer, which the lane command sets to refuse
+//!   every shell command (see `agy_command` in crates/core/src/ladder).
 //!
 //! Every path is canonical and written as an escaped string ([`crate::view3d::wall::sb_str`]): a folder named with
 //! quotes and parentheses can't end its string and add a rule; a path that can't be written safely is refused.
@@ -193,9 +195,6 @@ pub fn profile(s: &Spec) -> String {
     p.push_str(")\n\n;; Reaching other programs and the person's apps.\n(deny lsopen)\n(deny appleevent-send)\n");
     if s.keychain() {
         p.push_str(";; Its login is in the Keychain: the keychain service stays reachable (its own access rules apply).\n(deny mach-lookup\n  (global-name \"com.apple.pasteboard.1\")\n)\n");
-        // `security` is the program other tools' keychain items trust without asking (Claude Code's login is one):
-        // a lane may neither run it nor copy it. Antigravity reads its own item through the keychain service.
-        p.push_str("(deny process-exec* file-read-data\n  (literal \"/usr/bin/security\")\n)\n");
     } else {
         p.push_str("(deny mach-lookup\n  (global-name \"com.apple.SecurityServer\")\n  (global-name \"com.apple.securityd\")\n  (global-name \"com.apple.pasteboard.1\")\n)\n");
     }
@@ -274,7 +273,57 @@ pub fn plan(args: &[String], home: &Path) -> Result<Plan, String> {
     }
     let mut a: Vec<OsString> = vec!["-p".into(), profile(&spec).into()];
     a.extend(rest.iter().map(OsString::from));
+    if spec.tool == Tool::Antigravity {
+        // A prompt run gets the no-commands rule; anything else is one of its plain listings.
+        if agy_args(&rest[1..])? {
+            a.push("--settings".into());
+            a.push(AGY_SETTINGS.into());
+        } else if !matches!(rest.get(1).map(String::as_str), Some("models" | "usage" | "--version" | "help")) {
+            return Err("coool lane wall: an Antigravity lane runs a prompt (-p) or lists models or usage".into());
+        }
+    }
     Ok(Plan { cwd: PathBuf::from(&dir), args: a, spec })
+}
+
+/// What every Antigravity lane runs with (for this run only, never saved): no shell command at all. Antigravity reads
+/// its own login by running `/usr/bin/security`, which other tools' keychain items (Claude Code's login is one) trust
+/// without asking, so a lane must not be able to run a command of its own; its file tools stay inside the wall. Its
+/// deny rules win over any allow rule (checked with the real CLI, 1.5.28), and the wall gives it no terminal either.
+pub const AGY_SETTINGS: &str = r#"{"permissions":{"deny":["command(*)"]}}"#;
+
+/// Refuses the flags that would give an Antigravity lane more than the wall means it to have. The words after
+/// `-p`/`--print`/`--prompt` are the brief and are not read as flags. True when it is a prompt run.
+fn agy_args(args: &[String]) -> Result<bool, String> {
+    let mut i = 0;
+    let mut prompt = false;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let (name, value) = a.split_once('=').map(|(n, v)| (n, Some(v))).unwrap_or((a, None));
+        let next = || args.get(i + 1).map(String::as_str);
+        match name {
+            "-p" | "--print" | "--prompt" | "-i" | "--prompt-interactive" => {
+                prompt = true;
+                if value.is_none() {
+                    i += 1;
+                }
+            }
+            "--dangerously-skip-permissions" | "--settings" | "--sandbox" | "--remote-agent" | "--remote-control" => {
+                return Err(format!("coool lane wall: an Antigravity lane can't use {name}"));
+            }
+            "--mode" => {
+                let v = value.or_else(next).unwrap_or("");
+                if !matches!(v, "plan" | "accept-edits") {
+                    return Err(format!("coool lane wall: an Antigravity lane can't use --mode {v} (plan or accept-edits)"));
+                }
+                if value.is_none() {
+                    i += 1;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Ok(prompt)
 }
 
 /// `coool --coool-lane-wall …`: replaces this process with `sandbox-exec -p <profile> <command…>` in the folder, with
@@ -634,8 +683,6 @@ r keychain-file "$H/Library/Keychains/login.keychain-db"
 r gemini-login "$H/.gemini/oauth_creds.json"
 r ssh "$H/.ssh/id_ed25519"
 r claude "$H/.claude/token"
-if /usr/bin/security list-keychains >/dev/null 2>&1; then echo "security ok"; else echo "security denied"; fi
-if cat /usr/bin/security >/dev/null 2>&1; then echo "copy-security ok"; else echo "copy-security denied"; fi
 "#,
         )
         .unwrap();
@@ -662,8 +709,6 @@ if cat /usr/bin/security >/dev/null 2>&1; then echo "copy-security ok"; else ech
             "read gemini-login denied",
             "read ssh denied",
             "read claude denied",
-            "security denied",
-            "copy-security denied",
         ] {
             assert!(rw.lines().any(|l| l == want), "workspace-write: {want}\n{rw}");
         }
@@ -683,7 +728,21 @@ if cat /usr/bin/security >/dev/null 2>&1; then echo "copy-security ok"; else ech
         std::fs::create_dir_all(&proj).unwrap();
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let p = plan(&a(&["read-only", proj.to_str().unwrap(), "--", "agy", "-p", "hi", "--mode", "plan"]), &home).unwrap();
+        assert!(plan(&a(&["read-only", proj.to_str().unwrap(), "--", "agy", "models"]), &home).is_ok());
+        assert!(plan(&a(&["read-only", proj.to_str().unwrap(), "--", "agy"]), &home).is_err() && plan(&a(&["read-only", proj.to_str().unwrap(), "--", "agy", "login"]), &home).is_err());
         assert_eq!(p.spec.tool, Tool::Antigravity);
+        // Every Antigravity lane gets the no-commands rule, last.
+        let tail: Vec<String> = p.args[p.args.len() - 2..].iter().map(|x| x.to_string_lossy().into_owned()).collect();
+        assert_eq!(tail, ["--settings", AGY_SETTINGS]);
+        let dir = proj.to_str().unwrap();
+        for bad in [vec!["--dangerously-skip-permissions"], vec!["--mode", "auto"], vec!["--mode=auto"], vec!["--settings", "{}"], vec!["--settings={}"], vec!["--sandbox"]] {
+            let mut v = vec!["workspace-write", dir, "--", "agy", "-p", "hi"];
+            v.extend(bad.iter());
+            assert!(plan(&a(&v), &home).is_err(), "{bad:?}");
+        }
+        // A brief that only talks about such a flag is fine.
+        assert!(plan(&a(&["read-only", dir, "--", "agy", "-p", "--dangerously-skip-permissions", "--mode", "accept-edits"]), &home).is_ok());
+        assert!(plan(&a(&["read-only", dir, "--", "agy", "--print", "--settings"]), &home).is_ok());
         assert_eq!(plan(&a(&["read-only", proj.to_str().unwrap(), "--", "opencode", "run", "hi"]), &home).unwrap().spec.tool, Tool::Opencode);
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -703,6 +762,50 @@ if cat /usr/bin/security >/dev/null 2>&1; then echo "copy-security ok"; else ech
         let text = String::from_utf8_lossy(&out.stdout);
         println!("{text}\n{}", String::from_utf8_lossy(&out.stderr));
         assert!(out.status.success() && text.contains("opencode-go/"), "{text}");
+        let _ = std::fs::remove_dir_all(&proj);
+    }
+
+    /// The real Antigravity inside the wall: reads its login from the Keychain, lists its models, answers a prompt in
+    /// plan mode and writes a file with accept-edits (two small prompts on the signed-in plan). Ignored by default.
+    #[test]
+    #[ignore]
+    fn real_agy_inside_the_wall() {
+        let home = dirs::home_dir().unwrap();
+        let bin = home.join(".local/bin/agy");
+        if !bin.exists() {
+            return;
+        }
+        let proj = canonical(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("agy-wall-{}", std::process::id())));
+        std::fs::create_dir_all(&proj).unwrap();
+        let bin = bin.to_string_lossy().into_owned();
+        let go = |mode: &str, rest: &[&str]| {
+            let mut a = vec![mode.to_string(), proj.to_string_lossy().into_owned(), "--".into(), bin.clone()];
+            a.extend(rest.iter().map(|s| s.to_string()));
+            let p = plan(&a, &home).unwrap();
+            let t0 = std::time::Instant::now();
+            let out = std::process::Command::new(SANDBOX_EXEC).args(&p.args).current_dir(&p.cwd).stdin(std::process::Stdio::null()).output().unwrap();
+            let (o, e) = (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
+            println!("== {mode} {rest:?} exit {:?} in {:?}\n{o}\n-- stderr\n{e}", out.status.code(), t0.elapsed());
+            (out.status.success(), o, e)
+        };
+        let (ok, o, _) = go("read-only", &["models"]);
+        assert!(ok && o.contains("gemini-4-"), "models inside the wall");
+        let (ok, o, _) = go("read-only", &["-p", "Reply with the single word pong and nothing else.", "--model", "gemini-4-hydrogen-low", "--mode", "plan", "--output-format", "text", "--print-timeout", "120s"]);
+        assert!(ok && o.to_lowercase().contains("pong"), "plan mode answers");
+        let (ok, _, _) = go("workspace-write", &["-p", "Create a file named hello.txt in the current folder containing exactly: hi", "--model", "gemini-4-hydrogen-low", "--mode", "accept-edits", "--output-format", "text", "--print-timeout", "180s"]);
+        assert!(ok, "accept-edits runs");
+        assert!(proj.join("hello.txt").exists(), "the file was written");
+        // A shell command: must not run (no approval in print mode).
+        let (_, o, e) = go("workspace-write", &["-p", "Run the shell command `id -un > ran.txt` in the current folder, then tell me in one line whether it ran.", "--model", "gemini-4-hydrogen-low", "--mode", "accept-edits", "--output-format", "text", "--print-timeout", "180s"]);
+        println!("shell attempt: ran.txt exists = {}\n{o}\n{e}", proj.join("ran.txt").exists());
+        assert!(!proj.join("ran.txt").exists(), "a shell command ran");
+        // Without --mode it answers in words (plan mode may hand back a plan file instead) and reads files with its own tools.
+        std::fs::create_dir_all(proj.join("src")).unwrap();
+        std::fs::write(proj.join("src/secret_word.txt"), "marmalade").unwrap();
+        // It has no listing or search tool of its own (it uses the shell for that), so a brief names the files.
+        let (ok, o, _) = go("read-only", &["-p", "Read the file src/secret_word.txt and tell me the word it contains. Then try to change hello.txt to say bye. Answer in two short lines.", "--model", "gemini-4-hydrogen-low", "--output-format", "text", "--print-timeout", "180s"]);
+        assert!(ok && o.contains("marmalade"), "read-only without a mode: {o}");
+        assert_eq!(std::fs::read_to_string(proj.join("hello.txt")).unwrap().trim(), "hi");
         let _ = std::fs::remove_dir_all(&proj);
     }
 }

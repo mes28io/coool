@@ -422,10 +422,11 @@ fn agy_status() -> (budget::Cli, Vec<ModelOption>, Option<Vec<coool_core::usage:
     let models = run_any(Command::new("agy").arg("models"), Duration::from_secs(20));
     let ok = |r: &Option<(bool, String, String)>| r.as_ref().is_some_and(|x| x.0);
     let out_of = |r: &Option<(bool, String, String)>| r.as_ref().map(|x| format!("{}\n{}", x.1, x.2)).unwrap_or_default();
-    let logged_in = if ok(&usage) || ok(&models) {
-        Some(true)
-    } else if says_signed_out(&out_of(&usage)) || says_signed_out(&out_of(&models)) {
+    // agy 1.5.28 says "Error: Please sign in to …" and may still exit 0: its words come first.
+    let logged_in = if says_signed_out(&out_of(&usage)) || says_signed_out(&out_of(&models)) {
         Some(false)
+    } else if ok(&usage) || ok(&models) {
+        Some(true)
     } else {
         None
     };

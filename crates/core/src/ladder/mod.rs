@@ -427,11 +427,11 @@ fn lane_command(cli: Cli) -> &'static str {
 
 /// The command a helper-only lane runs on, always inside coool's wall (`wall`: the wrapper's prefix): OpenCode has no
 /// sandbox of its own, and Antigravity's is opt-in and covers only its shell commands. Antigravity's forms use only
-/// its documented flags (headless `-p`, `--model`, `--mode plan|accept-edits`, `--output-format`).
+/// its documented flags (headless `-p`, `--model`, `--mode accept-edits`, `--output-format`); the wall adds a no-commands rule.
 pub fn extra_command(cli: LaneCli, wall: &str) -> String {
     match cli {
         LaneCli::Opencode => format!("`{} <read-only|workspace-write> \"<dir>\" -- opencode run -m <model> --dir \"<dir>\" --agent <plan|build> --format default \"<brief>\" < /dev/null`", wall.trim()),
-        LaneCli::Antigravity => format!("`{} <read-only|workspace-write> \"<dir>\" -- agy -p \"<brief>\" --model <model> --mode <plan|accept-edits> --output-format text < /dev/null`", wall.trim()),
+        LaneCli::Antigravity => format!("`{} <read-only|workspace-write> \"<dir>\" -- agy -p \"<brief>\" --model <model> [--mode accept-edits] --output-format text < /dev/null`", wall.trim()),
         LaneCli::Codex => lane_command(Cli::Claude).into(),
         LaneCli::Claude => lane_command(Cli::Codex).into(),
     }
@@ -445,7 +445,7 @@ fn cross_lines(cli: Cli, l: &Ladder) -> String {
     for e in l.offered() {
         let what = match e.cli {
             LaneCli::Opencode => " (inside coool's wall; `plan` with read-only, `build` with workspace-write)",
-            LaneCli::Antigravity => " (inside coool's wall; `plan` with read-only, `accept-edits` with workspace-write)",
+            LaneCli::Antigravity => " (inside coool's wall; `--mode accept-edits` only with workspace-write; no shell or file listing: name the files in the brief)",
             _ => "",
         };
         s.push_str(&format!("\n{} lanes{what}, run as {}:\n{}", e.cli.short(), extra_command(e.cli, &l.wall), tier_lines(&e.tiers)));
@@ -925,7 +925,7 @@ mod tests {
         let p = policy(Cli::Claude, &with_extra(), Path::new("/nope"), Playbook::Skill);
         assert!(p.contains("OpenCode lanes (inside coool's wall; `plan` with read-only, `build` with workspace-write), run as `'/Applications/coool.app/Contents/MacOS/coool' --coool-lane-wall <read-only|workspace-write> \"<dir>\" -- opencode run -m <model> --dir \"<dir>\" --agent <plan|build> --format default \"<brief>\" < /dev/null`:"), "{p}");
         assert!(p.contains("  peer Kimi K2.6 (`opencode-go/kimi-k2.6`)"));
-        assert!(p.contains("Antigravity lanes (inside coool's wall; `plan` with read-only, `accept-edits` with workspace-write), run as `'/Applications/coool.app/Contents/MacOS/coool' --coool-lane-wall <read-only|workspace-write> \"<dir>\" -- agy -p \"<brief>\" --model <model> --mode <plan|accept-edits> --output-format text < /dev/null`:"), "{p}");
+        assert!(p.contains("Antigravity lanes (inside coool's wall; `--mode accept-edits` only with workspace-write; no shell or file listing: name the files in the brief), run as `'/Applications/coool.app/Contents/MacOS/coool' --coool-lane-wall <read-only|workspace-write> \"<dir>\" -- agy -p \"<brief>\" --model <model> [--mode accept-edits] --output-format text < /dev/null`:"), "{p}");
         assert!(p.contains("  bulk Gemini 4 Hydrogen (`gemini-4-hydrogen-medium`)"));
         assert!(!p.contains("Gemini CLI") && !p.contains("gemini -"), "no Gemini CLI lane any more");
         assert!(p.contains("Routing is a rule: role by difficulty, then the first lane in `budget`'s `route`."), "{p}");
@@ -950,7 +950,7 @@ mod tests {
         assert!(!policy(Cli::Claude, &none, Path::new("/nope"), Playbook::Skill).contains("Routing is a rule"));
         // The playbook carries every lane's form.
         let pb = playbook_text();
-        for form in ["opencode run -m <model> --dir", "--agent <plan|build>", "agy -p \"<brief>\" --model <model> --mode <plan|accept-edits> --output-format text", "`agy models`", "codex exec -m <model>", "claude -p --model <alias>", "usage unknown", "This is a rule, not a hint"] {
+        for form in ["opencode run -m <model> --dir", "--agent <plan|build>", "agy -p \"<brief>\" --model <model> [--mode accept-edits] --output-format text", "`agy models`", "codex exec -m <model>", "claude -p --model <alias>", "usage unknown", "This is a rule, not a hint"] {
             assert!(pb.contains(form), "{form}");
         }
         assert!(!pb.contains("--auto ") && !pb.contains("--dangerously") && !pb.contains("gemini -m") && !pb.contains("Gemini CLI"));
