@@ -137,6 +137,8 @@ enum PermKind {
 pub(crate) struct Codex {
     cwd: String,
     resume: Option<String>,
+    /// CHAT_SPEC "Carrying a chat on": `resume` is the thread to fork (`thread/fork`), not this chat's own.
+    fork: Option<Fork>,
     thread_id: Option<String>,
     model: String,
     approval: String,
@@ -208,6 +210,7 @@ impl Codex {
         let mut c = Self {
             cwd: opts.cwd.clone(),
             resume: opts.resume.clone(),
+            fork: opts.fork.clone().filter(|_| opts.resume.is_some()),
             thread_id: None,
             model: opts.model.clone().unwrap_or_default(),
             approval: String::new(),
@@ -334,6 +337,16 @@ impl Codex {
             p["sandbox"] = json!(self.sandbox);
         }
         match self.resume.clone() {
+            // codex-cli 0.175 `app-server generate-ts`: `thread/fork {threadId, lastTurnId?, ...the thread/start
+            // overrides}` answers like `thread/resume`, with the new thread (`forkedFromId` the source).
+            Some(id) if self.fork.is_some() => {
+                p["threadId"] = json!(id);
+                if let Some(t) = self.fork.as_ref().and_then(|f| f.at.clone()) {
+                    p["lastTurnId"] = json!(t);
+                }
+                p["excludeTurns"] = json!(true);
+                self.request("thread/fork", p, Req::Thread, o);
+            }
             Some(id) => {
                 p["threadId"] = json!(id);
                 self.request("thread/resume", p, Req::Thread, o);
@@ -727,6 +740,9 @@ impl Codex {
                 self.perms.clear();
                 self.remember.clear();
                 self.end_spawns(None, o);
+                if let Some(id) = t["id"].as_str().filter(|id| status == "completed" && !id.is_empty()) {
+                    o.ev(ChatEventKind::ForkPoint { at: id.to_string() });
+                }
                 o.ev(ChatEventKind::TurnEnd { duration_ms: t["durationMs"].as_u64().unwrap_or(0), ok: status == "completed" });
                 self.notes_at_turn_end(status == "interrupted", o);
                 o.ev(ChatEventKind::State { state: self.state() });
@@ -1469,7 +1485,7 @@ mod tests {
     use crate::chat::testutil::{replay, replay_full};
 
     fn opts() -> ChatOptions {
-        ChatOptions { provider: Provider::Codex, cwd: "/work".into(), resume: None, model: Some("gpt-5.6-luna".into()), permission_mode: Some("untrusted".into()), ladder: None, context: None, account: None }
+        ChatOptions { provider: Provider::Codex, cwd: "/work".into(), resume: None, model: Some("gpt-5.6-luna".into()), permission_mode: Some("untrusted".into()), ladder: None, context: None, account: None, fork: None }
     }
 
     #[test]
@@ -1680,6 +1696,39 @@ mod tests {
         assert_eq!(input[1]["type"], "localImage");
         assert!(input[1]["path"].as_str().unwrap().ends_with(&format!("{}.png", img.key.unwrap())));
         let _ = std::fs::remove_dir_all(store);
+    }
+
+    /// CHAT_SPEC "Carrying a chat on": a fork is `thread/fork` on the source (through a turn when given).
+    #[test]
+    fn fork_opens_a_new_thread_and_turns_report_fork_points() {
+        let sent = |o: &Out, method: &str| o.writes.iter().map(|w| serde_json::from_str::<Value>(w).unwrap()).find(|v| v["method"] == method);
+        let mut c = Codex::new(&ChatOptions { resume: Some("t-src".into()), fork: Some(Fork { at: Some("turn-2".into()) }), ..opts() });
+        let mut o = Out::default();
+        c.start(&mut o);
+        c.on_line(r#"{"id":1,"result":{"userAgent":"coool/0.175.0 (Mac OS 27.0.1; arm64)"}}"#, &mut o);
+        assert!(sent(&o, "thread/resume").is_none(), "never the source thread itself");
+        let f = sent(&o, "thread/fork").unwrap();
+        assert_eq!((f["params"]["threadId"].as_str(), f["params"]["lastTurnId"].as_str(), f["params"]["cwd"].as_str()), (Some("t-src"), Some("turn-2"), Some("/work")));
+        let id = f["id"].as_u64().unwrap();
+        let mut o = Out::default();
+        c.on_line(&format!(r#"{{"id":{id},"result":{{"thread":{{"id":"t-new","forkedFromId":"t-src"}},"model":"gpt-5.6-luna","approvalPolicy":"untrusted","sandbox":{{"type":"readOnly"}}}}}}"#), &mut o);
+        assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::Ready { session_id, .. } if session_id == "t-new")), "{:?}", o.events);
+        // The whole thread: no lastTurnId.
+        let mut w = Codex::new(&ChatOptions { resume: Some("t-src".into()), fork: Some(Fork::default()), ..opts() });
+        let mut o = Out::default();
+        w.start(&mut o);
+        w.on_line(r#"{"id":1,"result":{"userAgent":"coool/0.175.0"}}"#, &mut o);
+        assert!(sent(&o, "thread/fork").unwrap()["params"].get("lastTurnId").is_none());
+        // A completed turn reports its id as a fork point, right before turn_end; a failed one doesn't.
+        let mut o = Out::default();
+        c.on_line(r#"{"method":"turn/started","params":{"threadId":"t-new","turn":{"id":"turn-9"}}}"#, &mut o);
+        c.on_line(r#"{"method":"turn/completed","params":{"threadId":"t-new","turn":{"id":"turn-9","status":"completed","durationMs":10}}}"#, &mut o);
+        let at = o.events.iter().position(|e| matches!(e, ChatEventKind::ForkPoint { at } if at == "turn-9")).expect("fork point");
+        assert!(matches!(o.events[at + 1], ChatEventKind::TurnEnd { ok: true, .. }));
+        let mut o = Out::default();
+        c.on_line(r#"{"method":"turn/started","params":{"threadId":"t-new","turn":{"id":"turn-10"}}}"#, &mut o);
+        c.on_line(r#"{"method":"turn/completed","params":{"threadId":"t-new","turn":{"id":"turn-10","status":"interrupted","durationMs":10}}}"#, &mut o);
+        assert!(!o.events.iter().any(|e| matches!(e, ChatEventKind::ForkPoint { .. })));
     }
 
     /// The owner's case: a resumed thread an older Codex can't read. The chat ends for good: no working state, the

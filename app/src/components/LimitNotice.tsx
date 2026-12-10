@@ -9,6 +9,7 @@ import { useClock } from "../lib/clock";
 import { limitNotice, type LimitItem } from "../lib/limitRules";
 import { useStore } from "../store";
 import { IClock } from "./icons";
+import { ContinueButton } from "./CarryOn";
 import { Button, cx } from "./primitives";
 
 export function LimitNotice({ item, chatId }: { item: LimitItem; chatId: number }) {
@@ -52,6 +53,7 @@ export function LimitNotice({ item, chatId }: { item: LimitItem; chatId: number 
               {b.label}
             </Button>
           ))}
+          <ContinueButton chatId={chatId} item={item} />
         </div>
       )}
     </div>

@@ -422,6 +422,8 @@ export type ChatEvent = Ev &
     | { type: "agent_total"; tool_id: string; tokens: number }
     | { type: "state"; state: ChatRunState }
     | { type: "turn_end"; duration_ms: number; ok: boolean }
+    /** CHAT_SPEC "Carrying a chat on": where the turn about to end can be forked from natively (just before its turn_end). */
+    | { type: "fork_point"; at: string }
     /** Claude Platform: what an API-key chat's turn cost, by the CLI's own count (APP_SPEC "Claude Platform"). */
     | { type: "cost"; usd: number }
     | { type: "compacting"; active: boolean }
@@ -449,6 +451,8 @@ export interface ChatOptions {
   /** Claude Platform (APP_SPEC "Claude Platform"): a key's id, or "subscription"; null/absent: the default (a resumed
    *  session's own account, else the folder's default). */
   account?: string | null;
+  /** CHAT_SPEC "Carrying a chat on": a native fork of the conversation `resume` names (`at`: a turn's fork point). */
+  fork?: { at?: string | null } | null;
 }
 
 /** Claude Platform (APP_SPEC "Claude Platform"): an API key as the page may see it (never the key itself). */

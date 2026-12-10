@@ -73,7 +73,8 @@ export type ChatItem =
     }
   | { kind: "question"; key: string; requestId: string; questions: Question[]; ts: number; answer: QuestionAnswer | null; answeredTs: number | null }
   | { kind: "notice"; key: string; level: "info" | "warn" | "error"; text: string; needsTerminal: boolean; ts: number }
-  | { kind: "turn"; key: string; ts: number; durationMs: number; ok: boolean; failed: boolean; tools: number; tokens: number | null }
+  /** `forkAt`: where a native fork of this turn starts (CHAT_SPEC "Carrying a chat on"; the turn's `fork_point`). */
+  | { kind: "turn"; key: string; ts: number; durationMs: number; ok: boolean; failed: boolean; tools: number; tokens: number | null; forkAt?: string }
   | { kind: "exited"; key: string; ts: number; code: number | null }
   | ({ kind: "open_failed"; key: string; ts: number } & OpenFailed)
   /** The turn failed on the plan's usage limit (CHAT_SPEC "Usage limits"): the notice with its choices. */
@@ -184,6 +185,8 @@ export interface Chat {
   costUsd: number;
   /** coool just sent its resume after a usage limit: the next echo of that text is coool's own. */
   limitSending: boolean;
+  /** The `fork_point` of the turn about to end (taken by its turn item). */
+  forkAt?: string;
 }
 
 const AGENT_TOOLS = /^(task|agent|subagent|spawn_agent)$/i;
@@ -509,10 +512,13 @@ export function applyEvents(c0: Chat, events: ChatEvent[]): Chat {
             if ((it.kind === "notice" && it.level === "error") || it.kind === "limit") failed = true;
           }
           const out = c.tokens.output - c.turnOut0;
-          its().push({ kind: "turn", key, ts: e.ts, durationMs: e.duration_ms, ok: e.ok, failed, tools, tokens: out > 0 ? out : null });
+          its().push({ kind: "turn", key, ts: e.ts, durationMs: e.duration_ms, ok: e.ok, failed, tools, tokens: out > 0 ? out : null, ...(c.forkAt && e.ok ? { forkAt: c.forkAt } : {}) });
         }
         // Notes the agent never reached arrive as `steer` events with state "unused" (they wait for the person).
-        c = { ...c, turnStart: null, liveOut: 0, outShown: c.tokens.output, compacting: false };
+        c = { ...c, turnStart: null, liveOut: 0, outShown: c.tokens.output, compacting: false, forkAt: undefined };
+        break;
+      case "fork_point":
+        c = { ...c, forkAt: e.at };
         break;
       case "compacting":
         c = { ...c, compacting: e.active };
