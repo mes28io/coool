@@ -28,7 +28,7 @@ function place(target: { kind: "chat"; id: number } | { kind: "pty"; id: number 
 /** `context`: this chat's coool context, over Settings' default (APP_SPEC "coool context"). */
 /** `attachments`: sent with the first prompt (the New session sheet's tray). `started`: the new chat's id, once it exists. */
 /** `account`: Claude Platform (APP_SPEC "Claude Platform"): a key's id or "subscription"; absent: the folder's default. */
-export async function newChat(a: { provider: Provider; cwd: string; prompt?: string; draft?: string; leaf?: string; model?: string | null; permissionMode?: string | null; ladder?: ChatLadder; context?: boolean; attachments?: Attachment[]; account?: string | null; started?: (id: number) => void }): Promise<boolean> {
+export async function newChat(a: { provider: Provider; cwd: string; prompt?: string; draft?: string; leaf?: string; model?: string | null; permissionMode?: string | null; ladder?: ChatLadder; context?: boolean; attachments?: Attachment[]; account?: string | null; started?: (id: number) => void; background?: boolean }): Promise<boolean> {
   try {
     // Settings > General: what a new chat starts with, unless the caller chose.
     const d = getChatDefaults()[a.provider];
@@ -44,7 +44,8 @@ export async function newChat(a: { provider: Provider; cwd: string; prompt?: str
     if (a.ladder) setChatLadder({ id, provider: a.provider, sessionId: null }, a.ladder);
     useChats.getState().ensure({ id, provider: a.provider, cwd: a.cwd, session_id: null, model: model ?? null, state: "idle", running: true });
     if (a.draft) setDraft(id, a.draft);
-    place({ kind: "chat", id }, a.leaf);
+    // `background` (the sheet's ⇧⌘↵, a compare set): listed in the sidebar, not opened.
+    if (!a.background) place({ kind: "chat", id }, a.leaf);
     a.started?.(id);
     if (a.prompt?.trim() || a.attachments?.length) await api().chatSend(id, a.prompt?.trim() ?? "", a.attachments);
     return true;
@@ -55,7 +56,7 @@ export async function newChat(a: { provider: Provider; cwd: string; prompt?: str
     const id = await api().spawnSession({ provider: a.provider, cwd: a.cwd, args: a.prompt?.trim() ? [a.prompt.trim()] : [], rows, cols });
     const st = useStore.getState();
     st.setMode({ kind: "pty", id }, "terminal");
-    place({ kind: "pty", id }, a.leaf);
+    if (!a.background) place({ kind: "pty", id }, a.leaf);
     return true;
   }
 }

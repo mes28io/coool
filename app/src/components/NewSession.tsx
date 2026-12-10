@@ -54,6 +54,7 @@ import {
   IClose,
   ICommit,
   IContext,
+  IFanout,
   IFile,
   IFolder,
   IFolderPlus,
@@ -72,7 +73,9 @@ import { bindingWindowId } from "./Usage";
 import { VoiceButton } from "./voice/VoiceButton";
 import { useVoiceField } from "./voice/VoiceHost";
 import { VoiceStrip } from "./voice/VoiceStrip";
-import { withSetupNote } from "../lib/projectFileRules";
+import { startCompare, worktreeStart } from "../lib/compare";
+import { compareProblem, type ModelPick } from "../lib/flowRules";
+import { CompareMenu, CompareToggle, compareChipText } from "./CompareModels";
 
 /** The sheet's attachments, before a chat exists (lib/attach.ts keys drafts by chat id). */
 export const SHEET_DRAFT = -4242;
@@ -237,6 +240,9 @@ export function NewSession({ initialCwd, initialProvider, close }: { initialCwd?
   const [terminal, setTerminal] = useState(false);
   const [prompt, setPrompt] = useState("");
   const [busy, setBusy] = useState(false);
+  // Compare models (APP_SPEC "New session"): the checked models, or null when one model is picked as usual.
+  const [compare, setCompare] = useState<ModelPick[] | null>(null);
+  const comparing = !!compare && compare.length > 1;
   const ta = useRef<HTMLTextAreaElement>(null);
   const voiceId = useVoiceField(ta, { inline: true });
   useEffect(() => void listenDrops().catch(() => {}), []);
@@ -320,38 +326,60 @@ export function NewSession({ initialCwd, initialProvider, close }: { initialCwd?
   };
 
   // ---- starting ----
-  const launch = async (where: string | null = target) => {
+  // `background` (⇧⌘↵): start without opening it, and keep the sheet for the next prompt (same folder and options).
+  const launch = async (where: string | null = target, background = false) => {
     if (!where || busy || missing) return;
     if (summary && summary.path === where && summary.exists && !summary.is_dir) return toast("That is a file, not a folder", "error");
+    if (compare && compare.length === 1) return toast("Check two or more models to compare, or pick “One model”");
+    if (comparing) {
+      if (!summary || summary.path !== where) return toast("Still reading the folder: try again in a moment");
+      const problem = compareProblem({ picks: compare.length, repo: canWorktree, terminal });
+      if (problem) return toast(problem, "error");
+    }
+    const { atts, reading } = terminal ? { atts: [], reading: false } : readyAttachments(SHEET_DRAFT);
+    if (reading) return toast("Wait for the attachments to be read");
     setBusy(true);
+    const ids: number[] = [];
     try {
+      if (comparing) {
+        await startCompare({
+          picks: compare,
+          where,
+          prompt,
+          provider,
+          permissionMode: mode === undefined ? undefined : mode,
+          ladder: ladder.choice,
+          account: showAccount && account !== undefined ? accountNow : undefined,
+          attachments: atts,
+          background,
+          started: (id) => ids.push(id),
+        });
+        if (!background) toast(`Started ${compare.length} chats, each in its own worktree`);
+        return void (background ? startedBehind(ids) : close());
+      }
       let cwd = where;
-      // APP_SPEC "Project file": a new worktree gets the project's approved coool.json setup before the chat starts;
-      // a failure or a skip doesn't block it, the agent gets one line above the first message.
       let first = prompt;
       if (worktree && canWorktree) {
-        const w = await api().worktreeCreate(where, prompt.trim().split(/\s+/).slice(0, 5).join(" ") || "chat");
-        cwd = w.path;
+        const w = await worktreeStart(where, prompt.trim().split(/\s+/).slice(0, 5).join(" ") || "chat", prompt);
+        cwd = w.cwd;
+        first = w.first;
         toast(`New worktree on ${w.branch}`);
-        const o = await api()
-          .worktreePrepare(w.path)
-          .catch(() => null);
-        if (o && o.state !== "none") toast(o.state === "ok" ? `Worktree set up (${o.summary})` : o.state === "skipped" ? "Setup skipped: approve coool.json in Settings > Git & worktrees" : `Setup ${o.state}: ${o.summary}`, o.state === "ok" ? undefined : "error");
-        first = withSetupNote(prompt, o?.note);
+        if (w.setup) toast(w.setup.text, w.setup.error ? "error" : undefined);
       }
       if (terminal) {
         const { rows, cols } = estimateSize();
         const id = await api().spawnSession({ provider, cwd, args: first.trim() ? [first.trim()] : [], rows, cols });
         const st = useStore.getState();
         st.setMode({ kind: "pty", id }, "terminal");
+        if (background) return void startedBehind([], id);
         st.open({ kind: "pty", id });
       } else {
-        const { atts, reading } = readyAttachments(SHEET_DRAFT);
-        if (reading) {
-          setBusy(false);
-          return toast("Wait for the attachments to be read");
-        }
         await newChat({
+          background,
+          started: (id) => {
+            ids.push(id);
+            if (withContext) useStore.getState().setRightPanel(chatPanelKey(id), "context");
+          },
           provider,
           cwd,
           prompt: first,
@@ -360,14 +388,28 @@ export function NewSession({ initialCwd, initialProvider, close }: { initialCwd?
           account: showAccount && account !== undefined ? accountNow : undefined,
           ladder: ladder.choice,
           attachments: atts,
-          started: withContext ? (id) => useStore.getState().setRightPanel(chatPanelKey(id), "context") : undefined,
         });
+        if (background) return void startedBehind(ids);
       }
       close();
     } catch (e) {
       toast(String(e).replace(/^Error: /, ""), "error");
       setBusy(false);
     }
+  };
+
+  // After a background start: a toast that can open it, and the sheet ready for the next prompt (same folder, same
+  // options; a compare set is cleared so the next start is one chat unless the person checks models again).
+  const startedBehind = (ids: number[], pty?: number) => {
+    const st = useStore.getState();
+    const first = ids[0];
+    const target = pty !== undefined ? ({ kind: "pty", id: pty } as const) : first !== undefined ? ({ kind: "chat", id: first } as const) : null;
+    st.toast(ids.length > 1 ? `Started ${ids.length} chats in the background` : "Started in the background", "done", target ? { action: { label: "Open", run: () => useStore.getState().open(target) }, ms: 6000 } : undefined);
+    setPrompt("");
+    useAttach.getState().clear(SHEET_DRAFT);
+    setCompare(null);
+    setBusy(false);
+    requestAnimationFrame(() => ta.current?.focus());
   };
 
   const continueSession = (s: Session) => {
@@ -387,7 +429,8 @@ export function NewSession({ initialCwd, initialProvider, close }: { initialCwd?
     const meta = e.metaKey || e.ctrlKey;
     if (e.key === "Enter" && meta && !inField?.dataset.nsNewName) {
       e.preventDefault();
-      return void launch();
+      // ⇧⌘↵: start in the background and stay for the next prompt.
+      return void launch(target, e.shiftKey);
     }
     if (meta && e.shiftKey && (e.key === "N" || e.key === "n")) {
       e.preventDefault();
@@ -481,6 +524,8 @@ export function NewSession({ initialCwd, initialProvider, close }: { initialCwd?
   const overlapsBy = useOverlaps((s) => s.by);
   const clashes = (git ? overlapsBy[git.root] ?? overlapsBy[target ?? ""] ?? [] : []).filter((o) => o.kind === "same").length;
   const busyHere = working.length > 0 || clashes > 0;
+  // A compare start that would be refused says why before Start is pressed (not a repository, a terminal).
+  const compareLine = comparing && summary && summary.path === target ? compareProblem({ picks: compare.length, repo: canWorktree, terminal }) : null;
 
   const sidebar = (
     <Sidebar
@@ -717,13 +762,29 @@ export function NewSession({ initialCwd, initialProvider, close }: { initialCwd?
           <div className="flex flex-wrap items-center gap-1 px-2 pb-2" data-new-starts={terminal ? "" : starts}>
             {!terminal && <AttachButton chat={SHEET_DRAFT} provider={provider} />}
             <div className="relative">
-              <Chip active={pop === "model"} onClick={() => setPop(pop === "model" ? null : "model")} title={terminal ? "The terminal starts with the CLI's own model" : "Model for this chat"} disabled={terminal}>
-                <span className="size-[6px] rounded-full" style={{ background: terminal ? "var(--faint)" : modelColor(modelNow) }} />
-                <span data-ns-model={modelNow ?? ""}>{modelNow ? modelLabel(modelNow) : "Default model"}</span>
+              <Chip active={pop === "model"} onClick={() => setPop(pop === "model" ? null : "model")} title={terminal ? "The terminal starts with the CLI's own model" : compare ? "Compare: one chat per checked model, each in its own worktree" : "Model for this chat"} disabled={terminal}>
+                {compare && !terminal ? (
+                  <span data-ns-compare={compare.length} className="flex items-center gap-1.5">
+                    <IFanout size={12} className="text-dim" />
+                    {compareChipText(compare)}
+                  </span>
+                ) : (
+                  <>
+                    <span className="size-[6px] rounded-full" style={{ background: terminal ? "var(--faint)" : modelColor(modelNow) }} />
+                    <span data-ns-model={modelNow ?? ""}>{modelNow ? modelLabel(modelNow) : "Default model"}</span>
+                  </>
+                )}
                 <Caret />
               </Chip>
-              <Popover open={pop === "model"} onClose={() => setPop(null)} side="top" width={300}>
-                <SheetModelMenu provider={provider} current={modelNow} onPick={(m) => (setModel(m), setPop(null))} />
+              <Popover open={pop === "model"} onClose={() => setPop(null)} side="top" width={compare ? 320 : 300}>
+                {compare ? (
+                  <CompareMenu picks={compare} setPicks={setCompare} env={env} onOff={() => setCompare(null)} onDone={() => setPop(null)} />
+                ) : (
+                  <>
+                    <CompareToggle onOn={() => setCompare([{ provider, model: modelNow ?? null }])} />
+                    <SheetModelMenu provider={provider} current={modelNow} onPick={(m) => (setModel(m), setPop(null))} />
+                  </>
+                )}
               </Popover>
             </div>
             <div className="relative">
@@ -809,9 +870,13 @@ export function NewSession({ initialCwd, initialProvider, close }: { initialCwd?
           </button>
         )}
         <span className="min-w-0 flex-1 truncate text-right text-small text-faint" data-ns-where>
-          {target ? (
+          {target && comparing && compareLine ? (
+            <span className="text-err-text" data-ns-compare-problem>
+              {compareLine}
+            </span>
+          ) : target ? (
             <>
-              {worktree && canWorktree ? "New worktree of " : "In "}
+              {comparing ? `${compare.length} new worktrees of ` : worktree && canWorktree ? "New worktree of " : "In "}
               <span className="font-mono text-mono-small text-dim">{tilde(target, home)}</span>
               {busyHere && !worktree && <span className="text-needs-text"> · busy</span>}
             </>
@@ -822,8 +887,8 @@ export function NewSession({ initialCwd, initialProvider, close }: { initialCwd?
         <Button variant="ghost" onClick={close}>
           Cancel
         </Button>
-        <Button variant="primary" type="submit" data-ns-start disabled={!target || busy || missing || (!!summary && summary.path === target && summary.exists && !summary.is_dir)}>
-          {busy ? "Starting…" : terminal ? "Start in terminal" : "Start chat"}
+        <Button variant="primary" type="submit" data-ns-start title="⇧⌘↵ starts it in the background and keeps this sheet for the next prompt" disabled={!target || busy || missing || (!!summary && summary.path === target && summary.exists && !summary.is_dir)}>
+          {busy ? "Starting…" : comparing ? `Start ${compare.length} chats` : terminal ? "Start in terminal" : "Start chat"}
           <span className="ml-1 flex gap-0.5 opacity-80">
             <Kbd className="border-transparent bg-[color-mix(in_oklab,var(--bg)_16%,transparent)] text-current">⌘</Kbd>
             <Kbd className="border-transparent bg-[color-mix(in_oklab,var(--bg)_16%,transparent)] text-current">↵</Kbd>

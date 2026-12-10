@@ -37,6 +37,7 @@ import { addFiles, listenDrops, readyAttachments, useAttach, useDrafts } from ".
 import { clearNotes, reviewNotesOf, useReviewNotes, useReviewSend } from "../lib/reviewNotes";
 import { withReviewNotes } from "../lib/reviewRules";
 import { ReviewChips } from "./ReviewNotes";
+import { goNextAfterSend } from "../lib/flow";
 
 type Native = "model" | "clear" | "context" | "status" | "usage" | "mode" | "changes" | "restart";
 /** Handled here and never sent (CHAT_SPEC "Slash commands"). `only`: for one provider. */
@@ -320,6 +321,15 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
       if (e.key === "Enter" && !e.shiftKey) return e.preventDefault(), pick(matches[sel], true);
       if (e.key === "Escape") return e.preventDefault(), e.stopPropagation(), setMenuHidden(true);
     }
+    // ⇧⌘↵ sends, then opens the next chat that wants the person (lib/flow.ts); a slash command just runs here.
+    if (e.key === "Enter" && e.shiftKey && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      if (!can) return;
+      const cmd = text.trim().startsWith("/");
+      send();
+      if (!cmd) goNextAfterSend(chat.id);
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       return send(undefined, e.metaKey || e.ctrlKey);
@@ -468,6 +478,7 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
           <FixLayer target={voiceId} ta={ta} text={text} />
           <textarea
             ref={ta}
+            data-chat-composer
             rows={1}
             value={text}
             disabled={disabled}
