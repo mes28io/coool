@@ -1,0 +1,6 @@
+{
+  "worktree": {
+    "setup": ["pnpm -C app install --frozen-lockfile"],
+    "cleanup": ["cargo clean"]
+  }
+}

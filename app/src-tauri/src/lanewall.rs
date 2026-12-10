@@ -75,6 +75,8 @@ pub const SECRETS: &[&str] = &[
     "Library/Application Support/Firefox",
     "Library/Application Support/com.operasoftware.Opera",
     "Library/Application Support/coool",
+    // coool's real data folder (the bundle id): approvals, settings, chats.
+    "Library/Application Support/sh.coool.app",
 ];
 
 /// OpenCode's own folders under the home folder (its database, logs, snapshots, tool output, cache): writable.
@@ -413,7 +415,7 @@ mod tests {
         // Secrets: neither read nor written, after everything else that allows.
         let sec = find(&forms, &per, "(deny file-read* file-write*");
         assert_eq!(sec.len(), 1);
-        for s in [".ssh", ".aws", ".gnupg", ".claude", ".codex", ".gemini", "Library/Keychains", "Library/Application Support/Google", "Library/Application Support/coool"] {
+        for s in [".ssh", ".aws", ".gnupg", ".claude", ".codex", ".gemini", "Library/Keychains", "Library/Application Support/Google", "Library/Application Support/coool", "Library/Application Support/sh.coool.app"] {
             assert!(sec[0].1.iter().any(|x| x == &format!("/Users/dev/{s}")), "{s}");
         }
         assert!(sec[0].1.iter().any(|x| x == "/Library/Keychains"));

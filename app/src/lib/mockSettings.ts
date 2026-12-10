@@ -4,6 +4,7 @@
 // `?onboarding=1` shows the first-run onboarding (otherwise the mock counts it as seen, so other demos never see it).
 
 import type { AppPrefs, Connections, InstalledApp, LidStatus, LoginStatus, NotifyPermission, SettingsBackend, StorageStatus, Worktrees } from "./settingsTypes";
+import type { ProjectFileStatus, ProjectRun } from "./projectFileRules";
 
 const HOME = "/Users/you";
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -75,6 +76,27 @@ function connections(project: string | null): Connections {
       plugins: [],
       errors: [],
     },
+  };
+}
+
+const approvedFiles = new Set<string>();
+const projectRuns: ProjectRun[] = [];
+
+function projectFile(project: string): ProjectFileStatus {
+  const runs: ProjectRun[] = [
+    { kind: "setup", project, worktree: `${project}/.claude/worktrees/agent-usage-rings`, state: "ok", summary: "2 command(s) in 41s", log: `${HOME}/Library/Application Support/sh.coool.app/worktree-logs/agent-usage-rings-setup.log`, freed: null, at: 1 },
+    { kind: "setup", project, worktree: `${project}/.claude/worktrees/agent-mac-vm`, state: "failed", summary: "`pnpm -C app install --frozen-lockfile` exited 1", log: `${HOME}/Library/Application Support/sh.coool.app/worktree-logs/agent-mac-vm-setup.log`, freed: null, at: 2 },
+    ...projectRuns.filter((r) => r.project === project),
+  ];
+  return {
+    root: project,
+    path: `${project}/coool.json`,
+    exists: true,
+    lists: { setup: ["pnpm -C app install --frozen-lockfile"], cleanup: ["cargo clean", "rm -rf app/node_modules"], copy: [".env.local"] },
+    error: null,
+    approved: approvedFiles.has(project),
+    key: "mock-key",
+    runs: runs.sort((a, b) => b.at - a.at),
   };
 }
 
@@ -294,6 +316,31 @@ export function mockSettings(sim: { shutdown(udid: string): Promise<void> }): Se
       if (!w?.removable) throw new Error(w?.why_not ?? "Not a worktree of this project");
       removed.add(path);
       return this.worktreesList(project);
+    },
+    async projectFileStatus(project) {
+      await wait(200);
+      return projectFile(project);
+    },
+    async projectFileApprove(project, key) {
+      await wait(200);
+      if (key !== projectFile(project).key) throw new Error("coool.json changed since it was shown; look at it again");
+      approvedFiles.add(project);
+      return projectFile(project);
+    },
+    async projectFileRevoke(project) {
+      approvedFiles.delete(project);
+      return projectFile(project);
+    },
+    async worktreePrepare() {
+      await wait(400);
+      return { state: "none", summary: "no setup in coool.json", log: null, freed: null, note: null };
+    },
+    async worktreeClean(project, path) {
+      await wait(900);
+      if (!approvedFiles.has(project)) return { state: "skipped", summary: "cleanup skipped: waiting for approval in coool", log: null, freed: null, note: null };
+      const freed = 300_000_000;
+      projectRuns.push({ kind: "cleanup", project, worktree: path, state: "ok", summary: "2 command(s)", log: `${HOME}/Library/Application Support/sh.coool.app/worktree-logs/x-cleanup.log`, freed, at: Date.now() });
+      return { state: "ok", summary: "2 command(s)", log: null, freed, note: null };
     },
     async storageStatus() {
       await wait(300);

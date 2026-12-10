@@ -9,7 +9,8 @@ import type { McpServer, ProviderConn, Worktree, Worktrees } from "../../lib/set
 import type { Provider } from "../../lib/types";
 import { useStore } from "../../store";
 import { IExternal, IRefresh } from "../icons";
-import { IconButton, ProviderMark } from "../primitives";
+import { Button, IconButton, ProviderMark } from "../primitives";
+import { fileState, lastRun, runLine, type ProjectFileStatus, type ProjectRun } from "../../lib/projectFileRules";
 import { ConfirmButton, ErrorLine, errText, fmtBytes, Group, Mono, Note, Row, Select, Tag, useLoad, useSearching, type Option } from "./ui";
 
 // ---------- the project ----------
@@ -57,8 +58,123 @@ function ProjectPicker({ project, projects, what }: { project: string | null; pr
 
 // ---------- Git & worktrees ----------
 
-function WtRow({ w, project, onDone }: { w: Worktree; project: string; onDone: (v: Worktrees) => void }) {
+/** "Open log" for a setup or cleanup run. */
+function LogLink({ path }: { path: string | null }) {
+  if (!path) return null;
+  return (
+    <button type="button" className="text-accent-text hover:underline" onClick={() => void api().openPath(path)}>
+      Open log
+    </button>
+  );
+}
+
+/** A run's line under a worktree row, with its log. */
+function RunLine({ kind, r }: { kind: ProjectRun["kind"]; r: { state: ProjectRun["state"]; summary: string; freed: number | null; log: string | null } }) {
+  const tone = r.state === "failed" || r.state === "refused" ? "text-err-text" : r.state === "skipped" ? "text-busy-text" : "text-faint";
+  return (
+    <span className={`block ${tone}`} data-run={kind}>
+      {runLine(kind, r, fmtBytes)}
+      {r.log && (
+        <>
+          {" · "}
+          <LogLink path={r.log} />
+        </>
+      )}
+    </span>
+  );
+}
+
+/** The project file: where it is, its exact lists, and Approve / Revoke. */
+function ProjectFile({ project, pf, set }: { project: string; pf: ProjectFileStatus | undefined; set: (v: ProjectFileStatus) => void }) {
   const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const state = fileState(pf);
+  const act = (f: () => Promise<ProjectFileStatus>) => {
+    setBusy(true);
+    setErr(null);
+    void f()
+      .then(set)
+      .catch((e) => setErr(errText(e)))
+      .finally(() => setBusy(false));
+  };
+  const tag = { none: <Tag tone="off">none</Tag>, empty: <Tag tone="off">empty</Tag>, refused: <Tag tone="err">refused</Tag>, waiting: <Tag tone="warn">not approved</Tag>, approved: <Tag tone="ok">approved</Tag> }[state];
+  const lists = pf?.lists;
+  const block = (title: string, attr: string, items: string[] | undefined, what: string) =>
+    items && items.length > 0 ? (
+      <Row attr={attr} label={title} k={`coool.json ${items.join(" ")}`} desc={what} dense>
+        <div className="flex flex-col gap-1">
+          {items.map((c, i) => (
+            <Mono key={i} className="rounded-[6px] border border-line bg-bg px-2 py-1 text-fg/90">
+              {c}
+            </Mono>
+          ))}
+        </div>
+      </Row>
+    ) : null;
+  const lastSetup = pf?.runs.filter((r) => r.kind === "setup").sort((a, b) => b.at - a.at)[0];
+  return (
+    <Group
+      attr="project-file"
+      label="Project file"
+      footer={
+        state === "none"
+          ? undefined
+          : "coool runs these only after you approve them here, and asks again whenever the file's lists change. Agents can't approve. Commands run in the worktree with your PATH, without secret-looking environment variables, at most 15 min per setup command and 5 min per cleanup command."
+      }
+    >
+      <Row
+        attr="project-file-state"
+        label={
+          <span className="flex items-center gap-2">
+            <span className="font-mono text-mono-base">coool.json</span>
+            {pf && tag}
+          </span>
+        }
+        k="coool.json project file setup cleanup copy approve"
+        desc={
+          !pf ? (
+            "…"
+          ) : state === "none" ? (
+            pf.root ? (
+              <>
+                None at <Mono>{homeShort(pf.path ?? project)}</Mono>. Add one to prepare new worktrees (setup, copy) and clean old ones.
+              </>
+            ) : (
+              "Only for git repositories."
+            )
+          ) : (
+            <Mono className="text-dim">{homeShort(pf.path ?? "")}</Mono>
+          )
+        }
+        control={
+          state === "waiting" ? (
+            <Button variant="outline" className="h-[30px] px-2.5 text-small" disabled={busy} data-attr="project-file-approve" onClick={() => pf?.key && act(() => api().projectFileApprove(project, pf.key!))}>
+              Approve
+            </Button>
+          ) : state === "approved" ? (
+            <Button variant="ghost" className="h-[30px] px-2.5 text-small" disabled={busy} data-attr="project-file-revoke" onClick={() => act(() => api().projectFileRevoke(project))}>
+              Revoke
+            </Button>
+          ) : undefined
+        }
+      >
+        {state === "refused" && <Note tone="err">coool won’t run this file: {pf?.error}</Note>}
+        {state === "waiting" && <Note tone="warn">Read the commands below. Once you approve, coool runs them by itself in the worktrees it makes and cleans.</Note>}
+        <ErrorLine>{err}</ErrorLine>
+      </Row>
+      {block("Setup", "project-file-setup", lists?.setup, "Runs in each new worktree coool makes, before the agent starts.")}
+      {block("Copy", "project-file-copy", lists?.copy, "Copied from the main checkout into each new worktree.")}
+      {block("Cleanup", "project-file-cleanup", lists?.cleanup, "Runs when coool removes a worktree, or on Clean.")}
+      {lastSetup && <Row attr="project-file-last" label="Last setup" k="setup log" desc={<RunLine kind="setup" r={lastSetup} />} dense />}
+    </Group>
+  );
+}
+
+function WtRow({ w, project, onDone, runs, canClean, onCleaned }: { w: Worktree; project: string; onDone: (v: Worktrees) => void; runs: ProjectRun[]; canClean: boolean; onCleaned: () => void }) {
+  const [err, setErr] = useState<string | null>(null);
+  const [cleaned, setCleaned] = useState<ProjectRun | null>(null);
+  const setup = lastRun(runs, w.path, "setup");
+  const clean = cleaned ?? lastRun(runs, w.path, "cleanup");
   const tags = (
     <span className="flex flex-wrap items-center gap-1">
       {w.main && <Tag>main</Tag>}
@@ -85,21 +201,43 @@ function WtRow({ w, project, onDone }: { w: Worktree; project: string; onDone: (
             {fmtBytes(w.bytes)} · {w.head}
             {!w.removable && !w.main && w.why_not ? ` · ${w.why_not}` : ""}
           </span>
+          {setup && <RunLine kind="setup" r={setup} />}
+          {clean && <RunLine kind="cleanup" r={clean} />}
         </>
       }
       control={
-        w.removable ? (
-          <ConfirmButton
-            label="Remove…"
-            confirm="Remove worktree"
-            attr={`wt-remove-${folderName(w.path)}`}
-            onConfirm={() =>
-              api()
-                .worktreeRemove(project, w.path)
-                .then(onDone)
-                .catch((e) => setErr(errText(e)))
-            }
-          />
+        canClean || w.removable ? (
+          <>
+            {canClean && (
+              <ConfirmButton
+                label="Clean"
+                confirm="Run cleanup"
+                attr={`wt-clean-${folderName(w.path)}`}
+                onConfirm={() =>
+                  api()
+                    .worktreeClean(project, w.path)
+                    .then((o) => {
+                      setCleaned({ kind: "cleanup", project, worktree: w.path, state: o.state, summary: o.summary, log: o.log, freed: o.freed, at: Date.now() });
+                      onCleaned();
+                    })
+                    .catch((e) => setErr(errText(e)))
+                }
+              />
+            )}
+            {w.removable && (
+              <ConfirmButton
+                label="Remove…"
+                confirm="Remove worktree"
+                attr={`wt-remove-${folderName(w.path)}`}
+                onConfirm={() =>
+                  api()
+                    .worktreeRemove(project, w.path)
+                    .then(onDone)
+                    .catch((e) => setErr(errText(e)))
+                }
+              />
+            )}
+          </>
         ) : undefined
       }
     >
@@ -113,6 +251,8 @@ export function Git() {
   const { data, err, loading, reload, set } = useLoad<Worktrees>(project ? `wt:${project}` : null, () => api().worktreesList(project!));
   const agents = (data?.list ?? []).filter((w) => !w.main);
   const removable = agents.filter((w) => w.removable);
+  const pf = useLoad<ProjectFileStatus>(project ? `pf:${project}` : null, () => api().projectFileStatus(project!));
+  const canClean = fileState(pf.data) === "approved" && (pf.data?.lists?.cleanup.length ?? 0) > 0;
   return (
     <>
       <ProjectPicker project={project} projects={projects} what="Worktrees agents made in a project, how much disk each takes, and which are safe to remove." />
@@ -125,22 +265,29 @@ export function Git() {
             <Row attr="git-root" label="Main worktree" k="repository root" desc={data?.root ? <Mono>{homeShort(data.root)}</Mono> : data?.error ? data.error : "…"} />
             <Row attr="git-main" label="Compared against" k="main branch merged" desc={data ? (data.main_branch ? `${data.main_branch}: a worktree is merged when its last commit is in it.` : "No main branch found.") : "…"} />
           </Group>
+          <ProjectFile project={project} pf={pf.data} set={pf.set} />
           <Group
             label={
               <span className="flex w-full items-center">
                 <span className="flex-1">Worktrees {data ? `· ${agents.length}` : ""}</span>
-                <IconButton title="Check again" onClick={reload} disabled={loading} className="-my-1 size-6 normal-case">
+                <IconButton
+                  title="Check again"
+                  onClick={() => {
+                    reload();
+                    pf.reload();
+                  }}
+                  disabled={loading} className="-my-1 size-6 normal-case">
                   <IRefresh size={12} className={loading ? "animate-spin" : undefined} />
                 </IconButton>
               </span>
             }
             footer={
               data && agents.length
-                ? `${removable.length} of ${agents.length} can be removed. Remove only offers merged agent worktrees with nothing uncommitted, then deletes their branch with git branch -d; git refuses anything that would lose work.`
+                ? `${removable.length} of ${agents.length} can be removed. Remove only offers merged agent worktrees with nothing uncommitted, then deletes their branch with git branch -d; git refuses anything that would lose work.${canClean ? " Clean runs coool.json's cleanup in the worktree and keeps it." : ""}`
                 : undefined
             }
           >
-            {data ? agents.map((w) => <WtRow key={w.path} w={w} project={project} onDone={set} />) : null}
+            {data ? agents.map((w) => <WtRow key={w.path} w={w} project={project} onDone={set} runs={pf.data?.runs ?? []} canClean={canClean} onCleaned={reload} />) : null}
             {data && agents.length === 0 && <Row attr="wt-none" label="No other worktrees" desc="Agents that work in their own worktree show up here." k="worktree" />}
             {!data && <Row label="Worktrees" desc={err ?? "Reading git…"} k="worktree" />}
           </Group>

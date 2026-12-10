@@ -798,6 +798,11 @@ async function tauriBackend(): Promise<Backend> {
     openConfigFile: (path, project) => soft("open_config_file", { path, project }),
     worktreesList: (project) => soft("worktrees_list", { project }),
     worktreeRemove: (project, path) => soft("worktree_remove", { project, path }),
+    projectFileStatus: (project) => soft("project_file_status", { project }),
+    projectFileApprove: (project, key) => soft("project_file_approve", { project, key }),
+    projectFileRevoke: (project) => soft("project_file_revoke", { project }),
+    worktreePrepare: (path) => soft("worktree_prepare", { path }),
+    worktreeClean: (project, path) => soft("worktree_clean", { project, path }),
     storageStatus: () => soft("storage_status"),
     storageClear: (id) => soft("storage_clear", { id }),
     // History (lib/history.ts, app/src-tauri/src/history.rs).

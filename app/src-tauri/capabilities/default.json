@@ -53,7 +53,7 @@
     "allow-voice-selftest-transcribe", "allow-voice-selftest-env",
     "allow-login-status", "allow-login-set", "allow-apps-installed", "allow-open-path", "allow-open-system-settings",
     "allow-onboarding-seen", "allow-onboarding-set-seen", "allow-cli-status", "allow-connections",
-    "allow-open-config-file", "allow-worktrees-list", "allow-worktree-remove", "allow-storage-status",
+    "allow-open-config-file", "allow-worktrees-list", "allow-worktree-remove", "allow-project-file-status", "allow-project-file-approve", "allow-project-file-revoke", "allow-worktree-prepare", "allow-worktree-clean","allow-storage-status",
     "allow-storage-clear", "allow-history-query", "allow-history-status", "allow-history-open", "allow-history-earlier",
     "allow-history-folder", "allow-history-make-folder", "allow-sim-erase", "allow-trace-sessions", "allow-motion-hints", "allow-ladder-status", "allow-glass-set",
     "allow-artifact-status", "allow-artifact-window",
