@@ -25,6 +25,7 @@ pub mod lineage;
 pub mod media;
 mod loader;
 pub mod model;
+pub mod opencode_go;
 pub mod origin;
 pub mod platform;
 pub mod polish;

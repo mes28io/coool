@@ -23,6 +23,13 @@
 //! no status command: it counts as signed in when `agy usage` or `agy models` answers, as not signed in when either
 //! says authentication is required, else unknown. The image check is cached per Codex version in coool's data
 //! folder, so a Codex update is re-checked once.
+//!
+//! The one exception, allowed by the person and switchable in Settings > Usage: OpenCode Go's limits, which no CLI
+//! command prints, are asked of opencode.ai with the `opencode-go` key from OpenCode's own auth file
+//! ([`coool_core::opencode_go`], which keeps the key to that one request). Only here, only on the status's own refresh
+//! (at most every [`OPENCODE_LIMITS_GAP_MS`]) or the usage views' refresh button (at most every [`REFRESH_GAP_MS`]),
+//! only when OpenCode says it is signed in to OpenCode Go, never in a self-test, and never from a lane or the lane
+//! wall (those are other processes; nothing there calls this).
 
 use crate::Core;
 use coool_core::chat::{ChatEventKind, ChatOptions, ChatState, McpServer, ModelOption};
@@ -109,6 +116,13 @@ pub struct Status {
     pub antigravity_models: Vec<ModelOption>,
     /// Antigravity's limits from `agy usage --json`; None: not read, or a shape coool doesn't recognise.
     pub antigravity_usage: Option<Vec<coool_core::usage::UsageWindow>>,
+    /// OpenCode Go's 5-hour, weekly and monthly limits from opencode.ai; None: not read (off, not signed in, or the
+    /// reading failed).
+    pub opencode_usage: Option<Vec<coool_core::usage::UsageWindow>>,
+    /// Why the last reading of OpenCode Go's limits failed (a plain line, never the key).
+    pub opencode_usage_error: Option<String>,
+    /// Settings > Usage "Read OpenCode Go's limits" is on (and this isn't a self-test).
+    pub opencode_limits: bool,
     /// `ffmpeg` is on the login PATH (`can video`'s alternative when no Antigravity lane can watch it).
     pub ffmpeg: bool,
     pub checked_ms: u64,
@@ -126,6 +140,30 @@ pub fn refresh_due(last: u64, now: u64) -> bool {
     last == 0 || now.saturating_sub(last) >= REFRESH_GAP_MS
 }
 
+/// OpenCode Go's limits are asked of opencode.ai at most this often in the background (the status's own refresh); a
+/// press of the refresh button may ask again after [`REFRESH_GAP_MS`].
+pub const OPENCODE_LIMITS_GAP_MS: u64 = 3 * 60_000;
+
+/// What to do with OpenCode Go's limits on a status read.
+#[derive(Debug, PartialEq)]
+enum GoLimits {
+    /// Asked too recently: keep what is there.
+    Keep,
+    /// Off, not installed or not signed in to OpenCode Go: nothing to show.
+    Clear,
+    /// The reading (its windows, or why it failed).
+    Read(Result<Vec<coool_core::usage::UsageWindow>, String>),
+}
+
+/// Whether OpenCode Go's limits may be asked for now: on, OpenCode signed in to Go, and the last ask at least `gap`
+/// ago (`last`: when it was last asked, 0 never). None: not at all (nothing to show).
+fn go_limits_due(on: bool, cli: &budget::Cli, last: u64, now: u64, gap: u64) -> Option<bool> {
+    if !on || !cli.installed || cli.logged_in != Some(true) {
+        return None;
+    }
+    Some(last == 0 || now.saturating_sub(last) >= gap)
+}
+
 #[derive(Default)]
 pub struct State {
     socket: OnceLock<PathBuf>,
@@ -139,6 +177,10 @@ pub struct State {
     refreshing: Mutex<bool>,
     /// When the usage views' refresh button last read each helper-only CLI ([`State::refresh_cli`]).
     pressed: Mutex<HashMap<coool_core::ladder::LaneCli, u64>>,
+    /// Settings > Usage "Read OpenCode Go's limits" is off (or this is a self-test): the key is never read.
+    opencode_limits_off: std::sync::atomic::AtomicBool,
+    /// When OpenCode Go's limits were last asked for (claimed before asking, so two reads never overlap).
+    go_asked_ms: Mutex<u64>,
     /// Serialises spawns, so two concurrent calls can't both take the last slot.
     spawning: Mutex<()>,
 }
@@ -285,15 +327,23 @@ impl State {
         let opencode = opencode_status();
         let opencode_models = if opencode.installed { opencode_models() } else { Vec::new() };
         let opencode_spend = if opencode.installed { opencode_spend() } else { None };
+        let go = self.go_limits(&opencode, OPENCODE_LIMITS_GAP_MS);
         let (antigravity, antigravity_models, antigravity_usage) = agy_status();
         let ffmpeg = crate::env::which("ffmpeg").is_some();
         let now = now_ms();
-        *self.status.lock().unwrap() = Status { claude, codex, opencode, antigravity, image, codex_models, opencode_models, opencode_spend, antigravity_models, antigravity_usage, ffmpeg, checked_ms: now, opencode_checked_ms: now, antigravity_checked_ms: now };
+        {
+            let mut s = self.status.lock().unwrap();
+            // Kept unless this read asked again (a read within the gap keeps the last one).
+            let (opencode_usage, opencode_usage_error) = (s.opencode_usage.take(), s.opencode_usage_error.take());
+            let opencode_limits = !self.opencode_limits_off.load(std::sync::atomic::Ordering::Relaxed);
+            *s = Status { claude, codex, opencode, antigravity, image, codex_models, opencode_models, opencode_spend, antigravity_models, antigravity_usage, opencode_usage, opencode_usage_error, opencode_limits, ffmpeg, checked_ms: now, opencode_checked_ms: now, antigravity_checked_ms: now };
+            Self::apply_go_limits(&mut s, go);
+        }
         *self.refreshing.lock().unwrap() = false;
     }
 
     /// The usage views' refresh button for OpenCode or Antigravity: reads that one CLI again now (OpenCode: its
-    /// sign-in, `opencode auth list`, and `opencode stats --days 30`; Antigravity: `agy usage --json` and `agy models`,
+    /// sign-in, `opencode auth list`, `opencode stats --days 30` and OpenCode Go's limits; Antigravity: `agy usage --json` and `agy models`,
     /// which also give its sign-in), leaving the others as they are. A press within [`REFRESH_GAP_MS`] of that CLI's
     /// last read or press reads nothing. Returns the status as it is then.
     pub fn refresh_cli(&self, cli: coool_core::ladder::LaneCli) -> Status {
@@ -317,9 +367,11 @@ impl State {
             LaneCli::Opencode => {
                 let o = opencode_status();
                 let spend = if o.installed { opencode_spend() } else { None };
+                let go = self.go_limits(&o, REFRESH_GAP_MS);
                 let mut s = self.status.lock().unwrap();
                 s.opencode = o;
                 s.opencode_spend = spend;
+                Self::apply_go_limits(&mut s, go);
                 s.opencode_checked_ms = now_ms();
             }
             _ => {
@@ -335,6 +387,52 @@ impl State {
             }
         }
         self.status.lock().unwrap().clone()
+    }
+
+    /// Settings > Usage "Read OpenCode Go's limits" (and off for a self-test). Off: what was read is forgotten.
+    pub fn set_opencode_limits(&self, on: bool) {
+        self.opencode_limits_off.store(!on, std::sync::atomic::Ordering::Relaxed);
+        let mut s = self.status.lock().unwrap();
+        s.opencode_limits = on;
+        if !on {
+            s.opencode_usage = None;
+            s.opencode_usage_error = None;
+        }
+    }
+
+    /// OpenCode Go's limits, if they may be asked for now (`gap`: [`OPENCODE_LIMITS_GAP_MS`] in the background,
+    /// [`REFRESH_GAP_MS`] for the refresh button). The only caller of [`coool_core::opencode_go::read_limits`].
+    fn go_limits(&self, cli: &budget::Cli, gap: u64) -> GoLimits {
+        let on = !self.opencode_limits_off.load(std::sync::atomic::Ordering::Relaxed);
+        let now = now_ms();
+        {
+            let mut asked = self.go_asked_ms.lock().unwrap();
+            match go_limits_due(on, cli, *asked, now, gap) {
+                None => return GoLimits::Clear,
+                Some(false) => return GoLimits::Keep,
+                Some(true) => *asked = now,
+            }
+        }
+        GoLimits::Read(coool_core::opencode_go::read_limits(now).map_err(|e| e.line()))
+    }
+
+    /// Puts a [`GoLimits`] into the status.
+    fn apply_go_limits(s: &mut Status, g: GoLimits) {
+        match g {
+            GoLimits::Keep => {}
+            GoLimits::Clear => {
+                s.opencode_usage = None;
+                s.opencode_usage_error = None;
+            }
+            GoLimits::Read(Ok(w)) => {
+                s.opencode_usage = Some(w);
+                s.opencode_usage_error = None;
+            }
+            GoLimits::Read(Err(e)) => {
+                s.opencode_usage = None;
+                s.opencode_usage_error = Some(e);
+            }
+        }
     }
 
     /// Whether this Codex can generate images: the cache for its version, else its own feature list (no usage).
@@ -382,6 +480,8 @@ impl State {
             usage_codex: core.usage.get(Provider::Codex),
             usage_antigravity: st.antigravity_usage.unwrap_or_default(),
             opencode_spend: st.opencode_spend,
+            usage_opencode: coool_core::opencode_go::current(st.opencode_usage.as_deref().unwrap_or_default(), now_ms()),
+            opencode_usage_error: st.opencode_usage_error,
             image: st.image,
             ffmpeg: st.ffmpeg,
             load: load(),
@@ -584,6 +684,8 @@ pub fn first_choices(core: &Core, provider: Provider, model: Option<&str>, l: &L
         usage_codex: core.usage.get(Provider::Codex),
         usage_antigravity: st.antigravity_usage.unwrap_or_default(),
         opencode_spend: st.opencode_spend,
+        usage_opencode: coool_core::opencode_go::current(st.opencode_usage.as_deref().unwrap_or_default(), now_ms()),
+        opencode_usage_error: st.opencode_usage_error,
         image: st.image,
         ffmpeg: st.ffmpeg,
         load: load(),
@@ -1059,6 +1161,45 @@ mod tests {
         assert!(refresh_due(0, 1_000), "never read");
         assert!(!refresh_due(10_000, 10_000 + REFRESH_GAP_MS - 1));
         assert!(refresh_due(10_000, 10_000 + REFRESH_GAP_MS));
+    }
+
+    #[test]
+    fn opencode_go_limits_are_asked_only_when_on_signed_in_and_not_too_often() {
+        let go = budget::Cli { installed: true, version: Some("1.17.18".into()), logged_in: Some(true), plan: Some("OpenCode Go".into()) };
+        let t = 1_000_000_000;
+        // Off, not installed, not signed in, sign-in unknown: never asked (and nothing shown).
+        assert_eq!(go_limits_due(false, &go, 0, t, OPENCODE_LIMITS_GAP_MS), None);
+        assert_eq!(go_limits_due(true, &budget::Cli::default(), 0, t, OPENCODE_LIMITS_GAP_MS), None);
+        assert_eq!(go_limits_due(true, &budget::Cli { logged_in: Some(false), ..go.clone() }, 0, t, OPENCODE_LIMITS_GAP_MS), None);
+        assert_eq!(go_limits_due(true, &budget::Cli { logged_in: None, ..go.clone() }, 0, t, OPENCODE_LIMITS_GAP_MS), None);
+        // Never asked: now. In the background at most every few minutes; the refresh button every few seconds.
+        assert_eq!(go_limits_due(true, &go, 0, t, OPENCODE_LIMITS_GAP_MS), Some(true));
+        assert_eq!(go_limits_due(true, &go, t, t + OPENCODE_LIMITS_GAP_MS - 1, OPENCODE_LIMITS_GAP_MS), Some(false));
+        assert_eq!(go_limits_due(true, &go, t, t + OPENCODE_LIMITS_GAP_MS, OPENCODE_LIMITS_GAP_MS), Some(true));
+        assert_eq!(go_limits_due(true, &go, t, t + REFRESH_GAP_MS - 1, REFRESH_GAP_MS), Some(false));
+        assert_eq!(go_limits_due(true, &go, t, t + REFRESH_GAP_MS, REFRESH_GAP_MS), Some(true));
+        assert!(OPENCODE_LIMITS_GAP_MS >= 60_000);
+    }
+
+    #[test]
+    fn turning_opencode_go_limits_off_forgets_them_and_a_failure_replaces_the_windows() {
+        let st = State::default();
+        let w = coool_core::opencode_go::parse_usage(r#"{"usage":{"weekly":{"status":"ok","percent":20,"resetsAt":"2026-11-23T00:00:00Z"}}}"#, 1).unwrap();
+        {
+            let mut s = st.status.lock().unwrap();
+            State::apply_go_limits(&mut s, GoLimits::Read(Ok(w)));
+            assert_eq!(s.opencode_usage.as_ref().map(Vec::len), Some(1));
+            State::apply_go_limits(&mut s, GoLimits::Keep);
+            assert!(s.opencode_usage.is_some());
+        }
+        st.set_opencode_limits(false);
+        let s = st.status.lock().unwrap().clone();
+        assert!(s.opencode_usage.is_none() && s.opencode_usage_error.is_none() && !s.opencode_limits);
+        // Off: the key is never read, whatever the gap.
+        assert_eq!(st.go_limits(&budget::Cli { installed: true, logged_in: Some(true), ..Default::default() }, 0), GoLimits::Clear);
+        let mut s = s;
+        State::apply_go_limits(&mut s, GoLimits::Read(Err(coool_core::opencode_go::Failure::Refused.line())));
+        assert!(s.opencode_usage.is_none() && s.opencode_usage_error.as_deref().is_some_and(|e| e.contains("opencode auth login")));
         let st = State::default();
         st.status.lock().unwrap().antigravity_checked_ms = now_ms();
         let s = st.refresh_cli(coool_core::ladder::LaneCli::Antigravity);
@@ -1191,6 +1332,8 @@ mod tests {
             usage_codex: mon.get(Provider::Codex),
             usage_antigravity: agy_usage.unwrap_or_default(),
             opencode_spend: opencode_spend(),
+            usage_opencode: Vec::new(),
+            opencode_usage_error: None,
             ffmpeg: crate::env::which("ffmpeg").is_some(),
             load: load(),
             running: 0,

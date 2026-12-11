@@ -1569,12 +1569,15 @@ struct AppPrefs {
     /// "When a chat hits its usage limit": "ask" or "auto" (CHAT_SPEC "Usage limits"). Absent in a `prefs_set`: left as it is.
     #[serde(default)]
     limit_resume: Option<String>,
+    /// Settings > Usage "Read OpenCode Go's limits" (ladder.rs, coool_core::opencode_go). Absent in a `prefs_set`: left as it is.
+    #[serde(default)]
+    opencode_limits: Option<bool>,
 }
 
 #[tauri::command(async)]
 fn prefs_get(core: State<'_, Arc<Core>>) -> AppPrefs {
     let s = settings::load(core.selftest.as_ref());
-    AppPrefs { confirm_quit: s.confirm_quit, prevent_sleep: s.prevent_sleep, notify: s.notify, open_with: s.open_with, building: s.building, lid: Some(s.lid), menubar: Some(s.menubar), keep_chats: Some(s.keep_chats), limit_resume: Some(s.limit_resume) }
+    AppPrefs { confirm_quit: s.confirm_quit, prevent_sleep: s.prevent_sleep, notify: s.notify, open_with: s.open_with, building: s.building, lid: Some(s.lid), menubar: Some(s.menubar), keep_chats: Some(s.keep_chats), limit_resume: Some(s.limit_resume), opencode_limits: Some(s.opencode_limits) }
 }
 
 /// Saves and applies them at once (the power assertion is taken or released right here, and so is the lid hold).
@@ -1608,6 +1611,11 @@ fn prefs_set(core: State<'_, Arc<Core>>, prefs: AppPrefs) -> Res<()> {
         let l = if l == "auto" { l } else { "ask".to_string() };
         core.limit_auto.store(l == "auto", Ordering::Relaxed);
         s.limit_resume = l;
+    }
+    if let Some(o) = prefs.opencode_limits {
+        // Never in a self-test (it would read the person's own OpenCode key).
+        core.ladder.set_opencode_limits(o && core.selftest.is_none());
+        s.opencode_limits = o;
     }
     s.confirm_quit = prefs.confirm_quit;
     s.prevent_sleep = prefs.prevent_sleep;
@@ -2004,6 +2012,9 @@ mod settings {
         /// "When a chat hits its usage limit": "ask" (the default) or "auto" (resume at reset automatically).
         #[serde(default = "ask")]
         pub limit_resume: String,
+        /// Settings > Usage: read OpenCode Go's limits with its key from OpenCode's own file (on: the owner asked for it).
+        #[serde(default = "yes")]
+        pub opencode_limits: bool,
     }
 
     fn ask() -> String {
@@ -2020,7 +2031,7 @@ mod settings {
 
     impl Default for Settings {
         fn default() -> Self {
-            Settings { insights: false, show_automation: false, pilot_log: true, confirm_quit: true, prevent_sleep: false, lid: Default::default(), notify: Default::default(), open_with: system(), onboarded: false, building: Vec::new(), update_checks: true, update_clis: false, menubar: Default::default(), keep_chats: true, limit_resume: ask() }
+            Settings { insights: false, show_automation: false, pilot_log: true, confirm_quit: true, prevent_sleep: false, lid: Default::default(), notify: Default::default(), open_with: system(), onboarded: false, building: Vec::new(), update_checks: true, update_clis: false, menubar: Default::default(), keep_chats: true, limit_resume: ask(), opencode_limits: true }
         }
     }
 
@@ -2462,6 +2473,8 @@ pub fn run() {
     });
 
     perf::boot_mark("core");
+    // OpenCode Go's limits: as set, and never in a self-test (it would read the person's own OpenCode key).
+    core.ladder.set_opencode_limits(prefs.opencode_limits && core.selftest.is_none());
     let devices = Arc::new(device::Devices::default());
 
     // A self-test gets a web data store of its own, and a window that must not take the person's focus

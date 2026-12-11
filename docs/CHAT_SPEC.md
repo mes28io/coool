@@ -497,7 +497,7 @@ How much of the person's Claude subscription limits and Codex (ChatGPT plan) lim
 
 coool never reads credentials (no `~/.claude/.credentials*`, Keychain, `~/.codex/auth.json`) and never calls an account API itself. Every number comes from a surface of the official CLI, which does the authenticated request.
 
-Ladder's helper-only plans (OpenCode Go, Antigravity) are not part of this payload. They come from `ladder_status` (`opencode_spend` from `opencode stats --days 30`; `antigravity_usage` from `agy usage --json` when its shape is recognised, else null). Every usage view shows them in a block after Claude and Codex, only when the CLI is installed (`app/src/lib/planRows.ts`; APP_SPEC "Ladder 3.1"). OpenCode's block shows its local spend and an "Open console" button (https://opencode.ai/console/go). It never shows a made-up percentage.
+Ladder's helper-only plans (OpenCode Go, Antigravity) are not part of this payload. They come from `ladder_status` (`opencode_spend` from `opencode stats --days 30`; `opencode_usage` / `opencode_usage_error`, OpenCode Go's limits from opencode.ai (APP_SPEC "OpenCode Go's real limits"); `antigravity_usage` from `agy usage --json` when its shape is recognised, else null). Every usage view shows them in a block after Claude and Codex, only when the CLI is installed (`app/src/lib/planRows.ts`; APP_SPEC "Ladder 3.1"). OpenCode's block shows OpenCode Go's 5-hour, Weekly and Monthly limits when they were read, then its local spend and an "Open console" button (https://opencode.ai/console/go). It never shows a made-up percentage.
 
 ### Payload
 

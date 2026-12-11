@@ -32,6 +32,40 @@ test("OpenCode: its local spend, honestly, and its console; never a made-up perc
   assert.equal(budgetExtraLine(none), "OpenCode Go · usage unknown");
 });
 
+test("OpenCode Go: its limits from opencode.ai with the local spend and console under them; a failed reading says why", () => {
+  const now = 1_000_000_000;
+  const w = (id: string, label: string, used: number, resets: number) => ({ id: `opencode-go:${id}`, label, kind: "", used_percent: used, resets_ms: resets, window_minutes: null, model: null, severity: "normal", binding: null, as_of_ms: now, detail: null });
+  const spend = { days: 30, cost_usd: 1.2, sessions: 4, messages: 38, input_tokens: 1, output_tokens: 1 };
+  const st: LadderStatus = {
+    ...base,
+    opencode: { installed: true, version: "1.17.18", logged_in: true, plan: "OpenCode Go" },
+    opencode_spend: spend,
+    opencode_usage: [w("rolling", "5-hour", 38, now + 3_600_000), w("weekly", "Weekly", 21, now + 86_400_000), w("monthly", "Monthly", 9, now + 9 * 86_400_000)],
+  };
+  const [r] = extraPlanRows(st, now);
+  assert.equal(r.use.kind, "windows");
+  assert.deepEqual(r.use.kind === "windows" ? r.use.windows.map((x) => [x.label, x.used_percent]) : [], [
+    ["5-hour", 38],
+    ["Weekly", 21],
+    ["Monthly", 9],
+  ]);
+  assert.deepEqual(r.note, { text: "$1.20 used through this Mac in the last 30 days (4 sessions)", link: OPENCODE_CONSOLE });
+  assert.equal(r.limitsError, undefined);
+  assert.equal(budgetExtraLine(r), "OpenCode Go · 5-hour 38%");
+  // Past its reset: no number for that window (the others stay).
+  const later = extraPlanRows(st, now + 2 * 3_600_000)[0];
+  assert.deepEqual(later.use.kind === "windows" ? later.use.windows.map((x) => x.used_percent) : [], [null, 21, 9]);
+  assert.equal(budgetExtraLine(later), "OpenCode Go · Weekly 21%");
+  // The reading failed: today's line, and why (never a key).
+  const failed = extraPlanRows({ ...st, opencode_usage: null, opencode_usage_error: "opencode.ai refused the OpenCode Go key; run `opencode auth login` and sign in to OpenCode Go again" }, now)[0];
+  assert.deepEqual(failed.use, { kind: "line", text: "$1.20 used through this Mac in the last 30 days (4 sessions)", link: OPENCODE_CONSOLE });
+  assert.equal(failed.limitsError, "Couldn't read the limits: opencode.ai refused the OpenCode Go key; run `opencode auth login` and sign in to OpenCode Go again");
+  assert.equal(budgetExtraLine(failed), "OpenCode Go · usage unknown ($1.20 used here in the last 30 days (4 sessions))");
+  // Off (or an older backend): exactly today's behaviour.
+  assert.deepEqual(extraPlanRows({ ...st, opencode_usage: null }, now)[0].use, failed.use);
+  assert.equal(extraPlanRows({ ...st, opencode_usage: null }, now)[0].limitsError, undefined);
+});
+
 test("Antigravity: its windows when agy usage was recognised, else one line; sign-in states", () => {
   const ag = (logged_in: boolean | null, usage: LadderStatus["antigravity_usage"] = null): LadderStatus => ({ ...base, antigravity: { installed: true, version: "1.6.3", logged_in }, antigravity_usage: usage });
   const r = extraPlanRows(ag(true))[0];
