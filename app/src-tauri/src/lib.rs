@@ -11,6 +11,7 @@
 
 mod attach;
 mod apps;
+mod capprobe;
 mod changes;
 mod artifact;
 mod browser;
@@ -2476,6 +2477,8 @@ pub fn run() {
     perf::boot_mark("core");
     // OpenCode Go's limits: as set, and never in a self-test (it would read the person's own OpenCode key).
     core.ladder.set_opencode_limits(prefs.opencode_limits && core.selftest.is_none());
+    // Capability probes run by themselves once per CLI version, never in a self-test.
+    core.ladder.set_auto_probe(core.selftest.is_none());
     let devices = Arc::new(device::Devices::default());
 
     // A self-test gets a web data store of its own, and a window that must not take the person's focus
@@ -2691,6 +2694,9 @@ pub fn run() {
             motion::motion_hints,
             ladder::ladder_status,
             ladder::ladder_refresh,
+            ladder::ladder_caps,
+            ladder::ladder_caps_set,
+            ladder::ladder_caps_test,
             glass::glass_set,
             artifact::artifact_status,
             artifact::artifact_window,

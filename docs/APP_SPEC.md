@@ -604,6 +604,75 @@ The content area is a `Surface`, so a second kind can come: the engine drawing w
 
 **Ladder** (the name is one constant: `LADDER` in `app/src/lib/ladderTiers.ts`, `NAME` in `crates/core/src/ladder/mod.rs`): the chat's own model leads and checks; cheaper models do the pieces, several at once, and results are checked before they are reported. coool hands every chat it starts a short delegation policy and a tier table at launch, through the CLI's own per-launch mechanisms (CHAT_SPEC "Ladder (launch)"); nothing in `~/.claude`, `~/.codex` or the project changes, and sessions run in the person's own terminal are never touched. On by default for new chats.
 
+### Ladder 3.5 (2026-12-11): capability profiles; videos over the size limit
+
+Owner: "the orchestrator of ladder gonna have the knowledge of the models plan, their current usage, and in the ladder we are gonna make sure their capabilities too". Plans and usage were there; capabilities were not. And a video over Antigravity's 100 MB reader limit must be split ("yes also it should split tho").
+
+- **Profiles** (`crates/core/src/ladder/caps.rs`, `Book`). Every model a lane can use has a profile:
+  - Inputs beyond text: image, video, audio, PDF.
+  - Image output.
+  - Context in thousands of tokens.
+  - Speed class: fast, medium or slow.
+  - Best-at tags from a fixed vocabulary: multi-file-reasoning, careful-review, small-self-contained-code, ui-visual-check, long-document-reading, bulk-mechanical, second-opinion-other-family, image-generation, video-watching.
+
+  Each lane form has its own profile, because these belong to the lane and not the model: shell, file search, edits (with write access), network, "names files only", and for Antigravity the video reader's limit. Relative cost stays where it was.
+- **Every fact says where it comes from:**
+  - `probed`: tested on this Mac.
+  - `listed`: the CLI's own list says so, without a request. Sources: `codex debug models`' `input_modalities` and `context_window`, `opencode models opencode-go --verbose`' `capabilities.input`, `limit.context` and `cost`, and `codex features list`'s image tool.
+  - `default`: a shipped guess, "default, not tested".
+  - `set`: a default the person changed in Settings.
+
+  Precedence, lowest first: default, listed, probed (on the CLI's current version), then the person's change, which applies to a default only. A probe on another version no longer counts. The person's changes are kept in `ladder-capabilities.json` in coool's data folder.
+- **Probes** (`app/src-tauri/src/capprobe.rs`). Each probe is one tiny request on the CLI's cheapest model, run exactly as a lead runs that lane:
+  - Claude: `claude -p --permission-mode default` with `haiku`.
+  - Codex: `codex exec -s read-only` with the lowest-ranked listed model.
+  - OpenCode: `opencode run --agent plan` with the cheapest priced, non-free, non-contributor model, inside the wall, read-only.
+  - Antigravity: `agy -p` with a Hydrogen `-low` model, inside the wall, read-only, using the wall's own argument shapes (a test checks them with `agy_args` and `opencode_args`).
+
+  The folder is fresh and is removed afterwards. Each answer is graded on something the model can't guess:
+  - Image: `probe.png` (a red circle and OTTER).
+  - Shell: the first 12 characters of `shasum -a 256 secret.txt` (random content).
+  - Listing: a file with a random name the prompt never says.
+  - PDF: `probe.pdf` (LANTERN; built by hand).
+  - Video (Antigravity): `probe.mp4` (MAPLE on green, then ORBIT on purple).
+  - Video limit (Antigravity): a sparse `big.mp4` just over 100 MiB. It takes no disk space, and the reader's refusal names its limit.
+
+  "No answer" (timed out, refused by the wall) learns nothing. Results are kept in `ladder-capability-check.json` with the CLI version. They run by themselves at most once per CLI version, in the background, never in a self-test. "Test capabilities" in Settings runs them on demand (`ladder_caps_test`).
+- **What the probes found on the owner's Mac** (2026-12-11; claude 2.1.341, codex 0.177.1, opencode 1.17.18, agy 1.5.29; 18 requests, about a minute):
+  - `haiku`: read the image and the PDF. The shell command "was held for approval and did not run": a `-p` lane in default mode has no shell. It listed the files.
+  - `gpt-6-luna`: ran the shell and listed the files, but "can't open the image file" and has "no tool available to open the PDF" in `codex exec` read-only. This holds even though `codex debug models` lists image input; the probe wins.
+  - `opencode-go/hy4-flash`: image, shell, listing and PDF all worked. For the PDF its read tool "returned no visible text", so it extracted the text with a command.
+  - `gemini-4-hydrogen-low`: image, PDF and video worked. Shell and listing were denied by the wall's rule ("a user-configured deny rule"). The 101 MiB file was refused: "file size (105906176 bytes / 101.0 MB) exceeds the 100 MB limit". The limit is 100 MiB; coool counts it as 100,000,000 bytes, which is safer.
+- **Routing by needs.**
+  - The needs vocabulary: `shell` (also "tests"), `file-search`, `edit`, `network`, `image-input`, `video-input`, `audio-input`, `pdf-input`, `image-output`.
+  - A new `route` tool takes `{role?, needs[], detail?}` (`budget::route_for`). It returns the lanes that can do every need, ranked tested-first and then by room, as `budget`'s `route` ranks them, with each need that is only a default listed as `untested`. It also lists under `cannot` the lanes that can't, with why ("claude `haiku`: no shell (probed)"), and under `instead` the alternative when none can. A lane that can't do a need is never listed.
+  - `can` takes a need word ("shell can: codex `gpt-6.2-astra`, …").
+  - `budget`'s `models` carry a compact `caps` string, with a `?` after each untested default. For example: "in image pdf; lane files edit?; ctx 200k?; fast?; best bulk-mechanical small-self-contained-code?". A `caps_key` line explains it. The full profile is in `route`'s `detail`.
+- **Videos over the limit** (`crates/core/src/ladder/video.rs`, `budget::video_plan`).
+  - `can` with `video` and a `path` inside the chat's folder measures the file with ffprobe and answers with a plan:
+    - Under the limit: watch it as is, with the exact command.
+    - Over the limit: split. The plan gives `mkdir` plus `ffmpeg … -c copy -f segment -segment_time <s> -reset_timestamps 1 -segment_list parts.csv`. The part length is the limit × 0.75 ÷ bytes per second (from the bitrate, else size over duration), because keyframe cuts overshoot and the bitrate varies. Shrinking is offered as the cheaper alternative, and first when there would be more than 12 parts.
+    - Shrink first: when the part length would be under 10 s, or the file's length and bitrate are unknown. The command is 720p and a bitrate that fits the limit (`shrink_kbps`), else `-crf 28`.
+    - No ffmpeg: no, with `brew install ffmpeg`.
+  - The new `video_parts` tool takes `{list, question}`. It reads ffmpeg's real cut points, so each offset is where its part really starts, and returns each part's file, offset, size and exact lane command. A part still over the limit gets its re-encode command.
+  - Call `video_parts` again with `answers: true` to join the parts' answer files. Every `m:ss` / `h:mm:ss` in each answer is shifted by its part's offset.
+  - The original is never touched. Parts go in `coool-video-<stem>` next to it, and the plan ends with its `rm -r`.
+  - A Claude lead's own models are its sub-agents, not `claude -p` lanes, so they have the chat's own tools (`route` and `can` treat them that way).
+  - The real run (`ladder::tests::real_split_video`, through the installed app's wall, `gemini-4-hydrogen-low`):
+    - The input was a 157.5 MB, 3:30 test pattern whose top band changes colour every 30 s: red, green, blue, yellow, magenta, cyan, white.
+    - The whole file was refused: "file size (157537972 bytes / 150.2 MB) exceeds the 100 MB limit".
+    - The plan was 3 parts of about 99 s. The split took 0.4 s; ffmpeg's real cuts were at 0, 100.08 and 198.08 s, giving parts of 75.0, 73.5 and 9.0 MB.
+    - The three lanes ran in parallel in 114 s, 112 s and 25 s.
+    - After joining, every change came back at its true time: 0:00 red, 0:30 green, 1:00 blue, 1:30 yellow, 2:00 magenta, 2:30 cyan, 3:00 white. Part 2's answer said "0:20 magenta", which shifted to 2:00.
+    - Each part also reports the colour it opens on (1:40 yellow, 3:18 white). These are not changes.
+- **Launch text.** One line when the chat has the tools and lanes: "A piece that needs a shell (tests), image, video or PDF input, file search or image output: call `route` with its role and `needs`; never give it to a lane that can't." With every lane the text is 1,449 tokens (1,407 before). The playbook's 6b now covers the plan, `video_parts` and shrinking. A new 6c covers needs, `route`, the lane table and examples. Section 5 and 7 prose was tightened, so the playbook is 3,997 tokens (3,836 before).
+- **Settings > Ladder.** The top group has "Capabilities" with "Test capabilities". Each provider group ends with a "Capabilities" row:
+  - The last probe's line ("Tested gpt-6-luna on 0.177.1, 5 min ago: image no · shell yes · list files yes · pdf no", "outdated" when the CLI changed, "Testing…"), and a Test button.
+  - The lane's facts.
+  - One line per model (the tier models and the probed ones first, then "Show all N").
+  - How each source looks: probed has a check mark, listed is plain, default is faint and dotted-underlined, set has a "set" badge and a reset. Probed and listed facts can't be edited; defaults toggle or pick from a small menu (`ladder_caps_set`).
+  - The browser preview's data is the real book from the owner's Mac (`mockLadderCapsBook.json`, written by `ladder::tests::real_caps_book`).
+
 ### Ladder 3.4 (2026-12-11): the walls, second round
 
 A third review (of 0.8.1's wall) listed more; each was tried against the hardened wall with stand-ins run only inside `sandbox-exec` on a made-up home in `/private/tmp` (`the_third_reviews_findings_stay_closed`, `status_calls_run_in_a_read_only_wall`, `a_lanes_path_finds_no_planted_program`; for the setup wall, `a_probe_inside_the_wall_reaches_only_what_it_may`). The rules both walls share are in `wallshare.rs`.
