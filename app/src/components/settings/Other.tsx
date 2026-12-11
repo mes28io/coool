@@ -148,7 +148,8 @@ function OpencodeLimitsRow() {
   if (!st?.opencode?.installed || !prefs || off) return null;
   const on = prefs.opencode_limits !== false;
   return (
-    <Group attr="opencode-limits">
+    // The Usage cards' frame and spacing (a Group would add its own top gap).
+    <div className="rounded-[12px] border border-line bg-raised px-4" data-group="opencode-limits">
       <Row
         attr="opencode-limits"
         label="Read OpenCode Go's limits"
@@ -167,7 +168,7 @@ function OpencodeLimitsRow() {
           />
         }
       />
-    </Group>
+    </div>
   );
 }
 
