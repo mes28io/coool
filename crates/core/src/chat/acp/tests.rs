@@ -1537,3 +1537,59 @@ fn a_reopen_keeps_its_folder() {
     assert!(acp_same_folder(&r, "/private/tmp/"));
     assert!(!acp_same_folder(&r, "/private/var"));
 }
+
+/// Package installs through coool's `run` tool in a real OpenCode build chat (sandbox Mac, `COOOL_ACP_CHATS=1`):
+/// a venv and `pip install requests`, and, when `npm` is on PATH, `npm init -y && npm install left-pad`. Each
+/// command's temp folder is in the project (`.coool-tmp`), empty afterwards and unseen by git.
+#[test]
+#[ignore = "drives the real `opencode acp` in build mode and installs packages from the network (sandbox Mac; needs the built coool and COOOL_ACP_CHATS=1)"]
+fn real_opencode_run_installs_packages() {
+    let exe = wall_exe();
+    assert!(exe.exists(), "build coool first: {}", exe.display());
+    assert_eq!(std::env::var("COOOL_ACP_CHATS").as_deref(), Ok("1"), "run with COOOL_ACP_CHATS=1 (the wrappers check it)");
+    let cwd = real_dir("opencode-packages");
+    assert!(std::process::Command::new("/usr/bin/git").args(["init", "-q"]).current_dir(&cwd).status().unwrap().success());
+    let model = std::env::var("COOOL_TEST_OPENCODE_MODEL").unwrap_or_else(|_| "opencode-go/deepseek-v4.1-flash".into());
+    let o = ChatOptions { provider: Provider::OpenCode, model: Some(model.clone()), permission_mode: Some("build".into()), ..opts(&cwd) };
+    let (backend, program, args, env) = Chat::launch_acp(Flavor::OpenCode, &o, &[], Some(&exe)).unwrap();
+    let port = args[9].clone();
+    let pw = env.iter().find(|(k, _)| k == "OPENCODE_SERVER_PASSWORD").unwrap().1.clone();
+    let mut c = Chat::spawn(1, Provider::OpenCode, &cwd, &program, &args, &env, None, backend).unwrap();
+    let evs = wait_for(&c, "ready in build mode", 120, |e| e.iter().any(|e| matches!(&e.kind, ChatEventKind::Ready { permission_mode, .. } if permission_mode == "build")));
+    let sid = last_ready(&kinds(&evs)).0;
+    let mut done = 0;
+    let mut turn = |c: &mut Chat, prompt: &str, label: &str| -> Vec<ChatEventKind> {
+        let from = c.events_since(0).0.last().map(|e| e.seq).unwrap_or(0);
+        c.send(prompt).unwrap();
+        done += 1;
+        let want = done;
+        let evs = wait_for(c, label, 600, |e| turns_done(e) >= want);
+        let new: Vec<ChatEvent> = evs.into_iter().filter(|e| e.seq > from).collect();
+        eprintln!("-- {label}: {prompt}");
+        dump(&new);
+        kinds(&new)
+    };
+    let k = turn(&mut c, "Use the coool-run server's run tool to run exactly this one command, with timeout_seconds 300: python3 -m venv .venv && .venv/bin/pip install --disable-pip-version-check -q requests && .venv/bin/python -c 'import requests; print(\"requests\", requests.__version__)'", "pip");
+    eprintln!("   {:?}", tool_ends(&k));
+    let site = std::fs::read_dir(format!("{cwd}/.venv/lib")).ok().and_then(|mut d| d.next()).and_then(|e| e.ok()).map(|e| e.path().join("site-packages/requests"));
+    assert!(site.as_ref().is_some_and(|p| p.is_dir()), "requests installed: {site:?}");
+    assert!(tool_ends(&k).iter().any(|(_, o)| o.contains("requests 2.")), "the import ran: {:?}", tool_ends(&k));
+    let npm = std::env::var("PATH").unwrap_or_default().split(':').any(|d| std::path::Path::new(d).join("npm").exists());
+    if npm {
+        let k = turn(&mut c, "Use the coool-run server's run tool to run exactly this one command, with timeout_seconds 300: npm init -y && npm install left-pad && node -e 'console.log(require(\"left-pad\")(\"ok\", 5, \"-\"))'", "npm");
+        eprintln!("   {:?}", tool_ends(&k));
+        assert!(std::path::Path::new(&format!("{cwd}/node_modules/left-pad")).is_dir(), "left-pad installed");
+        assert!(tool_ends(&k).iter().any(|(_, o)| o.contains("---ok")), "node ran it: {:?}", tool_ends(&k));
+    } else {
+        eprintln!("-- npm isn't on PATH here: skipped");
+    }
+    let left: Vec<_> = std::fs::read_dir(format!("{cwd}/.coool-tmp")).map(|d| d.flatten().map(|e| e.file_name()).collect()).unwrap_or_default();
+    assert!(left.is_empty(), "the commands' temp folders were removed: {left:?}");
+    let st = std::process::Command::new("/usr/bin/git").args(["status", "--porcelain", "--untracked-files=all"]).current_dir(&cwd).output().unwrap();
+    assert!(!String::from_utf8_lossy(&st.stdout).contains(".coool-tmp"), "git doesn't see .coool-tmp");
+    let del = curl("DELETE", &format!("http://127.0.0.1:{port}/session/{sid}"), Some(&pw));
+    c.stop();
+    wait_for(&c, "the exit", 15, |e| e.iter().any(|e| matches!(e.kind, ChatEventKind::Exited { .. })));
+    let _ = std::fs::remove_dir_all(&cwd);
+    assert_eq!(del, "200", "the session was deleted");
+}
