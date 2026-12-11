@@ -55,9 +55,10 @@ pub fn opencode_chat_config(build: bool) -> String {
     opencode_config(build).to_string()
 }
 
-/// A random secret for OpenCode's internal server.
-pub fn password() -> String {
-    format!("{}{}", super::super::uuid_v4(), super::super::uuid_v4()).replace('-', "")
+/// A random secret for OpenCode's internal server (64 hex digits from the OS's random source; an error when that
+/// fails: the chat doesn't start, [`super::walls::secret`]).
+pub fn password() -> std::io::Result<String> {
+    super::walls::secret()
 }
 
 /// A free local port for OpenCode's internal server (0 when none could be found: OpenCode then picks one).
@@ -164,7 +165,7 @@ mod tests {
 
     #[test]
     fn secrets_and_ports() {
-        let (a, b) = (password(), password());
+        let (a, b) = (password().unwrap(), password().unwrap());
         assert!(a.len() >= 32 && a != b && a.chars().all(|c| c.is_ascii_hexdigit()));
         assert!(free_port() > 0);
     }

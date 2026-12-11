@@ -102,10 +102,10 @@ pub fn protected(rel: &Path) -> Option<&'static str> {
     None
 }
 
-/// A file that may hold secrets (OpenCode asks before reading these): `.env`, `.env.local`, ..., not `.env.example`.
+/// A file that may hold secrets, never read (the walls can't read these either, [`super::walls::secret_file`]):
+/// `.env`, `.env.local`, ..., not `.env.example`; keys and credential files.
 pub fn secret(rel: &Path) -> bool {
-    let Some(name) = rel.file_name().map(|n| n.to_string_lossy().to_lowercase()) else { return false };
-    (name == ".env" || name.starts_with(".env.")) && !matches!(name.as_str(), ".env.example" | ".env.sample" | ".env.template")
+    rel.file_name().is_some_and(|n| super::walls::secret_file(&n.to_string_lossy()))
 }
 
 /// What a chat's approvals are decided against.
@@ -115,11 +115,21 @@ pub struct Policy {
     pub root: PathBuf,
     /// The MCP servers coool passed to the agent: their tools are allowed.
     pub mcp: Vec<String>,
+    /// Git's hooks folder when `core.hooksPath` puts it in the project ([`super::walls::hooks_dir`]): protected too.
+    pub hooks: Option<PathBuf>,
 }
 
 impl Policy {
     pub fn new(cwd: &str, mcp: &[String]) -> Self {
-        Policy { root: resolve_existing(&normalize(Path::new(cwd))), mcp: mcp.to_vec() }
+        let root = resolve_existing(&normalize(Path::new(cwd)));
+        let hooks = super::walls::hooks_dir(&root);
+        Policy { root, mcp: mcp.to_vec(), hooks }
+    }
+
+    /// Why the path `p` (absolute, resolved) inside the project may not be written, or None.
+    pub fn protected(&self, p: &Path) -> Option<&'static str> {
+        let rel = self.inside(p)?;
+        protected(&rel).or_else(|| self.hooks.as_ref().filter(|h| p.starts_with(h)).map(|_| "git's hooks folder (core.hooksPath)"))
     }
 
     /// `p` as an absolute, normalized path with its existing part's symlinks resolved (a relative path is taken from
@@ -150,7 +160,7 @@ impl Policy {
 }
 
 /// `.` and `..` taken out without touching the disk.
-fn normalize(p: &Path) -> PathBuf {
+pub(crate) fn normalize(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in p.components() {
         match c {
@@ -166,7 +176,7 @@ fn normalize(p: &Path) -> PathBuf {
 
 /// The longest existing ancestor canonicalized, the rest appended (so a symlink inside the project that points out is
 /// seen as outside, and `/tmp` is `/private/tmp`).
-fn resolve_existing(p: &Path) -> PathBuf {
+pub(crate) fn resolve_existing(p: &Path) -> PathBuf {
     let mut base = p.to_path_buf();
     let mut rest: Vec<std::ffi::OsString> = Vec::new();
     loop {
@@ -366,7 +376,7 @@ fn classify(flavor: Flavor, c: &Call, policy: &Policy) -> (Verdict, Class, Strin
         if resolved.is_empty() {
             return (Deny, Unknown, format!("coool refused an edit that names no file ({})", c.title));
         }
-        let bad: Vec<(PathBuf, &str)> = resolved.iter().filter_map(|p| protected(&policy.inside(p)?).map(|why| (p.clone(), why))).collect();
+        let bad: Vec<(PathBuf, &str)> = resolved.iter().filter_map(|p| policy.protected(p).map(|why| (p.clone(), why))).collect();
         if let Some((_, why)) = bad.first() {
             let paths: Vec<PathBuf> = bad.iter().map(|(p, _)| p.clone()).collect();
             return (Deny, Protected, format!("coool refused an edit to {}: {why}", rel_list(policy, &paths)));
@@ -542,5 +552,32 @@ mod tests {
         ] {
             assert_eq!(protected(Path::new(p)).is_some(), bad, "{p}");
         }
+    }
+
+    /// Git's hooks folder moved into the project (`core.hooksPath`) is protected like `.git/hooks`; keys and
+    /// credential files are secrets like `.env`. Build scripts, package scripts and CI workflows stay ordinary source.
+    #[test]
+    fn a_hooks_path_in_the_project_and_secret_files() {
+        let (d, _) = project("hooks_path");
+        let Ok(st) = std::process::Command::new("/usr/bin/git").args(["init", "-q"]).current_dir(&d).status() else { return };
+        if !st.success() {
+            return;
+        }
+        std::process::Command::new("/usr/bin/git").args(["config", "core.hooksPath", "tools/hooks"]).current_dir(&d).status().unwrap();
+        let p = Policy::new(&d.to_string_lossy(), &[]);
+        let root = p.root.to_string_lossy().to_string();
+        let edit = |f: &str| decide(Flavor::OpenCode, &req(Flavor::OpenCode, json!({"title": f, "kind": "edit", "rawInput": {"filepath": format!("{root}/{f}")}})), &p);
+        let read = |f: &str| decide(Flavor::OpenCode, &req(Flavor::OpenCode, json!({"title": f, "kind": "read", "rawInput": {"filePath": format!("{root}/{f}")}})), &p);
+        let dec = edit("tools/hooks/pre-commit");
+        assert_eq!((dec.verdict, dec.class), (Verdict::Deny, Class::Protected), "{}", dec.line);
+        assert!(dec.line.contains("core.hooksPath"), "{}", dec.line);
+        for ok in ["tools/build.sh", "package.json", ".github/workflows/ci.yml", "build.rs", "Makefile"] {
+            assert_eq!(edit(ok).verdict, Verdict::Allow, "{ok}");
+        }
+        for s in ["certs/server.pem", "config/credentials.json", "deploy/tls.key", "app/.env.local"] {
+            assert_eq!(read(s).class, Class::Secret, "{s}");
+        }
+        assert_eq!(read(".env.example").verdict, Verdict::Allow);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

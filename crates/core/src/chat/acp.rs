@@ -28,6 +28,7 @@ use std::collections::HashMap;
 mod launch;
 pub(crate) mod policy;
 pub(crate) mod run;
+pub mod walls;
 #[cfg(test)]
 mod tests;
 
@@ -120,6 +121,9 @@ pub(crate) struct Acp {
     /// coool's `run` tool (OpenCode build chats): served while the chat lives, registered in the session's
     /// `mcpServers` as an HTTP server ([`run::RunServer`]).
     run: Option<run::RunServer>,
+    /// OpenCode's server port, listed for this process while the chat lives so no command reaches it
+    /// ([`walls::owned_ports`]).
+    port_claim: Option<walls::PortClaim>,
     /// OpenCode's own server (port, password): its effective permissions are checked before the chat opens
     /// ([`Acp::verify_permissions`]).
     verify: Option<(u16, String)>,
@@ -176,6 +180,7 @@ impl Acp {
             plan_only: false,
             build: false,
             run: None,
+            port_claim: None,
             verify: None,
             session: None,
             model: String::new(),
@@ -226,6 +231,12 @@ impl Acp {
             self.policy.mcp.push(run::SERVER.to_string());
         }
         self.run = run;
+        self
+    }
+
+    /// Lists OpenCode's server port as coool's while the chat lives ([`walls::PortClaim`]).
+    pub fn hold_port(mut self, claim: Option<walls::PortClaim>) -> Self {
+        self.port_claim = claim;
         self
     }
 
