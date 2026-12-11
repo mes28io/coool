@@ -725,6 +725,12 @@ def run_turn(prompt):
             flood_turn(prompt, start)
         elif "slowly" in low:
             slow_turn(prompt, start)
+        elif "limit words demo" in low:
+            # A normal, successful answer that only quotes the limit's wording (no rate_limit_event, no error): coool
+            # must show no limit notice and never continue by itself.
+            text("Here is the message people see when the plan runs out: \"You've hit your 5-hour limit · resets 3:00pm (local)\". "
+                 "Claude AI usage limit reached|1767225600. Usage limit reached. That's all; nothing was refused.")
+            result(start)
         elif "limit demo" in low:
             limit_turn(prompt, start)
         else:

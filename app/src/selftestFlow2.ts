@@ -591,6 +591,24 @@ export function flow2Scenarios(k: Flow2Kit): Record<string, () => Promise<void>>
         if (got !== CONTINUE_TEXT) throw new Error(`the stand-in got ${JSON.stringify(got)}`);
         return `armed automatically: "${words.slice(0, 160)}" (auto ${limitItem()?.auto}); resumed with ${JSON.stringify(got)}`;
       });
+      await step("limit: limit wording in a normal successful answer (still in auto mode): no notice, nothing sent by itself", async () => {
+        const seq0 = limitItem()!.seq;
+        const notices0 = $all(`[data-chat-timeline="${id}"] [data-limit]`).length;
+        const was = resumed().length;
+        const turns0 = (chats()[id]?.items ?? []).filter((i) => i.kind === "turn").length;
+        await say(id, "limit words demo");
+        await waitFor("the answer", () => (texts(id).at(-1) ?? "").includes("nothing was refused"), 30_000);
+        await waitFor("the turn to end", () => (chats()[id]?.items ?? []).filter((i) => i.kind === "turn").length > turns0, 30_000);
+        // Longer than coool's margin after a reset would be (75 s) is too long to wait here; an armed limit would show at
+        // once, and the quoted reset time is hours away, so 20 s shows whether anything was armed or sent.
+        await sleep(20_000);
+        const notices = $all(`[data-chat-timeline="${id}"] [data-limit]`).length;
+        if ((limitItem()?.seq ?? 0) !== seq0) throw new Error(`a new limit item (phase ${limitItem()?.phase})`);
+        if (notices !== notices0) throw new Error(`notices ${notices0} -> ${notices}`);
+        if (resumed().length !== was) throw new Error("coool sent the continue text by itself");
+        await shot("limit-words-no-notice", 200);
+        return `the answer quoted the wording; limit items unchanged (seq ${seq0}), notices ${notices}, nothing resumed after 20 s, auto mode on`;
+      });
       await step("limit: back to ask; Dismiss closes a new limit's notice without resuming", async () => {
         const cur = await api().prefsGet();
         await api().prefsSet({ ...cur, limit_resume: "ask" });
