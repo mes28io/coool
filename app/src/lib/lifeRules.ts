@@ -26,11 +26,14 @@ export interface LifeStatus {
   last: LastClose | null;
 }
 
-/** The calm notice's one line. */
-export function noticeText(n: LifeNotice): string {
-  if (n.kind === "page" || n.hang) return "coool stopped responding and was reopened. Your chats are back.";
-  if (n.kind === "relaunched") return "coool closed unexpectedly and reopened. Your chats are back.";
-  return "coool closed unexpectedly last time. Your chats are back.";
+/** The calm notice's one line. `chats`: how many chats are alive again (not ended); "Your chats are back." only when there are some. */
+export function noticeText(n: LifeNotice, chats = 0): string {
+  // Only the page was reloaded: the app itself never closed.
+  if (n.kind === "page") return "The window stopped responding and was reloaded.";
+  const back = chats > 0 ? " Your chats are back." : "";
+  if (n.hang) return `coool stopped responding and was reopened.${back}`;
+  if (n.kind === "relaunched") return `coool closed unexpectedly and reopened.${back}`;
+  return `coool closed unexpectedly last time.${back}`;
 }
 
 /** The safe start's notice. */

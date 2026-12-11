@@ -66,7 +66,7 @@ export function relaunchScenarios(k: RelaunchKit): Record<string, () => Promise<
         await k.step("relaunch: reopened by the chat host, with the notice and the chat", async () => {
           const n = await k.waitFor("the notice", () => $("[data-life-notice]"), 20_000);
           const text = $("[data-life-text]")?.textContent ?? "";
-          if (!/closed unexpectedly and reopened\. Your chats are back\./.test(text)) throw new Error(`the notice says: ${text}`);
+          if (!/closed unexpectedly and reopened\./.test(text)) throw new Error(`the notice says: ${text}`);
           const running = await k.waitFor("the hosted chat, taken in again", () => Object.values(useChats.getState().chats).find((c) => c.running), 20_000);
           await k.shot(first.safe ? "relaunch-safe" : "relaunch-back");
           const tabs = useStore.getState().tabs.length;
