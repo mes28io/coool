@@ -4,12 +4,13 @@ import { useEffect, useRef, useState } from "react";
 import { usageRefresh, usageResetCodex } from "../lib/actions";
 import { api } from "../lib/backend";
 import { setLadderStatus, useLadderStatus } from "../lib/ladder";
-import { extraPlanRows, refreshAllowed, STATE_WORD, type PlanRow } from "../lib/planRows";
+import { copyText } from "../lib/contextMenu";
+import { extraPlanRows, isSignInError, refreshAllowed, SIGN_IN, type PlanRow } from "../lib/planRows";
 import { useNow } from "../lib/clock";
 import { ago } from "../lib/format";
 import type { PlanUsage, Provider, ResetOutcome, UsageWindow } from "../lib/types";
 import { useStore } from "../store";
-import { ICheck, IExternal, IRefresh } from "./icons";
+import { ICheck, ICopy, IExternal, IRefresh } from "./icons";
 import { Button, cx, ExtraMark, IconButton, ProviderMark } from "./primitives";
 
 /** Meter colour: neutral below 75%, yellow from 75%, red from 90% or when the CLI says critical/limited. */
@@ -176,6 +177,9 @@ export function UsageBlock({ provider, usage, bare, full }: { provider: Provider
   const now = useNow();
   const { st, start } = useRefresh(provider, usage?.fetched_ms ?? null);
   const hasWindows = !!usage && usage.windows.length > 0;
+  const cli = useLadderStatus()?.[provider];
+  // Not signed in, or the sign-in ran out: from the CLI's own status, or the reading's error when it says so.
+  const signedOut = cli?.logged_in === false || (!hasWindows && isSignInError(usage?.error));
   const binding = usage ? bindingWindowId(usage) : null;
   const meter = full && usage?.credits?.enabled && usage.credits.used_percent !== null ? usage.credits : null;
   const credit = usage?.credits?.enabled && !meter ? (usage.credits.detail ?? creditLine(usage.credits)) : null;
@@ -184,14 +188,19 @@ export function UsageBlock({ provider, usage, bare, full }: { provider: Provider
       <div className="flex h-[28px] items-center gap-2">
         <ProviderMark provider={provider} size={15} />
         <span className="text-base font-medium text-fg">{NAME[provider]}</span>
-        {usage?.plan && <span className="min-w-0 truncate text-small text-dim">{usage.plan}</span>}
+        {usage?.plan && !signedOut && <span className="min-w-0 truncate text-small text-dim">{usage.plan}</span>}
         <span className="ml-auto">
           <IconButton title={`Refresh ${NAME[provider]} usage`} onClick={() => start()} className="-mr-1 text-faint">
             <IRefresh size={16} className={cx(st.state === "checking" && "spin")} />
           </IconButton>
         </span>
       </div>
-      {!usage ? (
+      {signedOut ? (
+        <>
+          <SignInWarning cli={provider} />
+          <RefreshNote st={st} usage={usage} now={now} />
+        </>
+      ) : !usage ? (
         <>
           <div className="py-1.5 text-small text-dim">No usage data yet</div>
           <RefreshNote st={st} usage={null} now={now} />
@@ -412,22 +421,30 @@ function ExtraPlanBlock({ r, bare, framed }: { r: PlanRow; bare?: boolean; frame
       <div className="flex h-[28px] items-center gap-2">
         <ExtraMark cli={r.cli} size={15} />
         <span className="text-base font-medium text-fg">{r.name}</span>
-        <span className="min-w-0 truncate text-small text-dim">{r.plan}</span>
-        <span className="ml-auto flex shrink-0 items-center gap-1">
-          <span className={cx("text-small", r.state === "ready" ? "text-faint" : "text-dim")} data-usage-extra-state={r.state}>
-            {r.state === "ready" ? "Signed in" : STATE_WORD[r.state]}
+        {r.plan && (
+          <span className="min-w-0 truncate text-small text-dim" title={r.cli === "opencode" ? OPENCODE_KEY_NOTE : undefined}>
+            {r.plan}
           </span>
+        )}
+        <span className="ml-auto flex shrink-0 items-center gap-1" data-usage-extra-state={r.state}>
           <IconButton title={`Refresh ${r.name} usage`} onClick={refresh} className="-mr-1 text-faint">
             <IRefresh size={16} className={cx(busy && "spin")} />
           </IconButton>
         </span>
       </div>
-      {r.limitsError && (
+      {r.state === "signed-out" ? (
+        <SignInWarning cli={r.cli} />
+      ) : r.state === "unknown" ? (
+        <div className="py-1.5 text-small text-dim" data-usage-signin-unknown>
+          Couldn't tell whether {r.name} is signed in. If it isn't, run <code className="font-mono text-mono-small text-fg/90">{SIGN_IN[r.cli].cmd}</code> in a terminal, then refresh.
+        </div>
+      ) : null}
+      {r.state !== "signed-out" && r.limitsError && (
         <div className="pb-0.5 pt-1 text-small text-dim" data-usage-extra-error>
           {r.limitsError}
         </div>
       )}
-      {r.use.kind === "windows" ? (
+      {r.state === "signed-out" ? null : r.use.kind === "windows" ? (
         <>
           {r.use.windows.map((w) => (
             <UsageRow key={w.id} w={w} now={now} binding={w.id === binding} />
@@ -437,11 +454,47 @@ function ExtraPlanBlock({ r, bare, framed }: { r: PlanRow; bare?: boolean; frame
       ) : (
         <ExtraLine text={r.use.text} link={r.use.link} />
       )}
+      {framed && r.cli === "opencode" && r.state === "ready" && (
+        <div className="pt-2 text-small text-faint" data-usage-opencode-key-note>
+          {OPENCODE_KEY_NOTE}
+        </div>
+      )}
       {note && <div className="pt-2 text-small text-faint">{note}</div>}
     </section>
   );
   // Framed (Settings): the same frame and inset as the Claude and Codex cards (settings/Other.tsx).
   return framed ? <div className="rounded-[12px] border border-line bg-raised px-1.5 py-0.5">{card}</div> : card;
+}
+
+/** Said near OpenCode's block: the one place coool reads a CLI's key, and why. */
+const OPENCODE_KEY_NOTE = "coool reads your OpenCode Go key from OpenCode's own file only to ask opencode.ai for these limits.";
+
+/**
+ * A provider that isn't signed in (or whose sign-in ran out) shows this in place of its meters: what is wrong, and the
+ * command that fixes it, with a copy button (the same command row as Settings > Ladder).
+ */
+function SignInWarning({ cli }: { cli: keyof typeof SIGN_IN }) {
+  const [copied, setCopied] = useState(false);
+  const s = SIGN_IN[cli];
+  return (
+    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 py-1.5 text-small" data-usage-signin-warning={cli} role="status">
+      <span className="font-medium text-busy-text">Not signed in.</span>
+      <span className="text-dim">{s.before}</span>
+      <code className="rounded-[6px] border border-line bg-bg px-1.5 py-0.5 font-mono text-mono-small text-fg/90">{s.cmd}</code>
+      <IconButton
+        title={copied ? "Copied" : `Copy: ${s.cmd}`}
+        onClick={() =>
+          void copyText(s.cmd).then(() => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          })
+        }
+      >
+        {copied ? <ICheck size={13} /> : <ICopy size={13} />}
+      </IconButton>
+      <span className="text-dim">{s.after}</span>
+    </div>
+  );
 }
 
 /** One line under a helper-only plan (its local spend, or why its usage can't be read) with the console button. */

@@ -75,7 +75,9 @@ test("Antigravity: its windows when agy usage was recognised, else one line; sig
   const w = { id: "agy:Gemini 4 Neon", label: "Gemini 4 Neon", kind: "", used_percent: 40, resets_ms: null, window_minutes: null, model: null, severity: null, binding: null, as_of_ms: 0, detail: null };
   const rw = extraPlanRows(ag(true, [w]))[0];
   assert.equal(rw.use.kind, "windows");
-  assert.equal(budgetExtraLine(rw), "Google AI plan · Gemini 4 Neon 40%");
+  assert.equal(budgetExtraLine(rw), "Antigravity · Gemini 4 Neon 40%");
+  assert.equal(r.plan, null, "agy names no tier: no plan name, not a generic one");
+  assert.equal(extraPlanRows({ ...base, antigravity: { installed: true, version: "1.6.3", logged_in: true, plan: "AI Pro" } })[0].plan, "AI Pro", "when the CLI does name it");
   assert.equal(cliState(ag(false), "antigravity"), "signed-out");
   assert.equal(budgetExtraLine(extraPlanRows(ag(false))[0]), "not signed in");
   assert.equal(cliState(ag(null), "antigravity"), "unknown");
