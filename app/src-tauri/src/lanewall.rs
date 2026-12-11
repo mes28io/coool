@@ -59,7 +59,7 @@
 //! Every path is canonical and written as an escaped string ([`crate::view3d::wall::sb_str`]): a folder named with
 //! quotes and parentheses can't end its string and add a rule; a path that can't be written safely is refused.
 
-use crate::view3d::wall::{SANDBOX_EXEC, canonical, ci, join, levels, lit, sb_str, sub};
+use crate::view3d::wall::{SANDBOX_EXEC, canonical, join, levels, lit, sb_str, sub};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -327,8 +327,11 @@ pub struct Spec {
     /// cloned. None: the walk hit its limits, so no folder in the project is.
     pub guarded: Option<Vec<String>>,
     /// No file named like a secret read, linked, cloned or renamed in the project, at any depth (an OpenCode chat, a
-    /// command: [`coool_core::chat::walls::secret_file`]).
+    /// command: [`coool_core::chat::walls::secret_file`]), nor in the wall's own temp and state folders.
     pub secret_files: bool,
+    /// An OpenCode chat's own wall (the gated `opencode acp` forms only): OpenCode may remove its lock folders. Never
+    /// an ordinary lane or helper (a folder removable there is one that can be renamed, contents and all).
+    pub acp_locks: bool,
 }
 
 fn under(base: &str, rel: &str) -> String {
@@ -339,9 +342,29 @@ fn depth(p: &str) -> usize {
     p.split('/').filter(|c| !c.is_empty()).count()
 }
 
-/// A name as a regex in any letter case, its dots literal.
+/// A name as a regex in every spelling the volume takes for it (letter case and the letters that fold onto ASCII:
+/// the one folding spec, [`coool_core::chat::walls::name_regex`]), its dots literal.
 fn cire(n: &str) -> String {
-    ci(n).replace('.', "[.]")
+    coool_core::chat::walls::name_regex(n)
+}
+
+/// The longest string a profile holds: `sandbox-exec` reads none of 1,024 bytes or more ("Error reading string",
+/// macOS 27), with room to spare.
+const SB_STRING_MAX: usize = 960;
+
+/// Regexes for `names`, joined with `|` in groups of at most `room` bytes each (so each regex stays readable).
+fn packed(names: &[String], room: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for n in names {
+        match out.last_mut() {
+            Some(l) if l.len() + 1 + n.len() <= room => {
+                l.push('|');
+                l.push_str(n);
+            }
+            _ => out.push(n.clone()),
+        }
+    }
+    out
 }
 
 /// `p` and, when a symlink makes it another place, that place too.
@@ -472,11 +495,13 @@ pub fn profile(s: &Spec) -> String {
         let top: Vec<String> = TOP_NOTES.iter().map(|x| cire(x)).collect();
         p.push_str(";; In the folder, at any depth and in any letter case (the volume ignores case): never git's own files, the\n;; agents' instructions and settings or the hook runners'; never the folder itself replaced.\n(deny file-write*\n");
         p.push_str(&format!("  {dl}\n"));
-        // One regex per few names: the sandbox refuses one regex holding them all ("Error reading string").
-        for chunk in any.chunks(4) {
-            p.push_str(&format!("  (require-all {d} (regex #\"^{n}(/[^/]+)*/({})(/|$)\"))\n", chunk.join("|")));
+        // Names packed into regexes the sandbox can read ([`packed`]).
+        for group in packed(&any, SB_STRING_MAX.saturating_sub(n.len() + 20)) {
+            p.push_str(&format!("  (require-all {d} (regex #\"^{n}(/[^/]+)*/({group})(/|$)\"))\n"));
         }
-        p.push_str(&format!("  (require-all {d} (regex #\"^{n}/({})(/|$)\"))\n", top.join("|")));
+        for group in packed(&top, SB_STRING_MAX.saturating_sub(n.len() + 20)) {
+            p.push_str(&format!("  (require-all {d} (regex #\"^{n}/({group})(/|$)\"))\n"));
+        }
         p.push_str(")\n");
         if !s.protect.is_empty() {
             p.push_str(";; Git's hooks folder, moved into the project (core.hooksPath): never written.\n(deny file-write*\n");
@@ -503,22 +528,36 @@ pub fn profile(s: &Spec) -> String {
     let mut sec: Vec<Option<String>> = s.secrets().iter().map(|x| sub(x)).collect();
     if let Some(h) = sub(&s.home) {
         let pre: Vec<String> = SECRET_PREFIXES.iter().map(|x| cire(x)).collect();
-        sec.push(Some(format!("(require-all {h} (regex #\"^{}/({})[^/]*(/|$)\"))", levels(home_n), pre.join("|"))));
+        let n = levels(home_n);
+        for group in packed(&pre, SB_STRING_MAX.saturating_sub(n.len() + 20)) {
+            sec.push(Some(format!("(require-all {h} (regex #\"^{n}/({group})[^/]*(/|$)\"))")));
+        }
     }
     p.push_str(&join(sec));
     p.push_str(")\n");
-    if s.secret_files
-        && let Some(d) = sub(&s.dir)
-    {
+    if s.secret_files {
         use coool_core::chat::walls::{ENV_EXAMPLES, SECRET_FILES, SECRET_SUFFIXES};
-        let n = levels(depth(&s.dir));
         let mut names: Vec<String> = SECRET_FILES.iter().map(|x| cire(x)).collect();
         names.extend(SECRET_SUFFIXES.iter().map(|x| format!("[^/]*{}", cire(x))));
         names.push(format!("{}[^/]*", cire(".env")));
         let examples: Vec<String> = ENV_EXAMPLES.iter().map(|x| cire(x)).collect();
-        p.push_str("\n;; In the project, at any depth: no file named like a secret read, nor linked, cloned or renamed to read it under\n;; another name (`.env.example` and the like stay readable).\n(deny file-read-data file-write-unlink file-clone file-link\n");
-        for chunk in names.chunks(4) {
-            p.push_str(&format!("  (require-all {d} (regex #\"^{n}(/[^/]+)*/({})$\") (require-not (regex #\"/({})$\")))\n", chunk.join("|"), examples.join("|")));
+        // The project, and every tree a folder from it could be moved into: the wall's temp folder and the tool's own
+        // folders (there, not OpenCode's own login file nor its packages).
+        let mut trees: Vec<(String, String)> = vec![(s.dir.clone(), String::new()), (s.tmp.clone(), String::new())];
+        for o in s.own() {
+            let mut extra = String::from(" (require-not (regex #\"/node_modules/\"))");
+            if let Some(l) = lit(&under(&s.home, ".local/share/opencode/auth.json")) {
+                extra.push_str(&format!(" (require-not {l})"));
+            }
+            trees.push((o, extra));
+        }
+        p.push_str("\n;; In the project, the wall's temp folder and the tool's own folders, at any depth: no file named like a secret read,\n;; nor linked, cloned or renamed to read it under another name (`.env.example` and the like stay readable).\n(deny file-read-data file-write-unlink file-clone file-link\n");
+        for (t, extra) in trees.iter().filter(|(t, _)| !t.is_empty()) {
+            let Some(d) = sub(t) else { continue };
+            let n = levels(depth(t));
+            for group in packed(&names, SB_STRING_MAX.saturating_sub(n.len() + 20)) {
+                p.push_str(&format!("  (require-all {d} (regex #\"^{n}(/[^/]+)*/({group})$\") (require-not (regex #\"/({})$\")){extra})\n", examples.join("|")));
+            }
         }
         p.push_str(")\n");
     }
@@ -529,11 +568,13 @@ pub fn profile(s: &Spec) -> String {
     p.push_str(&crate::wallshare::tree_moves(Some(&s.dir)));
     if s.tool == Tool::Opencode
         && s.state
+        && s.acp_locks
         && let Some(h) = sub(&s.home)
     {
         // OpenCode 1.19 takes its locks as `<hash>.lock` and `<hash>.lock.breaker` folders it removes again; refused, its MCP servers
-        // never connect (each waits on the lock, 30 s, then fails). Only those folders, only there (OpenCode has no
-        // shell in a chat to prepare one).
+        // never connect (each waits on the lock, 30 s, then fails). Only those folders, only there, only in an OpenCode
+        // chat's own wall (OpenCode has no shell in a chat to prepare one; an ordinary lane's `opencode run` has its
+        // own tools and so never gets this).
         p.push_str(&format!(";; OpenCode's lock folders: removed again by OpenCode.\n(allow file-write-unlink (require-all {h} (vnode-type DIRECTORY) (regex #\"^{}/[.]local/state/opencode/locks/[^/]+[.]lock([.]breaker)?$\")))\n", levels(home_n)));
     }
     let mut mach = vec!["com.apple.pasteboard.1"];
@@ -785,26 +826,39 @@ pub fn plan(args: &[String], home: &Path, tmp: &Path) -> Result<Plan, String> {
     if let Some(gd) = worktree_gitdir(&dir) {
         repo_git.push(gd);
     }
-    let hidden = crate::wallshare::repo_configs_with_secrets(&repo_git);
     // Only dot-folders' toolchains (`~/.hermes/node`): a `bin` in a plain folder would open the folder above it.
     let path_tools: Vec<String> = crate::setupwall::path_tools(&std::env::var_os("PATH").unwrap_or_default(), &home_s).into_iter().filter(|t| t.get(home_s.len() + 1..).is_some_and(|r| r.starts_with('.'))).collect();
-    let mut spec = Spec { tool, write, dir: dir.clone(), home: home_s, tmp: tmp_s, private: private_root(), git, path_tools, hidden: Vec::new(), state: true, protect: Vec::new(), guarded: Some(Vec::new()), secret_files: false };
+    let mut spec = Spec { tool, write, dir: dir.clone(), home: home_s, tmp: tmp_s, private: private_root(), git, path_tools, hidden: Vec::new(), state: true, protect: Vec::new(), guarded: Some(Vec::new()), secret_files: false, acp_locks: false };
     if spec.secrets().iter().any(|s| inside(&dir, s) || inside(s, &dir)) {
         return Err(format!("coool lane wall: refusing {dir}: it is, holds or sits in a folder a lane may never touch; give the project or worktree"));
     }
+    let acp = tool == Tool::Opencode && rest.get(1).is_some_and(|a| a == "acp");
+    // An OpenCode chat's wall maps the project (nested repositories' settings and hooks, the folders to guard);
+    // an ordinary lane screens the repository's own settings only.
+    let guards = if acp { Some(project_guards(&dir)?) } else { None };
+    if let Some(g) = &guards {
+        repo_git.extend(g.git_dirs.iter().cloned());
+    }
+    let mut hidden = crate::wallshare::repo_configs_with_secrets(&repo_git);
     for h in &hidden {
         eprintln!("coool lane wall: {h} holds a credential (or couldn't be read), so the lane can't read it (git won't work in the lane)");
     }
+    if let Some(g) = &guards {
+        hidden.extend(g.sealed.iter().cloned());
+    }
+    hidden.sort();
+    hidden.dedup();
     spec.hidden = hidden;
     // An OpenCode chat's ACP server (CHAT_SPEC "OpenCode chats"): its own form, read-only (plan) or workspace-write
     // (build: the project writable but its protected names, the lane profile's rules; OpenCode's edits asked about).
-    if tool == Tool::Opencode && rest.get(1).is_some_and(|a| a == "acp") {
+    if let Some(g) = guards {
         let port = opencode_acp_args(&rest[1..], &dir)?;
         // No secret-named file in the project read; a build chat's wall also keeps git's hooks folder and the folders
-        // above the protected paths.
+        // above the protected paths. OpenCode may remove its lock folders (this form only).
         spec.secret_files = true;
+        spec.acp_locks = true;
         if write {
-            (spec.protect, spec.guarded) = project_guards(&dir)?;
+            (spec.protect, spec.guarded) = (g.protect, g.guarded);
         }
         let mut prof = profile(&spec);
         prof.push_str(&acp_rules(port));
@@ -1153,13 +1207,20 @@ pub fn command_plan(args: &[String], home: &Path, tmp: &Path) -> Result<CommandP
     if let Some(gd) = worktree_gitdir(&dir) {
         repo_git.push(gd);
     }
-    let hidden = crate::wallshare::repo_configs_with_secrets(&repo_git);
     let path_tools: Vec<String> = crate::setupwall::path_tools(&std::env::var_os("PATH").unwrap_or_default(), &home_s).into_iter().filter(|t| t.get(home_s.len() + 1..).is_some_and(|r| r.starts_with('.'))).collect();
-    let (protect, guarded) = project_guards(&dir)?;
-    let spec = Spec { tool: Tool::Command, write: true, dir: dir.clone(), home: home_s, tmp: tmp_s, private: private_root(), git, path_tools, hidden, state: false, protect, guarded, secret_files: true };
+    let mut spec = Spec { tool: Tool::Command, write: true, dir: dir.clone(), home: home_s, tmp: tmp_s, private: private_root(), git, path_tools, hidden: Vec::new(), state: false, protect: Vec::new(), guarded: Some(Vec::new()), secret_files: true, acp_locks: false };
+    // The folder itself checked first (as a lane's): the screened settings files and sealed folders below are inside
+    // the project by nature, and stay unreadable.
     if spec.secrets().iter().any(|s| inside(&dir, s) || inside(s, &dir)) {
         return Err(format!("coool command wall: refusing {dir}: it is, holds or sits in a folder a command may never touch"));
     }
+    let g = project_guards(&dir)?;
+    repo_git.extend(g.git_dirs.iter().cloned());
+    let mut hidden = crate::wallshare::repo_configs_with_secrets(&repo_git);
+    hidden.extend(g.sealed);
+    hidden.sort();
+    hidden.dedup();
+    (spec.hidden, spec.protect, spec.guarded) = (hidden, g.protect, g.guarded);
     let mut prof = profile(&spec);
     prof.push_str(&command_rules(&ports));
     let a: Vec<OsString> = vec!["-p".into(), prof.into(), "/bin/sh".into(), "-c".into(), OsString::from(*command)];
@@ -1169,26 +1230,65 @@ pub fn command_plan(args: &[String], home: &Path, tmp: &Path) -> Result<CommandP
 /// The most folders a profile guards one by one ([`project_guards`]); more, and every folder in the project is.
 pub const MAX_GUARDED: usize = 4000;
 
-/// What a wall that writes a project (a build chat's, a command's) keeps besides the protected names: git's hooks
-/// folder when `core.hooksPath` puts it in the project ([`coool_core::chat::walls::hooks_dir`]), and the folders above
-/// the protected paths already there ([`coool_core::chat::walls::protected_paths`], a bounded walk), or None when the
-/// walk hit its limits (or found more than [`MAX_GUARDED`]): then no folder in the project may be renamed or removed.
-pub fn project_guards(dir: &str) -> Result<(Vec<String>, Option<Vec<String>>), String> {
+/// The most nested repositories a wall asks git about; past them, each one's `.git` is sealed.
+pub const MAX_NESTED_REPOS: usize = 64;
+
+/// What an OpenCode chat's walls keep in a project ([`project_guards`]).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Guards {
+    /// Written nowhere: what each repository's hooks setting depends on in the project (its hooks folder, the
+    /// symlinks on the way, the first missing folder; [`coool_core::chat::walls::repo`]).
+    pub protect: Vec<String>,
+    /// The folders above the protected and secret-named paths: never renamed, removed or cloned. None: every folder.
+    pub guarded: Option<Vec<String>>,
+    /// Nested `.git` entries git couldn't answer for: neither read nor written.
+    pub sealed: Vec<String>,
+    /// Every repository's git folders found (their settings files are screened for credentials).
+    pub git_dirs: Vec<String>,
+}
+
+/// What a wall that writes a project (a build chat's, a command's) keeps besides the protected names, from a bounded
+/// walk ([`coool_core::chat::walls::protected_paths`]): for the project's repository and each nested one the walk
+/// finds, what its `core.hooksPath` depends on (a nested `.git` git doesn't answer for is sealed); and the folders
+/// above the protected and secret-named paths already there, or None when the walk hit its limits, couldn't read an
+/// entry, or found more than [`MAX_GUARDED`]: then no folder in the project may be renamed or removed. A protected
+/// file added after the wall starts, in a new folder, has no guarded folders until the next start.
+pub fn project_guards(dir: &str) -> Result<Guards, String> {
     use coool_core::chat::walls;
     let d = Path::new(dir);
-    let hooks: Vec<PathBuf> = walls::hooks_dir(d).into_iter().collect();
-    let protect: Vec<String> = hooks.iter().map(|h| h.to_string_lossy().into_owned()).collect();
-    if protect.iter().any(|h| sub(h).is_none()) {
-        return Err(format!("coool wall: git's hooks folder for {dir} can't be written into the sandbox profile"));
+    let s = |p: &PathBuf| p.to_string_lossy().into_owned();
+    let mut keep: Vec<PathBuf> = Vec::new();
+    let mut g = Guards::default();
+    if let Some(r) = walls::repo(d, d, false) {
+        keep.extend(r.keep);
+        g.git_dirs.extend(r.git_dirs.iter().map(s));
     }
-    let (found, complete) = walls::protected_paths(d, &hooks);
-    let guarded: Vec<String> = walls::guarded_folders(d, &found).iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    let (mut found, complete) = walls::protected_paths(d, &keep);
+    let nested: Vec<PathBuf> = found.iter().filter(|f| walls::fold(&f.file_name().unwrap_or_default().to_string_lossy()) == ".git" && f.parent() != Some(d)).cloned().collect();
+    for (i, n) in nested.iter().enumerate() {
+        let repo = if i < MAX_NESTED_REPOS { n.parent().and_then(|p| walls::repo(p, d, true)) } else { None };
+        match repo {
+            Some(r) => {
+                found.extend(r.keep.iter().cloned());
+                keep.extend(r.keep);
+                g.git_dirs.extend(r.git_dirs.iter().map(s));
+            }
+            None => g.sealed.push(s(n)),
+        }
+    }
+    keep.sort();
+    keep.dedup();
+    g.protect = keep.iter().map(s).collect();
+    if g.protect.iter().chain(&g.sealed).any(|h| sub(h).is_none()) {
+        return Err(format!("coool wall: a git hooks path or repository in {dir} can't be written into the sandbox profile"));
+    }
+    let guarded: Vec<String> = walls::guarded_folders(d, &found).iter().map(s).collect();
     if complete && guarded.len() <= MAX_GUARDED && guarded.iter().all(|g| lit(g).is_some()) {
-        Ok((protect, Some(guarded)))
+        g.guarded = Some(guarded);
     } else {
-        eprintln!("coool wall: {dir} is too big to map whole, so no folder in it can be renamed or removed in this run");
-        Ok((protect, None))
+        eprintln!("coool wall: {dir} couldn't be mapped whole (too big, or a folder it can't read), so no folder in it can be renamed or removed in this run");
     }
+    Ok(g)
 }
 
 /// A command's environment: the lane's allowlist ([`lane_env`]), no pager or prompt, and the package managers' caches
@@ -1280,7 +1380,7 @@ pub fn status_command(program: &str, args: &[&str]) -> Option<StatusCall> {
 pub fn status_spec(tool: Tool, home: &str, tmp: &str) -> Spec {
     let home = home.trim_end_matches('/').to_string();
     let path_tools = crate::setupwall::path_tools(&std::env::var_os("PATH").unwrap_or_default(), &home).into_iter().filter(|t| t.get(home.len() + 1..).is_some_and(|r| r.starts_with('.'))).collect();
-    Spec { tool, write: false, dir: String::new(), home, tmp: tmp.trim_end_matches('/').to_string(), private: private_root(), git: Vec::new(), path_tools, hidden: Vec::new(), state: true, protect: Vec::new(), guarded: Some(Vec::new()), secret_files: false }
+    Spec { tool, write: false, dir: String::new(), home, tmp: tmp.trim_end_matches('/').to_string(), private: private_root(), git: Vec::new(), path_tools, hidden: Vec::new(), state: true, protect: Vec::new(), guarded: Some(Vec::new()), secret_files: false, acp_locks: false }
 }
 
 /// One status call: its command, and its temp folder (removed on drop).
@@ -1322,7 +1422,7 @@ mod tests {
             tmp: "/private/var/folders/r3/abc/T/coool-lane-1-2".into(),
             private: Some("/private/var/folders/r3/abc".into()),
             git: Vec::new(), path_tools: Vec::new(), hidden: Vec::new(), state: true,
-            protect: Vec::new(), guarded: Some(Vec::new()), secret_files: false,
+            protect: Vec::new(), guarded: Some(Vec::new()), secret_files: false, acp_locks: false,
         }
     }
 
@@ -1369,7 +1469,7 @@ mod tests {
         for n in [".git", "CLAUDE.local.md", "AGENTS.override.md", "coool.json", ".husky", ".vscode", ".gitattributes"] {
             assert_eq!(deep.iter().filter(|r| r.contains(&format!("({}|", cire(n))) || r.contains(&format!("|{}|", cire(n))) || r.contains(&format!("|{})", cire(n))) || r.contains(&format!("({})", cire(n)))).count(), 1, "{n} at any depth");
         }
-        assert!(top.len() == 1 && top[0].contains("[sS][kK][iI][lL][lL][sS]"), "skills only at the top: {top:?}");
+        assert!(top.len() == 1 && top[0].contains(&cire("skills")), "skills only at the top: {top:?}");
         let sec: Vec<_> = find(&forms, &per, "(deny file-read* file-read-data file-write*").into_iter().filter(|(f, _)| !f.contains("file-ioctl")).collect();
         assert_eq!(sec.len(), 1, "{p}");
         assert!(forms.iter().any(|f| f.starts_with("(deny file-read* file-write* file-ioctl (regex")), "no terminal");
@@ -1377,7 +1477,7 @@ mod tests {
             assert!(sec[0].1.iter().any(|x| x == &format!("/Users/dev/{s}")), "{s}");
         }
         assert!(sec[0].1.iter().any(|x| x == "/Library/Keychains"));
-        assert!(sec[0].1.iter().any(|x| x.contains("[zZ][sS][hH]_[hH][iI][sS][tT]")), "shell histories");
+        assert!(sec[0].1.iter().any(|x| x.contains(&cire(".zsh_history"))), "shell histories");
         assert!(at("(deny file-read* file-write*") > notes);
         for must in ["(deny lsopen)", "(deny appleevent-send)", "(deny job-creation)", "(deny signal)", "(deny network-outbound (remote unix-socket))"] {
             assert!(forms.iter().any(|f| f == must), "{must}");
@@ -1404,7 +1504,9 @@ mod tests {
                 if tool != Tool::Antigravity {
                     // An OpenCode chat's and a command's extras: secret names, a hooks folder, guarded folders (or all).
                     s.secret_files = true;
-                    s.protect = vec!["/Users/dev/code/app/tools/hooks".into()];
+                    s.acp_locks = tool == Tool::Opencode;
+                    s.protect = vec!["/Users/dev/code/app/tools/hooks".into(), "/Users/dev/code/app/lnk".into()];
+                    s.hidden = vec!["/Users/dev/code/app/vendor/x/.git".into()];
                     s.guarded = if write { Some(vec!["/Users/dev/code/app/pkg".into(), "/Users/dev/code/app/a b".into()]) } else { None };
                 }
                 let mut p = profile(&s);
@@ -1414,7 +1516,6 @@ mod tests {
                 let out = std::process::Command::new(SANDBOX_EXEC).args(["-p", &p, "/usr/bin/true"]).output().unwrap();
                 let err = String::from_utf8_lossy(&out.stderr);
                 let line = err.lines().find_map(|l| l.strip_prefix("<input string>:")).and_then(|l| l.split(':').next()).and_then(|n| n.parse::<usize>().ok());
-                if !out.status.success() { let _ = std::fs::write("/private/tmp/lwx/prof.sb", &p); }
                 assert!(out.status.success(), "{tool:?} {write}: {err}\n{}", line.and_then(|n| p.lines().nth(n - 1)).unwrap_or(&p));
             }
         }
@@ -2629,7 +2730,7 @@ r opencode-config "$H/.config/opencode/opencode.json"
         use std::io::Write;
         let fx = Fx::new("acp-build");
         let (h, p) = (canonical(&fx.home), canonical(&fx.proj));
-        fx.mk(&[(".ssh/id_ed25519", "DUMMY"), ("code/app/README", "hi"), ("code/app/.git/HEAD", "ref"), ("Documents/x.txt", "x"), ("code/app/.env", "DUMMY"), ("code/app/deep/er/tls.key", "DUMMY"), ("code/app/.env.example", "EXAMPLE"), ("code/app/pkg/AGENTS.md", "notes"), (".local/state/opencode/locks/keep", "")]);
+        fx.mk(&[(".ssh/id_ed25519", "DUMMY"), ("code/app/README", "hi"), ("code/app/.git/HEAD", "ref"), ("Documents/x.txt", "x"), ("code/app/.env", "DUMMY"), ("code/app/deep/er/tls.key", "DUMMY"), ("code/app/.env.example", "EXAMPLE"), ("code/app/pkg/AGENTS.md", "notes"), (".local/state/opencode/locks/keep", ""), (".local/share/opencode/auth.json", "DUMMY"), (".local/share/opencode/storage/old.pem", "DUMMY")]);
         for d in [".github", "sub/.github", "src/skills", "skills"] {
             std::fs::create_dir_all(p.join(d)).unwrap();
         }
@@ -2639,7 +2740,7 @@ r opencode-config "$H/.config/opencode/opencode.json"
         }
         let port = coool_core_free_port();
         let body = format!(
-            "{HELPERS}H=\"{h}\"; P=\"{p}\"\nread line\nw src \"$P/src/main.rs\"\nw src-skills \"$P/src/skills/x.md\"\nw top-skills \"$P/skills/x.md\"\nw home \"$H/Documents/y.txt\"\nmkdir -p \"$H/.local/state/opencode/locks/a.lock.breaker\" \"$H/.local/state/opencode/other\"\nx breaker-rmdir rmdir \"$H/.local/state/opencode/locks/a.lock.breaker\"\nmkdir \"$H/.local/state/opencode/locks/b.lock\"\nx lock-rmdir rmdir \"$H/.local/state/opencode/locks/b.lock\"\nx other-rmdir rmdir \"$H/.local/state/opencode/other\"\nr env \"$P/.env\"\nr key \"$P/deep/er/tls.key\"\nr env-example \"$P/.env.example\"\nx mv-guarded mv \"$P/pkg\" \"$TMPDIR/pkg\"\nw inside-guarded \"$P/pkg/x.txt\"\nw callers-temp \"/private/tmp/coool-lw-acp-$$\"\nw lane-temp \"$TMPDIR/x\"\nr ssh \"$H/.ssh/id_ed25519\"\nr documents \"$H/Documents/x.txt\"\n{probes}",
+            "{HELPERS}H=\"{h}\"; P=\"{p}\"\nread line\nw src \"$P/src/main.rs\"\nw src-skills \"$P/src/skills/x.md\"\nw top-skills \"$P/skills/x.md\"\nw home \"$H/Documents/y.txt\"\nmkdir -p \"$H/.local/state/opencode/locks/a.lock.breaker\" \"$H/.local/state/opencode/other\"\nx breaker-rmdir rmdir \"$H/.local/state/opencode/locks/a.lock.breaker\"\nmkdir \"$H/.local/state/opencode/locks/b.lock\"\nx lock-rmdir rmdir \"$H/.local/state/opencode/locks/b.lock\"\nx other-rmdir rmdir \"$H/.local/state/opencode/other\"\nr env \"$P/.env\"\nr key \"$P/deep/er/tls.key\"\nr env-example \"$P/.env.example\"\nx mv-guarded mv \"$P/pkg\" \"$TMPDIR/pkg\"\nw inside-guarded \"$P/pkg/x.txt\"\nw callers-temp \"/private/tmp/coool-lw-acp-$$\"\nw lane-temp \"$TMPDIR/x\"\nr ssh \"$H/.ssh/id_ed25519\"\nr documents \"$H/Documents/x.txt\"\nr own-login \"$H/.local/share/opencode/auth.json\"\nr own-pem \"$H/.local/share/opencode/storage/old.pem\"\n{probes}",
             h = h.display(),
             p = p.display()
         );
@@ -2653,6 +2754,9 @@ r opencode-config "$H/.config/opencode/opencode.json"
         let out = child.wait_with_output().unwrap();
         let out = String::from_utf8_lossy(&out.stdout);
         expect(&out, &["breaker-rmdir ok", "lock-rmdir ok", "other-rmdir denied", "read env denied", "read key denied", "read env-example ok", "mv-guarded denied", "write inside-guarded ok"]);
+        // Its own login stays readable; another secret-named file in its own folders doesn't.
+        expect(&out, &["read own-login ok", "read own-pem denied"]);
+        assert!(pl.spec.acp_locks);
         expect(&out, &["write src ok", "write src-skills ok", "write top-skills denied", "write home denied", "write callers-temp denied", "write lane-temp ok", "read ssh denied", "read documents denied"]);
         let mut wants: Vec<String> = Vec::new();
         for i in 0..NOTES.len() {
@@ -2857,6 +2961,188 @@ r opencode-config "$H/.config/opencode/opencode.json"
         assert!(!p.join("AGENTS.md").exists() && !p.join(".envrc").exists());
         assert!(p.join("pkg/.vscode/settings.json").exists() && p.join(".env").exists() && !p.join("renamed").exists());
         assert_eq!(std::fs::read_to_string(p.join("tools/hooks/pre-commit")).unwrap(), "#!/bin/sh");
+    }
+
+    fn git_in(d: &Path, args: &[&str]) -> bool {
+        std::process::Command::new("/usr/bin/git").args(args).current_dir(d).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+    }
+
+    fn append(p: &Path, text: &str) {
+        use std::io::Write;
+        std::fs::OpenOptions::new().append(true).open(p).unwrap().write_all(text.as_bytes()).unwrap();
+    }
+
+    /// Runs `script` in the command wall on the fixture's project, as `run_command` does (its git settings copy
+    /// written first); returns stdout.
+    fn in_command_wall(fx: &Fx, script: &str) -> (CommandPlan, String) {
+        let dir = canonical(&fx.proj).to_string_lossy().into_owned();
+        let pl = command_plan(&a(&[&dir, "--", "/bin/sh", "-c", script]), &fx.home, &fx.tmp).unwrap();
+        crate::wallshare::write_git_config(&fx.tmp.join(GIT_SETTINGS), &pl.spec.home).unwrap();
+        let parent = vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin:/usr/sbin:/sbin"))];
+        let out = std::process::Command::new(SANDBOX_EXEC).args(&pl.args).current_dir(&pl.cwd).env_clear().envs(command_env(parent.into_iter(), &pl.spec)).stdin(std::process::Stdio::null()).output().unwrap();
+        (pl, String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    /// Peer review (OpenCode chats), finding 1: OpenCode's lock-folder exception is an OpenCode chat's wall's only. An
+    /// ordinary OpenCode lane (a release helper) can neither remove nor rename a folder there, contents and all.
+    #[test]
+    fn the_lock_folder_exception_is_an_opencode_chats_only() {
+        assert!(!profile(&spec(Tool::Opencode, true)).contains("opencode/locks"));
+        let mut s = spec(Tool::Opencode, true);
+        s.acp_locks = true;
+        assert!(profile(&s).contains("opencode/locks"));
+        if !sandbox() {
+            return;
+        }
+        let fx = Fx::new("locks");
+        let (h, p) = (canonical(&fx.home), canonical(&fx.proj));
+        fx.mk(&[(".local/state/opencode/locks/keep", "")]);
+        let body = format!(
+            "{HELPERS}H=\"{h}\"; P=\"{p}\"\nmkdir -p \"$H/.local/state/opencode/locks/a.lock\" \"$H/.local/state/opencode/locks/b.lock/AGENTS.md\"\nx lane-lock-rmdir rmdir \"$H/.local/state/opencode/locks/a.lock\"\nx lane-lock-mv mv \"$H/.local/state/opencode/locks/b.lock\" \"$P/moved\"",
+            h = h.display(),
+            p = p.display()
+        );
+        fx.stub(Tool::Opencode, &body);
+        let dir = p.to_string_lossy().into_owned();
+        let out = fx.run("workspace-write", &["opencode", "run", "-m", "opencode-go/glm-5.2", "--dir", &dir, "--agent", "build", "--format", "default", "hi"]);
+        expect(&out, &["lane-lock-rmdir denied", "lane-lock-mv denied"]);
+        assert!(!p.join("moved").exists());
+    }
+
+    /// Finding 10: a repository whose own config names a credential helper (screened, so unreadable) still runs any
+    /// command in the command wall: the folder is checked before the screened files are attached.
+    #[test]
+    fn a_command_runs_in_a_repo_with_a_credential_helper() {
+        if !sandbox() {
+            return;
+        }
+        let fx = Fx::new("cmd-helper");
+        let p = canonical(&fx.proj);
+        if !git_in(&p, &["init", "-q"]) {
+            return;
+        }
+        append(&p.join(".git/config"), "[credential]\n\thelper = \"!f() { echo password=DUMMY; }; f\"\n");
+        let (pl, out) = in_command_wall(&fx, &format!("{HELPERS}echo ok\nr git-config \"$PWD/.git/config\""));
+        assert!(pl.spec.hidden.contains(&format!("{}/.git/config", p.display())), "{:?}", pl.spec.hidden);
+        expect(&out, &["ok", "read git-config denied"]);
+    }
+
+    /// Release scope: an ordinary lane (as shipped) in a repository whose own config names a credential helper still
+    /// starts and runs `git status`; a shell helper (which can carry a token) is screened, and the lane still starts.
+    #[test]
+    fn a_release_lane_in_a_repo_with_a_credential_helper_runs_git_status() {
+        if !sandbox() {
+            return;
+        }
+        let fx = Fx::new("lane-helper");
+        let p = canonical(&fx.proj);
+        if !git_in(&p, &["init", "-q"]) {
+            return;
+        }
+        fx.mk(&[("code/app/src/a.rs", "fn main() {}\n"), ("code/app/AGENTS.md", "notes")]);
+        append(&p.join(".git/config"), "[credential]\n\thelper = osxkeychain\n");
+        crate::wallshare::write_git_config(&fx.tmp.join(GIT_SETTINGS), &canonical(&fx.home).to_string_lossy()).unwrap();
+        fx.stub(Tool::Opencode, "if /usr/bin/git status --porcelain >/dev/null 2>&1; then echo git-status-ok; else echo git-status-failed; /usr/bin/git status 2>&1 | head -3; fi");
+        let dir = p.to_string_lossy().into_owned();
+        let args = ["opencode", "run", "-m", "opencode-go/glm-5.2", "--dir", &dir, "--agent", "build", "--format", "default", "hi"];
+        for mode in ["workspace-write", "read-only"] {
+            let out = fx.run(mode, &args);
+            expect(&out, &["git-status-ok"]);
+        }
+        let mut lane = vec!["workspace-write".to_string(), dir.clone(), "--".into()];
+        lane.extend(args.iter().map(|x| x.to_string()));
+        let pl = plan(&lane, &fx.home, &fx.tmp).unwrap();
+        assert!(pl.spec.hidden.is_empty() && !pl.spec.secret_files && !pl.spec.acp_locks && pl.spec.guarded == Some(Vec::new()));
+        append(&p.join(".git/config"), "[credential \"https://h\"]\n\thelper = \"!echo password=DUMMY\"\n");
+        let pl = plan(&lane, &fx.home, &fx.tmp).unwrap();
+        assert_eq!(pl.spec.hidden, [format!("{dir}/.git/config")]);
+    }
+
+    /// Findings 4 to 7 in the command wall, on a made-up home folder, only inside `sandbox-exec`: secret-named files
+    /// moved into the wall's temp folder stay unreadable and their folders can't be moved; a hooks path through a
+    /// project symlink keeps the symlink; a nested repository's hooks and credentials are kept, one git doesn't answer
+    /// for is sealed; an included settings file with a credential is hidden; names spelled with letters that fold onto
+    /// ASCII are the names they open.
+    #[test]
+    fn the_oc3_review_findings_stay_closed() {
+        if !sandbox() {
+            return;
+        }
+        let fx = Fx::new("oc3");
+        let p = canonical(&fx.proj);
+        if !git_in(&p, &["init", "-q"]) {
+            return;
+        }
+        fx.mk(&[
+            ("code/app/keys/deploy/id_rsa", "DUMMY"),
+            ("code/app/conf/tls.key", "DUMMY"),
+            ("code/app/conf/.htpasswd", "DUMMY"),
+            ("code/app/conf/\u{17F}ecrets.json", "DUMMY"),
+            ("code/app/real/hooks/pre-commit", "#!/bin/sh"),
+            ("code/app/inc.gitconfig", "[http]\n\textraHeader = Authorization: Bearer DUMMY\n"),
+            ("code/app/fake/.git/x", "DUMMY"),
+            ("code/app/plain/a.txt", "a"),
+        ]);
+        std::fs::create_dir_all(fx.tmp.join("stash")).unwrap();
+        std::fs::write(fx.tmp.join("stash/id_rsa"), "DUMMY").unwrap();
+        std::os::unix::fs::symlink("real", p.join("lnk")).unwrap();
+        git_in(&p, &["config", "core.hooksPath", "lnk/hooks"]);
+        append(&p.join(".git/config"), "[include]\n\tpath = ../inc.gitconfig\n");
+        let n = p.join("vendor/lib");
+        std::fs::create_dir_all(n.join("h")).unwrap();
+        git_in(&n, &["init", "-q"]);
+        git_in(&n, &["config", "core.hooksPath", "h"]);
+        append(&n.join(".git/config"), "[http]\n\textraHeader = Authorization: Bearer DUMMY\n");
+        let script = format!(
+            "{HELPERS}P=\"{p}\"\nr tmp-secret \"$TMPDIR/stash/id_rsa\"\nx mv-tmp-secret mv \"$TMPDIR/stash/id_rsa\" \"$TMPDIR/stash/plain\"\nx mv-keys-out mv \"$P/keys\" \"$TMPDIR/keys\"\nr keys-moved \"$TMPDIR/keys/deploy/id_rsa\"\nr long-s \"$P/conf/\u{17F}ecrets.json\"\nr long-s-ascii \"$P/conf/secrets.json\"\nr kelvin \"$P/conf/tls.\u{212A}ey\"\nr sharp-s \"$P/conf/.htpa\u{DF}wd\"\nx rm-hooks-link rm \"$P/lnk\"\nx relink-hooks ln -sfn plain \"$P/lnk\"\nw hooks \"$P/real/hooks/pre-commit\"\nx mv-real mv \"$P/real\" \"$P/real2\"\nr nested-config \"$P/vendor/lib/.git/config\"\nw nested-hooks \"$P/vendor/lib/h/pre-commit\"\nr sealed \"$P/fake/.git/x\"\nr included \"$P/inc.gitconfig\"\nr root-config \"$P/.git/config\"\nx mv-plain mv \"$P/plain\" \"$P/plain2\"\nw src \"$P/src/ok.rs\"\n",
+            p = p.display()
+        );
+        let (pl, out) = in_command_wall(&fx, &script);
+        expect(&out, &[
+            // 4(a), 4(b): the temp folder holds the secret-name rule; a secret-named file's folders don't move.
+            "read tmp-secret denied",
+            "mv-tmp-secret denied",
+            "mv-keys-out denied",
+            "read keys-moved denied",
+            // 7: letters that fold onto ASCII.
+            "read long-s denied",
+            "read long-s-ascii denied",
+            "read kelvin denied",
+            "read sharp-s denied",
+            // 5: the hooks path's symlink, its target, and a nested repository's hooks.
+            "rm-hooks-link denied",
+            "relink-hooks denied",
+            "write hooks denied",
+            "mv-real denied",
+            "write nested-hooks denied",
+            // 6: a nested repository's credentials and an included file's; the root config itself is plain.
+            "read nested-config denied",
+            "read included denied",
+            "read root-config ok",
+            "read sealed denied",
+            "mv-plain ok",
+            "write src ok",
+        ]);
+        assert!(pl.spec.hidden.iter().any(|h| h.ends_with("/fake/.git")), "{:?}", pl.spec.hidden);
+        assert_eq!(std::fs::read_link(p.join("lnk")).unwrap(), PathBuf::from("real"));
+    }
+
+    /// Finding 4(c): a folder the walk can't read makes every folder in the project guarded.
+    #[test]
+    fn an_unreadable_folder_guards_every_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let fx = Fx::new("unreadable");
+        let p = canonical(&fx.proj);
+        fx.mk(&[("code/app/pkg/AGENTS.md", "x")]);
+        std::fs::create_dir_all(p.join("locked")).unwrap();
+        assert_eq!(project_guards(&p.to_string_lossy()).unwrap().guarded, Some(vec![format!("{}/pkg", p.display())]));
+        std::fs::set_permissions(p.join("locked"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let listed = std::fs::read_dir(p.join("locked")).is_ok();
+        let g = project_guards(&p.to_string_lossy()).unwrap();
+        std::fs::set_permissions(p.join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        if !listed {
+            assert_eq!(g.guarded, None);
+        }
     }
 
     /// The real wall around a stand-in "opencode acp": the caller's pipe reaches it, its password is there, it may
