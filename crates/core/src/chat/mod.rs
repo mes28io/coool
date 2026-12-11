@@ -9,6 +9,8 @@
 //! [`claude`] / [`codex`]. No async runtime: one reader, one stderr, one writer
 //! and one waiter thread per chat, like [`crate::pty`].
 
+#[allow(dead_code)] // Wired into `Chat::launch` with the OpenCode and Antigravity providers (next piece).
+mod acp;
 mod claude;
 mod codex;
 pub mod host;
