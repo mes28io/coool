@@ -169,6 +169,28 @@ fn go_limits_due(on: bool, cli: &budget::Cli, last: u64, now: u64, gap: u64) -> 
     Some(last == 0 || now.saturating_sub(last) >= gap)
 }
 
+/// Runs one read at a time: a caller that arrives while one runs waits for it and returns without reading again,
+/// so it sees that read's result (never a stale value while a first read is in flight).
+#[derive(Default)]
+struct SingleFlight {
+    lock: Mutex<()>,
+    done: std::sync::atomic::AtomicU64,
+}
+
+impl SingleFlight {
+    /// Returns whether this call did the read.
+    fn run(&self, read: impl FnOnce()) -> bool {
+        let seen = self.done.load(Ordering::SeqCst);
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        if self.done.load(Ordering::SeqCst) != seen {
+            return false;
+        }
+        read();
+        self.done.fetch_add(1, Ordering::SeqCst);
+        true
+    }
+}
+
 /// When each helper-only CLI's usage was last read, and what failed ([`coool_core::usage_sched::Track`]).
 #[derive(Default)]
 struct AutoUsage {
@@ -219,6 +241,8 @@ pub struct State {
     helpers: Mutex<HashMap<usize, Helper>>,
     status: Mutex<Status>,
     refreshing: Mutex<bool>,
+    /// One status read at a time; a reader that arrives during one waits for it and uses its result.
+    status_flight: SingleFlight,
     /// When the usage views' refresh button last read each helper-only CLI ([`State::refresh_cli`]).
     pressed: Mutex<HashMap<coool_core::ladder::LaneCli, u64>>,
     /// A self-test: OpenCode Go's key is never read.
@@ -427,6 +451,7 @@ impl State {
                     std::thread::spawn(move || {
                         let st = app.state::<Arc<Core>>().ladder.clone();
                         st.refresh_status();
+                        let _ = app.emit("ladder-status", st.status.lock().unwrap().clone());
                     });
                 } else {
                     *r = false;
@@ -437,6 +462,11 @@ impl State {
     }
 
     fn refresh_status(&self) {
+        self.status_flight.run(|| self.read_status());
+        *self.refreshing.lock().unwrap() = false;
+    }
+
+    fn read_status(&self) {
         let claude = cli_status(Provider::Claude);
         let codex = cli_status(Provider::Codex);
         let image = self.image_cap(&codex);
@@ -1297,7 +1327,11 @@ pub fn start(core: &Arc<Core>, app: &AppHandle, dir: &Path) -> Result<(), String
         .map_err(|e| e.to_string())?;
     // Read the CLIs' status once, off the launch path.
     let c2 = app.clone();
-    std::thread::spawn(move || c2.state::<Arc<Core>>().ladder.refresh_status());
+    std::thread::spawn(move || {
+        let l = c2.state::<Arc<Core>>().ladder.clone();
+        l.refresh_status();
+        let _ = c2.emit("ladder-status", l.status.lock().unwrap().clone());
+    });
     Ok(())
 }
 
@@ -1978,6 +2012,31 @@ mod tests {
         let out = budget::Cli { logged_in: Some(false), ..ok };
         assert_eq!(put_agy(&mut s, out, vec![], None, 1_000), None);
         assert_eq!((s.antigravity_checked_ms, s.antigravity_usage.is_none()), (1_000, true));
+    }
+
+    #[test]
+    fn concurrent_status_reads_share_one_slow_read() {
+        let f = Arc::new(SingleFlight::default());
+        let value = Arc::new(Mutex::new("not installed"));
+        let reads = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let hs: Vec<_> = (0..2)
+            .map(|i| {
+                let (f, value, reads) = (f.clone(), value.clone(), reads.clone());
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(i * 50));
+                    f.run(|| {
+                        reads.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(300));
+                        *value.lock().unwrap() = "installed";
+                    });
+                    *value.lock().unwrap()
+                })
+            })
+            .collect();
+        for h in hs {
+            assert_eq!(h.join().unwrap(), "installed", "both reads see the fresh result");
+        }
+        assert_eq!(reads.load(Ordering::SeqCst), 1, "exactly one underlying read");
     }
 
     #[test]
