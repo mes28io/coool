@@ -216,6 +216,7 @@ fn live_steer(provider: Provider, model: &str, trace: &str) {
             assert!(w.all.iter().any(|e| steer_state(e, &gone) == Some((SteerState::Cancelled, None))), "withdrawn");
         }
         Provider::Codex => assert!(cancel.is_err(), "Codex can't take a note back"),
+        p @ (Provider::OpenCode | Provider::Antigravity) => panic!("{p:?} can't steer"),
     }
     assert!(w.all.iter().any(|e| matches!(e, ChatEventKind::UserMessage { steer: true, note_id: Some(n), .. } if *n == note)));
 

@@ -643,6 +643,8 @@ impl History {
                 match d.provider {
                     Provider::Claude => parse::claude_line(l, &mut d.meta, &mut sink),
                     Provider::Codex => parse::codex_line(l, &mut d.meta, &mut sink),
+                    // `walk` lists Claude Code's and Codex's files only (ProviderCaps::history).
+                    Provider::OpenCode | Provider::Antigravity => {}
                 }
             }
             n += 1;
@@ -904,6 +906,8 @@ impl History {
                     }
                 }
             },
+            // Not listed yet (see `walk`); named by the CLI if one ever is.
+            p @ (Provider::OpenCode | Provider::Antigravity) => (Where::App, p.name().into()),
         }
     }
 

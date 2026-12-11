@@ -124,13 +124,18 @@ pub(crate) fn on_sessions(rows: &[(String, coool_core::model::Session, Option<co
     if STATE.lock().map(|g| g.as_ref().is_none_or(|s| !s.shown)).unwrap_or(true) {
         return;
     }
-    let cli = |p: Provider| if p == Provider::Codex { Cli::Codex } else { Cli::Claude };
+    // The menu bar's marks are Claude Code's and Codex's; another provider's session shows without one.
+    let cli = |p: Provider| match p {
+        Provider::Claude => Some(Cli::Claude),
+        Provider::Codex => Some(Cli::Codex),
+        Provider::OpenCode | Provider::Antigravity => None,
+    };
     let ins: Vec<In> = rows
         .iter()
         .map(|(key, s, insight)| In {
             key: key.clone(),
             id: s.id.clone(),
-            cli: Some(cli(s.provider)),
+            cli: cli(s.provider),
             title: s.name.as_ref().map(|n| n.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| s.title.clone()),
             project: s.project.clone(),
             status: Some(match s.status {
@@ -149,7 +154,8 @@ pub(crate) fn on_sessions(rows: &[(String, coool_core::model::Session, Option<co
         .collect();
     let chats: Vec<ChatIn> = chats
         .iter()
-        .map(|&(id, st, running, pid, p)| ChatIn {
+        // Chats on providers without a menu bar mark aren't counted (none can start yet: `Provider::enabled`).
+        .filter_map(|&(id, st, running, pid, p)| Some(ChatIn {
             id,
             state: match st {
                 ChatState::Working => ChatRun::Working,
@@ -158,18 +164,18 @@ pub(crate) fn on_sessions(rows: &[(String, coool_core::model::Session, Option<co
             },
             running,
             pid,
-            cli: cli(p),
-        })
+            cli: cli(p)?,
+        }))
         .collect();
     let a = agents::summarize(&ins, &chats, show_automation);
     let usage: Vec<Usage> = usage
         .into_iter()
         .flatten()
-        .map(|u| Usage {
-            cli: cli(u.provider),
+        .filter_map(|u| Some(Usage {
+            cli: cli(u.provider)?,
             limits: u.windows.iter().filter(|w| w.window_minutes.is_some() && w.model.is_none()).filter_map(|w| w.used_percent.map(|p| model::Limit { label: w.label.clone(), left: (100.0 - p.clamp(0.0, 100.0)).round() as u32 })).collect(),
             stale: u.stale,
-        })
+        }))
         .collect();
     with(|s| {
         let changed = s.agents != a;

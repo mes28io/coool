@@ -412,6 +412,10 @@ impl App {
                     let args = match s.provider {
                         Provider::Claude => vec!["--resume".into(), s.id.clone()],
                         Provider::Codex => vec!["resume".into(), s.id.clone()],
+                        p @ (Provider::OpenCode | Provider::Antigravity) => {
+                            self.flash(format!("can't resume {} sessions in a terminal here", p.name()));
+                            return;
+                        }
                     };
                     self.launch(s.provider, args, &s.cwd);
                 }

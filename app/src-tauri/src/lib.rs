@@ -929,6 +929,7 @@ fn resume_session(app: AppHandle, core: State<'_, Arc<Core>>, req: ResumeArgs) -
     let args = match req.provider {
         Provider::Claude => vec!["--resume".into(), req.session_id],
         Provider::Codex => vec!["resume".into(), req.session_id],
+        p @ (Provider::OpenCode | Provider::Antigravity) => return Err(coool_core::model::Unsupported { provider: p, what: "terminal sessions" }.to_string()),
     };
     core.launch(&app, req.provider, args, &req.cwd, req.rows, req.cols)
 }
@@ -1474,6 +1475,8 @@ struct Environment {
     home: String,
     claude: Option<String>,
     codex: Option<String>,
+    /// The providers a new chat may be started on now ([`Provider::enabled`]): pickers list only these.
+    chat_providers: Vec<Provider>,
 }
 
 /// A project's recent git history for Mission control's commit trail (read-only; see
@@ -1501,6 +1504,7 @@ fn environment() -> Environment {
         home: dirs::home_dir().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default(),
         claude: env::which("claude").map(|p| p.to_string_lossy().into_owned()),
         codex: env::which("codex").map(|p| p.to_string_lossy().into_owned()),
+        chat_providers: Provider::enabled_all(),
     }
 }
 
@@ -1543,7 +1547,10 @@ fn stop_all_chats(core: State<'_, Arc<Core>>) {
 
 /// "Claude in atlas": a chat as its notifications name it.
 fn chat_title(provider: Provider, cwd: &str) -> String {
-    let name = if provider == Provider::Codex { "Codex" } else { "Claude" };
+    let name = match provider {
+        Provider::Claude => "Claude",
+        p => p.name(),
+    };
     let folder = std::path::Path::new(cwd).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
     if folder.is_empty() { name.to_string() } else { format!("{name} in {folder}") }
 }

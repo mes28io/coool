@@ -149,6 +149,8 @@ pub fn started_by(f: &Facts) -> Starter {
             Origin::User if f.entry.is_empty() && matches!(f.source, "" | "-") => Starter::Unknown,
             Origin::User => Starter::Person,
         },
+        // Their transcripts aren't read yet (ProviderCaps::history): nothing says.
+        Provider::OpenCode | Provider::Antigravity => Starter::Unknown,
     }
 }
 
@@ -159,6 +161,9 @@ const SNIFF: u64 = 256 << 10;
 /// parse gets to it (so programmatic runs never flash into view). None if the
 /// head doesn't say (the parse decides later).
 pub(crate) fn sniff(path: &Path, provider: Provider) -> Option<Origin> {
+    if !provider.caps().history {
+        return None;
+    }
     let f = fs::File::open(path).ok()?;
     let mut r = BufReader::new(f.take(SNIFF));
     let mut line = String::new();
@@ -186,6 +191,7 @@ pub(crate) fn sniff(path: &Path, provider: Provider) -> Option<Origin> {
                     return Some(claude(entrypoint.as_deref(), claude_human(&v)));
                 }
             }
+            Provider::OpenCode | Provider::Antigravity => return None,
         }
     }
     None

@@ -684,6 +684,10 @@ impl State {
 
 /// `claude --version` / `codex --version`, and whether it is logged in, from its own status command.
 fn cli_status(p: Provider) -> budget::Cli {
+    // OpenCode's and Antigravity's status runs only inside the status wall ([`opencode_status`], [`agy_status`]), never bare.
+    if matches!(p, Provider::OpenCode | Provider::Antigravity) {
+        return budget::Cli::default();
+    }
     let bin = p.binary();
     let Some(v) = run(Command::new(bin).arg("--version"), Duration::from_secs(10)) else { return budget::Cli::default() };
     let version = version_of(&v);
@@ -692,6 +696,7 @@ fn cli_status(p: Provider) -> budget::Cli {
         Provider::Codex => Some(run_both(Command::new(bin).args(["login", "status"]), Duration::from_secs(10)).is_some_and(|o| o.contains("Logged in"))),
         // JSON with `loggedIn`; only that field is read.
         Provider::Claude => run(Command::new(bin).args(["auth", "status"]), Duration::from_secs(10)).and_then(|o| serde_json::from_str::<Value>(&o).ok()).and_then(|v| v["loggedIn"].as_bool()),
+        Provider::OpenCode | Provider::Antigravity => None,
     };
     budget::Cli { installed: true, version, logged_in, plan: None }
 }
@@ -1349,12 +1354,12 @@ fn save_meta(core: &Core, id: usize) {
 fn child_ladder(l: &Launched, plan: &budget::SpawnPlan, parent: usize) -> Ladder {
     let mut c = l.ladder.clone();
     let (own, other) = if plan.provider == l.provider { (c.tiers.clone(), c.cross.clone()) } else { (c.cross.clone(), c.tiers.clone()) };
-    let other_p = match plan.provider {
-        Provider::Claude => Provider::Codex,
-        Provider::Codex => Provider::Claude,
-    };
     c.tiers = own.into_iter().filter(|t| coool_core::ladder::rank(plan.provider, &t.model) <= coool_core::ladder::rank(plan.provider, &plan.model)).collect();
-    c.cross = other.into_iter().filter(|t| budget::within(plan.provider, &plan.model, other_p, &t.model)).collect();
+    // A helper on a provider that can't lead (none is spawned as a chat today) gets no cross lane.
+    c.cross = match coool_core::ladder::cross(plan.provider) {
+        Some(other_p) => other.into_iter().filter(|t| budget::within(plan.provider, &plan.model, other_p, &t.model)).collect(),
+        None => Vec::new(),
+    };
     c.lead = plan.model.clone();
     c.helper = Some(HelperOf { parent, depth: plan.depth });
     c.swarm = false;

@@ -90,16 +90,28 @@ fn base(p: &str) -> String {
     std::path::Path::new(p).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string())
 }
 
+/// A provider as the phone's protocol names it; None for one it doesn't know (OpenCode, Antigravity).
+fn remote_cli(p: coool_core::model::Provider) -> Option<Cli> {
+    use coool_core::model::Provider;
+    match p {
+        Provider::Claude => Some(Cli::Claude),
+        Provider::Codex => Some(Cli::Codex),
+        Provider::OpenCode | Provider::Antigravity => None,
+    }
+}
+
 /// From each refresh (`Core::collect`): the sessions as the phone sees them. A self-test passes only its own
 /// sessions (the refresh already keeps to them; checked again here) plus invented ones.
 pub(crate) fn on_sessions(core: &Core, rows: &[(String, coool_core::model::Session, Option<coool_core::insights::Insight>)], waiting: &[usize]) {
-    use coool_core::model::{Provider, Status as S};
+    use coool_core::model::Status as S;
     let mut timelines = HashMap::new();
     let mut out: Vec<(SessionInfo, String, String)> = rows
         .iter()
         .filter(|(_, s, _)| core.selftest.as_ref().is_none_or(|t| t.owns(&s.cwd)))
         .filter(|(_, s, _)| s.parent.is_none())
-        .map(|(key, s, _)| {
+        // The phone's protocol knows Claude Code and Codex only (`rules::Cli`): other providers' sessions aren't sent.
+        .filter_map(|(key, s, i)| Some((key, s, i, remote_cli(s.provider)?)))
+        .map(|(key, s, _, cli)| {
             let state = if s.chat.is_some_and(|c| waiting.contains(&c)) || s.waiting_for.is_some() {
                 "waiting"
             } else {
@@ -111,7 +123,7 @@ pub(crate) fn on_sessions(core: &Core, rows: &[(String, coool_core::model::Sessi
             };
             let updated = s.updated.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
             let title: String = s.name.as_ref().map(|n| n.title.clone()).unwrap_or_else(|| s.title.clone()).chars().take(120).collect();
-            let mut info = SessionInfo::new(key, &title, &base(&s.project), if s.provider == Provider::Codex { Cli::Codex } else { Cli::Claude }, state, &s.model, updated, s.chat.is_some());
+            let mut info = SessionInfo::new(key, &title, &base(&s.project), cli, state, &s.model, updated, s.chat.is_some());
             // Minor 1: what it does right now, and the turn so far.
             if s.status == S::Busy {
                 let now = crate::remote::now_ms();

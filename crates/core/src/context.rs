@@ -1133,6 +1133,8 @@ impl Scan {
         let (needle, extra): (&[u8], Vec<&[u8]>) = match provider {
             Provider::Claude => (b"\"subtype\":\"compact_boundary\"", vec![&b"\"type\":\"api-request-shape\""[..], &b"\"type\":\"prompt_snapshot\""[..]]),
             Provider::Codex => (b"\"type\":\"compacted\"", vec![]),
+            // Never opened for these (see `ContextMaps::map`): nothing to look for.
+            Provider::OpenCode | Provider::Antigravity => (b"", vec![]),
         };
         // A Codex rollout that continues earlier files is read whole, its history first (see `crate::rollout`).
         let continues = provider == Provider::Codex && crate::rollout::head(path).is_some();
@@ -1170,6 +1172,7 @@ impl Scan {
         match provider {
             Provider::Claude => tail.for_each_line(|l| b.claude_line(l)),
             Provider::Codex => tail.for_each_line(|l| b.codex_line(l)),
+            Provider::OpenCode | Provider::Antigravity => {}
         }
     }
 }
@@ -1190,6 +1193,9 @@ impl ContextMaps {
 
     /// The map of the transcript at `path` (a session's or a subagent's) as of its latest request.
     pub fn map(&mut self, path: &Path, provider: Provider, cwd: &str) -> ContextMap {
+        if !provider.caps().history {
+            return ContextMap { note: Some(crate::model::Unsupported { provider, what: "the context map" }.to_string()), ..ContextMap::default() };
+        }
         let rewound = self.scans.get_mut(path).is_some_and(|s| s.tail.rewound());
         if rewound || self.scans.get(path).is_some_and(|s| s.provider != provider) {
             self.scans.remove(path);
@@ -1210,6 +1216,7 @@ impl ContextMaps {
             m.note = Some(match provider {
                 Provider::Claude => "No reply yet: the map appears after the first response.".into(),
                 Provider::Codex => "This rollout reports no per-request usage, so only the total is known.".into(),
+                Provider::OpenCode | Provider::Antigravity => String::new(),
             });
         }
         m
@@ -1237,6 +1244,7 @@ pub fn reported_context(path: &Path, provider: Provider) -> u64 {
             tail.for_each_line(|l| p.line(l));
             p.view().tokens.context
         }
+        Provider::OpenCode | Provider::Antigravity => 0,
     }
 }
 

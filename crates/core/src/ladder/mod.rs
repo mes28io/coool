@@ -261,9 +261,12 @@ impl LaneCli {
         match p {
             Provider::Claude => LaneCli::Claude,
             Provider::Codex => LaneCli::Codex,
+            Provider::OpenCode => LaneCli::Opencode,
+            Provider::Antigravity => LaneCli::Antigravity,
         }
     }
-    /// The chat provider it is, when it is one.
+    /// The chat provider a helper on it is started as, when it is one: Claude Code and Codex (an OpenCode or
+    /// Antigravity helper is a one-shot lane in the wall, never a chat; see [`Provider::enabled`]).
     pub fn provider(self) -> Option<Provider> {
         match self {
             LaneCli::Claude => Some(Provider::Claude),
@@ -321,17 +324,21 @@ pub enum Cli {
 }
 
 impl Cli {
-    pub fn of(p: Provider) -> Self {
-        match p {
-            Provider::Claude => Cli::Claude,
-            Provider::Codex => Cli::Codex,
-        }
-    }
     fn other_name(self) -> &'static str {
         match self {
             Cli::Claude => "Codex",
             Cli::Codex => "Claude",
         }
+    }
+}
+
+/// The other provider a Ladder lead's cross lane runs on: Claude Code and Codex for each other; None for a provider
+/// that can't lead a Ladder (ProviderCaps::ladder_lead).
+pub fn cross(p: Provider) -> Option<Provider> {
+    match p {
+        Provider::Claude => Some(Provider::Codex),
+        Provider::Codex => Some(Provider::Claude),
+        Provider::OpenCode | Provider::Antigravity => None,
     }
 }
 
@@ -348,6 +355,8 @@ pub fn rank(p: Provider, model: &str) -> Option<u8> {
             }
             None
         }
+        // Their models are ranked by capability profile (caps.rs), not by name.
+        Provider::OpenCode | Provider::Antigravity => None,
         Provider::Codex => {
             if s.contains("nano") {
                 Some(0)

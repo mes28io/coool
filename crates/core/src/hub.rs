@@ -271,6 +271,8 @@ impl Hub {
                 // A known link (a chat handed to the terminal), else the pid registry.
                 Provider::Claude if linked.is_some() => (linked, true),
                 Provider::Claude => (all.iter().position(|s| free(s) && s.pid.is_some() && s.pid == m.pid), false),
+                // No terminal sessions of these (ProviderCaps::terminal; `Managed::spawn` refuses them).
+                Provider::OpenCode | Provider::Antigravity => (None, false),
                 // Codex has no pid registry: a link made earlier, else the session
                 // being resumed, else the first session started in that folder after
                 // this PTY was launched; as a last resort the freshest one there.
@@ -412,6 +414,7 @@ impl Hub {
         let lanes_of = |s: &Session| match s.provider {
             Provider::Claude => self.claude.lanes(&s.id),
             Provider::Codex => codex.get(&s.id).map(|v| v.lanes.clone()).unwrap_or_default(),
+            Provider::OpenCode | Provider::Antigravity => Vec::new(),
         };
         // (parent index, lane)
         let lanes: Vec<(usize, crate::lanes::Lane)> = all.iter().enumerate().flat_map(|(i, s)| lanes_of(s).into_iter().map(move |l| (i, l))).collect();
@@ -426,6 +429,7 @@ impl Hub {
                 match s.provider {
                     Provider::Claude => self.claude.child(s),
                     Provider::Codex => codex.get(&s.id).map(|v| CodexSource::child(s, v)).unwrap_or_default(),
+                    Provider::OpenCode | Provider::Antigravity => Default::default(),
                 }
             })
             .collect();
@@ -494,6 +498,7 @@ impl Hub {
                 let lanes = match s.provider {
                     Provider::Claude => self.claude.lanes(&s.id),
                     Provider::Codex => self.codex.views().get(&s.id).map(|v| v.lanes.clone()).unwrap_or_default(),
+                    Provider::OpenCode | Provider::Antigravity => Vec::new(),
                 };
                 for sh in &mut s.shells {
                     sh.label = crate::lanes::shell_label(&sh.command, &lanes);
@@ -529,6 +534,8 @@ impl Hub {
         match provider {
             Provider::Claude => self.claude.transcript(session, agent),
             Provider::Codex => self.codex.transcript(agent.unwrap_or(session)),
+            // coool doesn't read these CLIs' session stores yet (ProviderCaps::history).
+            Provider::OpenCode | Provider::Antigravity => None,
         }
     }
 
@@ -551,6 +558,7 @@ impl Hub {
         let kind = match provider {
             Provider::Claude => crate::loader::Kind::Claude,
             Provider::Codex => crate::loader::Kind::Codex,
+            p @ (Provider::OpenCode | Provider::Antigravity) => return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, Unsupported { provider: p, what: "transcripts" })),
         };
         crate::loader::full_activity(path, kind)
     }
@@ -645,6 +653,7 @@ impl Hub {
                 match c.provider {
                     Provider::Claude => crate::chat::resume_at_once(&sid, at),
                     Provider::Codex => *ticket.lock().unwrap_or_else(|e| e.into_inner()) = Some(crate::chat::revert_once(&sid, at)),
+                    p @ (Provider::OpenCode | Provider::Antigravity) => return Err(Unsupported { provider: p, what: "rewinding the conversation" }.into()),
                 }
                 cut = Some(sid);
             }
@@ -837,6 +846,9 @@ impl Hub {
     /// session), then resume the same session in a new PTY. Returns the PTY index.
     pub fn open_chat_in_terminal(&mut self, id: usize, rows: u16, cols: u16) -> Result<usize> {
         let c = self.chat_mut(id).context("no such chat")?;
+        if !c.provider.caps().terminal {
+            return Err(Unsupported { provider: c.provider, what: "continuing in a terminal" }.into());
+        }
         let sid = c.session_id().context("the chat has no session yet")?;
         let (provider, cwd) = (c.provider, c.cwd.clone());
         // Claude Platform: the terminal goes on billing the chat's key, through the same helper as the chat.
@@ -852,6 +864,7 @@ impl Hub {
         let mut args = match provider {
             Provider::Claude => vec!["--resume".to_string(), sid.clone()],
             Provider::Codex => vec!["resume".to_string(), sid.clone()],
+            p @ (Provider::OpenCode | Provider::Antigravity) => return Err(Unsupported { provider: p, what: "continuing in a terminal" }.into()),
         };
         args.extend(account_args);
         let m = Managed::spawn_env(provider, &args, &cwd, rows, cols, &[])?;

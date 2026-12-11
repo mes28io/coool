@@ -4,12 +4,13 @@
 //! - Claude Code: `claude -p --input-format stream-json --output-format stream-json`
 //!   (one long-lived process; user turns and control requests on stdin).
 //! - Codex: `codex app-server` (JSON-RPC 2.0 over stdio).
+//! - OpenCode and Antigravity: ACP ([`acp`]), behind [`Provider::enabled`] and coool's wall (not available yet:
+//!   see [`acp::walled`]).
 //!
 //! Frontends only ever see [`ChatEvent`]s; the wire formats stay in
 //! [`claude`] / [`codex`]. No async runtime: one reader, one stderr, one writer
 //! and one waiter thread per chat, like [`crate::pty`].
 
-#[allow(dead_code)] // Wired into `Chat::launch` with the OpenCode and Antigravity providers (next piece).
 mod acp;
 mod claude;
 mod codex;
@@ -25,7 +26,7 @@ pub fn forget_cut(session: &str) {
     codex::take_revert(session);
 }
 
-use crate::model::{Provider, Tokens};
+use crate::model::{Provider, Tokens, Unsupported};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -913,6 +914,7 @@ impl Chat {
     /// [`Self::start`]; with `reuse`, the CLI starts again in that chat (a restart, see [`Self::restart_options`]):
     /// its events, numbering and readers carry on. The earlier process must have exited.
     pub(crate) fn start_into(id: usize, opts: ChatOptions, client_name: &str, mcp: &[McpServer], ladder_root: Option<&std::path::Path>, reuse: Option<&ChatHandle>) -> Result<Self> {
+        Self::can_start(&opts)?;
         // MCP servers never ride on the command line (their env holds the chat's device token, and `ps` shows any
         // process's arguments to this user): Claude Code reads them from a private file, removed as soon as the CLI
         // has started (its first output) or exited; Codex gets the env values in its own environment.
@@ -945,7 +947,15 @@ impl Chat {
             },
             _ => Vec::new(),
         };
-        let (backend, program, mut args) = Self::launch(&opts, client_name, mcp, ladder_root, mcp_file.as_deref());
+        let (backend, program, mut args) = match Self::launch(&opts, client_name, mcp, ladder_root, mcp_file.as_deref()) {
+            Ok(l) => l,
+            Err(e) => {
+                if let Some(p) = &mcp_file {
+                    let _ = std::fs::remove_file(p);
+                }
+                return Err(e.into());
+            }
+        };
         args.extend(account_args);
         let r = Self::spawn_into(id, opts.provider, &opts.cwd, program, &args, &env, mcp_file.clone(), backend, reuse);
         if r.is_err()
@@ -959,6 +969,35 @@ impl Chat {
             c.mcp = mcp.to_vec();
             c
         })
+    }
+
+    /// Whether a chat with these options may start: the provider is on ([`Provider::enabled`]) and has what the
+    /// options ask for ([`Provider::caps`]). A typed [`Unsupported`] otherwise, before anything is written or run.
+    pub(crate) fn can_start(opts: &ChatOptions) -> std::result::Result<(), Unsupported> {
+        Self::can_start_when(opts, opts.provider.enabled())
+    }
+
+    fn can_start_when(opts: &ChatOptions, enabled: bool) -> std::result::Result<(), Unsupported> {
+        let p = opts.provider;
+        let no = |what| Err(Unsupported { provider: p, what });
+        if !enabled {
+            return no("starting chats in this build");
+        }
+        let caps = p.caps();
+        if opts.fork.is_some() && !caps.fork {
+            return no("forking a conversation");
+        }
+        if opts.resume.is_some() && !caps.resume {
+            return no("resuming a conversation");
+        }
+        if opts.ladder.is_some() && !caps.ladder_lead {
+            return no("leading a Ladder");
+        }
+        // (A Codex chat's account is ignored, as before: the app only sets it for Claude Code.)
+        if opts.account.is_some() && matches!(p, Provider::OpenCode | Provider::Antigravity) {
+            return no("Claude Platform API keys");
+        }
+        Ok(())
     }
 
     /// What the Context panel shows coool added (crate::chatctx): the arguments as passed, what coool adds to Codex's
@@ -984,8 +1023,8 @@ impl Chat {
 
     /// The backend, program and arguments a chat starts with (unit-tested: nothing runs). `mcp_file`: where Claude
     /// Code's MCP config is written (see [`Self::start`]).
-    pub(crate) fn launch(opts: &ChatOptions, client_name: &str, mcp: &[McpServer], ladder_root: Option<&std::path::Path>, mcp_file: Option<&std::path::Path>) -> (Box<dyn Backend>, &'static str, Vec<String>) {
-        match opts.provider {
+    pub(crate) fn launch(opts: &ChatOptions, client_name: &str, mcp: &[McpServer], ladder_root: Option<&std::path::Path>, mcp_file: Option<&std::path::Path>) -> std::result::Result<(Box<dyn Backend>, &'static str, Vec<String>), Unsupported> {
+        Ok(match opts.provider {
             Provider::Claude => {
                 let b = claude::Claude::new(opts);
                 let mut args = b.args();
@@ -1016,7 +1055,19 @@ impl Chat {
                 }
                 (Box::new(b), "codex", args)
             }
-        }
+            Provider::OpenCode => Self::launch_acp(acp::Flavor::OpenCode, opts, mcp)?,
+            Provider::Antigravity => Self::launch_acp(acp::Flavor::Antigravity, opts, mcp)?,
+        })
+    }
+
+    /// An ACP chat (OpenCode, Antigravity): the backend answers the CLI's permission requests with coool's policy and
+    /// the CLI runs inside coool's wall, never bare. The wall can't run an ACP server yet ([`acp::walled`]), so this is
+    /// a typed refusal for now.
+    fn launch_acp(flavor: acp::Flavor, opts: &ChatOptions, mcp: &[McpServer]) -> std::result::Result<(Box<dyn Backend>, &'static str, Vec<String>), Unsupported> {
+        let backend = acp::Acp::new(flavor, opts, mcp);
+        let l = acp::launch(flavor, &opts.cwd, acp::free_port(), &acp::password());
+        let (program, args) = acp::walled(opts.provider, &l)?;
+        Ok((Box::new(backend), program, args))
     }
 
     #[cfg(test)]
@@ -1065,7 +1116,7 @@ impl Chat {
                     let _ = x.tx.send(ExternalAnswer::Cancelled("the chat was restarted".into()));
                 }
                 sh.push(ChatEventKind::Restarted);
-                let name = if provider == Provider::Claude { "Claude Code" } else { "Codex" };
+                let name = provider.name();
                 sh.push(ChatEventKind::notice(NoticeLevel::Info, format!("Restarted {name} on this conversation: it read its settings, MCP servers and instructions again.")));
                 drop(sh);
                 h.shared.clone()
@@ -1975,8 +2026,41 @@ mod tests {
         let tiers = match provider {
             Provider::Claude => vec![Tier { role: Role::Mid, model: "sonnet".into(), label: "Sonnet 4.6".into() }, Tier { role: Role::Small, model: "haiku".into(), label: "Haiku 4.5".into() }],
             Provider::Codex => vec![Tier { role: Role::Small, model: "gpt-5.6-luna".into(), label: "GPT-5.6-Luna".into() }],
+            Provider::OpenCode | Provider::Antigravity => Vec::new(),
         };
         ChatOptions { provider, cwd: cwd.into(), resume: None, model: None, permission_mode: None, ladder: on.then(|| Ladder { tiers, max_parallel: 3, verify_tests: true, ..Default::default() }), context: None, account: None, fork: None }
+    }
+
+    /// OpenCode and Antigravity chats: off unless the gate is on; on, what they can't do is refused by name, and the
+    /// launch builds the ACP backend but stops at the wall (never a bare `opencode acp` / `agy acp`). Nothing runs.
+    #[test]
+    fn acp_chats_are_gated_and_never_launch_bare() {
+        for p in [Provider::OpenCode, Provider::Antigravity] {
+            let o = ladder_opts(p, "/tmp", false);
+            if std::env::var_os("COOOL_ACP_CHATS").is_none() {
+                assert_eq!(Chat::can_start(&o), Err(Unsupported { provider: p, what: "starting chats in this build" }));
+                assert!(Chat::start(1, o.clone(), "coool", &[], None).is_err());
+            }
+            assert_eq!(Chat::can_start_when(&o, false), Err(Unsupported { provider: p, what: "starting chats in this build" }));
+            assert_eq!(Chat::can_start_when(&o, true), Ok(()));
+            let resumed = ChatOptions { resume: Some("ses_1".into()), ..o.clone() };
+            assert_eq!(Chat::can_start_when(&resumed, true), Ok(()));
+            let forked = ChatOptions { fork: Some(Fork::default()), ..resumed.clone() };
+            assert_eq!(Chat::can_start_when(&forked, true).unwrap_err().what, "forking a conversation");
+            assert_eq!(Chat::can_start_when(&ladder_opts(p, "/tmp", true), true).unwrap_err().what, "leading a Ladder");
+            let keyed = ChatOptions { account: Some("k".into()), ..o.clone() };
+            assert_eq!(Chat::can_start_when(&keyed, true).unwrap_err().what, "Claude Platform API keys");
+            match Chat::launch(&o, "coool", &[], None, None) {
+                Err(e) => assert_eq!(e, Unsupported { provider: p, what: "starting inside coool's wall" }),
+                Ok((_, prog, args)) => panic!("{p:?} launched {prog} {args:?}"),
+            }
+        }
+        // Claude Code and Codex start as before.
+        for p in [Provider::Claude, Provider::Codex] {
+            assert_eq!(Chat::can_start(&ladder_opts(p, "/tmp", true)), Ok(()));
+            let forked = ChatOptions { resume: Some("s".into()), fork: Some(Fork::default()), ..ladder_opts(p, "/tmp", false) };
+            assert_eq!(Chat::can_start(&forked), Ok(()));
+        }
     }
 
     /// Ladder at launch (APP_SPEC "Ladder"): on adds the CLI's own per-launch flags, off adds nothing, and nothing is
@@ -1991,12 +2075,12 @@ mod tests {
         let p = proj.to_str().unwrap();
         let has = |a: &[String], pre: &str| a.iter().any(|x| x.starts_with(pre));
 
-        let (_, prog, off) = Chat::launch(&ladder_opts(Provider::Claude, p, false), "coool", &[], Some(&root), None);
+        let (_, prog, off) = Chat::launch(&ladder_opts(Provider::Claude, p, false), "coool", &[], Some(&root), None).unwrap();
         assert_eq!(prog, "claude");
         assert!(!has(&off, "--append-system-prompt") && !has(&off, "--plugin-dir"));
         assert!(!root.exists(), "off writes nothing");
 
-        let (_, _, on) = Chat::launch(&ladder_opts(Provider::Claude, p, true), "coool", &[], Some(&root), None);
+        let (_, _, on) = Chat::launch(&ladder_opts(Provider::Claude, p, true), "coool", &[], Some(&root), None).unwrap();
         let policy = on.iter().find(|x| x.starts_with("--append-system-prompt=")).unwrap();
         assert!(policy.contains("  mid Sonnet 4.6 (`sonnet`)") && policy.contains("at most 3 at once"));
         let dir = on.iter().find_map(|x| x.strip_prefix("--plugin-dir=")).unwrap();
@@ -2006,10 +2090,10 @@ mod tests {
         assert_eq!(perm(&on), perm(&off));
         assert!(!on.iter().any(|x| x == "--dangerously-skip-permissions"));
 
-        let (_, prog, coff) = Chat::launch(&ladder_opts(Provider::Codex, p, false), "coool", &[], Some(&root), None);
+        let (_, prog, coff) = Chat::launch(&ladder_opts(Provider::Codex, p, false), "coool", &[], Some(&root), None).unwrap();
         assert_eq!(prog, "codex");
         assert_eq!(coff, vec!["app-server"]);
-        let (_, _, con) = Chat::launch(&ladder_opts(Provider::Codex, p, true), "coool", &[], Some(&root), None);
+        let (_, _, con) = Chat::launch(&ladder_opts(Provider::Codex, p, true), "coool", &[], Some(&root), None).unwrap();
         assert_eq!(con, vec!["app-server", "-c", "agents.max_threads=3", "-c", "agents.max_depth=2", "-c", "agents.default_subagent_model=\"gpt-5.6-luna\""]);
         assert!(!con.iter().any(|x| x.contains("approval") || x.contains("sandbox")));
 
@@ -2036,7 +2120,7 @@ mod tests {
         o.context = Some(AgentContext { browser: true, view3d: true, ..Default::default() });
         let file = std::path::Path::new("/private/coool-mcp/x.json");
         let prompt = |servers: &[McpServer]| {
-            let (_, _, a) = Chat::launch(&o, "coool", servers, None, Some(file));
+            let (_, _, a) = Chat::launch(&o, "coool", servers, None, Some(file)).unwrap();
             a.into_iter().find(|x| x.starts_with("--append-system-prompt=")).unwrap_or_default()
         };
         assert!(!prompt(&[srv("coool-device")]).contains("3D panel"));
@@ -2064,7 +2148,7 @@ mod tests {
                     o.context = ctx_on.then(|| has.clone());
                     let servers: &[McpServer] = if devices { &mcp } else { &[] };
                     let file = std::path::Path::new("/private/coool-mcp/x.json");
-                    let (_, _, a) = Chat::launch(&o, "coool", servers, Some(&tmp.join("data")), devices.then_some(file));
+                    let (_, _, a) = Chat::launch(&o, "coool", servers, Some(&tmp.join("data")), devices.then_some(file)).unwrap();
                     let prompts: Vec<&String> = a.iter().filter(|x| x.starts_with("--append-system-prompt=")).collect();
                     assert!(prompts.len() <= 1, "{what}: one flag at most: {prompts:?}");
                     let text = prompts.first().map(|s| s.as_str()).unwrap_or("");
@@ -2082,7 +2166,7 @@ mod tests {
 
                     let mut o = ladder_opts(Provider::Codex, p, ladder_on);
                     o.context = ctx_on.then(|| has.clone());
-                    let (mut b, _, args) = Chat::launch(&o, "coool", servers, None, None);
+                    let (mut b, _, args) = Chat::launch(&o, "coool", servers, None, None).unwrap();
                     assert!(!args.iter().any(|x| x.contains("# coool\n")), "{what}: never on the command line");
                     let mut out = Out::default();
                     b.start(&mut out);
@@ -2197,9 +2281,9 @@ mod tests {
             tool_timeout_sec: Some(900),
         }];
         let file = std::path::Path::new("/private/coool-mcp/1-2.json");
-        let (_, _, a) = Chat::launch(&ladder_opts(Provider::Claude, "/", false), "coool", &mcp, None, Some(file));
+        let (_, _, a) = Chat::launch(&ladder_opts(Provider::Claude, "/", false), "coool", &mcp, None, Some(file)).unwrap();
         assert!(a.iter().any(|x| x == "--mcp-config=/private/coool-mcp/1-2.json"), "{a:?}");
-        let (_, _, b) = Chat::launch(&ladder_opts(Provider::Codex, "/", false), "coool", &mcp, None, None);
+        let (_, _, b) = Chat::launch(&ladder_opts(Provider::Codex, "/", false), "coool", &mcp, None, None).unwrap();
         assert!(b.iter().any(|x| x.contains("mcp_servers.coool-device.env_vars=")), "{b:?}");
         for x in a.iter().chain(&b) {
             assert!(!x.contains("0123456789abcdef-token"), "token in argv: {x}");

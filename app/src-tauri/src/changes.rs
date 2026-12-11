@@ -43,6 +43,8 @@ fn sources(core: &Core, t: &Target) -> Vec<Source> {
     let kind = match t.provider {
         Provider::Claude => Kind::Claude,
         Provider::Codex => Kind::Codex,
+        // No transcript coool reads (ProviderCaps::history): no sources, so "not known yet".
+        Provider::OpenCode | Provider::Antigravity => return Vec::new(),
     };
     let mut out = Vec::new();
     if let Some(p) = hub.transcript_path(t.provider, &t.session_id, None) {
