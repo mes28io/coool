@@ -105,7 +105,7 @@ export function TabBar() {
             >
               +{plan.folded.length}
             </button>
-            <Popover open={more} onClose={closeMore} align="start" width={280} className="max-h-[min(420px,calc(100vh-80px))] overflow-y-auto">
+            <Popover open={more} onClose={closeMore} align="end" width={280} className="max-h-[min(420px,calc(100vh-80px))] overflow-y-auto">
               <div className="p-1" data-tab-more-list>
                 {plan.folded.map((i) => (
                   <FoldedRow key={tabs[i].id} tab={tabs[i]} index={i} onDone={closeMore} />
