@@ -10,6 +10,7 @@
 //! - [`first_choices`]: the first lane per role in words, for the policy at launch.
 //! - [`parse_opencode_stats`] / [`parse_agy_usage`]: what the helper-only CLIs say of their own use (OpenCode's
 //!   local spend from `opencode stats`; Antigravity's limits from `agy usage --json` when its shape is recognised).
+//!   OpenCode Go's own limits come from opencode.ai ([`crate::opencode_go`]) and count like any other window.
 //! - [`spawn_check`]: the `spawn` tool's limits: depth, concurrency, model (never above the caller), budget and
 //!   permissions (never wider than the caller's; Bypass only when the caller runs in it and the person allowed it for
 //!   helpers).
@@ -95,6 +96,11 @@ pub struct Inputs {
     pub usage_antigravity: Vec<UsageWindow>,
     /// OpenCode's own local statistics (`opencode stats --days 30`): information only, never a limit.
     pub opencode_spend: Option<LocalSpend>,
+    /// OpenCode Go's 5-hour, weekly and monthly limits from opencode.ai ([`crate::opencode_go`]); empty: not read
+    /// (off, not signed in, or the reading failed: usage unknown).
+    pub usage_opencode: Vec<UsageWindow>,
+    /// Why OpenCode Go's limits couldn't be read (never the key).
+    pub opencode_usage_error: Option<String>,
     pub image: ImageCap,
     /// `ffmpeg` is on the login PATH (for `can video`'s alternative: frames read as images).
     pub ffmpeg: bool,
@@ -122,9 +128,10 @@ impl Inputs {
             _ => None,
         }
     }
-    /// The limit windows coool can read of a CLI (OpenCode prints none; Antigravity's only when recognised).
+    /// The limit windows coool can read of a CLI (OpenCode Go's from opencode.ai; Antigravity's only when recognised).
     fn lane_windows(&self, c: LaneCli) -> &[UsageWindow] {
         match c {
+            LaneCli::Opencode => &self.usage_opencode,
             LaneCli::Antigravity => &self.usage_antigravity,
             _ => self.lane_usage(c).map(|u| u.windows.as_slice()).unwrap_or(&[]),
         }
@@ -200,7 +207,10 @@ fn account(i: &Inputs, c: LaneCli) -> Value {
         "plan": u.and_then(|u| u.plan.clone()).or_else(|| cli.plan.clone()),
         "windows": windows,
         "usage": if r.known { Value::Null } else { json!("unknown") },
-        "usage_error": u.and_then(|u| u.error.clone()),
+        "usage_error": match c {
+            LaneCli::Opencode => i.opencode_usage_error.clone(),
+            _ => u.and_then(|u| u.error.clone()),
+        },
         "local_activity": local,
         "room": r.why,
     })
@@ -247,7 +257,7 @@ pub fn snapshot(now_ms: u64, accounts: &[(&str, Option<&PlanUsage>)], load: &Loa
 }
 
 /// OpenCode's own statistics over a span of days (`opencode stats --days N`, local: no prompt is sent). Information
-/// only: OpenCode Go's plan limits can't be read without its API key, which coool never reads.
+/// only, never a limit (OpenCode Go's limits are its windows, read from opencode.ai: [`crate::opencode_go`]).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LocalSpend {
     pub days: u32,
@@ -866,6 +876,8 @@ mod tests {
             usage_codex: Some(usage(Provider::Codex, "Plus", 4.0)),
             usage_antigravity: Vec::new(),
             opencode_spend: None,
+            usage_opencode: Vec::new(),
+            opencode_usage_error: None,
             image: ImageCap { version: Some("0.171.0".into()), available: Some(true) },
             ffmpeg: false,
             load: Load { load1: 3.0, cores: 12, thermal: "nominal".into(), ..Default::default() },
@@ -1202,6 +1214,42 @@ mod tests {
         let mut a = spread();
         a.usage_antigravity = vec![win("Gemini 4 Neon", 96.0, 3_600_000)];
         assert!(preflight(&a, Lane::Helper(LaneCli::Antigravity)).reason.contains("usage too low"));
+    }
+
+    #[test]
+    fn opencode_go_limits_count_like_the_others() {
+        // opencode.ai's answer, read by the same parser the app uses.
+        let now = crate::util::parse_rfc3339_ms("2026-11-21T14:00:00Z").unwrap();
+        let answer = r#"{"usage":{"rolling":{"status":"ok","percent":10,"resetsAt":"2026-11-21T15:00:00.000Z"},"weekly":{"status":"ok","percent":20,"resetsAt":"2026-11-23T00:00:00.000Z"},"monthly":{"status":"ok","percent":30,"resetsAt":"2026-12-01T00:00:00.000Z"}}}"#;
+        let mut i = spread();
+        i.now_ms = now;
+        i.usage_opencode = crate::opencode_go::parse_usage(answer, now).unwrap();
+        let r = report(&i);
+        let o = &r["accounts"]["opencode"];
+        assert_eq!(o["usage"], Value::Null, "a reading: no longer unknown");
+        assert_eq!(o["windows"].as_array().unwrap().iter().map(|w| w["window"].as_str().unwrap()).collect::<Vec<_>>(), ["5-hour", "Weekly", "Monthly"]);
+        assert_eq!(o["windows"][0]["used_percent"], 10.0);
+        assert_eq!(o["windows"][0]["resets"], "in 1 h 0 min");
+        let room = room(&i, LaneCli::Opencode);
+        assert!(room.ok && room.known, "{room:?}");
+        assert!(!r["exec"]["why"].as_str().unwrap_or("").contains("OpenCode: usage unknown"));
+        let v = preflight(&i, Lane::Helper(LaneCli::Opencode));
+        assert!(v.ok && v.reason == "OpenCode is ready", "{v:?}");
+        // A spent window (rate-limited): no, with when it resets.
+        let spent = answer.replace(r#""status":"ok","percent":20"#, r#""status":"rate-limited","percent":100"#);
+        i.usage_opencode = crate::opencode_go::parse_usage(&spent, now).unwrap();
+        let v = preflight(&i, Lane::Helper(LaneCli::Opencode));
+        assert!(!v.ok && v.reason.contains("OpenCode usage too low: Weekly is at 100% used") && v.reason.contains("it resets in 34 h 0 min"), "{v:?}");
+        assert!(v.instead.contains("wait for the reset (in 34 h 0 min)"), "{v:?}");
+        let r = route(&i);
+        assert!(!order(&r, "exec").contains(&"opencode".to_string()) && r["exec"]["why"].as_str().unwrap().contains("left out: OpenCode usage too low"), "{r}");
+        // A reading that failed: usage unknown as before, and the reason (never a key) in its account.
+        i.usage_opencode.clear();
+        i.opencode_usage_error = Some(crate::opencode_go::Failure::Refused.line());
+        let r = report(&i);
+        assert_eq!(r["accounts"]["opencode"]["usage"], "unknown");
+        assert!(r["accounts"]["opencode"]["usage_error"].as_str().unwrap().contains("refused the OpenCode Go key"));
+        assert!(preflight(&i, Lane::Helper(LaneCli::Opencode)).reason.contains("usage unknown"));
     }
 
     #[test]

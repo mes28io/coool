@@ -506,7 +506,11 @@ pub(crate) fn plan_rows(st: &crate::ladder::Status) -> Vec<PlanRow> {
         None => "Sign-in unknown".to_string(),
     };
     if st.opencode.installed {
+        // OpenCode Go's limits when opencode.ai gave them (a window past its reset has no number), else its local spend.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+        let ws: Vec<String> = coool_core::opencode_go::current(st.opencode_usage.as_deref().unwrap_or_default(), now).iter().filter_map(|w| w.used_percent.map(|p| format!("{} {}% left", w.label, (100.0 - p.clamp(0.0, 100.0)).round()))).collect();
         let detail = match &st.opencode_spend {
+            _ if !ws.is_empty() => ws.join(" · "),
             Some(s) => model::capital(&s.line()),
             None => "Usage can't be read from here".into(),
         };
