@@ -57,6 +57,7 @@ function state(cwd: string): ShipState {
     upstream_branch: main || pushed || s === "open" ? branch : null,
     upstream_known: true,
     ahead,
+    ahead_known: true,
     over_default: main ? 0 : 2,
     default_branch: "main",
     gh: s === "signedout" ? ("signed_out" as const) : ("ready" as const),

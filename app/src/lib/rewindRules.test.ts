@@ -55,7 +55,10 @@ test("the agent's note after files only, and what undo can take back", () => {
   const still = stillThere(plan, { refused: [["b.ts", "changed"]], failed: [["c.ts", "no"]] });
   assert.deepEqual(still, ["sub", "b.ts", "c.ts"]);
   const n = filesOnlyNote(3, "add the parser", still);
-  assert.match(n, /except in these files, which are still as the later turns left them: sub, b\.ts, c\.ts\./);
+  // Peer review 3 #14: "left as it is", never a claim about who changed it (a refusal may mean the person just did).
+  assert.match(n, /except in these files, which were left as they are: sub, b\.ts, c\.ts\./);
+  assert.doesNotMatch(n, /later turns left/);
+  assert.match(filesOnlyNote(3, "p", ["one.ts"]), /except in this file, which was left as it is: one\.ts\./);
   assert.doesNotMatch(filesOnlyNote(3, "p", ["one.ts"]), /these files/);
   assert.equal(undoable([]), null);
   assert.equal(undoable([rw(1, 2)])?.from, 1);

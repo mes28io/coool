@@ -26,6 +26,27 @@ pub enum Gh {
     Ready,
 }
 
+/// A push URL in full (a credential may be in it): only ever an argument to git. Its Debug is redacted and it is
+/// never serialized (the fields holding it are `#[serde(skip)]`).
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct SecretUrl(String);
+
+impl SecretUrl {
+    pub fn new(u: impl Into<String>) -> Self {
+        SecretUrl(u.into())
+    }
+    /// The URL itself, to pass to git: never into a message.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for SecretUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SecretUrl({:?})", redact_url(&self.0))
+    }
+}
+
 /// A repository as the ship actions see it (local reads; `gh` and `pr` filled in by the caller).
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct RepoState {
@@ -45,6 +66,10 @@ pub struct RepoState {
     /// That URL in full, keyed with this launch's secret ([`crate::util::keyed_hash`]): what an offer is checked
     /// against, so a change of credential or of anything else counts, while the URL itself stays here.
     pub remote_url_id: Option<String>,
+    /// That URL in full: what the push (and the PR's `ls-remote` check) goes to, so it goes where was shown, not
+    /// wherever the remote's name points by then. Never serialized; redacted in Debug.
+    #[serde(skip)]
+    pub push_url: Option<SecretUrl>,
     /// How many URLs a push to `remote` goes to (several `pushurl` / `url` entries: git pushes to each; coool doesn't).
     pub push_urls: u32,
     /// The push URL is on github.com.
@@ -66,10 +91,13 @@ pub struct RepoState {
     pub upstream_branch: Option<String>,
     /// The upstream's remote-tracking ref exists locally.
     pub upstream_known: bool,
-    /// Commits a push would send.
+    /// Commits a push would send (0 when `ahead_known` is false: then it isn't known).
     pub ahead: u32,
+    /// `ahead` was counted (git answered). False: coool couldn't count, and offers no push or PR.
+    pub ahead_known: bool,
     /// Commits the upstream has that the branch doesn't (a PR from it would carry commits nobody reviewed here).
-    pub behind: u32,
+    /// None: unknown (no upstream, no remote-tracking ref for it, or the count failed).
+    pub behind: Option<u32>,
     /// The tree of what is staged (`git write-tree` of a copy of the index): what a commit from here would hold.
     pub index_tree: Option<String>,
     /// Commits on the branch that the remote's default branch doesn't have (what a PR would contain).
@@ -187,7 +215,7 @@ fn owner_name(path: &str) -> Option<String> {
     let p = path.strip_suffix('/').unwrap_or(path);
     let p = p.strip_suffix(".git").unwrap_or(p);
     let (owner, name) = p.split_once('/')?;
-    (gh_name_ok(owner) && gh_name_ok(name) && name != ".git").then(|| format!("{owner}/{name}"))
+    (gh_owner_ok(owner) && gh_repo_ok(name)).then(|| format!("{owner}/{name}"))
 }
 
 /// The remote on github.com: https (port 443 only) or http, ssh (any port), git, or scp-style.
@@ -207,9 +235,17 @@ pub fn is_github_url(u: &str) -> bool {
     github_parts(u).is_some()
 }
 
-/// A GitHub owner or repository name as coool passes it to gh.
-fn gh_name_ok(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 100 && !s.starts_with(['-', '.']) && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+/// A GitHub owner (user or organization): letters, digits and hyphens, starting with a letter or digit (GitHub's
+/// sign-up rule; older accounts may end in a hyphen or have two in a row), plus the `_shortcode` an Enterprise Managed
+/// User's name carries. Never a dot, so no owner is `.git` or ends in it.
+fn gh_owner_ok(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.starts_with(|c: char| c.is_ascii_alphanumeric()) && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+}
+
+/// A GitHub repository name: letters, digits, `-`, `_` and `.`, at most 100; it may start with a dot (`.github`) but
+/// isn't `.`, `..` or `.git`, and never starts with `-` (it could pass for an option).
+fn gh_repo_ok(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 100 && !s.starts_with('-') && !matches!(s, "." | ".." | ".git") && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 /// "owner/name" for a github.com remote URL (`.git` and a trailing `/` dropped), None for anything else (another
@@ -218,39 +254,21 @@ pub fn github_repo(u: &str) -> Option<String> {
     owner_name(&github_parts(u)?.path)
 }
 
-/// `u` with its userinfo (`user:password@`, `token@`) replaced by `***@`, so a credential in a remote URL is never
-/// shown; scp-style `git@host:` (a user name, no secret) stays.
+/// `u` with its userinfo (`user:password@`, `token@`) as `***@` and its query string as `?***`, so a credential in a
+/// remote URL is never shown; scp-style `git@host:` (a user name, no secret) stays ([`crate::util::redact_url`]).
 pub fn redact_url(u: &str) -> String {
-    redact_text(u)
+    crate::util::redact_url(u)
 }
 
-/// Every `scheme://userinfo@` in `s` (a URL inside a message, git's or gh's output) with the userinfo as `***`.
+/// Every URL's userinfo and query string in `s` (a message, git's or gh's output) as `***` ([`crate::util::redact`]).
 pub fn redact_text(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(i) = rest.find("://") {
-        let (head, tail) = rest.split_at(i + 3);
-        out.push_str(head);
-        // The authority: up to the first '/', whitespace or quote.
-        let end = tail.find(|c: char| c == '/' || c.is_whitespace() || matches!(c, '\'' | '"' | '<' | '>' | '`')).unwrap_or(tail.len());
-        let auth = &tail[..end];
-        match auth.rfind('@') {
-            Some(at) => {
-                out.push_str("***");
-                out.push_str(&auth[at..]);
-            }
-            None => out.push_str(auth),
-        }
-        rest = &tail[end..];
-    }
-    out.push_str(rest);
-    out
+    crate::util::redact(s)
 }
 
 /// A `gh-resolved` value or a typed "owner/name": Some when it is one.
 pub fn repo_name(s: &str) -> Option<String> {
     let (o, n) = s.trim().split_once('/')?;
-    (gh_name_ok(o) && gh_name_ok(n)).then(|| format!("{o}/{n}"))
+    (gh_owner_ok(o) && gh_repo_ok(n)).then(|| format!("{o}/{n}"))
 }
 
 /// Where a pull request from `repo` (the push's GitHub repository) opens and with which head: `resolved` is the
@@ -443,15 +461,29 @@ pub fn offers(s: &RepoState) -> Vec<Offer> {
         }
         return v;
     }
+    if !s.ahead_known && s.branch.is_some() && s.head.is_some() {
+        // A count that failed is unknown, not zero: the buttons show, disabled, with why.
+        v.push(Offer { kind: ActionKind::Push, label: format!("Push to {dst}{new_branch}"), why: Some(push_blocker(s).unwrap_or_else(uncounted)), confirm_default: to_default });
+        if !has_pr && !s.on_default() {
+            v.push(Offer { kind: ActionKind::OpenPr, label: format!("Open a pull request into {into}"), why: Some(pr_blocker(s).unwrap_or_else(uncounted)), confirm_default: false });
+        }
+        return v;
+    }
     if s.ahead > 0 {
         let to = if has_pr { format!(" (updates #{})", s.pr.as_ref().map(|p| p.number).unwrap_or(0)) } else { String::new() };
         v.push(Offer { kind: ActionKind::Push, label: format!("Push {} to {dst}{new_branch}{to}", plural(s.ahead, "commit")), why: push_blocker(s), confirm_default: to_default });
     }
     if !has_pr && !s.on_default() && s.over_default > 0 {
         let label = if s.ahead > 0 { format!("Push {} and open a pull request into {into}", plural(s.ahead, "commit")) } else { format!("Open a pull request into {into}") };
-        v.push(Offer { kind: ActionKind::OpenPr, label, why: pr_blocker(s), confirm_default: false });
+        // Pushed already: what the upstream has must be known to be nothing more (checked again at the click).
+        let why = pr_blocker(s).or_else(|| if s.ahead == 0 { pr_gate(s).err() } else { None });
+        v.push(Offer { kind: ActionKind::OpenPr, label, why, confirm_default: false });
     }
     v
+}
+
+fn uncounted() -> String {
+    "coool couldn't count the commits this branch has that its remote doesn't, so it offers no push or pull request: look at the branch in a terminal (git status)".into()
 }
 
 /// The push a ship button runs.
@@ -469,6 +501,9 @@ pub struct PushPlan {
     /// The commit that goes (the one shown, or the one this click made): pushed by its id, never by the branch's name,
     /// so a commit that lands on the branch after the check doesn't go with it.
     pub sha: String,
+    /// The push URL shown ([`RepoState::push_url`]): the push goes there, not to the remote's name.
+    #[serde(skip)]
+    pub url: SecretUrl,
 }
 
 /// What a push would do now, or why it can't happen. `confirmed_default`: the person took the second step for a push
@@ -490,17 +525,58 @@ pub fn push_plan(s: &RepoState, confirmed_default: bool) -> Result<PushPlan, Str
         return Err(format!("{dst} is the repository's default branch: confirm the push to {remote}/{dst} first"));
     }
     let sha = s.head.clone().filter(|h| h.len() >= 40 && h.chars().all(|c| c.is_ascii_hexdigit())).ok_or("This branch has no commit to push yet")?;
-    Ok(PushPlan { remote, branch, dst, set_upstream: s.upstream_branch.is_none(), to_default, commits: s.ahead, sha })
+    if !s.ahead_known {
+        return Err(uncounted());
+    }
+    let url = s.push_url.clone().filter(|u| !u.expose().is_empty()).ok_or_else(|| format!("coool can't tell where a push to {remote} goes (it has no push URL)"))?;
+    if url.expose().starts_with('-') || url.expose().chars().any(|c| c.is_control()) {
+        return Err(format!("coool doesn't push to a URL like {}", redact_url(url.expose())));
+    }
+    Ok(PushPlan { remote, branch, dst, set_upstream: s.upstream_branch.is_none(), to_default, commits: s.ahead, sha, url })
+}
+
+/// The line after a push. A first push makes the remote branch the branch's upstream; when git couldn't write that
+/// (`upstream_error`), it says so rather than claiming it.
+pub fn pushed_message(p: &PushPlan, upstream_error: Option<&str>) -> String {
+    let what = if p.commits == 1 { "1 commit".to_string() } else { format!("{} commits", p.commits) };
+    let to = format!("{}/{}", p.remote, p.dst);
+    match (p.set_upstream, upstream_error) {
+        (true, Some(e)) => format!("Pushed {what} to {to}, but coool couldn't make it the branch's upstream ({}). Set it with git branch -u {to}.", redact_text(e)),
+        (true, None) => format!("Pushed {what} to {to} (now its upstream)"),
+        _ => format!("Pushed {what} to {to}"),
+    }
+}
+
+/// Whether a pull request may open from this state as far as the local reads tell: the branch is pushed (an upstream,
+/// nothing ahead, counted) and its upstream is known to have nothing this branch doesn't. What GitHub really has is
+/// checked right before `gh pr create` ([`run::confirm_remote_head`]).
+pub fn pr_gate(s: &RepoState) -> Result<(), String> {
+    if !s.ahead_known {
+        return Err(uncounted());
+    }
+    let Some(ub) = s.upstream_branch.as_deref() else { return Err("Push the branch first".into()) };
+    let up = format!("{}/{ub}", s.remote.as_deref().unwrap_or("the remote"));
+    if s.behind.is_none() {
+        return Err(format!("Nothing was sent: coool can't tell whether {up} has commits this branch doesn't (there's no up-to-date copy of it here: run git fetch), so it opens no pull request."));
+    }
+    if s.ahead > 0 {
+        return Err("Push the branch first".into());
+    }
+    match s.behind {
+        None | Some(0) => Ok(()),
+        Some(n) => Err(format!("Nothing was sent: {up} has {} this branch doesn't, so a pull request would carry changes you haven't seen here. Pull (or rebase) first, then look again.", plural(n, "commit"))),
+    }
 }
 
 /// `git push` arguments for a plan: the exact commit shown, by its id (`<sha>:refs/heads/<dst>`), never `--force`,
 /// never a `+` refspec, never tags, never a submodule's commits (`--recurse-submodules=check` beats
 /// `push.recurseSubmodules=on-demand`: a branch whose submodule commits aren't on the submodule's remote is refused,
-/// and nothing is pushed). The explicit refspec also makes `push.default` and `remote.<name>.push` irrelevant;
-/// `remote.<name>.mirror` makes git refuse a refspec. A branch with no upstream gets it set afterwards
-/// ([`run::push`]: `-u` takes a branch, not a commit id).
+/// and nothing is pushed). It goes to the push URL that was shown (`p.url`), not to the remote's name, so a remote
+/// changed after the check can't redirect it ([`run::push`] checks the name still points there); with a URL,
+/// `push.default`, `remote.<name>.push` and `remote.<name>.mirror` don't apply, and the explicit refspec is all
+/// that goes. A branch with no upstream gets it set afterwards ([`run::push`]: `-u` takes a branch, not a commit id).
 pub fn push_args(p: &PushPlan) -> Vec<String> {
-    vec!["push".to_string(), "--no-follow-tags".into(), "--recurse-submodules=check".into(), p.remote.clone(), format!("{}:refs/heads/{}", p.sha, p.dst)]
+    vec!["push".to_string(), "--no-follow-tags".into(), "--recurse-submodules=check".into(), p.url.expose().to_string(), format!("{}:refs/heads/{}", p.sha, p.dst)]
 }
 
 /// gh's `--repo` for "owner/name": github.com named, so neither `gh repo set-default`, the remotes' order, `GH_REPO`
@@ -678,9 +754,21 @@ struct RawView {
     comments: Vec<serde_json::Value>,
 }
 
+/// A check's log link as the page and the agent may get it: https only, no credential (a link carrying userinfo is
+/// dropped), no query string (cut: tokens travel there), nothing odd in it.
 fn safe_url(u: Option<&str>) -> Option<String> {
     let u = u?.trim();
-    (u.starts_with("https://") && u.len() < 600 && !u.chars().any(|c| c.is_whitespace() || c.is_control() || c == '<' || c == '>' || c == '`')).then(|| u.to_string())
+    if !(u.starts_with("https://") && u.len() < 600 && !u.chars().any(|c| c.is_whitespace() || c.is_control() || c == '<' || c == '>' || c == '`')) {
+        return None;
+    }
+    let rest = &u["https://".len()..];
+    if rest[..rest.find('/').unwrap_or(rest.len())].contains('@') {
+        return None;
+    }
+    Some(match u.find('?') {
+        Some(q) => format!("{}{}", &u[..q], u[q..].find('#').map(|f| &u[q + f..]).unwrap_or("")),
+        None => u.to_string(),
+    })
 }
 
 fn one_line(s: &str, max: usize) -> String {
@@ -746,7 +834,7 @@ pub fn parse_view(json: &str) -> anyhow::Result<PrInfo> {
     };
     Ok(PrInfo {
         number: r.number,
-        url: r.url,
+        url: redact_url(&r.url),
         state: r.state.to_ascii_lowercase(),
         draft: r.is_draft,
         title: one_line(&r.title, 300),
@@ -805,7 +893,7 @@ impl Notice {
             Notice::Conflicted => "It has conflicts with its base branch".into(),
             Notice::Merged => "Merged".into(),
             Notice::Closed => "Closed without merging".into(),
-            Notice::Unreadable { error } => format!("coool stopped watching it: {}", one_line(error, 160)),
+            Notice::Unreadable { error } => format!("coool stopped watching it: {}", one_line(&redact_text(error), 160)),
         }
     }
     /// Worth a notification and a Tell the agent button.
@@ -856,7 +944,7 @@ impl Watch {
                 self.fails += 1;
                 if self.fails >= MAX_FAILS {
                     self.stopped = true;
-                    return Step { notices: vec![Notice::Unreadable { error: e.to_string() }], next: None, wake: None };
+                    return Step { notices: vec![Notice::Unreadable { error: redact_text(e) }], next: None, wake: None };
                 }
                 let d = EVERY.saturating_mul(1 << self.fails.min(5)).min(MAX_DELAY);
                 return Step { notices: vec![], next: Some(d), wake: None };
@@ -945,5 +1033,6 @@ pub fn tell_message(pr: &PrInfo, notices: &[Notice]) -> String {
             _ => {}
         }
     }
-    parts.join("\n\n")
+    // No credential reaches the agent: not in the PR's URL, a check's link or a URL inside quoted text.
+    redact_text(&parts.join("\n\n"))
 }

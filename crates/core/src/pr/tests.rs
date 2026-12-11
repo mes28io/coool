@@ -9,6 +9,7 @@ fn st() -> RepoState {
         remotes: 1,
         remote: Some("origin".into()),
         remote_url: Some("git@github.com:o/r.git".into()),
+        push_url: Some(SecretUrl::new("git@github.com:o/r.git")),
         push_urls: 1,
         github: true,
         repo: Some("o/r".into()),
@@ -18,6 +19,7 @@ fn st() -> RepoState {
         default_branch: Some("main".into()),
         gh: Gh::Ready,
         head: Some("c".repeat(40)),
+        ahead_known: true,
         ..Default::default()
     }
 }
@@ -101,9 +103,11 @@ fn push_and_create_arguments() {
     let p = push_plan(&RepoState { ahead: 2, ..st() }, false).unwrap();
     let sha = "c".repeat(40);
     assert!(p.set_upstream);
-    assert_eq!(push_args(&p), ["push".to_string(), "--no-follow-tags".into(), "--recurse-submodules=check".into(), "origin".into(), format!("{sha}:refs/heads/fix-march")]);
+    // To the push URL shown, never the remote's name (which could point elsewhere by then).
+    assert_eq!(push_args(&p), ["push".to_string(), "--no-follow-tags".into(), "--recurse-submodules=check".into(), "git@github.com:o/r.git".into(), format!("{sha}:refs/heads/fix-march")]);
     let p = push_plan(&RepoState { ahead: 2, upstream_branch: Some("fix-march".into()), ..st() }, false).unwrap();
-    assert_eq!(push_args(&p), ["push".to_string(), "--no-follow-tags".into(), "--recurse-submodules=check".into(), "origin".into(), format!("{sha}:refs/heads/fix-march")]);
+    assert_eq!(push_args(&p), ["push".to_string(), "--no-follow-tags".into(), "--recurse-submodules=check".into(), "git@github.com:o/r.git".into(), format!("{sha}:refs/heads/fix-march")]);
+    assert!(push_plan(&RepoState { ahead: 1, push_url: Some(SecretUrl::new("--upload-pack=x")), ..st() }, false).is_err());
     assert!(push_args(&p).iter().all(|a| !a.contains("force") && !a.starts_with('+') && a != "--tags" && a != "--mirror"));
     // Odd names are refused rather than passed on.
     assert!(push_plan(&RepoState { branch: Some("-f".into()), ahead: 1, ..st() }, true).is_err());
@@ -399,6 +403,13 @@ fn no_remote_and_detached_head_are_refused() {
     let s = run::read_state(&work).unwrap();
     assert!(push_plan(&s, true).unwrap_err().contains("detached"));
     assert!(run::read_state(&t.0.join("nope")).is_err());
+    // An unborn branch: its name, no commit, nothing offered.
+    let u = t.0.join("unborn");
+    std::fs::create_dir_all(&u).unwrap();
+    g(&u, &["init", "-q", "-b", "fresh"]);
+    let s = run::read_state(&u).unwrap();
+    assert_eq!((s.branch.as_deref(), s.head.as_deref()), (Some("fresh"), None));
+    assert!(offers(&s).is_empty());
 }
 
 #[test]
@@ -472,7 +483,8 @@ fn a_click_on_an_offer_that_changed_sends_nothing() {
     assert_eq!(g(&bare, &["rev-parse", "refs/heads/feature-a"]), pushed_a);
     // Exactly what was shown: it goes.
     let seen = Seen::of(&run::read_state(&work).unwrap());
-    let (_, plan) = run::push_seen(&work, &seen, false).unwrap();
+    let (_, plan, said) = run::push_seen(&work, &seen, false).unwrap();
+    assert_eq!(said, "Pushed 2 commits to origin/feature-a");
     assert_eq!((plan.branch.as_str(), plan.commits), ("feature-a", 2));
     assert_eq!(g(&bare, &["rev-parse", "refs/heads/feature-a"]), g(&work, &["rev-parse", "HEAD"]));
     // Commit & push: the click's own commit on top of the commit shown goes; one more in between doesn't.
@@ -536,7 +548,7 @@ fn the_push_sends_the_commit_shown_and_nothing_else() {
     // Behind its upstream: a PR would carry commits not seen here.
     g(&work, &["reset", "-q", "--hard", "HEAD~1"]);
     let s = run::read_state(&work).unwrap();
-    assert_eq!((s.ahead, s.behind), (0, 1));
+    assert_eq!((s.ahead, s.behind), (0, Some(1)));
 }
 
 /// Peer review 2 #6: remote URLs are parsed strictly; the `@` of a credential belongs to the authority only, so no
@@ -789,11 +801,240 @@ fn push_settings_cant_widen_a_push() {
     let s = run::read_state(&work).unwrap();
     assert_eq!(s.remote_url.as_deref(), other.to_str());
     g(&work, &["config", "--remove-section", &format!("url.{}", other.to_str().unwrap())]);
-    // A mirror remote: git refuses a refspec, nothing is pushed.
+    // A mirror remote: the push goes to its URL with the one refspec, so mirroring doesn't apply: the branch
+    // shown goes, `secret` stays here.
     g(&work, &["config", "remote.origin.mirror", "true"]);
-    let before = g(&bare, &["rev-parse", "refs/heads/feat"]);
     let s = run::read_state(&work).unwrap();
-    assert!(run::push(&work, &push_plan(&s, false).unwrap()).is_err());
-    assert_eq!(g(&bare, &["rev-parse", "refs/heads/feat"]), before);
+    run::push(&work, &push_plan(&s, false).unwrap()).unwrap();
+    assert_eq!(g(&bare, &["rev-parse", "refs/heads/feat"]), s.head.clone().unwrap());
     assert!(!has("refs/heads/secret"));
+}
+
+/// Peer review 3 #8: an apostrophe or an `@` in a password, a token in a query string, a CI log URL with a credential:
+/// none of them reaches the state, a sentence, a check's link, the watcher's notice or the agent's message.
+#[test]
+fn credentials_with_odd_characters_never_show() {
+    for (raw, secret) in [
+        ("fatal: unable to access 'https://me:pa'ss@github.com/o/r/': 403", "pa'ss"),
+        ("https://me:p@ss@github.com/o/r", "p@ss"),
+        ("https://github.com/o/r?access_token=SEKRIT", "SEKRIT"),
+        ("remote: see https://ci.example/run?token=SEKRIT#L3 for details", "SEKRIT"),
+    ] {
+        let r = redact_text(raw);
+        assert!(!r.contains(secret), "{raw} -> {r}");
+        assert!(!redact_url(raw).contains(secret), "{raw} -> {}", redact_url(raw));
+    }
+    assert_eq!(redact_url("https://me:pa'ss@github.com/o/r"), "https://***@github.com/o/r");
+    // A check's log link: a credential in it drops it, a query string goes.
+    let view = VIEW
+        .replace("https://github.com/o/r/actions/runs/1/job/2", "https://ci.example/runs/1?token=SEKRIT#step")
+        .replace("https://circleci.com/x", "https://bot:SEKRIT@circleci.com/x");
+    let p = parse_view(&view).unwrap();
+    assert_eq!(p.checks[0].url.as_deref(), Some("https://ci.example/runs/1#step"));
+    assert_eq!(p.checks[2].url, None);
+    // The agent's message: the PR's own URL and the check links.
+    let mut p = p;
+    p.url = "https://github.com/o/r/pull/12?token=SEKRIT".into();
+    let m = tell_message(&p, &[Notice::ChecksFailed { checks: vec![Check { name: "t".into(), state: "fail".into(), url: Some("https://x:SEKRIT@ci.example/1".into()) }] }]);
+    assert!(!m.contains("SEKRIT"), "{m}");
+    // The watcher's last notice when gh keeps failing.
+    let mut w = Watch::default();
+    let mut last = Step::default();
+    for _ in 0..MAX_FAILS {
+        last = w.on_read(Err("gh: fetching https://me:SEKRIT@github.com/o/r failed"), false);
+    }
+    let n = &last.notices[0];
+    assert!(!n.line().contains("SEKRIT") && !serde_json::to_string(n).unwrap().contains("SEKRIT"), "{n:?}");
+}
+
+/// Peer review 3 #8: a failing commit hook that prints the remote URL (credential and all) doesn't put it in the ship
+/// error.
+#[test]
+fn a_commit_hook_printing_a_credential_is_redacted() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tmp("hookurl");
+    let (work, _bare) = repo(&t);
+    let hook = work.join(".git/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\necho \"cannot reach https://me:pa'ss@github.com/o/r?token=SEKRIT\" >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(work.join("h.txt"), "h").unwrap();
+    g(&work, &["add", "h.txt"]);
+    let e = crate::changes::git::commit(&work, "x").unwrap_err().to_string();
+    assert!(e.contains("cannot reach") && !e.contains("pa'ss") && !e.contains("SEKRIT"), "{e}");
+}
+
+/// Peer review 3 #15: GitHub's own naming rules. A repository may start with '.' (`.github`, `.dotfiles`) but isn't
+/// `.`, `..` or `.git`; an owner (user or organization) is letters, digits and hyphens (and an Enterprise Managed
+/// User's `_shortcode`), never a dot, so no owner ends in `.git`.
+#[test]
+fn github_names_follow_githubs_rules() {
+    for (u, want) in [
+        ("https://github.com/o/.github", Some("o/.github")),
+        ("git@github.com:o/.github.git", Some("o/.github")),
+        ("https://github.com/o/.dotfiles.git", Some("o/.dotfiles")),
+        ("https://github.com/my-org/r", Some("my-org/r")),
+        ("https://github.com/octo_acme/r", Some("octo_acme/r")),
+        ("https://github.com/o/.", None),
+        ("https://github.com/o/..", None),
+        ("https://github.com/o/.git", None),
+        ("https://github.com/o/-r", None),
+        ("https://github.com/x.git/r", None),
+        ("https://github.com/my.org/r", None),
+        ("https://github.com/.o/r", None),
+        // Older accounts can end in a hyphen or have two in a row: taken.
+        ("https://github.com/o-/r", Some("o-/r")),
+        ("https://github.com/a--b/r", Some("a--b/r")),
+        ("https://github.com/_o/r", None),
+    ] {
+        assert_eq!(github_repo(u).as_deref(), want, "{u}");
+    }
+    assert_eq!(repo_name("o/.github").as_deref(), Some("o/.github"));
+    assert_eq!(repo_name("x.git/r"), None);
+    assert_eq!(repo_name("o/.."), None);
+}
+
+/// Peer review 3 #5a: the push goes to the URL that was shown. A push URL changed after the state was read, or a
+/// remote whose name is that URL, sends nothing anywhere.
+#[test]
+fn the_push_goes_to_the_url_shown() {
+    let t = tmp("pushurl");
+    let (work, bare) = two_branches(&t);
+    let elsewhere = t.0.join("elsewhere.git");
+    g(&t.0, &["init", "-q", "--bare", "-b", "main", elsewhere.to_str().unwrap()]);
+    let has = |repo: &Path, what: &str| Command::new("git").args(["rev-parse", "--verify", "-q", what]).current_dir(repo).output().unwrap().status.success();
+    let s = run::read_state(&work).unwrap();
+    let plan = push_plan(&s, false).unwrap();
+    let before = g(&bare, &["rev-parse", "refs/heads/feature-a"]);
+    // The push URL changes between the check and the push.
+    g(&work, &["remote", "set-url", "--push", "origin", elsewhere.to_str().unwrap()]);
+    let e = run::push(&work, &plan).unwrap_err().to_string();
+    assert!(e.starts_with("Nothing was sent"), "{e}");
+    assert!(!has(&elsewhere, "refs/heads/feature-a"), "nothing went to the new URL");
+    assert_eq!(g(&bare, &["rev-parse", "refs/heads/feature-a"]), before);
+    g(&work, &["config", "--unset-all", "remote.origin.pushurl"]);
+    // A remote whose name is the URL itself (git would take the name). Only a URL without '/' can be a remote's
+    // name: a relative path, `shown.git`, next to the work tree's files.
+    let shown = work.join("shown.git");
+    g(&work, &["clone", "-q", "--bare", bare.to_str().unwrap(), shown.to_str().unwrap()]);
+    g(&work, &["remote", "set-url", "origin", "shown.git"]);
+    g(&work, &["remote", "add", "shown.git", elsewhere.to_str().unwrap()]);
+    let s = run::read_state(&work).unwrap();
+    let e = run::push(&work, &push_plan(&s, false).unwrap()).unwrap_err().to_string();
+    assert!(e.starts_with("Nothing was sent: a remote here is named shown.git"), "{e}");
+    assert!(!has(&elsewhere, "refs/heads/feature-a"));
+    assert_eq!(g(&shown, &["rev-parse", "refs/heads/feature-a"]), before);
+    g(&work, &["remote", "remove", "shown.git"]);
+    g(&work, &["remote", "set-url", "origin", bare.to_str().unwrap()]);
+    g(&work, &["update-ref", "refs/remotes/origin/feature-a", &before]);
+    // As shown: it goes, and the remote-tracking ref follows (so the branch isn't "ahead" forever).
+    let s = run::read_state(&work).unwrap();
+    run::push(&work, &push_plan(&s, false).unwrap()).unwrap();
+    assert_eq!(g(&bare, &["rev-parse", "refs/heads/feature-a"]), s.head.clone().unwrap());
+    let s = run::read_state(&work).unwrap();
+    assert_eq!((s.ahead, s.behind), (0, Some(0)));
+    // The full URL is only in the push's arguments: not in the state the page gets, nor in its Debug.
+    g(&work, &["remote", "set-url", "origin", "https://me:hunter2@github.com/o/r.git"]);
+    let s = run::read_state(&work).unwrap();
+    assert!(!serde_json::to_string(&s).unwrap().contains("hunter2") && !format!("{s:?}").contains("hunter2"));
+    let p = push_plan(&RepoState { ahead: 1, ahead_known: true, ..s }, false).unwrap();
+    assert!(!format!("{p:?}").contains("hunter2") && !serde_json::to_string(&p).unwrap().contains("hunter2"));
+    assert!(push_args(&p).contains(&"https://me:hunter2@github.com/o/r.git".to_string()));
+}
+
+/// Peer review 3 #5c: the first-parent check is on the commit that goes, not on whatever HEAD is when it runs.
+#[test]
+fn the_parent_check_uses_the_commit_made() {
+    let t = tmp("parent");
+    let (work, _bare) = two_branches(&t);
+    let a = g(&work, &["rev-parse", "HEAD"]);
+    std::fs::write(work.join("x.txt"), "x").unwrap();
+    g(&work, &["add", "x.txt"]);
+    let seen = Seen::of(&run::read_state(&work).unwrap());
+    let tree = seen.index_tree.clone().unwrap();
+    // A commit nobody saw (C), and on it a commit holding exactly what was staged (M): M carries C along.
+    commit(&work, "y.txt", "y");
+    let c = g(&work, &["rev-parse", "HEAD"]);
+    let m = g(&work, &["commit-tree", &tree, "-p", &c, "-m", "m"]);
+    g(&work, &["reset", "-q", "--hard", &m]);
+    let st = run::read_state(&work).unwrap();
+    // Then HEAD moves to a commit whose parent is the one seen.
+    g(&work, &["reset", "-q", "--hard", &a]);
+    commit(&work, "z.txt", "z");
+    let e = run::check_seen(&st, &Seen { commit: Some(m), ..seen }, false).unwrap_err();
+    assert!(e.contains("a commit came in between"), "{e}");
+}
+
+/// Peer review 3 #5f: a first push whose upstream can't be written says so.
+#[test]
+fn a_failed_upstream_write_is_reported() {
+    let t = tmp("upstream");
+    let (work, bare) = repo(&t);
+    g(&work, &["checkout", "-q", "-b", "feat"]);
+    commit(&work, "f.txt", "f");
+    let s = run::read_state(&work).unwrap();
+    let plan = push_plan(&s, false).unwrap();
+    std::fs::write(work.join(".git/config.lock"), "").unwrap();
+    let note = run::push(&work, &plan).unwrap();
+    std::fs::remove_file(work.join(".git/config.lock")).unwrap();
+    assert_eq!(g(&bare, &["rev-parse", "refs/heads/feat"]), s.head.clone().unwrap());
+    let msg = pushed_message(&plan, note.as_deref());
+    assert!(msg.starts_with("Pushed 1 commit to origin/feat, but coool couldn't make it the branch's upstream ("), "{msg}");
+    assert_eq!(pushed_message(&plan, None), "Pushed 1 commit to origin/feat (now its upstream)");
+    assert!(Command::new("git").args(["config", "branch.feat.remote"]).current_dir(&work).output().unwrap().stdout.is_empty(), "no half-written upstream");
+}
+
+/// Peer review 3 #5: git runs with none of the inherited `GIT_*` variables (a `GIT_DIR` from the environment would
+/// make coool read, and push from, another repository).
+#[test]
+fn inherited_git_variables_are_dropped() {
+    let t = tmp("gitenv");
+    let (work, _bare) = repo(&t);
+    g(&work, &["checkout", "-q", "-b", "mine"]);
+    let other = t.0.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    g(&other, &["init", "-q", "-b", "theirs"]);
+    run::EXTRA_ENV.with(|e| *e.borrow_mut() = vec![("GIT_DIR".into(), other.join(".git").to_string_lossy().into_owned()), ("GIT_WORK_TREE".into(), other.to_string_lossy().into_owned())]);
+    let s = run::read_state(&work);
+    run::EXTRA_ENV.with(|e| e.borrow_mut().clear());
+    assert_eq!(s.unwrap().branch.as_deref(), Some("mine"));
+}
+
+/// Peer review 3 #5d/e: a pull request opens only when what GitHub has for the head branch is the commit reviewed,
+/// and an upstream coool can't compare with is "unknown", never "nothing to pull".
+#[test]
+fn the_pr_head_on_the_remote_is_the_commit_reviewed() {
+    let t = tmp("prhead");
+    let (work, bare) = two_branches(&t);
+    let s = run::read_state(&work).unwrap();
+    run::push_seen(&work, &Seen::of(&s), false).unwrap();
+    let s = run::read_state(&work).unwrap();
+    assert_eq!(pr_gate(&s), Ok(()), "{s:?}");
+    assert_eq!(run::confirm_remote_head(&s), Ok(()));
+    // Someone else pushes to feature-a; this clone hasn't fetched.
+    let other = t.0.join("other");
+    g(&t.0, &["clone", "-q", "-b", "feature-a", bare.to_str().unwrap(), other.to_str().unwrap()]);
+    g(&other, &["config", "commit.gpgsign", "false"]);
+    commit(&other, "o.txt", "o");
+    g(&other, &["push", "-q", "origin", "feature-a"]);
+    let theirs = g(&bare, &["rev-parse", "refs/heads/feature-a"]);
+    let s = run::read_state(&work).unwrap();
+    assert_eq!(pr_gate(&s), Ok(()), "locally it still looks pushed");
+    let e = run::confirm_remote_head(&s).unwrap_err();
+    assert!(e.contains(&format!("is at {}", &theirs[..10])) && e.contains("not the commit you reviewed"), "{e}");
+    // The remote can't be read: refused.
+    g(&work, &["remote", "set-url", "origin", t.0.join("gone.git").to_str().unwrap()]);
+    let e = run::confirm_remote_head(&run::read_state(&work).unwrap()).unwrap_err();
+    assert!(e.starts_with("Nothing was sent: coool couldn't confirm what is on GitHub"), "{e}");
+    g(&work, &["remote", "set-url", "origin", bare.to_str().unwrap()]);
+    // The upstream's remote-tracking ref is missing: "behind" is unknown, and no PR opens.
+    g(&work, &["update-ref", "-d", "refs/remotes/origin/feature-a"]);
+    let s = run::read_state(&work).unwrap();
+    assert_eq!((s.upstream_known, s.behind), (false, None));
+    assert!(pr_gate(&s).unwrap_err().contains("can't tell whether origin/feature-a has commits"), "{:?}", pr_gate(&s));
+    // A count that failed is unknown, not zero: no push, no PR.
+    let s = RepoState { ahead_known: false, ahead: 0, upstream_branch: Some("fix-march".into()), behind: Some(0), over_default: 1, ..st() };
+    assert!(push_plan(&s, false).unwrap_err().contains("couldn't count"));
+    assert!(pr_gate(&s).unwrap_err().contains("couldn't count"));
+    let o = offers(&s);
+    assert!(o.iter().all(|x| x.why.as_deref().is_some_and(|w| w.contains("couldn't count"))), "{o:?}");
 }

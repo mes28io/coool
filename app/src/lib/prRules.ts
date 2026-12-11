@@ -56,9 +56,12 @@ export interface RepoState {
   pr_note: string | null;
   upstream_branch: string | null;
   upstream_known: boolean;
+  /** Commits a push would send (0 when `ahead_known` is false). */
   ahead: number;
-  /** Commits the upstream has that the branch doesn't. */
-  behind: number;
+  /** `ahead` was counted; false: unknown (the push and PR buttons come disabled with why). */
+  ahead_known: boolean;
+  /** Commits the upstream has that the branch doesn't; null: unknown (no upstream or no copy of it here). */
+  behind: number | null;
   /** The tree of what is staged (a commit from here holds exactly it). */
   index_tree: string | null;
   over_default: number;

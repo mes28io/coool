@@ -108,14 +108,15 @@ export function stillThere(plan: RewindPlan | null, r: Pick<RewindApplied, "refu
 }
 
 /** The note for the agent after "Restore files only" (it still remembers the later turns), naming exactly the files
- *  still as the later turns left them. */
+ *  left as they are (never saying who changed them last: one left because it changed meanwhile may be the person's
+ *  own edit). */
 export function filesOnlyNote(turn: number, prompt: string, still: string[] = []): string {
   const p = prompt.length > 80 ? prompt.slice(0, 79) + "…" : prompt;
   const head = `Note from coool: the person restored this project's files to how they were before turn ${turn} (“${p}”).`;
   if (!still.length) return `${head} Changes made from that turn on are gone from disk; look before relying on them.`;
   const shown = still.slice(0, 50).join(", ");
   const more = still.length > 50 ? ` and ${still.length - 50} more` : "";
-  return `${head} Changes made from that turn on are gone from disk, except in ${still.length === 1 ? "this file, which is" : "these files, which are"} still as the later turns left ${still.length === 1 ? "it" : "them"}: ${shown}${more}. Look before relying on anything.`;
+  return `${head} Changes made from that turn on are gone from disk, except in ${still.length === 1 ? "this file, which was left as it is" : "these files, which were left as they are"}: ${shown}${more}. Look before relying on anything.`;
 }
 
 /** A notice standing in for the turns a rewind took out (`rewound` holds them, drawn greyed when unfolded). */

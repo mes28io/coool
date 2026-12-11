@@ -265,6 +265,10 @@ pub struct Rewound {
     pub cut: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cut_prompt: Option<String>,
+    /// Codex: the turn right before the cut, which the thread's history must still have once the cut was taken (a
+    /// history without it was read short: it tells nothing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_keep: Option<String>,
 }
 
 /// One path a rewind set out to change: "write" (back to how it was) or "trash" (made after the checkpoint).
@@ -278,15 +282,22 @@ pub struct RewoundPath {
     /// coool doesn't touch it), "failed". None: not reached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub done: Option<String>,
+    /// What "Undo rewind" did to it, the same words (an Undo that stopped or left some files is tried again only on
+    /// the paths not put back yet). None: not reached by an Undo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undone: Option<String>,
 }
 
 impl Rewound {
     /// The agent's answer to dropping the turns: Ok (they are gone) or why not (only the files went back).
     pub fn settle_cut(&mut self, r: std::result::Result<(), String>) {
         self.pending = false;
-        if let Err(e) = r {
-            self.files_only = true;
-            self.cut_refused = Some(e);
+        match r {
+            Ok(()) => self.files_only = false,
+            Err(e) => {
+                self.files_only = true;
+                self.cut_refused = Some(e);
+            }
         }
     }
 }
@@ -761,7 +772,7 @@ impl Changes {
         // One turn: also the files its commands changed, which the transcript's edits don't show (its checkpoints).
         if let (Scope::Turn(t), false, Some(_)) = (req.scope, summary, gi.as_ref()) {
             let edited: HashSet<PathBuf> = chains.iter().filter(|c| c.edits.iter().any(|e| e.turn == t)).flat_map(|c| std::iter::once(c.path.clone()).chain(c.from.clone())).collect();
-            let tts: Vec<u64> = turns.iter().map(|t| t.ts).collect();
+            let tts: Vec<crate::checkpoints::TurnAt> = turns.iter().map(|t| crate::checkpoints::TurnAt::new(t.ts, &t.prompt)).collect();
             for (mut f, after) in crate::checkpoints::rewind::command_changes(&root, req.key, &tts, t, &edited) {
                 if std::fs::read(&f.path).ok() != after {
                     f.blocked = Some("It changed after that turn, so coool won't undo it on its own".into());
@@ -854,7 +865,7 @@ impl Changes {
         let mut out = Outcome::default();
         // A turn's files changed by its commands (from its checkpoints): back to the turn's start, file by file.
         if let (Scope::Turn(t), None, false, Some(_)) = (req.scope, hunk, req.external, gi.as_ref()) {
-            let tts: Vec<u64> = turns.iter().map(|t| t.ts).collect();
+            let tts: Vec<crate::checkpoints::TurnAt> = turns.iter().map(|t| crate::checkpoints::TurnAt::new(t.ts, &t.prompt)).collect();
             let edited: HashSet<PathBuf> = chains.iter().filter(|c| c.edits.iter().any(|e| e.turn == t)).map(|c| c.path.clone()).collect();
             let cmd: Vec<PathBuf> = match file {
                 Some(f) if picked.is_empty() => vec![PathBuf::from(f)],
@@ -1551,6 +1562,8 @@ pub fn write_atomic(p: &Path, bytes: &[u8]) -> Result<()> {
             std::fs::set_permissions(&tmp, m.permissions())?;
         }
         std::fs::rename(&tmp, p)?;
+        // The rename itself made durable (a record written this way survives a crash right after).
+        std::fs::File::open(dir)?.sync_all()?;
         Ok(())
     })();
     if res.is_err() {
