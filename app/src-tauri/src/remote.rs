@@ -260,8 +260,10 @@ impl AppHost {
     }
 
     fn note(&self, core: &Core, chat: usize, text: &str) {
-        if let Some(c) = core.chats.lock().unwrap().get(&chat) {
-            c.handle.note(text);
+        // A hosted chat's note is a host round trip: not with `chats` held (the refresher takes it under the hub).
+        let h = core.chats.lock().unwrap().get(&chat).map(|c| c.handle.clone());
+        if let Some(h) = h {
+            h.note(text);
         }
         core.pump_waker.kick();
     }

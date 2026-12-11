@@ -102,7 +102,8 @@ fn take_in(app: &AppHandle, core: &Core, dir: &std::path::Path) {
 /// Takes in a host's chats this app doesn't hold yet: the pump, notifications (quiet for what already happened), the
 /// device and Ladder tokens their MCP proxies still hold, and Ladder's helper records.
 fn adopt(app: &AppHandle, core: &Core, c: &Arc<Client>) {
-    let taken = match core.hub.lock().unwrap().adopt(c) {
+    // The host's round trips run with the hub let go.
+    let taken = match coool_core::hub::Hub::adopt_in(&core.hub, c) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("coool: chat host {}: {e:#}", c.hello.pid);
@@ -191,9 +192,10 @@ pub fn set_keep(core: &Core, on: bool) {
 
 /// What a quit stops: with the setting on, only what runs inside coool (terminal sessions, chats started while it
 /// was off); off, everything, hosted chats too (as before).
+/// Hosted chats' Stops and the wait for exits run with the hub let go.
 pub fn stop_for_quit(core: &Core) {
-    let mut hub = core.hub.lock().unwrap();
-    if core.keep_chats.load(Ordering::Relaxed) { hub.kill_local() } else { hub.kill_all() }
+    use coool_core::hub::Hub;
+    if core.keep_chats.load(Ordering::Relaxed) { Hub::kill_local_in(&core.hub) } else { Hub::kill_all_in(&core.hub) }
 }
 
 /// (what a quit would stop, what keeps running).

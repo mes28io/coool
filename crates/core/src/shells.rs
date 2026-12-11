@@ -18,14 +18,20 @@
 //!   (at most [`TAIL_BYTES`]), only for the sessions the UI says are on
 //!   screen ([`Shells::set_focus`]), and only for a path a transcript named as
 //!   Bash background output ([`output_path_ok`]). Nothing else is read.
-//! - **Cost.** A pass over a session process's children (a handful of
-//!   `proc_pidinfo` calls on macOS, `/proc` reads on Linux; no external
-//!   commands) every [`SCAN_EVERY`] while the session is "hot" (on screen,
+//! - **Cost.** One process listing per walk ([`ProcTable`]: every pid with its
+//!   parent, group and start; `proc_pidinfo` on macOS, `/proc` on Linux; no
+//!   external commands), shared by every session walked; argv is read only for
+//!   a session's own children, CPU time only for a shell's subtree. A session's
+//!   tree is walked every [`SCAN_EVERY`] while it is "hot" (on screen,
 //!   background tasks per its CLI, or shells found at its last pass), else
-//!   every [`COLD_EVERY`] ([`walk_due`]). Between passes the last answer is reused.
+//!   every [`COLD_EVERY`] ([`walk_due`]); a walk slower than [`WALK_BUDGET`]
+//!   (a machine busy with hundreds of processes) spaces the next ones out
+//!   ([`backoff`]). Between passes the last answer is reused. The walk runs
+//!   without the hub held ([`Scanner`], `hub::ShellPass`).
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 /// A foreground command shows once it has run this long.
@@ -35,6 +41,8 @@ pub const SCAN_EVERY: Duration = Duration::from_secs(1);
 /// Any other live session's tree is walked this often: a new shell there shows
 /// within this (a foreground one needs [`MIN_AGE`] anyway).
 pub const COLD_EVERY: Duration = Duration::from_secs(10);
+/// A walk that takes longer than this spaces the next ones out ([`backoff`]).
+pub const WALK_BUDGET: Duration = Duration::from_millis(250);
 /// Bytes read from the end of an output file.
 pub const TAIL_BYTES: u64 = 4096;
 /// Output lines kept per shell.
@@ -426,26 +434,58 @@ pub mod sys {
     #[cfg(target_os = "macos")]
     pub fn info(pid: u32) -> Option<Proc> {
         let p = crate::util::valid_pid(pid)?;
-        // SAFETY: proc_pidinfo writes at most `size` bytes into the zeroed structs we own.
-        let (bsd, task) = unsafe {
+        let bsd = bsdinfo(p)?;
+        Some(Proc { pid, pgid: bsd.pbi_pgid, start_ms: bsd.pbi_start_tvsec * 1000 + bsd.pbi_start_tvusec / 1000, args: args(p).unwrap_or_default(), cpu_ns: cpu_ns(pid).unwrap_or(0) })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn bsdinfo(p: libc::pid_t) -> Option<libc::proc_bsdinfo> {
+        // SAFETY: proc_pidinfo writes at most `size` bytes into the zeroed struct we own.
+        unsafe {
             let mut bsd: libc::proc_bsdinfo = std::mem::zeroed();
             let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-            if libc::proc_pidinfo(p, libc::PROC_PIDTBSDINFO, 0, &mut bsd as *mut _ as *mut libc::c_void, size) != size {
-                return None;
-            }
+            (libc::proc_pidinfo(p, libc::PROC_PIDTBSDINFO, 0, &mut bsd as *mut _ as *mut libc::c_void, size) == size).then_some(bsd)
+        }
+    }
+
+    /// Total CPU time so far, ns.
+    #[cfg(target_os = "macos")]
+    pub fn cpu_ns(pid: u32) -> Option<u64> {
+        let p = crate::util::valid_pid(pid)?;
+        // SAFETY: proc_pidinfo writes at most `tsize` bytes into the zeroed struct we own.
+        let task = unsafe {
             let mut task: libc::proc_taskinfo = std::mem::zeroed();
             let tsize = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
-            let ok = libc::proc_pidinfo(p, libc::PROC_PIDTASKINFO, 0, &mut task as *mut _ as *mut libc::c_void, tsize) == tsize;
-            (bsd, ok.then_some(task))
+            (libc::proc_pidinfo(p, libc::PROC_PIDTASKINFO, 0, &mut task as *mut _ as *mut libc::c_void, tsize) == tsize).then_some(task)?
         };
-        let cpu_ticks = task.map(|t| t.pti_total_user + t.pti_total_system).unwrap_or(0);
-        Some(Proc {
-            pid,
-            pgid: bsd.pbi_pgid,
-            start_ms: bsd.pbi_start_tvsec * 1000 + bsd.pbi_start_tvusec / 1000,
-            args: args(p).unwrap_or_default(),
-            cpu_ns: ticks_to_ns(cpu_ticks),
-        })
+        Some(ticks_to_ns(task.pti_total_user + task.pti_total_system))
+    }
+
+    /// argv of `pid` (empty when it can't be read).
+    #[cfg(target_os = "macos")]
+    pub fn args_of(pid: u32) -> Vec<String> {
+        crate::util::valid_pid(pid).and_then(args).unwrap_or_default()
+    }
+
+    /// Every process: (pid, parent, group, start ms). One listing, then one `proc_pidinfo` per pid.
+    #[cfg(target_os = "macos")]
+    pub fn rows() -> Vec<(u32, super::Row)> {
+        // SAFETY: a count query (null buffer), then a read into a buffer of `cap` pids.
+        let mut buf = unsafe {
+            let n = libc::proc_listallpids(std::ptr::null_mut(), 0).max(0) as usize;
+            let cap = n + n / 4 + 64;
+            let mut buf = vec![0 as libc::pid_t; cap];
+            let got = libc::proc_listallpids(buf.as_mut_ptr() as *mut libc::c_void, (cap * std::mem::size_of::<libc::pid_t>()) as libc::c_int);
+            buf.truncate((got.max(0) as usize).min(cap));
+            buf
+        };
+        buf.retain(|p| *p > 0);
+        buf.into_iter()
+            .filter_map(|p| {
+                let b = bsdinfo(p)?;
+                Some((p as u32, super::Row { ppid: b.pbi_ppid, pgid: b.pbi_pgid, start_ms: b.pbi_start_tvsec * 1000 + b.pbi_start_tvusec / 1000 }))
+            })
+            .collect()
     }
 
     #[cfg(target_os = "macos")]
@@ -529,6 +569,29 @@ pub mod sys {
         Some(Proc { pid, pgid, start_ms: crate::util::process_start_ms(pid)?, args, cpu_ns: ticks * 1_000_000_000 / hz })
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn cpu_ns(pid: u32) -> Option<u64> {
+        info(pid).map(|p| p.cpu_ns)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn args_of(pid: u32) -> Vec<String> {
+        info(pid).map(|p| p.args).unwrap_or_default()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn rows() -> Vec<(u32, super::Row)> {
+        let Ok(rd) = std::fs::read_dir("/proc") else { return Vec::new() };
+        rd.flatten()
+            .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+            .filter_map(|pid| {
+                let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+                let f: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+                Some((pid, super::Row { ppid: f.get(1)?.parse().ok()?, pgid: f.get(2)?.parse().ok()?, start_ms: crate::util::process_start_ms(pid)? }))
+            })
+            .collect()
+    }
+
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     pub fn children(_: u32) -> Vec<u32> {
         Vec::new()
@@ -538,16 +601,95 @@ pub mod sys {
     pub fn info(_: u32) -> Option<Proc> {
         None
     }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    pub fn cpu_ns(_: u32) -> Option<u64> {
+        None
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    pub fn args_of(_: u32) -> Vec<String> {
+        Vec::new()
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    pub fn rows() -> Vec<(u32, super::Row)> {
+        Vec::new()
+    }
+}
+
+/// One process in a [`ProcTable`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub ppid: u32,
+    pub pgid: u32,
+    pub start_ms: u64,
+}
+
+/// Every process at one moment (pid, parent, group, start): listed once per walk and shared by every session the
+/// walk looks at, instead of a kernel scan per `children` call.
+#[derive(Default)]
+pub struct ProcTable {
+    rows: HashMap<u32, Row>,
+    kids: HashMap<u32, Vec<u32>>,
+}
+
+impl ProcTable {
+    pub fn now() -> Self {
+        Self::from_rows(sys::rows())
+    }
+
+    pub fn from_rows(rows: impl IntoIterator<Item = (u32, Row)>) -> Self {
+        let rows: HashMap<u32, Row> = rows.into_iter().collect();
+        let mut kids: HashMap<u32, Vec<u32>> = HashMap::new();
+        for (pid, r) in &rows {
+            if r.ppid != *pid {
+                kids.entry(r.ppid).or_default().push(*pid);
+            }
+        }
+        for v in kids.values_mut() {
+            v.sort_unstable();
+        }
+        Self { rows, kids }
+    }
+
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    pub fn get(&self, pid: u32) -> Option<Row> {
+        self.rows.get(&pid).copied()
+    }
+
+    pub fn children(&self, pid: u32) -> &[u32] {
+        self.kids.get(&pid).map_or(&[], Vec::as_slice)
+    }
+
+    /// What the scan needs of one process: the table's row, plus its argv and CPU time read now.
+    fn proc(&self, pid: u32) -> Option<Proc> {
+        let r = self.get(pid)?;
+        Some(Proc { pid, pgid: r.pgid, start_ms: r.start_ms, args: sys::args_of(pid), cpu_ns: sys::cpu_ns(pid).unwrap_or(0) })
+    }
+}
+
+/// How long to wait before the next walk after one that took `took`: [`SCAN_EVERY`] within [`WALK_BUDGET`], else
+/// about twelve times the walk (so walking stays under a tenth of the time), between 3 and 5 s.
+pub fn backoff(took: Duration) -> Duration {
+    if took <= WALK_BUDGET { SCAN_EVERY } else { (took * 12).clamp(Duration::from_secs(3), Duration::from_secs(5)) }
 }
 
 /// `pid` and everything under it (bounded), not crossing into `stop` pids.
-fn subtree(pid: u32, stop: &HashSet<u32>) -> Vec<u32> {
+fn subtree(pid: u32, stop: &HashSet<u32>, table: &ProcTable) -> Vec<u32> {
     let mut out = vec![pid];
     let mut frontier = vec![pid];
     for _ in 0..MAX_DEPTH {
         let mut next = Vec::new();
         for p in frontier {
-            for c in sys::children(p) {
+            for &c in table.children(p) {
                 if out.len() >= MAX_TREE {
                     return out;
                 }
@@ -567,17 +709,17 @@ fn subtree(pid: u32, stop: &HashSet<u32>) -> Vec<u32> {
 
 /// The shell processes under one session process: its children (and, through
 /// unlisted intermediate processes, grandchildren), not inside other sessions.
-fn shells_under(root: u32, sessions: &HashSet<u32>, helpers: &HashSet<String>) -> Vec<(Proc, String)> {
+fn shells_under(root: u32, sessions: &HashSet<u32>, helpers: &HashSet<String>, table: &ProcTable) -> Vec<(Proc, String)> {
     let mut out = Vec::new();
     let mut frontier = vec![root];
     for _ in 0..3 {
         let mut next = Vec::new();
         for p in frontier {
-            for c in sys::children(p) {
+            for &c in table.children(p) {
                 if sessions.contains(&c) {
                     continue;
                 }
-                let Some(info) = sys::info(c) else { continue };
+                let Some(info) = table.proc(c) else { continue };
                 match classify(&info.args, helpers) {
                     Class::Shell(cmd) => out.push((info, cmd)),
                     Class::Helper => {}
@@ -616,10 +758,10 @@ struct Seen {
 }
 
 /// What a live session contributes to a scan.
-pub struct Target<'a> {
-    pub id: &'a str,
+pub struct Target {
+    pub id: String,
     pub pid: u32,
-    pub cwd: &'a str,
+    pub cwd: String,
     /// The CLI says background tasks of this session still run (keeps it hot).
     pub background: bool,
     /// Its recent Bash calls. None: not gathered (the session isn't
@@ -645,6 +787,11 @@ pub struct Shells {
     focus: HashSet<String>,
     /// cwd -> MCP program names, re-read at most once a minute.
     mcp: HashMap<String, (Instant, HashSet<String>)>,
+    /// No walk before this (set after a walk over [`WALK_BUDGET`]; see [`backoff`]).
+    pause_until: Option<Instant>,
+    /// Tests: how long a walk's process listing takes (a busy machine).
+    #[cfg(test)]
+    pub(crate) slow_listing: Duration,
 }
 
 impl Shells {
@@ -663,7 +810,11 @@ impl Shells {
 
     /// Whether the next [`Shells::scan`] may walk anything (else `targets` is unused).
     pub fn due(&self) -> bool {
-        self.last.is_none_or(|t| t.elapsed() >= SCAN_EVERY)
+        self.due_at(Instant::now())
+    }
+
+    fn due_at(&self, now: Instant) -> bool {
+        self.last.is_none_or(|t| now.saturating_duration_since(t) >= SCAN_EVERY) && self.pause_until.is_none_or(|t| now >= t)
     }
 
     /// Hot: on screen, background tasks per the CLI, or shells at the last walk
@@ -682,16 +833,24 @@ impl Shells {
     /// Shells per session pid. At most every [`SCAN_EVERY`] (or when `force`d),
     /// walks the process trees of the targets that are due ([`walk_due`]; all
     /// of them when forced); every other session keeps its last answer.
+    /// A walk slower than [`WALK_BUDGET`] holds the next ones off ([`backoff`]); a forced one always walks.
     pub fn scan(&mut self, targets: &[Target], force: bool) -> HashMap<u32, Vec<Shell>> {
         let now = Instant::now();
-        if force || self.last.is_none_or(|t| now.duration_since(t) >= SCAN_EVERY) {
+        if force || self.due_at(now) {
             let due: Vec<bool> = targets
                 .iter()
-                .map(|t| force || (t.calls.is_some() && walk_due(self.hot(t.id, t.pid, t.background), self.walked.get(t.id).copied(), now)))
+                .map(|t| force || (t.calls.is_some() && walk_due(self.hot(&t.id, t.pid, t.background), self.walked.get(&t.id).copied(), now)))
                 .collect();
             self.walk(targets, &due, now);
             self.last = Some(now);
+            let took = now.elapsed();
+            self.pause_until = (took > WALK_BUDGET).then(|| now + backoff(took));
         }
+        self.current()
+    }
+
+    /// Shells per session pid as of the last walk.
+    pub fn current(&self) -> HashMap<u32, Vec<Shell>> {
         let mut out: HashMap<u32, Vec<Shell>> = HashMap::new();
         for s in self.seen.values() {
             out.entry(s.session_pid).or_default().push(s.shell.clone());
@@ -707,22 +866,26 @@ impl Shells {
         let session_pids: HashSet<u32> = targets.iter().map(|t| t.pid).collect();
         let mut alive: HashSet<(u32, u64)> = HashSet::new();
         let mut walked_pids: HashSet<u32> = HashSet::new();
+        #[cfg(test)]
+        std::thread::sleep(self.slow_listing);
+        // One process listing for every session walked now (none when none is due).
+        let table = if due.iter().any(|d| *d) { ProcTable::now() } else { ProcTable::default() };
         for (t, _) in targets.iter().zip(due).filter(|(_, d)| **d) {
             // CPU is measured over the time since this session's last walk.
-            let dt_ms = self.walked.insert(t.id.to_string(), now).map_or(0, |last| now.duration_since(last).as_millis() as u64);
+            let dt_ms = self.walked.insert(t.id.clone(), now).map_or(0, |last| now.duration_since(last).as_millis() as u64);
             walked_pids.insert(t.pid);
             let no_calls = Vec::new();
             let calls = t.calls.as_ref().unwrap_or(&no_calls);
-            let helpers = match self.mcp.get(t.cwd) {
+            let helpers = match self.mcp.get(&t.cwd) {
                 Some((at, h)) if now.duration_since(*at) < Duration::from_secs(60) => h.clone(),
                 _ => {
-                    let h = mcp_commands(t.cwd);
-                    self.mcp.insert(t.cwd.to_string(), (now, h.clone()));
+                    let h = mcp_commands(&t.cwd);
+                    self.mcp.insert(t.cwd.clone(), (now, h.clone()));
                     h
                 }
             };
-            let session_pgid = sys::info(t.pid).map(|p| p.pgid).unwrap_or(0);
-            let procs = shells_under(t.pid, &session_pids, &helpers);
+            let session_pgid = table.get(t.pid).map(|r| r.pgid).unwrap_or(0);
+            let procs = shells_under(t.pid, &session_pids, &helpers, &table);
             let found: Vec<Found> = procs.iter().map(|(p, cmd)| Found { pid: p.pid, command: cmd.clone(), started: p.start_ms }).collect();
             let matched = match_calls(&found, calls);
             for ((p, cmd), m) in procs.into_iter().zip(matched) {
@@ -752,20 +915,22 @@ impl Shells {
                 e.shell.background = background;
 
                 // CPU over the shell and everything under it, since the last walk.
-                let tree = subtree(p.pid, &session_pids);
+                let tree = subtree(p.pid, &session_pids, &table);
                 let mut used_ns = 0u64;
                 let mut next_cpu = HashMap::new();
                 let fresh = e.cpu.is_empty();
                 for q in tree {
-                    let Some(info) = (if q == p.pid { Some(p.clone()) } else { sys::info(q) }) else { continue };
+                    // (start, CPU): only the CPU time is read per process, never its argv.
+                    let info = if q == p.pid { Some((p.start_ms, p.cpu_ns)) } else { table.get(q).zip(sys::cpu_ns(q)).map(|(r, c)| (r.start_ms, c)) };
+                    let Some((start_ms, cpu_ns)) = info else { continue };
                     let prev = e.cpu.get(&q).copied();
                     used_ns += match prev {
-                        Some(c) => info.cpu_ns.saturating_sub(c),
+                        Some(c) => cpu_ns.saturating_sub(c),
                         // New since the last walk: all of its time falls in this interval.
-                        None if !fresh && info.start_ms + dt_ms >= epoch_now => info.cpu_ns,
+                        None if !fresh && start_ms + dt_ms >= epoch_now => cpu_ns,
                         None => 0,
                     };
-                    next_cpu.insert(q, info.cpu_ns);
+                    next_cpu.insert(q, cpu_ns);
                 }
                 e.cpu = next_cpu;
                 let pct = if fresh || dt_ms == 0 {
@@ -787,7 +952,7 @@ impl Shells {
                 e.shell.idle_loop = is_poll_loop(&e.shell.command) && e.low_since.is_some_and(|t| now.duration_since(t) >= IDLE_AFTER);
 
                 // Output tail: on-screen sessions only, re-read when the file changed.
-                match (&e.shell.output, self.focus.contains(t.id)) {
+                match (&e.shell.output, self.focus.contains(&t.id)) {
                     (Some(path), true) => {
                         let st = std::fs::symlink_metadata(path).ok().map(|m| (m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
                         if st.is_some() && st != e.tail_key
@@ -806,8 +971,8 @@ impl Shells {
         }
         // Walked sessions: what was found. The others keep what they had while they are still live.
         self.seen.retain(|k, s| if walked_pids.contains(&s.session_pid) { alive.contains(k) } else { session_pids.contains(&s.session_pid) });
-        self.walked.retain(|id, _| targets.iter().any(|t| t.id == id));
-        self.mcp.retain(|cwd, _| targets.iter().any(|t| t.cwd == cwd));
+        self.walked.retain(|id, _| targets.iter().any(|t| t.id == *id));
+        self.mcp.retain(|cwd, _| targets.iter().any(|t| t.cwd == *cwd));
     }
 
     /// For Stop: re-scans now and, if `pid` is one of the shells listed for a
@@ -821,6 +986,70 @@ impl Shells {
         }
         let group = s.pgid == pid && s.pgid != s.session_pgid && s.pgid > 1;
         Some(StopTarget { pid, start_ms: s.shell.started, group })
+    }
+}
+
+/// [`Shells`] as the hub keeps it: the walk runs with only this held, never the hub. The hub asks (with
+/// [`Scanner::try_state`]) whether a walk is due and which sessions want one; the walk itself and Stop's forced
+/// rescan run after the hub is let go.
+#[derive(Default)]
+pub struct Scanner {
+    state: Mutex<Shells>,
+    /// The latest focus, applied by whoever holds `state` next (a walk may hold it now).
+    focus: Mutex<Option<HashSet<String>>>,
+    /// The answer as of the last walk, for whoever finds a walk under way.
+    last: Mutex<HashMap<u32, Vec<Shell>>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Scanner {
+    /// [`Shells::set_focus`], never waiting for a walk.
+    pub fn set_focus(&self, ids: impl IntoIterator<Item = String>) {
+        *lock(&self.focus) = Some(ids.into_iter().collect());
+        drop(self.try_state());
+    }
+
+    fn apply_focus(&self, s: &mut Shells) {
+        if let Some(f) = lock(&self.focus).take() {
+            s.set_focus(f);
+        }
+    }
+
+    /// The state when no walk holds it right now.
+    pub fn try_state(&self) -> Option<std::sync::MutexGuard<'_, Shells>> {
+        let mut s = self.state.try_lock().ok()?;
+        self.apply_focus(&mut s);
+        Some(s)
+    }
+
+    /// [`Shells::scan`] (not forced); the last answer when another walk is under way.
+    pub fn scan(&self, targets: &[Target]) -> HashMap<u32, Vec<Shell>> {
+        let Some(mut s) = self.try_state() else { return self.current() };
+        let out = s.scan(targets, false);
+        *lock(&self.last) = out.clone();
+        out
+    }
+
+    /// The answer as of the last walk.
+    pub fn current(&self) -> HashMap<u32, Vec<Shell>> {
+        lock(&self.last).clone()
+    }
+
+    /// [`Shells::verify`] (waits for a walk under way).
+    pub fn verify(&self, targets: &[Target], pid: u32) -> Option<StopTarget> {
+        let mut s = lock(&self.state);
+        self.apply_focus(&mut s);
+        let r = s.verify(targets, pid);
+        *lock(&self.last) = s.current();
+        r
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_slow_listing(&self, d: Duration) {
+        lock(&self.state).slow_listing = d;
     }
 }
 
@@ -1029,12 +1258,47 @@ mod tests {
         s.seen.insert((99, 1), Seen { shell, session_pid: 11, session_pgid: 0, pgid: 99, cpu: HashMap::new(), low_since: None, tail_key: None });
         assert!(s.hot("b", 11, false), "had a shell at the last walk");
         // A pass that walks nothing keeps the other sessions' shells.
-        let targets = [Target { id: "b", pid: 11, cwd: "/nonexistent", background: false, calls: None }];
+        let targets = [Target { id: "b".into(), pid: 11, cwd: "/nonexistent".into(), background: false, calls: None }];
         let got = s.scan(&targets, false);
         assert_eq!(got.get(&11).map(Vec::len), Some(1), "not walked (no calls gathered), last answer kept");
         // Once the session is gone, so are its shells.
         s.last = None;
         assert!(s.scan(&[], false).is_empty());
+    }
+
+    #[test]
+    fn a_slow_walk_spaces_the_next_ones_out() {
+        assert_eq!(backoff(Duration::from_millis(100)), SCAN_EVERY);
+        assert_eq!(backoff(WALK_BUDGET), SCAN_EVERY);
+        assert_eq!(backoff(Duration::from_millis(260)), Duration::from_millis(3120));
+        assert_eq!(backoff(Duration::from_millis(300)), Duration::from_millis(3600));
+        assert_eq!(backoff(Duration::from_secs(2)), Duration::from_secs(5));
+        let mut s = Shells { slow_listing: WALK_BUDGET + Duration::from_millis(30), ..Default::default() };
+        s.scan(&[], false);
+        s.last = Some(Instant::now() - Duration::from_secs(2));
+        assert!(!s.due(), "a slow walk holds the next one off past the usual second");
+        s.slow_listing = Duration::ZERO;
+        s.scan(&[], true);
+        assert!(s.pause_until.is_none(), "a quick walk (a forced one walks anyway) lifts it");
+        s.last = Some(Instant::now() - Duration::from_secs(2));
+        assert!(s.due());
+    }
+
+    #[test]
+    fn one_listing_answers_every_children_question() {
+        let row = |ppid| Row { ppid, pgid: 1, start_ms: 0 };
+        let t = ProcTable::from_rows([(10, row(1)), (12, row(10)), (11, row(10)), (13, row(12)), (1, row(1))]);
+        assert_eq!(t.children(10), &[11, 12]);
+        assert_eq!(t.children(12), &[13]);
+        assert!(t.children(13).is_empty() && t.children(99).is_empty());
+        assert_eq!(subtree(10, &HashSet::from([12]), &t), vec![10, 11], "not into another session");
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let now = ProcTable::now();
+            let me = std::process::id();
+            assert_eq!(now.get(me).map(|r| r.ppid), crate::util::parent_pid(me));
+            assert!(now.children(now.get(me).unwrap().ppid).contains(&me));
+        }
     }
 
     /// A real `zsh -c '<snapshot wrapper>'` child of this test process is found
@@ -1049,7 +1313,7 @@ mod tests {
         let mut child = std::process::Command::new(sh).arg("-c").arg(script).process_group(0).spawn().unwrap();
         let mut helper = std::process::Command::new("/bin/sh").arg("-c").arg("exec sleep 30 # mcp-server").spawn().unwrap();
         std::thread::sleep(Duration::from_millis(300));
-        let found = shells_under(me, &HashSet::new(), &HashSet::new());
+        let found = shells_under(me, &HashSet::new(), &HashSet::new(), &ProcTable::now());
         let ours: Vec<_> = found.iter().filter(|(p, _)| p.pid == child.id()).collect();
         assert_eq!(ours.len(), 1, "{found:?}");
         assert_eq!(ours[0].1, "sleep 30");
@@ -1057,7 +1321,7 @@ mod tests {
         // The scanner lists it as background (matched call) right away, and Stop verifies it.
         let mut s = Shells::default();
         let calls = vec![BashCall { id: "t".into(), command: "sleep 30".into(), background: true, description: Some("wait".into()), at: 1, ..Default::default() }];
-        let targets = [Target { id: "sess", pid: me, cwd: "/nonexistent", background: false, calls: Some(calls) }];
+        let targets = [Target { id: "sess".into(), pid: me, cwd: "/nonexistent".into(), background: false, calls: Some(calls) }];
         let got = s.scan(&targets, true);
         let sh = got.get(&me).and_then(|v| v.iter().find(|x| x.pid == child.id())).cloned().expect("listed");
         assert_eq!((sh.command.as_str(), sh.description.as_deref(), sh.background), ("sleep 30", Some("wait"), true));
@@ -1070,5 +1334,48 @@ mod tests {
         assert!(!status.success());
         let _ = helper.kill();
         let _ = helper.wait();
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod bench {
+    use super::*;
+
+    fn all_pids() -> Vec<u32> {
+        let mut buf = vec![0 as libc::pid_t; 16384];
+        // SAFETY: the buffer is `buf.len()` pids long.
+        let n = unsafe { libc::proc_listallpids(buf.as_mut_ptr() as *mut libc::c_void, (buf.len() * 4) as libc::c_int) };
+        buf.truncate(n.max(0) as usize);
+        buf.into_iter().filter(|p| *p > 0).map(|p| p as u32).collect()
+    }
+
+    /// Every process, read the way the walk reads one (its children, then its full info).
+    fn subtree_all(pids: &[u32]) -> usize {
+        pids.iter().filter(|p| sys::info(**p).is_some()).map(|p| sys::children(*p).len()).count()
+    }
+
+    /// `cargo test -p coool-core walk_cost -- --ignored --nocapture`: what one walk costs on this machine now.
+    #[test]
+    #[ignore]
+    fn walk_cost() {
+        let pids = all_pids();
+        let sessions: Vec<u32> = pids.iter().copied().filter(|p| sys::info(*p).is_some_and(|i| i.args.first().is_some_and(|a| matches!(base(a), "claude" | "codex")))).collect();
+        let ids: Vec<String> = (0..sessions.len()).map(|i| format!("s{i}")).collect();
+        let targets: Vec<Target> = sessions.iter().zip(&ids).map(|(p, id)| Target { id: id.clone(), pid: *p, cwd: "/nonexistent".into(), background: true, calls: Some(Vec::new()) }).collect();
+        let mut s = Shells::default();
+        let t = Instant::now();
+        let got = s.scan(&targets, true);
+        let scan = t.elapsed();
+        let t = Instant::now();
+        let all = subtree_all(&pids);
+        let full = t.elapsed();
+        // Now: one listing, then CPU time per process (argv only for a session's own children).
+        let t = Instant::now();
+        let table = ProcTable::now();
+        let listing = t.elapsed();
+        let t = Instant::now();
+        let cpu = pids.iter().filter(|p| table.get(**p).is_some() && sys::cpu_ns(**p).is_some()).count();
+        let table_full = listing + t.elapsed();
+        println!("WALK processes={} sessions={} shells={} session-scan={:?} | before: every process (children + argv + info each, {all} readable)={full:?} | after: one listing ({} rows)={listing:?}, listing + CPU of every process ({cpu} readable)={table_full:?}", pids.len(), sessions.len(), got.values().map(Vec::len).sum::<usize>(), scan, table.len());
     }
 }

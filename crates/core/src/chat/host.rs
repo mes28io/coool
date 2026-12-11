@@ -1116,7 +1116,7 @@ mod tests {
             Chat::spawn(id, Provider::Claude, &r.opts.cwd, "/bin/sh", &["-c".to_string(), "sleep 30".to_string()], &[], None, b)
         });
         let s = Server::start(&d, "t", "9.9.9", timing(), spawn).unwrap();
-        let hub = Arc::new(Mutex::new(crate::hub::Hub::for_test(&d.join("home"))));
+        let hub = Arc::new(crate::hublock::HubMutex::new(crate::hub::Hub::for_test(&d.join("home"))));
         hub.lock().unwrap().set_host(Some(client(&s)));
         let first = crate::hub::Hub::start_chat_in(&hub, req().opts).unwrap();
         assert!(hub.lock().unwrap().chat(first).unwrap().is_hosted());
@@ -1393,7 +1393,7 @@ mod tests {
         }
         assert!(contiguous(&seqs(&m)), "no gap, no duplicate");
         // Through the hub: the same chat id, its new process.
-        let hub = Arc::new(Mutex::new(crate::hub::Hub::for_test(&d.join("home"))));
+        let hub = Arc::new(crate::hublock::HubMutex::new(crate::hub::Hub::for_test(&d.join("home"))));
         hub.lock().unwrap().set_host(Some(c.clone()));
         let id = crate::hub::Hub::start_chat_in(&hub, req().opts).unwrap();
         let p1 = hub.lock().unwrap().chat(id).unwrap().pid.unwrap();
@@ -1429,7 +1429,7 @@ mod tests {
         let after: Entry = serde_json::from_value(c.call(&e2.key, &Call::Restart { ladder: Some(fresh.clone()) }).unwrap()).unwrap();
         assert!(after.opts.ladder.is_none());
         // Through the hub: the chat's options after the restart are the renewed ones.
-        let hub = Arc::new(Mutex::new(crate::hub::Hub::for_test(&d.join("home"))));
+        let hub = Arc::new(crate::hublock::HubMutex::new(crate::hub::Hub::for_test(&d.join("home"))));
         hub.lock().unwrap().set_host(Some(c.clone()));
         let id = crate::hub::Hub::start_chat_in(&hub, on.opts.clone()).unwrap();
         crate::hub::Hub::restart_chat_renewed(&hub, id, Some(fresh.clone())).unwrap();

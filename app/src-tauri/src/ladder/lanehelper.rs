@@ -831,10 +831,13 @@ fn supervise(run: Arc<Mutex<Run>>, launcher: Launcher, args: Vec<String>, cwd: S
 pub fn spawn(core: &std::sync::Arc<crate::Core>, chat: usize, cli: LaneCli, a: &Value) -> Result<Value, String> {
     let st = &core.ladder;
     let req = Req::from_args(cli, a)?;
-    let _one = st.spawning.lock().unwrap();
+    // The first spawn may wait for the CLIs' status: read before the slot's lock, which other spawns wait for.
+    let status = st.status(true);
+    // The check and the slot under `spawning` (never git or the run's start); the slot counts as running until the
+    // lane is started (or the spawn fails).
+    let one = st.spawning.lock().unwrap();
     // `inputs.running` counts lane helpers too.
     let (i, launched, mode): (Inputs, Launched, String) = st.inputs(core, chat)?;
-    let status = st.status(true);
     let models: Vec<String> = match cli {
         LaneCli::Opencode => status.opencode_models.iter().map(|m| m.id.clone()).collect(),
         _ => status.antigravity_models.iter().map(|m| m.id.clone()).collect(),
@@ -849,13 +852,16 @@ pub fn spawn(core: &std::sync::Arc<crate::Core>, chat: usize, cli: LaneCli, a: &
         })
     } || st.lanes.running_in(&launched.cwd);
     let plan = check(&req, &Ctx { inputs: &i, mode: &mode, models: &models, busy_here })?;
-    let n = st.helpers.lock().unwrap().len() + st.lanes.count() + 1;
-    let worktree = if req.worktree { Some(super::make_worktree_in(&lane_worktrees()?, &launched.cwd, chat, n)?) } else { None };
+    let n = st.helpers.lock().unwrap().len() + st.lanes.count() + st.reserved.load(std::sync::atomic::Ordering::SeqCst) as usize + 1;
+    let slot = super::Slot::take(&st.reserved);
+    drop(one);
+    let worktree = if req.worktree { Some(super::make_worktree_in(&lane_worktrees()?, &launched.cwd, chat, n, super::WORKTREE_LIMIT).map_err(|e| e.to_string())?) } else { None };
     let cwd = worktree.as_ref().map(|w| w.0.clone()).unwrap_or_else(|| launched.cwd.clone());
     let setup = worktree.as_ref().map(|w| PathBuf::from(&w.0)).filter(|p| crate::projectfile::main_root(p).is_some_and(|r| r.join(crate::projectfile::FILE).exists()));
     let has_setup = setup.is_some();
     let log_dir = st.dir.get().map(|d| d.join("lane-helpers"));
     let id = st.lanes.start(chat, &plan, &req, &cwd, worktree.clone(), &Launcher::current()?, log_dir.as_deref(), setup, LIMIT)?;
+    drop(slot);
     core.kick();
     Ok(json!({
         "helper": id,

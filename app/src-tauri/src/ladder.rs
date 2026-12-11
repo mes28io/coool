@@ -44,6 +44,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
@@ -228,8 +229,13 @@ pub struct State {
     auto: Mutex<AutoUsage>,
     /// A self-test: nothing is read in the background.
     auto_off: std::sync::atomic::AtomicBool,
-    /// Serialises spawns, so two concurrent calls can't both take the last slot.
+    /// Serialises the spawns' check-and-reserve, so two concurrent calls can't both take the last slot (held only for
+    /// that bookkeeping: never across git or a chat's start).
     spawning: Mutex<()>,
+    /// Spawns past their check whose helper isn't recorded yet (each counts as running).
+    reserved: std::sync::atomic::AtomicU32,
+    /// Orphaned hosted helpers whose Stop is on its way to the chat host ([`State::stop_orphans`]).
+    stopping: Arc<Mutex<std::collections::HashSet<usize>>>,
     /// Lane helpers: `spawn` on OpenCode or Antigravity ([`lanehelper`]).
     pub lanes: lanehelper::Lanes,
     /// The capability probes' cache and the person's changes to defaults ([`Caps`]); read from the data folder once.
@@ -365,17 +371,44 @@ impl State {
 
     /// Stops helpers whose caller is gone (the person stopped it, or it exited): no orphan keeps spending. A caller
     /// being restarted isn't gone: its helpers keep running (Restart applies to that chat only).
-    pub fn reap(&self, hub: &mut coool_core::hub::Hub) {
+    /// A hosted helper's Stop is a chat-host round trip: it is returned (to [`State::stop_orphans`] once the hub is let
+    /// go) instead of being sent with the hub held.
+    #[must_use]
+    pub fn reap(&self, hub: &mut coool_core::hub::Hub) -> Vec<(usize, coool_core::chat::Chat)> {
         let orphans: Vec<usize> = {
             let h = self.helpers.lock().unwrap();
             h.iter().filter(|(id, x)| hub.chat(**id).is_some_and(|c| c.is_running()) && !hub.chat(x.parent).is_some_and(|p| p.is_running()) && !hub.is_restarting(x.parent)).map(|(id, _)| *id).collect()
         };
+        let mut hosted = Vec::new();
         for id in orphans {
             if let Some(c) = hub.chat_mut(id) {
-                c.stop();
+                match c.host_proxy() {
+                    Some(p) => hosted.push((id, p)),
+                    None => c.stop(),
+                }
             }
         }
         self.lanes.reap(|p| hub.chat(p).is_some_and(|c| c.is_running()) || hub.is_restarting(p));
+        hosted
+    }
+
+    /// Sends [`State::reap`]'s hosted Stops on a thread of their own (the refresher never waits for a host), one at a
+    /// time per helper: a slow host isn't asked again every tick while the first Stop is still on its way.
+    pub fn stop_orphans(&self, stops: Vec<(usize, coool_core::chat::Chat)>) {
+        let stops: Vec<_> = {
+            let mut s = self.stopping.lock().unwrap();
+            stops.into_iter().filter(|(id, _)| s.insert(*id)).collect()
+        };
+        if stops.is_empty() {
+            return;
+        }
+        let stopping = self.stopping.clone();
+        std::thread::spawn(move || {
+            for (id, mut c) in stops {
+                c.stop();
+                stopping.lock().unwrap().remove(&id);
+            }
+        });
     }
 
     /// The CLIs' status now (cached; refreshed in the background when old, or right away when never read).
@@ -841,7 +874,8 @@ impl State {
         let running = {
             let hub = core.hub.lock().unwrap();
             self.helpers.lock().unwrap().iter().filter(|(id, h)| h.done.is_none() && hub.chat(**id).is_some_and(|c| c.is_running())).count() as u32
-        } + self.lanes.running();
+        } + self.reserved.load(Ordering::SeqCst)
+            + self.lanes.running();
         let i = Inputs {
             now_ms: now_ms(),
             provider: l.provider,
@@ -1462,18 +1496,25 @@ fn spawn(core: &Arc<Core>, chat: usize, a: &Value) -> Result<Value, String> {
         Some(p) => return Err(format!("spawn: unknown provider {p:?} (claude, codex, opencode or antigravity)")),
     };
     let req = SpawnReq { provider, model: a["model"].as_str().unwrap_or("").to_string() };
-    let _one = st.spawning.lock().unwrap();
-    let (i, launched, mode) = st.inputs(core, chat)?;
-    let plan = budget::spawn_check(&i, &req, &Caller { mode, allow_bypass: launched.ladder.bypass_helpers })?;
+    // The first spawn may wait for the CLIs' status: read before the slot's lock, which other spawns wait for.
+    st.status(true);
+    // The check and the slot under `spawning`; the slot counts as running until the helper is recorded (or fails).
+    let (plan, launched, n, slot) = {
+        let _one = st.spawning.lock().unwrap();
+        let (i, launched, mode) = st.inputs(core, chat)?;
+        let plan = budget::spawn_check(&i, &req, &Caller { mode, allow_bypass: launched.ladder.bypass_helpers })?;
+        let n = st.helpers.lock().unwrap().len() + st.reserved.load(Ordering::SeqCst) as usize + 1;
+        (plan, launched, n, Slot::take(&st.reserved))
+    };
     let title = a["title"].as_str().map(str::to_string).unwrap_or_else(|| brief.lines().next().unwrap_or("").chars().take(60).collect());
-    let n = st.helpers.lock().unwrap().len() + 1;
-    let worktree = if a["worktree"].as_bool() == Some(true) { Some(make_worktree(st, &launched.cwd, chat, n)?) } else { None };
+    let worktree = if a["worktree"].as_bool() == Some(true) { Some(make_worktree(st, &launched.cwd, chat, n).map_err(|e| e.to_string())?) } else { None };
     let cwd = worktree.as_ref().map(|w| w.0.clone()).unwrap_or_else(|| launched.cwd.clone());
     let ladder = child_ladder(&launched, &plan, chat);
     let opts = ChatOptions { provider: plan.provider, cwd, resume: None, model: Some(plan.model.clone()), permission_mode: Some(plan.permission_mode.clone()), ladder: Some(ladder), context: launched.context.clone(), account: launched_account(core, chat), fork: None };
     let app = st.app.get().ok_or("coool-ladder: not ready")?;
     let id = crate::start_chat_with(app, core, opts)?;
     st.helpers.lock().unwrap().insert(id, Helper { parent: chat, depth: plan.depth, provider: plan.provider, model: plan.model.clone(), title: title.clone(), worktree: worktree.clone(), started: Instant::now(), seq: 0, sent: false, last_text: String::new(), done: None, collected: false });
+    drop(slot);
     // APP_SPEC "Project file": a new worktree of a project with a coool.json gets its setup before the helper's first
     // turn, on a thread so `spawn` answers at once; a failure or a skip reaches the helper as one line above its brief.
     let setup: Option<&(String, String)> = worktree.as_ref().filter(|w| crate::projectfile::main_root(Path::new(&w.0)).is_some_and(|r| r.join(crate::projectfile::FILE).exists()));
@@ -1557,27 +1598,105 @@ fn child_ladder(l: &Launched, plan: &budget::SpawnPlan, parent: usize) -> Ladder
     c
 }
 
-/// `git worktree add` of the caller's repository into coool's helper folder, on a new branch.
-fn make_worktree(st: &State, cwd: &str, chat: usize, n: usize) -> Result<(String, String), String> {
-    make_worktree_in(&st.dir.get().cloned().ok_or("coool-ladder: no data folder")?.join("helpers"), cwd, chat, n)
+/// A spawn's place among the running helpers, from its check until its helper is recorded (or the spawn fails).
+struct Slot<'a>(&'a std::sync::atomic::AtomicU32);
+
+impl<'a> Slot<'a> {
+    fn take(n: &'a std::sync::atomic::AtomicU32) -> Self {
+        n.fetch_add(1, Ordering::SeqCst);
+        Slot(n)
+    }
 }
 
-/// The same, under `base`.
-fn make_worktree_in(base: &Path, cwd: &str, chat: usize, n: usize) -> Result<(String, String), String> {
-    if coool_core::project::in_engine_data(Path::new(cwd)) {
-        return Err("spawn: coool doesn't run git inside a 3D engine's data folder (.davids)".into());
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
-    let top = run(Command::new("git").args(coool_core::gitcfg::NO_AUTO_MAINTENANCE).args(["-C", cwd, "rev-parse", "--show-toplevel"]), Duration::from_secs(10)).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).ok_or("spawn: `worktree` needs the project to be a git repository")?;
+}
+
+/// How long `git worktree add` may take (a big checkout on a busy machine) before it is stopped.
+const WORKTREE_LIMIT: Duration = Duration::from_secs(120);
+
+/// Why a helper's worktree wasn't made.
+#[derive(Debug, PartialEq)]
+enum WorktreeError {
+    EngineData,
+    NotARepo,
+    /// `git worktree add` ran past the limit and was stopped (with everything it started).
+    TimedOut(Duration),
+    Failed(String),
+    Io(String),
+}
+
+impl std::fmt::Display for WorktreeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EngineData => write!(f, "spawn: coool doesn't run git inside a 3D engine's data folder (.davids)"),
+            Self::NotARepo => write!(f, "spawn: `worktree` needs the project to be a git repository"),
+            Self::TimedOut(d) => write!(f, "spawn: git worktree add took longer than {} s and was stopped (the machine may be busy); try again, or spawn without `worktree`", d.as_secs()),
+            Self::Failed(e) => write!(f, "spawn: git worktree add failed: {e}"),
+            Self::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+/// `git worktree add` of the caller's repository into coool's helper folder, on a new branch.
+fn make_worktree(st: &State, cwd: &str, chat: usize, n: usize) -> Result<(String, String), WorktreeError> {
+    make_worktree_in(&st.dir.get().cloned().ok_or(WorktreeError::Io("coool-ladder: no data folder".into()))?.join("helpers"), cwd, chat, n, WORKTREE_LIMIT)
+}
+
+/// The same, under `base`, `git worktree add` stopped after `limit`.
+fn make_worktree_in(base: &Path, cwd: &str, chat: usize, n: usize, limit: Duration) -> Result<(String, String), WorktreeError> {
+    if coool_core::project::in_engine_data(Path::new(cwd)) {
+        return Err(WorktreeError::EngineData);
+    }
+    let top = run(Command::new("git").args(coool_core::gitcfg::NO_AUTO_MAINTENANCE).args(["-C", cwd, "rev-parse", "--show-toplevel"]), Duration::from_secs(10)).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).ok_or(WorktreeError::NotARepo)?;
     let name = Path::new(&top).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "project".into());
     let stamp = now_ms() % 1_000_000;
     let path = base.join(format!("{name}-{chat}-{n}-{stamp}"));
     let branch = format!("coool-helper/{chat}-{n}-{stamp}");
-    std::fs::create_dir_all(base).map_err(|e| e.to_string())?;
-    let out = Command::new("git").args(coool_core::gitcfg::NO_AUTO_MAINTENANCE).args(["-C", &top, "worktree", "add", "-q", "-b", &branch]).arg(&path).arg("HEAD").output().map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err(format!("spawn: git worktree add failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    std::fs::create_dir_all(base).map_err(|e| WorktreeError::Io(e.to_string()))?;
+    let mut git = Command::new("git");
+    git.args(coool_core::gitcfg::NO_AUTO_MAINTENANCE).args(["-C", &top, "worktree", "add", "-q", "-b", &branch]).arg(&path).arg("HEAD");
+    match run_group(&mut git, limit) {
+        Ok((true, _)) => Ok((path.to_string_lossy().into_owned(), branch)),
+        Ok((false, err)) => Err(WorktreeError::Failed(err.trim().to_string())),
+        Err(None) => {
+            // What the stopped run left: its folder and branch (best effort).
+            let _ = run(Command::new("git").args(coool_core::gitcfg::NO_AUTO_MAINTENANCE).args(["-C", &top, "worktree", "remove", "--force"]).arg(&path), Duration::from_secs(10));
+            let _ = run(Command::new("git").args(coool_core::gitcfg::NO_AUTO_MAINTENANCE).args(["-C", &top, "branch", "-D", &branch]), Duration::from_secs(10));
+            Err(WorktreeError::TimedOut(limit))
+        }
+        Err(Some(e)) => Err(WorktreeError::Io(e)),
     }
-    Ok((path.to_string_lossy().into_owned(), branch))
+}
+
+/// Runs `cmd` in a process group of its own: (exited 0, stderr). Err(None): still running after `limit`, so the
+/// whole group was killed; Err(Some(why)): it couldn't start.
+fn run_group(cmd: &mut Command, limit: Duration) -> Result<(bool, String), Option<String>> {
+    use std::os::unix::process::CommandExt;
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).process_group(0).spawn().map_err(|e| Some(e.to_string()))?;
+    let pgid = child.id() as libc::pid_t;
+    let err = child.stderr.take().map(|mut e| {
+        std::thread::spawn(move || {
+            let mut s = String::new();
+            let _ = std::io::Read::read_to_string(&mut e, &mut s);
+            s
+        })
+    });
+    let t0 = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => return Ok((st.success(), err.map(|e| e.join().unwrap_or_default()).unwrap_or_default())),
+            Ok(None) if t0.elapsed() < limit => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                // SAFETY: the group this child leads (pgid > 1: a child of this process).
+                unsafe { libc::killpg(pgid, libc::SIGKILL) };
+                let _ = child.wait();
+                return Err(None);
+            }
+        }
+    }
 }
 
 /// Reads the helpers' new events: their last top-level message and whether their turn ended.

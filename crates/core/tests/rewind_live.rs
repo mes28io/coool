@@ -16,7 +16,7 @@ use coool_core::hub::Hub;
 use coool_core::model::Provider;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
+use coool_core::hublock::HubMutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -46,11 +46,11 @@ fn repo(name: &str) -> PathBuf {
     d
 }
 
-fn hub() -> Mutex<Hub> {
+fn hub() -> HubMutex {
     let mut h = Hub::new(Duration::from_secs(600));
     h.set_own_sessions_file(None);
     h.set_client_name(coool_core::origin::TEST_CLIENT_NAME);
-    Mutex::new(h)
+    HubMutex::new(h)
 }
 
 fn opts(provider: Provider, cwd: &Path) -> ChatOptions {
@@ -74,7 +74,7 @@ impl Watch {
         Self { id, seq: 0, all: Vec::new() }
     }
 
-    fn until(&mut self, hub: &Mutex<Hub>, secs: u64, what: &str, pred: impl Fn(&ChatEventKind) -> bool) -> ChatEventKind {
+    fn until(&mut self, hub: &HubMutex, secs: u64, what: &str, pred: impl Fn(&ChatEventKind) -> bool) -> ChatEventKind {
         let deadline = Instant::now() + Duration::from_secs(secs);
         loop {
             {
@@ -96,12 +96,12 @@ impl Watch {
         }
     }
 
-    fn ready(&mut self, hub: &Mutex<Hub>) {
+    fn ready(&mut self, hub: &HubMutex) {
         self.until(hub, 90, "ready", |e| matches!(e, ChatEventKind::Ready { .. }));
     }
 
     /// Sends `text` and waits for the turn's end: (fork point, the turn's assistant text).
-    fn turn(&mut self, hub: &Mutex<Hub>, text: &str) -> (Option<String>, String) {
+    fn turn(&mut self, hub: &HubMutex, text: &str) -> (Option<String>, String) {
         let from = self.all.len();
         hub.lock().unwrap().chat_mut(self.id).unwrap().send(text).unwrap();
         let ok = matches!(self.until(hub, 300, "turn_end", |e| matches!(e, ChatEventKind::TurnEnd { .. })), ChatEventKind::TurnEnd { ok: true, .. });
@@ -123,7 +123,7 @@ impl Watch {
     }
 }
 
-fn session(hub: &Mutex<Hub>, id: usize) -> String {
+fn session(hub: &HubMutex, id: usize) -> String {
     hub.lock().unwrap().chat(id).unwrap().session_id().expect("session id")
 }
 
@@ -212,7 +212,7 @@ fn codex_files(sid: &str) -> Vec<PathBuf> {
 }
 
 /// Rewinds chat `id` (thread `sid`) to before the turn whose prompt is at `ts`, as the app does, and waits for Codex.
-fn codex_rewind(hub: &Mutex<Hub>, id: usize, _sid: &str, path: &Path, ts: u64) {
+fn codex_rewind(hub: &HubMutex, id: usize, _sid: &str, path: &Path, ts: u64) {
     let cut = rw::codex_cut(&history(Provider::Codex, path), ts).expect("cut");
     println!("codex_cut = {cut:?}");
     assert!(cut.paginated);
