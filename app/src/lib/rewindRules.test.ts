@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { filesOnlyNote, fileWord, foldRewound, planLines, undoable, type RewindFile, type RewindPlan, type Rewound } from "./rewindRules.ts";
+import { dropRewound, filesOnlyNote, fileWord, foldRewound, planLines, undoable, type RewindFile, type RewindPlan, type Rewound } from "./rewindRules.ts";
 import type { ChatItem } from "./chat";
 
 const prompt = (ts: number, text: string): ChatItem => ({ kind: "prompt", key: `p${ts}`, id: `u${ts}`, text, ts });
@@ -23,6 +23,13 @@ test("a full rewind folds its turns into one notice; later turns and files-only 
   // Two rewinds side by side are two notices.
   const g = foldRewound(items, [rw(20, 25), rw(30, 40)]);
   assert.deepEqual(g.map((i) => i.key), ["p10", "t11", "rewound:20", "rewound:30", "p50", "t51"]);
+});
+
+test("a handoff's timeline leaves out what full rewinds took out (the agent forgot it)", () => {
+  const items = [prompt(10, "one"), reply(11, "ok"), prompt(20, "two"), reply(21, "ok"), prompt(50, "two again"), reply(51, "ok")];
+  assert.equal(dropRewound(items, []), items);
+  assert.deepEqual(dropRewound(items, [rw(20, 40, true)]).map((i) => i.key), ["p10", "t11", "p20", "t21", "p50", "t51"], "files only: kept");
+  assert.deepEqual(dropRewound(items, [rw(20, 40)]).map((i) => i.key), ["p10", "t11", "p50", "t51"]);
 });
 
 const file = (rel: string, action: RewindFile["action"], extra: Partial<RewindFile> = {}): RewindFile => ({ rel, git_path: rel, action, added: 1, removed: 2, binary: false, outside: false, ...extra });

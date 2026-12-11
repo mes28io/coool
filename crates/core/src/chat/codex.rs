@@ -392,6 +392,10 @@ impl Codex {
             }
             Some(id) => {
                 p["threadId"] = json!(id);
+                // Nothing here reads the thread's turns, and codex-cli 0.177 answers a paginated thread's full-history
+                // resume with a `deprecationNotice` ("Full-history hydration is deprecated for paginated threads; use
+                // `excludeTurns: true`"), shown on every restart and rewind.
+                p["excludeTurns"] = json!(true);
                 self.request("thread/resume", p, Req::Thread, o);
             }
             None => self.request("thread/start", p, Req::Thread, o),
@@ -1802,6 +1806,7 @@ mod tests {
         c.start(&mut o);
         c.on_line(r#"{"id":1,"result":{"userAgent":"coool/0.175.0"}}"#, &mut o);
         let r = sent(&o, "thread/resume").unwrap();
+        assert_eq!(r["params"]["excludeTurns"], true, "no full-history hydration (0.177 deprecates it for paginated threads)");
         assert!(sent(&o, "thread/revert").is_none(), "not before the thread is open");
         let id = r["id"].as_u64().unwrap();
         let mut o = Out::default();
