@@ -20,6 +20,14 @@ ARGS = sys.argv[1:]
 if "--version" in ARGS or "-V" in ARGS:
     print("codex-cli 0.171.0")
     sys.exit(0)
+# `codex login status`: signed in only when the workspace says so (<HOME>/.standin-signed-in, the flow2 e2e's
+# "Continue in Codex"); otherwise "Not logged in", as before.
+if ARGS[:2] == ["login", "status"]:
+    if (Path(os.environ["HOME"]) / ".standin-signed-in").exists():
+        sys.stderr.write("Logged in using ChatGPT\n")
+        sys.exit(0)
+    sys.stderr.write("Not logged in\n")
+    sys.exit(1)
 if "app-server" not in ARGS:
     sys.exit(1)
 
@@ -103,7 +111,23 @@ def patch_turn(turn, prompt):
     roll({"type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": ""}})
 
 
+def echo_turn(turn, prompt):
+    """<HOME>/.standin-echo (the flow2 e2e): one message that says what came, so a test reads what coool sent."""
+    roll({"type": "event_msg", "payload": {"type": "task_started"}},
+         {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": prompt}]}},
+         {"type": "event_msg", "payload": {"type": "user_message", "message": prompt}})
+    t0 = time.time()
+    notify("turn/started", {"turn": {"id": turn}})
+    time.sleep(0.3)
+    first = prompt.strip().splitlines()[0] if prompt.strip() else ""
+    message(turn, f"Received {len(prompt)} characters; the first line: {first}")
+    notify("turn/completed", {"turn": {"id": turn, "status": "completed", "durationMs": int((time.time() - t0) * 1000)}})
+    roll({"type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": ""}})
+
+
 def turn_run(turn, prompt):
+    if (HOME / ".standin-echo").exists():
+        return echo_turn(turn, prompt)
     if "changes demo" in prompt.lower():
         return patch_turn(turn, prompt)
     roll({"type": "turn_context", "payload": {"model": MODEL, "cwd": CWD, "approval_policy": "on-request", "sandbox_policy": {"mode": "workspace-write"}}},

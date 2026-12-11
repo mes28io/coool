@@ -12,6 +12,10 @@
 # attachment store and capture folder, the host's folder, logs and screenshots. The window stays off screen
 # (COOOL_SELFTEST_BACKGROUND=1), no menu bar item. Only this run's processes are stopped.
 set -eu
+# SHOW_HOLD=<seconds>: the window on screen (not BACKGROUND) and the run stopping that long at each shot (`hold-<s>`),
+# so a picture can be taken from outside (the sandbox Mac's screen from its host).
+BG=1; HOLD=""
+if [ -n "${SHOW_HOLD:-}" ]; then BG=0; HOLD="hold-$SHOW_HOLD,"; fi
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 REPO=$(cd "$HERE/../.." && pwd -P)
 ROOT=${MEDIA_ROOT:-/private/tmp/coool-host-media-e2e}
@@ -48,12 +52,12 @@ run() { # <tag> [host dir]
   env -i HOME="$H" USER="${USER:-demo}" LOGNAME="${LOGNAME:-demo}" TMPDIR="${TMPDIR:-/tmp/}" LANG=en_US.UTF-8 SHELL=/bin/zsh \
     PATH="$ROOT/bin:/usr/bin:/bin:/usr/sbin:/sbin" COOOL_MENUBAR_HIDDEN=1 \
     COOOL_ATTACH_DIR="$ROOT/store" COOOL_CAPTURE_DIR="$ROOT/captures" \
-    COOOL_SELFTEST=media COOOL_SELFTEST_DIR="$W" COOOL_SELFTEST_SHOTS="$ROOT/shots/$1" COOOL_SELFTEST_LOG="$LOG" \
-    COOOL_SELFTEST_BACKGROUND=1 ${2:+COOOL_CHAT_HOST_DIR="$2"} \
+    COOOL_SELFTEST="${HOLD}media" COOOL_SELFTEST_DIR="$W" COOOL_SELFTEST_SHOTS="$ROOT/shots/$1" COOOL_SELFTEST_LOG="$LOG" \
+    COOOL_SELFTEST_BACKGROUND="$BG" ${SHOW_HOLD:+COOOL_SELFTEST_SIZE=1260x740} ${2:+COOOL_CHAT_HOST_DIR="$2"} \
     "$ROOT/app/$NAME" >> "$ROOT/logs/app.out" 2>&1 &
   APP=$!
   i=0
-  while [ $i -lt 300 ] && ! grep -q ' END$' "$LOG" 2>/dev/null; do
+  while [ $i -lt $((300 + ${SHOW_HOLD:-0} * 20)) ] && ! grep -q ' END$' "$LOG" 2>/dev/null; do
     if ! kill -0 $APP 2>/dev/null; then echo "$1: the app exited early (see $ROOT/logs/app.out)"; break; fi
     sleep 1
     i=$((i + 1))

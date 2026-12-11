@@ -76,6 +76,8 @@ import { attachScenarios } from "./selftestAttach";
 import { mediaScenarios } from "./selftestMedia";
 import { changesScenarios } from "./selftestChanges";
 import { flowScenarios } from "./selftestFlow";
+import { flow2Scenarios } from "./selftestFlow2";
+import { shipScenarios } from "./selftestFlow2Ship";
 import { typingScenarios } from "./selftestTyping";
 import { restartScenarios } from "./selftestRestart";
 import { view3dScenarios } from "./selftestView3d";
@@ -115,7 +117,14 @@ async function shot(name: string, window?: string, settle = 700) {
   } catch (e) {
     await log(`WARN shot ${name}: ${e}`);
   }
+  // `hold-<seconds>` (a pseudo-scenario listed first): the run stops this long at each shot, the window as it is, so a
+  // picture can be taken from outside (the sandbox Mac's screen from its host, where the guest can't capture itself).
+  if (holdMs > 0 && name !== "start") {
+    await log(`HOLD ${name}`);
+    await sleep(holdMs);
+  }
 }
+let holdMs = 0;
 
 class Fail extends Error {}
 
@@ -7880,6 +7889,16 @@ for (const n of ["rewind", "review-notes", "triage", "compare-refuse"]) {
   scenarios[n] = (c: Ctx) => flowScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s) })[n]();
 }
 
+// `triage-keys` / `flow-keys` / `compare-run` / `carry-on` / `limit` / `ladder-restart` / `usage-refresh`
+// (selftestFlow2.ts) and `projectfile` / `ship` (selftestFlow2Ship.ts): the rest of the 0.8 features, with real key
+// presses from the driver and the stand-in CLIs (app/scripts/flow2-e2e.sh). No model calls. Not in `all`.
+for (const n of ["triage-keys", "flow-keys", "compare-run", "carry-on", "limit", "ladder-restart", "usage-refresh"]) {
+  scenarios[n] = (c: Ctx) => flow2Scenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s) })[n]();
+}
+for (const n of ["projectfile", "ship"]) {
+  scenarios[n] = (c: Ctx) => shipScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s), invoke: (cmd, a) => invoke(cmd, a) })[n]();
+}
+
 // `typing-steady` (selftestTyping.ts): the message list holds still while typing in the composer, with the stand-in CLIs
 // (app/scripts/typing-e2e.sh). No model calls. Not in `all`.
 scenarios["typing-steady"] = (c: Ctx) => typingScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s) })["typing-steady"]();
@@ -7926,7 +7945,10 @@ export async function maybeRunSelfTest() {
   // A test's chats start the way it says, never with the person's Settings > General defaults.
   ignoreChatDefaults();
   tap();
-  const names = cfg.scenario === "all" ? ALL : cfg.scenario.split(",").map((s) => s.trim());
+  const all = cfg.scenario === "all" ? ALL : cfg.scenario.split(",").map((s) => s.trim());
+  const hold = all.find((n) => /^hold-\d+$/.test(n));
+  if (hold) holdMs = Number(hold.slice(5)) * 1000;
+  const names = all.filter((n) => !/^hold-\d+$/.test(n));
   await log(`START ${names.join(",")} in ${cfg.dir}`);
   // The launch-time update scenarios watch the window from its first moments: no settling first.
   if (!names.every((n) => n.startsWith("update-launch"))) {

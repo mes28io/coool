@@ -639,8 +639,40 @@ def frames_turn(prompt, start):
     result(start)
 
 
+def limit_turn(prompt, start):
+    """"limit demo <seconds>" (the flow2 e2e): the turn is refused on the plan's 5-hour limit as Claude Code 2.1
+    reports it: a `rate_limit_event` saying rejected with the reset (epoch seconds, <seconds> from now), the synthetic
+    error message in its words, then the failed result."""
+    import re
+    m = re.search(r"limit demo (\d+)", prompt.lower())
+    secs = int(m.group(1)) if m else 60
+    reset = int(time.time()) + secs
+    out({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": reset, "utilization": 1.0, "isUsingOverage": False},
+         "session_id": SID, "uuid": str(uuid.uuid4())})
+    words = f"You've hit your 5-hour limit · resets {time.strftime('%-I:%M%p', time.localtime(reset)).lower()} (local)"
+    msg = {"model": "<synthetic>", "id": f"msg_{uuid.uuid4().hex[:24]}", "type": "message", "role": "assistant", "content": [{"type": "text", "text": words}], "stop_reason": "stop_sequence", "usage": usage(0, 0)}
+    out({"type": "assistant", "message": msg, "parent_tool_use_id": None, "session_id": SID, "uuid": str(uuid.uuid4()), "error": "rate_limit", "isApiErrorMessage": True})
+    record({"type": "assistant", "message": msg, "isApiErrorMessage": True, "error": "rate_limit"})
+    out({"type": "result", "subtype": "success", "is_error": True, "duration_ms": int((time.time() - start) * 1000), "num_turns": 1, "result": words, "stop_reason": "stop_sequence",
+         "session_id": SID, "total_cost_usd": 0, "usage": usage(0, 0), "uuid": str(uuid.uuid4())})
+    record({"type": "system", "subtype": "turn_duration", "durationMs": int((time.time() - start) * 1000), "isMeta": False})
+    registry("idle")
+
+
 def generic_turn(prompt, start):
-    text("Done.")
+    if prompt.startswith("The usage limit has reset"):
+        # What coool sent by itself when the limit reset, said back word for word (the flow2 e2e reads it).
+        text(f"Resumed on: {prompt}")
+    elif (HOME / ".standin-args").exists():
+        # The flow2 e2e's Ladder check: which process this is, and whether it was started with Ladder's policy and plugin.
+        pol = next((a for a in ARGS if a.startswith("--append-system-prompt=")), "")
+        lad = "on" if "# Ladder" in pol and any(a.startswith("--plugin-dir=") for a in ARGS) else "off"
+        text(f"Done. (pid {os.getpid()}, ladder {lad}, policy {len(pol)} chars)")
+    elif "--fork-session" in ARGS:
+        # A fork (CHAT_SPEC "Carrying a chat on"): which conversation and point it was forked from.
+        text(f"Done. (a fork of {arg('--resume')} at {arg('--resume-session-at', 'the end')}, session {SID})")
+    else:
+        text("Done.")
     result(start)
 
 
@@ -693,6 +725,14 @@ def run_turn(prompt):
             flood_turn(prompt, start)
         elif "slowly" in low:
             slow_turn(prompt, start)
+        elif "limit words demo" in low:
+            # A normal, successful answer that only quotes the limit's wording (no rate_limit_event, no error): coool
+            # must show no limit notice and never continue by itself.
+            text("Here is the message people see when the plan runs out: \"You've hit your 5-hour limit · resets 3:00pm (local)\". "
+                 "Claude AI usage limit reached|1767225600. Usage limit reached. That's all; nothing was refused.")
+            result(start)
+        elif "limit demo" in low:
+            limit_turn(prompt, start)
         else:
             generic_turn(prompt, start)
     except BrokenPipeError:

@@ -127,6 +127,8 @@ export function mediaScenarios(k: MediaKit): Record<string, () => Promise<void>>
         a.muted = true;
         ($<HTMLButtonElement>("[data-media-play]", p))!.click();
         await k.waitFor("it plays", () => a.currentTime > 0.2, 15_000);
+        // The picture is of the player: after the viewer, the list is wherever the inline chart left it.
+        p.scrollIntoView({ block: "center" });
         await k.shot("media-sound");
         a.pause();
         return `played to ${a.currentTime.toFixed(2)} s of ${a.duration.toFixed(2)} s; the clock reads "${$("[data-media-time]", p)?.textContent}"`;

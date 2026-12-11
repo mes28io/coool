@@ -4,11 +4,14 @@
 // files afterwards).
 //
 // `rewind`: turn 1 ("Run the changes demo") edits a.txt and b.txt and creates notes/new.txt; turn 2 edits nothing. The
-//   rewind to before turn 1 is opened from the prompt's own "Rewind to here" button; the plan is read; "Restore files
-//   only" is pressed (the stand-in can't cut its conversation, so the full rewind isn't tried). The log says
-//   `REWIND-FILES-BACK`; the driver reads the files then (a.txt line 2 is "line 2", notes/new.txt gone, b.txt as it
-//   was). Then "Undo rewind" on the Checkpoints card; the log says `REWIND-UNDONE` and the driver reads them again
-//   (a.txt line 2 is "line two", notes/new.txt back, b.txt BETA).
+//   rewind to before turn 1 is opened from the prompt's own "Rewind to here" button; the plan is read (its first line:
+//   "The conversation stays as it is.", the conversation part being blocked at turn 1). While it is open the driver
+//   saves b.txt (`REWIND-TOUCH`): "Restore files only" then does nothing and the sheet shows the new plan; the driver
+//   checks nothing moved and puts b.txt back (`REWIND-UNTOUCH`). Reopened, "Restore files only" is pressed (the stand-in
+//   can't cut its conversation, so the full rewind isn't tried). The log says `REWIND-FILES-BACK`; the driver reads the
+//   files then (a.txt line 2 is "line 2", notes/new.txt gone, b.txt as it was). Then the driver edits b.txt
+//   (`REWIND-EDIT-AFTER`) and "Undo rewind" on the Checkpoints card runs; the log says `REWIND-UNDONE` and the driver
+//   reads them again (a.txt line 2 is "line two", notes/new.txt back, b.txt still the edit made after the rewind).
 // `review-notes`: after the same demo turn, a note on a diff line of the Changes panel (the gutter "+", the field, Save),
 //   its chip in the composer and its card under the line, then "Send notes": the prompt the chat shows holds the
 //   quoted block (lib/reviewRules.ts), and the chip is gone.
@@ -105,12 +108,43 @@ export function flowScenarios(k: FlowKit): Record<string, () => Promise<void>> {
         // Each row's path is its name span's title (its text runs into the size or "to the Trash" after it).
         const files = $all("[data-rewind-file]", sheet).map((f) => `${f.dataset.rewindFile}:${$("[title]", f)?.getAttribute("title") ?? text(f)}`);
         if (!/^Rewind to before turn 1\?/.test(title)) throw new Error(`title: ${title}`);
+        const first = text($(".flex-col > .text-fg", sheet));
+        if (first !== "The conversation stays as it is.") throw new Error(`first line: ${first}`);
+        if (/leave the conversation|leaves the conversation/.test(text(sheet))) throw new Error(`the sheet still says turns leave the conversation: ${text(sheet).slice(0, 300)}`);
         const want = ["delete:notes/new.txt", "restore:a.txt", "restore:b.txt"];
         if (files.slice().sort().join(", ") !== want.join(", ")) throw new Error(`plan files ${files.join(", ")}, want ${want.join(", ")} | ${text(sheet).slice(0, 300)}`);
         await shot("rewind-plan", 600);
         return `${title} | files ${files.join(", ")} | ${text(sheet).slice(0, 260)}`;
       });
+      await step("rewind: a file saved while the sheet is open: Restore files only does nothing, and the sheet shows the new plan", async () => {
+        const token0 = useRewind.getState().ask?.plan?.token;
+        if (!token0) throw new Error("the plan has no token");
+        await log("REWIND-TOUCH");
+        await sleep(3_000);
+        ($("[data-rewind-files-only]") as HTMLButtonElement).click();
+        const ask = await waitFor("the changed plan", () => {
+          const a = useRewind.getState().ask;
+          return a && !a.busy && a.plan?.token && a.plan.token !== token0 ? a : null;
+        }, 20_000);
+        const sheet = $("[data-rewind-sheet]");
+        if (!sheet) throw new Error("the sheet closed");
+        if ((useRewind.getState().states[id]?.rewinds ?? []).length) throw new Error("a rewind was recorded");
+        const b = ask.plan!.files.find((f) => f.git_path === "b.txt");
+        if (!b?.outside) throw new Error(`b.txt in the new plan: ${JSON.stringify(b)}`);
+        await waitFor("the outside line", () => $("[data-rewind-outside]", sheet), 5_000);
+        await shot("rewind-changed-while-open", 600);
+        const said = `error "${ask.error}"; outside "${text($("[data-rewind-outside]", sheet))}"`;
+        (($all("button", sheet).find((x) => text(x) === "Cancel")) as HTMLButtonElement).click();
+        await waitFor("the sheet gone", () => !$("[data-rewind-sheet]"), 10_000);
+        await log("REWIND-UNTOUCH");
+        await sleep(3_000);
+        return `${said} (the driver checks nothing moved, then puts b.txt back)`;
+      });
       await step("rewind: Restore files only puts the files back (the conversation is left alone: the stand-in can't cut it)", async () => {
+        $(`[data-chat-timeline="${id}"] [data-prompt-rewind]`)!.click();
+        const sheet = await waitFor("the rewind sheet again", () => $("[data-rewind-sheet]"), 10_000);
+        await waitFor("the plan", () => $all("[data-rewind-file]", sheet).length > 0, 20_000);
+        if ($("[data-rewind-outside]", sheet)) throw new Error(`still an outside change: ${text($("[data-rewind-outside]", sheet))}`);
         const btn = $("[data-rewind-files-only]") as HTMLButtonElement | null;
         if (!btn || btn.disabled) throw new Error("Restore files only is not available");
         btn.click();
@@ -126,7 +160,9 @@ export function flowScenarios(k: FlowKit): Record<string, () => Promise<void>> {
         await sleep(4_000);
         return `${st.length} rewind recorded (files only: ${st[st.length - 1].files_only})`;
       });
-      await step("rewind: Undo rewind on the Checkpoints card brings the agent's files back", async () => {
+      await step("rewind: a file edited after the rewind is left as it is by Undo rewind; the others come back", async () => {
+        await log("REWIND-EDIT-AFTER");
+        await sleep(3_000);
         const b = $all(`[data-chat-timeline="${id}"] [data-checkpoints-undo] button`).find((x) => /Undo rewind/.test(text(x)));
         let how = "the card's button";
         if (b) b.click();
@@ -135,9 +171,16 @@ export function flowScenarios(k: FlowKit): Record<string, () => Promise<void>> {
           await undoRewind(id);
         }
         await waitFor("the undo line gone", () => !$(`[data-chat-timeline="${id}"] [data-checkpoints-undo]`), 20_000);
+        const said = await waitFor("the undo's message", () => {
+          const t = text(document.body);
+          const i = t.indexOf("changed after the rewind");
+          return i >= 0 ? t.slice(Math.max(0, i - 120), i + 80) : null;
+        }, 10_000).catch(() => null);
+        await shot("rewind-undo-left-edited", 300);
         await log("REWIND-UNDONE");
         await sleep(4_000);
-        return how;
+        if (!said || !/1 file changed after the rewind, so it was left as it is/.test(said)) throw new Error(`the message: ${said ?? "not seen"}`);
+        return `${how}; said "${said}"`;
       });
     },
 
