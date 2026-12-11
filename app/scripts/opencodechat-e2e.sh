@@ -73,8 +73,16 @@ APP=$!
 
 FAILS=0
 fail() { echo "FAIL $*"; FAILS=$((FAILS + 1)); }
-# The wall the chat runs in right now (its launch line: `<coool> --coool-lane-wall <form> <dir> -- opencode acp ...`).
-walled() { pgrep -fl -- "--coool-lane-wall $1 $W " >/dev/null 2>&1 || pgrep -fl -- "--coool-lane-wall $1 " >/dev/null 2>&1; }
+# Whether a running stand-in is in the wall <form>: the wall's own arguments are gone from the process list once it has
+# started the program, so the stand-in finds out what it may write and says so (standin-acp.py `probe_wall`).
+WALLS="$RH/.local/share/opencode/standin-acp/walls"
+walled() {
+  for p in $(pgrep -f "$RH/.opencode/bin/opencode acp" 2>/dev/null); do
+    [ "$(cat "$WALLS/$p" 2>/dev/null)" = "$1" ] && return 0
+  done
+  return 1
+}
+unwalled() { grep -l unwalled "$WALLS"/* >/dev/null 2>&1; }
 seen=""
 check() { # <marker>
   case "$1" in
@@ -98,6 +106,7 @@ check() { # <marker>
       [ -e "$W/built.txt" ] && fail "built.txt still there after the rewind to before turn 1"
       [ "$(cat "$W/note.txt" 2>/dev/null)" = "plan me" ] || fail "note.txt changed" ;;
   esac
+  unwalled && fail "a stand-in ran outside coool's wall"
   echo "checked $1"
 }
 i=0

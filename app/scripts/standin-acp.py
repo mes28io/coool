@@ -410,7 +410,29 @@ def handle(m):
     return None
 
 
+def probe_wall():
+    """Installed as `opencode acp`: which wall this process is in, from what it may write, as
+    STORE/walls/<pid> ("unwalled": the home folder is writable; "workspace-write": the project is; else "read-only").
+    The wall's arguments are gone from the process list once it has started the program, so the e2e driver reads this."""
+    def can_write(d):
+        p = os.path.join(d, ".standin-probe-%d" % os.getpid())
+        try:
+            with open(p, "w") as f:
+                f.write("x")
+            os.remove(p)
+            return True
+        except OSError:
+            return False
+    cwd = opt("--cwd", os.getcwd())
+    form = "unwalled" if can_write(os.path.expanduser("~")) else "workspace-write" if can_write(cwd) else "read-only"
+    os.makedirs(os.path.join(STORE, "walls"), exist_ok=True)
+    with open(os.path.join(STORE, "walls", str(os.getpid())), "w") as f:
+        f.write(form + "\n")
+
+
 def main():
+    if CLI:
+        probe_wall()
     if PORT:
         agent_server(PORT)
     threading.Thread(target=reader, daemon=True).start()
