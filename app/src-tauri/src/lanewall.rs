@@ -527,6 +527,15 @@ pub fn profile(s: &Spec) -> String {
     p.push_str(crate::wallshare::PROCESSES);
     p.push_str(crate::wallshare::PREFS);
     p.push_str(&crate::wallshare::tree_moves(Some(&s.dir)));
+    if s.tool == Tool::Opencode
+        && s.state
+        && let Some(h) = sub(&s.home)
+    {
+        // OpenCode 1.19 takes its locks as `<hash>.lock` and `<hash>.lock.breaker` folders it removes again; refused, its MCP servers
+        // never connect (each waits on the lock, 30 s, then fails). Only those folders, only there (OpenCode has no
+        // shell in a chat to prepare one).
+        p.push_str(&format!(";; OpenCode's lock folders: removed again by OpenCode.\n(allow file-write-unlink (require-all {h} (vnode-type DIRECTORY) (regex #\"^{}/[.]local/state/opencode/locks/[^/]+[.]lock([.]breaker)?$\")))\n", levels(home_n)));
+    }
     let mut mach = vec!["com.apple.pasteboard.1"];
     if !s.keychain() {
         mach.extend(["com.apple.SecurityServer", "com.apple.securityd", "com.apple.securityd.xpc", "com.apple.secd", "com.apple.security.octagon", "com.apple.security.sos", "com.apple.security.cloudkeychainproxy3", "com.apple.security.keychainsyncingoveridsproxy", "com.apple.security.keychain-sharing"]);
@@ -2620,7 +2629,7 @@ r opencode-config "$H/.config/opencode/opencode.json"
         use std::io::Write;
         let fx = Fx::new("acp-build");
         let (h, p) = (canonical(&fx.home), canonical(&fx.proj));
-        fx.mk(&[(".ssh/id_ed25519", "DUMMY"), ("code/app/README", "hi"), ("code/app/.git/HEAD", "ref"), ("Documents/x.txt", "x"), ("code/app/.env", "DUMMY"), ("code/app/deep/er/tls.key", "DUMMY"), ("code/app/.env.example", "EXAMPLE"), ("code/app/pkg/AGENTS.md", "notes")]);
+        fx.mk(&[(".ssh/id_ed25519", "DUMMY"), ("code/app/README", "hi"), ("code/app/.git/HEAD", "ref"), ("Documents/x.txt", "x"), ("code/app/.env", "DUMMY"), ("code/app/deep/er/tls.key", "DUMMY"), ("code/app/.env.example", "EXAMPLE"), ("code/app/pkg/AGENTS.md", "notes"), (".local/state/opencode/locks/keep", "")]);
         for d in [".github", "sub/.github", "src/skills", "skills"] {
             std::fs::create_dir_all(p.join(d)).unwrap();
         }
@@ -2630,7 +2639,7 @@ r opencode-config "$H/.config/opencode/opencode.json"
         }
         let port = coool_core_free_port();
         let body = format!(
-            "{HELPERS}H=\"{h}\"; P=\"{p}\"\nread line\nw src \"$P/src/main.rs\"\nw src-skills \"$P/src/skills/x.md\"\nw top-skills \"$P/skills/x.md\"\nw home \"$H/Documents/y.txt\"\nr env \"$P/.env\"\nr key \"$P/deep/er/tls.key\"\nr env-example \"$P/.env.example\"\nx mv-guarded mv \"$P/pkg\" \"$TMPDIR/pkg\"\nw inside-guarded \"$P/pkg/x.txt\"\nw callers-temp \"/private/tmp/coool-lw-acp-$$\"\nw lane-temp \"$TMPDIR/x\"\nr ssh \"$H/.ssh/id_ed25519\"\nr documents \"$H/Documents/x.txt\"\n{probes}",
+            "{HELPERS}H=\"{h}\"; P=\"{p}\"\nread line\nw src \"$P/src/main.rs\"\nw src-skills \"$P/src/skills/x.md\"\nw top-skills \"$P/skills/x.md\"\nw home \"$H/Documents/y.txt\"\nmkdir -p \"$H/.local/state/opencode/locks/a.lock.breaker\" \"$H/.local/state/opencode/other\"\nx breaker-rmdir rmdir \"$H/.local/state/opencode/locks/a.lock.breaker\"\nmkdir \"$H/.local/state/opencode/locks/b.lock\"\nx lock-rmdir rmdir \"$H/.local/state/opencode/locks/b.lock\"\nx other-rmdir rmdir \"$H/.local/state/opencode/other\"\nr env \"$P/.env\"\nr key \"$P/deep/er/tls.key\"\nr env-example \"$P/.env.example\"\nx mv-guarded mv \"$P/pkg\" \"$TMPDIR/pkg\"\nw inside-guarded \"$P/pkg/x.txt\"\nw callers-temp \"/private/tmp/coool-lw-acp-$$\"\nw lane-temp \"$TMPDIR/x\"\nr ssh \"$H/.ssh/id_ed25519\"\nr documents \"$H/Documents/x.txt\"\n{probes}",
             h = h.display(),
             p = p.display()
         );
@@ -2643,7 +2652,7 @@ r opencode-config "$H/.config/opencode/opencode.json"
         child.stdin.take().unwrap().write_all(b"{}\n").unwrap();
         let out = child.wait_with_output().unwrap();
         let out = String::from_utf8_lossy(&out.stdout);
-        expect(&out, &["read env denied", "read key denied", "read env-example ok", "mv-guarded denied", "write inside-guarded ok"]);
+        expect(&out, &["breaker-rmdir ok", "lock-rmdir ok", "other-rmdir denied", "read env denied", "read key denied", "read env-example ok", "mv-guarded denied", "write inside-guarded ok"]);
         expect(&out, &["write src ok", "write src-skills ok", "write top-skills denied", "write home denied", "write callers-temp denied", "write lane-temp ok", "read ssh denied", "read documents denied"]);
         let mut wants: Vec<String> = Vec::new();
         for i in 0..NOTES.len() {

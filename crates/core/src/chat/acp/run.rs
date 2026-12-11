@@ -208,8 +208,16 @@ fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+/// `COOOL_RUN_TRACE` set: each request's line, header names and answer on stderr (never a header's value).
+fn tracing() -> bool {
+    std::env::var_os("COOOL_RUN_TRACE").is_some()
+}
+
 fn respond(conn: &mut TcpStream, status: &str, body: Option<&Value>) {
     let text = body.map(|b| b.to_string()).unwrap_or_default();
+    if tracing() {
+        eprintln!("coool-run: -> {status} {}", crate::util::one_line(&text, 200));
+    }
     let ctype = if body.is_some() { "Content-Type: application/json\r\n" } else { "" };
     let _ = write!(conn, "HTTP/1.1 {status}\r\n{ctype}Content-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
     let _ = conn.flush();
@@ -256,6 +264,9 @@ fn handle(s: &Shared, mut conn: TcpStream) {
         if let Some((k, v)) = h.split_once(':') {
             headers.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
         }
+    }
+    if tracing() {
+        eprintln!("coool-run: {method} {path} [{}]", headers.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", "));
     }
     let get = |k: &str| headers.iter().find(|(x, _)| x == k).map(|(_, v)| v.as_str());
     let hosts = [format!("127.0.0.1:{}", s.port), format!("localhost:{}", s.port)];
