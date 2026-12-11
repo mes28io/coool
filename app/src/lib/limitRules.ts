@@ -14,10 +14,12 @@ export const MARGIN_MS = 75_000;
 export type LimitPhase = "ask" | "armed" | "dismissed" | "sent" | "expired" | "superseded" | "ended";
 export type ResetSource = "cli" | "usage" | "unknown";
 export type ResumeState = "armed" | "cancelled" | "dismissed" | "sent" | "expired";
+/** Which of the CLI's own signals a limit was recognised from (never the text of an answer or a tool's output). */
+export type LimitSignal = "rate_limit_event" | "api_error" | "failed_result" | "codex_error_info" | "codex_error";
 
 /** The `limit` and `limit_resume` events (CHAT_SPEC "Usage limits"). */
 export type LimitEvent =
-  | { type: "limit"; provider: Provider; window: string | null; resets_ms: number | null; reset_source: ResetSource; text: string }
+  | { type: "limit"; provider: Provider; window: string | null; resets_ms: number | null; reset_source: ResetSource; text: string; signal?: LimitSignal | null }
   | { type: "limit_resume"; limit_seq: number; state: ResumeState; at_ms: number | null; auto: boolean };
 
 /** `ChatInfo.limit` (limit.rs `LimitStatus`): the chat's latest limit, its reset filled from coool's usage reading. */
@@ -32,6 +34,8 @@ export interface LimitStatus {
   fire_at_ms: number | null;
   auto: boolean;
   auto_count: number;
+  /** The CLI's own signal the limit came from (limit.rs `LimitSignal`); without one it is never resumed by the setting. */
+  signal?: LimitSignal | null;
 }
 
 /** The timeline item a `limit` event makes; later `limit_resume` events move its phase. */
