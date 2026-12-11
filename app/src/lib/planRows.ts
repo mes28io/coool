@@ -48,6 +48,10 @@ export function spendLine(s: LocalSpend): string {
   return `$${s.cost_usd.toFixed(2)} used through this Mac in the last ${s.days} days (${s.sessions} session${s.sessions === 1 ? "" : "s"})`;
 }
 
+/** Windows in reading order: the shortest first; one without a known length keeps its place at the end. */
+export const byLength = (ws: UsageWindow[]): UsageWindow[] =>
+  [...ws].sort((a, b) => (a.window_minutes ?? Infinity) - (b.window_minutes ?? Infinity));
+
 /** What a usage row says of a plan's use: its own limit windows when they could be read, else one honest line. */
 export type PlanUse = { kind: "windows"; windows: UsageWindow[] } | { kind: "line"; text: string; link?: string };
 
@@ -104,14 +108,15 @@ export function extraPlanRows(st: LadderStatus | null, now: number = Date.now())
       const s = st?.opencode_spend;
       const ws = currentWindows(st?.opencode_usage ?? [], now);
       if (ws.length) {
-        use = { kind: "windows", windows: ws };
+        use = { kind: "windows", windows: byLength(ws) };
         note = { text: s ? spendLine(s) : "", link: OPENCODE_CONSOLE };
       } else {
         use = s ? { kind: "line", text: spendLine(s), link: OPENCODE_CONSOLE } : { kind: "line", text: "Usage can't be read from here", link: OPENCODE_CONSOLE };
         if (st?.opencode_usage_error) limitsError = `Couldn't read the limits: ${st.opencode_usage_error}`;
       }
     } else {
-      const ws = (st?.antigravity_usage ?? []).filter((w) => w.used_percent !== null);
+      // Shortest window first (5-hour, then weekly), as the Claude and Codex cards read.
+      const ws = byLength((st?.antigravity_usage ?? []).filter((w) => w.used_percent !== null));
       use = ws.length ? { kind: "windows", windows: ws } : { kind: "line", text: "Usage can't be read from here. agy usage in a terminal shows it." };
     }
     out.push({ cli, name: EXTRA_NAME[cli], plan, state, use, checkedMs: extraCheckedMs(st, cli), ...(note ? { note } : {}), ...(limitsError ? { limitsError } : {}) });
