@@ -86,6 +86,8 @@ export interface ChangeSet {
   busy: boolean;
   /** Files the agent edited again after the person undid them, not told yet: [path, rel]. */
   reedited: [string, string][];
+  /** Parts of the session's history that couldn't be read (a Codex thread's earlier file missing or short). */
+  history_notes?: string[];
 }
 
 /** What `changes_load` answers: the revision, and the set when it is newer than the page's (files it has as `same`). */
