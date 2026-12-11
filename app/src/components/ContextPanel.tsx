@@ -92,9 +92,16 @@ export function ContextPanelBody({
   useEffect(() => {
     if (!active) return;
     let live = true;
-    void load();
+    // One read at a time: a slow backend must not pile reads up (each holds a command worker).
+    let busy = false;
+    const tick = () => {
+      if (busy) return;
+      busy = true;
+      void load().finally(() => (busy = false));
+    };
+    tick();
     const t = setInterval(() => {
-      if (live && document.visibilityState === "visible") void load();
+      if (live && document.visibilityState === "visible") tick();
     }, POLL_MS);
     return () => {
       live = false;
@@ -484,12 +491,17 @@ function ItemView({ item: it, trash, target, provider, active, onEdit, onDeleted
   useEffect(() => {
     if (!path || !active) return;
     let live = true;
-    const read = () =>
+    let busy = false;
+    const read = () => {
+      if (busy) return;
+      busy = true;
       api()
         .chatContextRead(target, path)
         .then((f) => live && setFile((old) => (old && old.stamp.hash === f.stamp.hash ? old : f)))
         .then(() => live && setErr(null))
-        .catch((e) => live && setErr(errText(e)));
+        .catch((e) => live && setErr(errText(e)))
+        .finally(() => (busy = false));
+    };
     void read();
     const t = setInterval(() => document.visibilityState === "visible" && void read(), POLL_MS);
     return () => {
@@ -647,11 +659,14 @@ function Editor({ target, path, group, provider, active, onDone }: { target: Ctx
   // Watch the file while editing: reload quietly when there are no edits, say so when there are.
   useEffect(() => {
     if (!active) return;
+    let busy = false;
     const t = setInterval(() => {
       const { dirty, file } = live.current;
-      if (!file || document.visibilityState !== "visible") return;
+      if (!file || busy || document.visibilityState !== "visible") return;
+      busy = true;
       api()
         .chatContextRead(target, path)
+        .finally(() => (busy = false))
         .then((f) => {
           const what = onDiskChange(dirty, file.stamp, f.stamp);
           if (what === "reload") {

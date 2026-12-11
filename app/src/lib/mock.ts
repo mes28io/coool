@@ -13,6 +13,7 @@ import { SessionsMerge } from "./sessionsMerge";
 import { mockHints } from "./motion";
 import { mockSettings } from "./mockSettings";
 import { mockUpdate } from "./mockUpdate";
+import { mockLife } from "./mockLife";
 import { mockLadderCaps } from "./mockLadderCaps";
 import { mockSim } from "./mockSim";
 import { onMockBrowserActivity, presenceDemo, runPresenceDemo } from "./mockPresence";
@@ -2018,6 +2019,8 @@ export function mockBackend(): Backend {
     // The Settings page (lib/mockSettings.ts).
     ...mockSettings({ shutdown: (udid) => sim.simShutdown(udid) }),
     ...mockUpdate(),
+    // When coool closes unexpectedly (lib/mockLife.ts; `?life=relaunched|hang|safe|reopened`).
+    ...mockLife(),
 
     // ---------- chats ----------
     async startChat({ provider, cwd, resume, model, permission_mode, account }) {

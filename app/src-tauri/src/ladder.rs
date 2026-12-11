@@ -1533,7 +1533,9 @@ fn save_meta(core: &Core, id: usize) {
         let Some(x) = h.get(&id) else { return };
         json!({"app_id": id, "helper": {"parent": x.parent, "depth": x.depth, "model": x.model, "title": x.title, "worktree": x.worktree.as_ref().map(|w| &w.0), "branch": x.worktree.as_ref().map(|w| &w.1), "collected": x.collected}})
     };
-    if let Some(c) = core.hub.lock().unwrap().chat(id) {
+    // The host's round trip runs after the hub is let go (a slow host must never hold every hub user meanwhile).
+    let proxy = core.hub.lock().unwrap().chat(id).and_then(|c| c.host_proxy());
+    if let Some(c) = proxy {
         c.set_meta(meta);
     }
 }

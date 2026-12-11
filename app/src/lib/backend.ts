@@ -8,6 +8,7 @@ import type { MotionHints } from "./motion";
 import type { SettingsBackend } from "./settingsTypes";
 import { countIpc } from "./perfCount";
 import type { UpdateStatus, UpdateWelcome } from "./updateView";
+import type { LifeStatus } from "./lifeRules";
 import type { AttachAdded, AttachPreview, Attachment } from "./attachRules";
 import type { MediaKind } from "./mediaRules";
 
@@ -164,6 +165,17 @@ export interface Backend extends SettingsBackend, FoldersBackend, HistoryBackend
   updateLaunchSkip(): Promise<boolean>;
   /** "Updated to": what the restart into this version came from, once per launch (null after, or on a normal launch). */
   updateWelcome(): Promise<UpdateWelcome | null>;
+  /** How the last run ended, the notice to show once, a safe start (app/src-tauri/src/life.rs). Null: no record. */
+  lifeStatus(): Promise<LifeStatus | null>;
+  /** "Copy details": the record of the last unexpected close (redacted, local only). */
+  lifeDetails(): Promise<string>;
+  lifeDismiss(): Promise<void>;
+  /** "Start normally" after a safe start: what it held back starts now. */
+  lifeStartNormally(): Promise<void>;
+  /** The page's heartbeat (the watchdog reloads a page that stops beating while in front). */
+  lifeBeat(): Promise<void>;
+  /** Self-test only (the `relaunch` scenario). */
+  lifeSelftestInfo(): Promise<Record<string, unknown> | null>;
   onUpdateState(cb: (s: UpdateStatus) => void): Unlisten;
   onSessions(cb: (s: Snapshot) => void): Unlisten;
   onPtyOutput(cb: (c: PtyChunk) => void): Unlisten;
@@ -912,6 +924,12 @@ async function tauriBackend(): Promise<Backend> {
     updateRestart: () => soft("update_restart"),
     updateLaunchSkip: () => soft<boolean>("update_launch_skip").catch(() => false),
     updateWelcome: () => soft<UpdateWelcome | null>("update_welcome").catch(() => null),
+    lifeStatus: () => soft<LifeStatus | null>("life_status").catch(() => null),
+    lifeDetails: () => soft<string>("life_details").catch(() => ""),
+    lifeDismiss: () => soft<void>("life_dismiss").catch(() => {}),
+    lifeStartNormally: () => soft<void>("life_start_normally"),
+    lifeBeat: () => soft<void>("life_beat").catch(() => {}),
+    lifeSelftestInfo: () => soft<Record<string, unknown> | null>("life_selftest_info").catch(() => null),
     onUpdateState: (cb) => sub<UpdateStatus>("update-state", cb),
     usageRefresh: (provider) => invoke("usage_refresh", { provider }),
     usageResetCodex: (idempotencyKey) => invoke("usage_reset_codex", { idempotencyKey }),

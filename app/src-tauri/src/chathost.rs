@@ -90,6 +90,10 @@ fn take_in(app: &AppHandle, core: &Core, dir: &std::path::Path) {
         }
         core.hosts.clients.lock().unwrap().push(c);
     }
+    // The host of this version watches the app and reopens it after an unclean end (life.rs).
+    if let (Some(c), Some(l)) = (&current, crate::life::get()) {
+        l.watch_with(c);
+    }
     if core.keep_chats.load(Ordering::Relaxed) {
         core.hub.lock().unwrap().set_host(current);
     }
@@ -156,6 +160,9 @@ pub fn ensure(app: &AppHandle, core: &Core) -> Result<Option<Arc<Client>>, Strin
         Ok(c) => {
             *core.hosts.failed_at.lock().unwrap() = None;
             core.hosts.clients.lock().unwrap().insert(0, c.clone());
+            if let Some(l) = crate::life::get() {
+                l.watch_with(&c);
+            }
             core.hub.lock().unwrap().set_host(Some(c.clone()));
             Ok(Some(c))
         }
