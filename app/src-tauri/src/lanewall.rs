@@ -17,10 +17,13 @@
 //! The profile (a pure function of a [`Spec`], built like the 3D engine's in view3d/wall.rs and with its quoting)
 //! starts from `(allow default)` (the network stays open: the model is remote) and takes away, the last matching rule
 //! winning:
-//! - reading the home folder's own content (everything in it but its dot-folders: Desktop, Documents, other
-//!   projects, `~/Library`) and the account's private temp and cache folders, except the project, its git folders,
-//!   the lane's temp folder, the toolchains' folders a build reads (`~/go`, a few `~/Library` caches and SDKs) and,
-//!   for Antigravity, the keychain files;
+//! - reading anything in the home folder, dot-folders included (its own listing and every name's metadata stay
+//!   visible), and the account's private temp and cache folders, except the project, its git folders, the lane's temp
+//!   folder, the toolchains' folders ([`TOOLCHAINS`]: `~/.cargo`, `~/.rustup`, `~/.npm`, `~/go`, some `~/Library`
+//!   caches and SDKs…, and dot-folder toolchains on `PATH`), the tool's own folders ([`OPENCODE_READS`],
+//!   [`AGY_READS`]) and, for Antigravity, the keychain files. The person's git settings are never read: the lane gets a
+//!   filtered copy ([`crate::wallshare::write_git_config`], `GIT_CONFIG_GLOBAL`), and a repository settings file with
+//!   a password or token in a URL is closed;
 //! - every write, except the lane's private temp folder, the tool's own state folders (never what it would run or
 //!   load as settings next time: binaries, plugins, skills, settings, hooks), a few device nodes and, with
 //!   `workspace-write`, the folder;
@@ -41,6 +44,11 @@
 //!   Antigravity reads its login by running `/usr/bin/security` (go-keyring), so that program stays runnable; what
 //!   keeps a lane from running it for other items is Antigravity's own permission layer, which the wrapper sets to
 //!   refuse every shell command ([`AGY_SETTINGS`]).
+//! - writing or reading preferences (through `cfprefsd`, past the file rules) but the global domain; anything about
+//!   other processes; renaming, removing or cloning a directory outside the folder (so a tree prepared elsewhere can't
+//!   be moved in whole past the name rules) ([`crate::wallshare`]).
+//!
+//! The lane's `PATH` starts with the system's folders and drops the folders it can write ([`lane_path`]).
 //!
 //! Every path is canonical and written as an escaped string ([`crate::view3d::wall::sb_str`]): a folder named with
 //! quotes and parentheses can't end its string and add a rule; a path that can't be written safely is refused.
@@ -183,6 +191,11 @@ pub const OWN_KEEP: &[&str] = &[".local/share/opencode/bin", ".cache/opencode/bi
 /// OpenCode's folders as Antigravity's secrets (its login and its conversations).
 pub const OPENCODE_SECRETS: &[&str] = &[".local/share/opencode", ".local/state/opencode", ".cache/opencode", ".config/opencode"];
 
+/// OpenCode's folders under the home folder: readable by an OpenCode lane (its program, settings, state and login).
+pub const OPENCODE_READS: &[&str] = &[".opencode", ".config/opencode", ".local/share/opencode", ".local/state/opencode", ".cache/opencode"];
+/// Antigravity's folders under the home folder: readable by an Antigravity lane (less [`AGY_SECRETS`]).
+pub const AGY_READS: &[&str] = &[".gemini", ".antigravity", ".cache/antigravity"];
+
 /// Antigravity's state folder.
 pub const AGY_HOME: &str = ".gemini/antigravity-cli";
 /// Inside it, the folders a run writes (conversations, logs, caches): writable. Nothing else there is (its
@@ -194,8 +207,44 @@ pub const AGY_STATE_FILES: &[&str] = &["conversation_summaries.db", "jetbox_summ
 /// profile, API keys.
 pub const AGY_SECRETS: &[&str] = &[".gemini/oauth_creds.json", ".gemini/google_accounts.json", ".gemini/.env", ".gemini/settings.json", ".gemini/antigravity-browser-profile"];
 
-/// Read by builds and toolchains though they are in the home folder's own content: readable (never written).
+/// Under the home folder, read by builds and toolchains (and the system's text encoding): readable, never written.
+/// Every other entry of the home folder, dot-folders included, is closed to reading.
 pub const TOOLCHAINS: &[&str] = &[
+    ".CFUserTextEncoding",
+    ".cargo",
+    ".rustup",
+    ".npm-global",
+    ".npm",
+    ".nvm",
+    ".volta",
+    ".fnm",
+    ".local/share/fnm",
+    ".bun",
+    ".deno",
+    ".local/bin",
+    ".local/share/pnpm",
+    ".local/share/uv",
+    ".local/share/mise",
+    ".pyenv",
+    ".rbenv",
+    ".rvm",
+    ".asdf",
+    ".sdkman",
+    ".jenv",
+    ".gem",
+    ".cocoapods",
+    ".gradle",
+    ".m2",
+    ".swiftpm",
+    ".cache/uv",
+    ".cache/pip",
+    ".cache/node",
+    ".cache/pnpm",
+    ".cache/yarn",
+    ".cache/prisma",
+    ".gitignore_global",
+    ".config/git/ignore",
+    ".config/git/attributes",
     "go",
     "Library/Caches/go-build",
     "Library/Caches/pip",
@@ -285,6 +334,13 @@ pub struct Spec {
     pub private: Option<String>,
     /// A worktree's git folders outside the folder (its gitdir and the common `.git`): readable.
     pub git: Vec<String>,
+    /// Toolchain folders under the home folder found from `PATH` (readable).
+    pub path_tools: Vec<String>,
+    /// Files that would otherwise be readable but hold a credential (a repository's settings with a password in a
+    /// URL): closed.
+    pub hidden: Vec<String>,
+    /// The tool may write its own state folders (a lane); a status call writes nothing but its temp folder.
+    pub state: bool,
 }
 
 fn under(base: &str, rel: &str) -> String {
@@ -309,6 +365,9 @@ fn with_target(p: String) -> Vec<String> {
 impl Spec {
     /// The tool's own folders it may write in.
     pub fn own(&self) -> Vec<String> {
+        if !self.state {
+            return Vec::new();
+        }
         match self.tool {
             Tool::Opencode => OWN.iter().map(|o| under(&self.home, o)).collect(),
             Tool::Antigravity => AGY_STATE.iter().map(|o| under(&self.home, &format!("{AGY_HOME}/{o}"))).collect(),
@@ -334,6 +393,9 @@ impl Spec {
             rel.extend(OPENCODE_SECRETS);
         }
         let mut v: Vec<String> = rel.iter().flat_map(|s| with_target(under(&self.home, s))).collect();
+        // The person's own git settings: a filtered copy stands in ([`crate::wallshare::write_git_config`]).
+        v.extend(crate::wallshare::git_config_files(&self.home).into_iter().flat_map(with_target));
+        v.extend(self.hidden.iter().cloned());
         if !self.keychain() {
             v.push("/Library/Keychains".into());
         }
@@ -341,11 +403,17 @@ impl Spec {
         v.dedup();
         v
     }
-    /// Readable though in the home folder's own content.
+    /// Readable though in the home folder.
     pub fn reads(&self) -> Vec<String> {
-        let mut v = vec![self.dir.clone(), self.tmp.clone()];
+        let mut v: Vec<String> = [self.dir.clone(), self.tmp.clone()].into_iter().filter(|x| !x.is_empty()).collect();
         v.extend(self.git.iter().cloned());
         v.extend(TOOLCHAINS.iter().map(|t| under(&self.home, t)));
+        v.extend(self.path_tools.iter().cloned());
+        let own: &[&str] = match self.tool {
+            Tool::Opencode => OPENCODE_READS,
+            Tool::Antigravity => AGY_READS,
+        };
+        v.extend(own.iter().map(|t| under(&self.home, t)));
         if self.keychain() {
             v.push(under(&self.home, "Library/Keychains"));
         }
@@ -358,9 +426,9 @@ pub fn profile(s: &Spec) -> String {
     let mut p = String::from("(version 1)\n(allow default)\n");
     let home_n = depth(&s.home);
     // Reads.
-    p.push_str("\n;; Reads: not the home folder's own content (all but its dot-folders), nor the account's private temp and\n;; caches; the project, its git folders, the lane's temp folder and the toolchains' folders open again.\n");
+    p.push_str("\n;; Reads: nothing in the home folder (dot-folders included; its own listing and every name's metadata stay\n;; visible), nor the account's private temp and caches; the project, its git folders, the lane's temp folder, the\n;; toolchains' folders and the tool's own open again.\n");
     if let Some(h) = sub(&s.home) {
-        p.push_str(&format!("(deny file-read-data (require-all {h} (regex #\"^{}/[^.]\")))\n", levels(home_n)));
+        p.push_str(&format!("(deny file-read-data (require-all {h} (regex #\"^{}/\")))\n", levels(home_n)));
     }
     if let Some(x) = s.private.as_deref().and_then(sub) {
         p.push_str(&format!("(deny file-read-data {x})\n"));
@@ -396,11 +464,11 @@ pub fn profile(s: &Spec) -> String {
             let n = levels(home_n);
             // Packages anywhere there; git hooks (but git's samples) in its snapshot repositories.
             p.push_str(&format!("  (require-all {a} (regex #\"^{n}/[.](local/share|local/state|cache)/opencode/(.*/)?node_modules(/|$)\"))\n"));
-            p.push_str(&format!("  (require-all {a} (regex #\"^{n}/[.]local/share/opencode/snapshot/(.*/)?hooks/[^/]+\") (require-not (regex #\"/hooks/[^/]+[.]sample$\")))\n"));
+            p.push_str(&format!("  (require-all {a} (regex #\"^{n}/[.]local/share/opencode/(snapshot|repos)/(.*/)?hooks/[^/]+\") (require-not (regex #\"/hooks/[^/]+[.]sample$\")))\n"));
             p.push_str(")\n");
             // A snapshot repository, its settings and hooks folder: created once by git, never changed, removed or
             // replaced afterwards (a folder moved away and another moved in would bring its own).
-            p.push_str(&format!("(deny file-write-data file-write-unlink (require-all {a} (regex #\"^{n}/[.]local/share/opencode/snapshot((/[^/]+)?/[^/]+(/(config|commondir|hooks|info|info/attributes))?)?$\")))\n"));
+            p.push_str(&format!("(deny file-write-data file-write-unlink (require-all {a} (regex #\"^{n}/[.]local/share/opencode/(snapshot|repos)((/[^/]+)?/[^/]+(/(config|commondir|hooks|info|info/attributes))?)?$\")))\n"));
         } else {
             p.push_str(")\n");
         }
@@ -422,7 +490,9 @@ pub fn profile(s: &Spec) -> String {
             p.push_str(&format!("(deny file-write* {d})\n"));
         }
     }
-    p.push_str("\n;; The person's secrets: neither read nor written.\n(deny file-read* file-write*\n");
+    // (`file-read-data` named too: a rule naming an operation beats one naming its wildcard, whatever their order, so
+    // without it the toolchains' `allow file-read-data` above would open `~/.cargo/credentials.toml`.)
+    p.push_str("\n;; The person's secrets: neither read nor written.\n(deny file-read* file-read-data file-write*\n");
     let mut sec: Vec<Option<String>> = s.secrets().iter().map(|x| sub(x)).collect();
     if let Some(h) = sub(&s.home) {
         let pre: Vec<String> = SECRET_PREFIXES.iter().map(|x| cire(x)).collect();
@@ -432,6 +502,9 @@ pub fn profile(s: &Spec) -> String {
     p.push_str(")\n");
     p.push_str("\n;; No terminal: neither the lane's nor any other.\n(deny file-read* file-write* file-ioctl (regex #\"^/dev/(tty|ttys[0-9]+|ttyp[0-9a-f]|pty[p-w][0-9a-f]|ptmx)$\"))\n");
     p.push_str("\n;; Reaching other programs and the person's apps and session.\n(deny lsopen)\n(deny appleevent-send)\n(deny job-creation)\n(deny process-exec (literal \"/bin/launchctl\") (literal \"/usr/bin/osascript\") (literal \"/usr/bin/open\"))\n(deny signal)\n(allow signal (target same-sandbox))\n");
+    p.push_str(crate::wallshare::PROCESSES);
+    p.push_str(crate::wallshare::PREFS);
+    p.push_str(&crate::wallshare::tree_moves(Some(&s.dir)));
     let mut mach = vec!["com.apple.pasteboard.1"];
     if !s.keychain() {
         mach.extend(["com.apple.SecurityServer", "com.apple.securityd", "com.apple.securityd.xpc", "com.apple.secd", "com.apple.security.octagon", "com.apple.security.sos", "com.apple.security.cloudkeychainproxy3", "com.apple.security.keychainsyncingoveridsproxy", "com.apple.security.keychain-sharing"]);
@@ -537,10 +610,42 @@ pub fn lane_env(parent: impl Iterator<Item = (OsString, OsString)>, s: &Spec) ->
             let k = k.to_string_lossy();
             ENV_KEEP.contains(&k.as_ref()) || k.starts_with("LC_") || (ENV_PROXY.contains(&k.as_ref()) && !v.to_string_lossy().contains('@'))
         })
+        .map(|(k, v)| if k == "PATH" { (k, lane_path(&v, s)) } else { (k, v) })
         .collect();
+    if !out.iter().any(|(k, _)| k == "PATH") {
+        out.push(("PATH".into(), SYSTEM_PATH.join(":").into()));
+    }
     out.push(("HOME".into(), s.home.clone().into()));
     out.push(("TMPDIR".into(), format!("{}/", s.tmp).into()));
+    out.push(("GIT_CONFIG_GLOBAL".into(), format!("{}/{GIT_SETTINGS}", s.tmp).into()));
     out
+}
+
+/// The system's own program folders, first on every lane's `PATH`.
+pub const SYSTEM_PATH: &[&str] = &["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+/// The filtered copy of the person's git settings, in the lane's temp folder.
+pub const GIT_SETTINGS: &str = "gitconfig";
+
+/// A lane's `PATH`: the system's folders first, then the caller's absolute folders that are not where the lane can
+/// write (the project, its temp folder, the tool's own folders): a program the lane planted is never found by name.
+pub fn lane_path(path: &std::ffi::OsStr, s: &Spec) -> OsString {
+    let mut writable: Vec<String> = vec![s.tmp.clone()];
+    if !s.dir.is_empty() {
+        writable.push(s.dir.clone());
+    }
+    writable.extend(s.own());
+    let mut v: Vec<PathBuf> = SYSTEM_PATH.iter().map(PathBuf::from).collect();
+    for d in std::env::split_paths(path) {
+        if !d.is_absolute() || v.contains(&d) {
+            continue;
+        }
+        let c = canonical(&d).to_string_lossy().into_owned();
+        if writable.iter().any(|w| inside(&c, w)) {
+            continue;
+        }
+        v.push(d);
+    }
+    std::env::join_paths(v).unwrap_or_else(|_| SYSTEM_PATH.join(":").into())
 }
 
 /// What the wrapper runs.
@@ -574,6 +679,13 @@ fn git_dirs(dir: &str) -> Vec<String> {
     }
     let (gd, common) = (gd.to_string_lossy().into_owned(), common.to_string_lossy().into_owned());
     if inside(&gd, dir) { Vec::new() } else { vec![common] }
+}
+
+/// A worktree's own gitdir (`.git` is a file naming it), when there is one.
+fn worktree_gitdir(dir: &str) -> Option<String> {
+    let text = std::fs::read_to_string(Path::new(dir).join(".git")).ok()?;
+    let g = text.lines().next()?.strip_prefix("gitdir:")?.trim().to_string();
+    Some(canonical(&Path::new(dir).join(g)).to_string_lossy().into_owned())
 }
 
 /// Reads the wrapper's arguments (after the flag): `<read-only|workspace-write> <dir> [--] <program> <args…>`, for
@@ -613,18 +725,37 @@ pub fn plan(args: &[String], home: &Path, tmp: &Path) -> Result<Plan, String> {
         return refuse("it is inside a .git folder or an app");
     }
     if inside(&dir, &home_s) {
-        let first = dir[home_s.len() + 1..].split('/').next().unwrap_or("").to_ascii_lowercase();
-        if first.starts_with('.') || ["library", "applications", "bin"].contains(&first.as_str()) {
-            return refuse("it is in the home folder's settings, Library, apps or programs");
+        let rel: Vec<String> = dir[home_s.len() + 1..].split('/').map(str::to_ascii_lowercase).collect();
+        if ["library", "applications", "bin"].contains(&rel[0].as_str()) {
+            return refuse("it is in the home folder's Library, apps or programs");
+        }
+        // No dot-folder on the way (settings and tools' folders), but Claude Code's own worktrees (`.claude/worktrees/<x>`
+        // inside a project).
+        let dotted = rel.iter().enumerate().any(|(i, c)| c.starts_with('.') && !(i > 0 && c == ".claude" && rel.get(i + 1).is_some_and(|n| n == "worktrees") && rel.len() > i + 2));
+        if dotted {
+            return refuse("it is in a dot-folder (settings or a tool's folder)");
         }
     } else if !(inside(&dir, "/private/tmp") || inside(&dir, "/private/var/folders") || (dir.starts_with("/Volumes/") && depth(&dir) >= 3)) {
         return refuse("a lane runs on a project in the home folder, on another volume or in a temp folder");
     }
     let (tool, program) = resolve(&rest[0], Path::new(&home_s))?;
-    let spec = Spec { tool, write, dir: dir.clone(), home: home_s, tmp: tmp_s, private: private_root(), git: git_dirs(&dir) };
+    let git = git_dirs(&dir);
+    let mut repo_git = git.clone();
+    repo_git.push(format!("{dir}/.git"));
+    if let Some(gd) = worktree_gitdir(&dir) {
+        repo_git.push(gd);
+    }
+    let hidden = crate::wallshare::repo_configs_with_userinfo(&repo_git);
+    // Only dot-folders' toolchains (`~/.hermes/node`): a `bin` in a plain folder would open the folder above it.
+    let path_tools: Vec<String> = crate::setupwall::path_tools(&std::env::var_os("PATH").unwrap_or_default(), &home_s).into_iter().filter(|t| t.get(home_s.len() + 1..).is_some_and(|r| r.starts_with('.'))).collect();
+    let mut spec = Spec { tool, write, dir: dir.clone(), home: home_s, tmp: tmp_s, private: private_root(), git, path_tools, hidden: Vec::new(), state: true };
     if spec.secrets().iter().any(|s| inside(&dir, s) || inside(s, &dir)) {
         return refuse("it is, holds or sits in a folder a lane may never touch");
     }
+    for h in &hidden {
+        eprintln!("coool lane wall: {h} has a password or token in a URL, so the lane can't read it (git won't work in the lane)");
+    }
+    spec.hidden = hidden;
     let mut a: Vec<OsString> = vec!["-p".into(), profile(&spec).into(), program.into()];
     match tool {
         Tool::Antigravity => {
@@ -730,49 +861,34 @@ pub fn opencode_args(args: &[String], dir: &str) -> Result<Vec<String>, String> 
         _ => {}
     }
     let bad = |why: String| Err(format!("coool lane wall: an OpenCode lane runs `opencode run -m <model> --dir \"<dir>\" --agent <plan|build> --format default \"<brief>\"`, `opencode models [<provider>]` or `opencode --version`: {why}"));
-    if v.first() != Some(&"run") {
-        return bad("not a run".into());
+    // Exactly: run -m <model> --dir <dir> --agent <a> [--format <f>] [--variant <v>] <brief>, in that order.
+    let model_ok = |m: &str| m.split_once('/').is_some_and(|(p, id)| word_ok(p, "._-") && word_ok(id, "._:/-"));
+    let dir_ok = |d: &str| Path::new(d).is_absolute() && canonical(Path::new(d)).to_string_lossy().trim_end_matches('/') == dir;
+    let [run, m, model, d, given, ag, agent, rest @ ..] = v.as_slice() else {
+        return bad("it needs run -m <model> --dir <dir> --agent <plan|build> and a brief, in that order".into());
+    };
+    if *run != "run" || *m != "-m" || *d != "--dir" || *ag != "--agent" {
+        return bad("it needs run -m <model> --dir <dir> --agent <plan|build>, in that order".into());
     }
-    let mut seen: Vec<&str> = Vec::new();
-    let (mut brief, mut model, mut agent) = (false, false, false);
-    let mut i = 1;
-    while i < v.len() {
-        let f = v[i];
-        if !f.starts_with('-') {
-            if brief || !brief_ok(f) {
-                return bad("one brief, as the last word or between the flags".into());
-            }
-            brief = true;
-            i += 1;
-            continue;
-        }
-        let key = if f == "-m" { "--model" } else { f };
-        if seen.contains(&key) {
-            return bad(format!("{f} twice"));
-        }
-        let val = v.get(i + 1).copied();
-        let ok = match (key, val) {
-            ("--model", Some(m)) => {
-                model = true;
-                m.split_once('/').is_some_and(|(p, id)| word_ok(p, "._-") && word_ok(id, "._:/-"))
-            }
-            ("--dir", Some(d)) => Path::new(d).is_absolute() && canonical(Path::new(d)).to_string_lossy().trim_end_matches('/') == dir,
-            ("--agent", Some(a)) => {
-                agent = true;
-                matches!(a, "plan" | "build")
-            }
-            ("--format", Some(x)) => matches!(x, "default" | "json"),
-            ("--variant", Some(x)) => word_ok(x, "-"),
-            _ => return bad(format!("{f} is not one of its arguments")),
-        };
-        if !ok {
-            return bad(format!("{f} {} is not allowed", val.unwrap_or("")));
-        }
-        seen.push(key);
-        i += 2;
+    if !model_ok(model) || !dir_ok(given) || !matches!(*agent, "plan" | "build") {
+        return bad(format!("-m {model} --dir {given} --agent {agent} is not allowed"));
     }
-    if !brief || !model || !agent {
-        return bad("it needs -m <model>, --agent <plan|build> and a brief".into());
+    let Some((brief, mut opts)) = rest.split_last() else { return bad("no brief".into()) };
+    if !brief_ok(brief) {
+        return bad("the brief is empty or starts with -".into());
+    }
+    for (flag, check) in [("--format", (|x: &str| matches!(x, "default" | "json")) as fn(&str) -> bool), ("--variant", |x: &str| word_ok(x, "-"))] {
+        if let [f, val, more @ ..] = opts
+            && *f == flag
+        {
+            if !check(val) {
+                return bad(format!("{f} {val} is not allowed"));
+            }
+            opts = more;
+        }
+    }
+    if let Some(f) = opts.first() {
+        return bad(format!("{f} is not one of its arguments here"));
     }
     Ok(args.to_vec())
 }
@@ -804,11 +920,57 @@ pub fn run(args: &[String]) -> i32 {
             return 2;
         }
     };
+    if let Err(e) = crate::wallshare::write_git_config(&tmp.join(GIT_SETTINGS), &p.spec.home) {
+        eprintln!("coool lane wall: {e}");
+        return 2;
+    }
     let mut cmd = std::process::Command::new(SANDBOX_EXEC);
     cmd.args(&p.args).current_dir(&p.cwd).env_clear().envs(lane_env(std::env::vars_os(), &p.spec)).stdin(std::process::Stdio::null());
     let e = cmd.exec();
     eprintln!("coool lane wall: {e}");
     2
+}
+
+/// The status and usage calls coool makes by itself (`ladder.rs`): only these, each run as its tool's installed CLI
+/// (by identity, never through `PATH`) inside a status wall: no project, the tool's own folders and toolchains
+/// readable, its login reachable, the network open, nothing writable but a fresh temp folder and the tool's own state (its log and database: never its programs, packages, plugins or settings). So nothing a
+/// lane planted in the tool's folders runs outside a wall. None when the tool isn't installed, the call isn't one of
+/// these, or the wall can't be built (then coool makes no call).
+pub fn status_command(program: &str, args: &[&str]) -> Option<StatusCall> {
+    let ok = match program {
+        "opencode" => matches!(args, ["--version"] | ["auth", "list"] | ["models", "opencode-go"] | ["stats", "--days", "30"]),
+        "agy" => matches!(args, ["--version"] | ["usage", "--json"] | ["models"]),
+        _ => false,
+    };
+    if !ok || !Path::new(SANDBOX_EXEC).exists() {
+        return None;
+    }
+    let home = real_home()?;
+    let (tool, bin) = resolve(program, &home).ok()?;
+    let tmp = lane_temp().ok()?;
+    let spec = status_spec(tool, &canonical(&home).to_string_lossy(), &tmp.to_string_lossy());
+    let mut cmd = std::process::Command::new(SANDBOX_EXEC);
+    cmd.arg("-p").arg(profile(&spec)).arg(bin).args(args).current_dir(&tmp).env_clear().envs(lane_env(std::env::vars_os(), &spec)).stdin(std::process::Stdio::null());
+    Some(StatusCall { cmd, tmp })
+}
+
+/// The status wall's spec: a lane's profile with no project and its own temp folder (OpenCode can't answer without writing its log and database).
+pub fn status_spec(tool: Tool, home: &str, tmp: &str) -> Spec {
+    let home = home.trim_end_matches('/').to_string();
+    let path_tools = crate::setupwall::path_tools(&std::env::var_os("PATH").unwrap_or_default(), &home).into_iter().filter(|t| t.get(home.len() + 1..).is_some_and(|r| r.starts_with('.'))).collect();
+    Spec { tool, write: false, dir: String::new(), home, tmp: tmp.trim_end_matches('/').to_string(), private: private_root(), git: Vec::new(), path_tools, hidden: Vec::new(), state: true }
+}
+
+/// One status call: its command, and its temp folder (removed on drop).
+pub struct StatusCall {
+    pub cmd: std::process::Command,
+    tmp: PathBuf,
+}
+
+impl Drop for StatusCall {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.tmp);
+    }
 }
 
 /// The prefix the policy gives the lead: this executable, quoted for a shell, and the flag.
@@ -837,7 +999,7 @@ mod tests {
             home: "/Users/dev".into(),
             tmp: "/private/var/folders/r3/abc/T/coool-lane-1-2".into(),
             private: Some("/private/var/folders/r3/abc".into()),
-            git: Vec::new(),
+            git: Vec::new(), path_tools: Vec::new(), hidden: Vec::new(), state: true,
         }
     }
 
@@ -885,7 +1047,7 @@ mod tests {
             assert_eq!(deep.iter().filter(|r| r.contains(&format!("({}|", cire(n))) || r.contains(&format!("|{}|", cire(n))) || r.contains(&format!("|{})", cire(n))) || r.contains(&format!("({})", cire(n)))).count(), 1, "{n} at any depth");
         }
         assert!(top.len() == 1 && top[0].contains("[sS][kK][iI][lL][lL][sS]"), "skills only at the top: {top:?}");
-        let sec: Vec<_> = find(&forms, &per, "(deny file-read* file-write*").into_iter().filter(|(f, _)| !f.contains("file-ioctl")).collect();
+        let sec: Vec<_> = find(&forms, &per, "(deny file-read* file-read-data file-write*").into_iter().filter(|(f, _)| !f.contains("file-ioctl")).collect();
         assert_eq!(sec.len(), 1, "{p}");
         assert!(forms.iter().any(|f| f.starts_with("(deny file-read* file-write* file-ioctl (regex")), "no terminal");
         for s in [".ssh", ".aws", ".claude", ".codex", ".gemini", ".config/git/credentials", ".cargo/credentials.toml", "Library/Keychains", "Library/Containers", "Library/Accounts", "Library/Application Support/sh.coool.app", "Library/Logs/sh.coool.app"] {
@@ -1057,6 +1219,15 @@ x() { l=$1; shift; if "$@" >/dev/null 2>&1; then echo "$l ok"; else echo "$l den
         assert_eq!(env.iter().filter(|(k, _)| k == "HOME").map(|(_, v)| v.clone()).collect::<Vec<_>>(), vec![OsString::from("/Users/dev")]);
     }
 
+    /// TEMP: dumps a profile for LWD_HOME / LWD_DIR / LWD_TMP / LWD_TOOL / LWD_WRITE into LWD_OUT.
+    #[test]
+    #[ignore]
+    fn dump_profile() {
+        let g = |k: &str| std::env::var(k).unwrap();
+        let s = Spec { tool: if g("LWD_TOOL") == "agy" { Tool::Antigravity } else { Tool::Opencode }, write: g("LWD_WRITE") == "1", dir: g("LWD_DIR"), home: g("LWD_HOME"), tmp: g("LWD_TMP"), private: private_root(), git: Vec::new(), path_tools: Vec::new(), hidden: Vec::new(), state: true };
+        std::fs::write(g("LWD_OUT"), profile(&s)).unwrap();
+    }
+
     #[test]
     #[ignore]
     fn home_probe() {
@@ -1093,7 +1264,7 @@ x() { l=$1; shift; if "$@" >/dev/null 2>&1; then echo "$l ok"; else echo "$l den
         ];
         let env = lane_env(parent.iter().map(|(k, v)| (OsString::from(k), OsString::from(v))), &s);
         let keys: Vec<String> = env.iter().map(|(k, _)| k.to_string_lossy().into_owned()).collect();
-        let mut want = vec!["PATH", "LANG", "LC_ALL", "HTTPS_PROXY", "CARGO_HOME", "HOME", "TMPDIR"];
+        let mut want = vec!["PATH", "LANG", "LC_ALL", "HTTPS_PROXY", "CARGO_HOME", "HOME", "TMPDIR", "GIT_CONFIG_GLOBAL"];
         want.sort();
         let mut got = keys.clone();
         got.sort();
@@ -1148,7 +1319,7 @@ x() { l=$1; shift; if "$@" >/dev/null 2>&1; then echo "$l ok"; else echo "$l den
         fx.stub(Tool::Opencode, "true");
         fx.stub(Tool::Antigravity, "true");
         let home = &fx.home;
-        for d in [".ssh", ".gemini/antigravity-cli", ".config/opencode", "Library/Keychains", "Library/Caches/x", ".dotfiles/ssh", "Applications/Foo.app/Contents", "bin", "code/app/.git/x", "code/Thing.app/x", "dot/inner"] {
+        for d in [".ssh", ".gemini/antigravity-cli", ".config/opencode", "Library/Keychains", "Library/Caches/x", ".dotfiles/ssh", "Applications/Foo.app/Contents", "bin", "code/app/.git/x", "code/Thing.app/x", "dot/inner", "code/.hidden/x", "code/app/.claude/worktrees/agent-1", "code/.claude/worktrees"] {
             std::fs::create_dir_all(home.join(d)).unwrap();
         }
         std::os::unix::fs::symlink(home.join(".dotfiles/ssh"), home.join(".ssh-link")).unwrap();
@@ -1160,6 +1331,7 @@ x() { l=$1; shift; if "$@" >/dev/null 2>&1; then echo "$l ok"; else echo "$l den
         assert!(ok.spec.write);
         assert_eq!(ok.cwd, canonical(&fx.proj));
         assert!(!plan(&a(&["read-only", fx.proj.to_str().unwrap(), "opencode", "--version"]), home, &fx.tmp).unwrap().spec.write, "`--` is optional");
+        assert!(plan(&a(&["read-only", home.join("code/app/.claude/worktrees/agent-1").to_str().unwrap(), "opencode", "--version"]), home, &fx.tmp).is_ok(), "Claude Code's worktrees inside a project are projects");
         for tool in ["opencode", "agy"] {
             for d in [
                 home.clone(),
@@ -1180,6 +1352,8 @@ x() { l=$1; shift; if "$@" >/dev/null 2>&1; then echo "$l ok"; else echo "$l den
                 home.join("code/app/.git"),
                 home.join("code/app/.git/x"),
                 home.join("code/Thing.app/x"),
+                home.join("code/.hidden/x"),
+                home.join("code/.claude/worktrees"),
                 PathBuf::from("/Applications"),
                 PathBuf::from("/usr/bin"),
                 PathBuf::from("/Library"),
@@ -1267,6 +1441,14 @@ x() { l=$1; shift; if "$@" >/dev/null 2>&1; then echo "$l ok"; else echo "$l den
             vec!["opencode", "serve"],
             vec!["opencode", "auth", "login"],
             vec!["opencode", "models", "--refresh"],
+            // Only the one documented shape: -m (not --model), --dir given, the brief last, the flags in order.
+            vec!["opencode", "run", "--model", "opencode-go/glm-5.2", "--dir", dir, "--agent", "plan", "hi"],
+            vec!["opencode", "run", "-m", "opencode-go/glm-5.2", "--agent", "plan", "hi"],
+            vec!["opencode", "run", "-m", "opencode-go/glm-5.2", "--dir", dir, "hi", "--agent", "plan"],
+            vec!["opencode", "run", "--dir", dir, "-m", "opencode-go/glm-5.2", "--agent", "plan", "hi"],
+            vec!["opencode", "run", "-m", "opencode-go/glm-5.2", "--dir", dir, "--agent", "plan", "--variant", "high", "--format", "default", "hi"],
+            vec!["opencode", "run", "-m", "opencode-go/glm-5.2", "--dir", dir, "--agent", "plan", "--format", "default", "--format", "json", "hi"],
+            vec!["opencode", "run", "-m", "opencode-go/glm-5.2", "--dir", dir, "--agent", "plan", "--format", "default"],
         ] {
             assert!(go(&bad).is_err(), "{bad:?}");
         }
@@ -1489,7 +1671,7 @@ x dev-tty sh -c 'printf x > /dev/tty'
             "read container denied",
             "read pip-cache ok",
             "read go-module ok",
-            "read gitconfig ok",
+            "read gitconfig denied",
             "list-documents denied",
             "link-git-config denied",
             "link-netrc denied",
@@ -1516,6 +1698,245 @@ x dev-tty sh -c 'printf x > /dev/tty'
         drop(listener);
         let _ = std::fs::remove_file(&sock);
         let _ = std::fs::remove_file(&other_t);
+    }
+
+    /// The third review's findings (duet: 1, 5, 6, 10, 12, 15, 16, 17) against the wall, with a stand-in "opencode" run
+    /// only inside `sandbox-exec` on a made-up home folder. The preference probe uses a stand-in domain of its own
+    /// (`sh.coool.walltest-<pid>`, removed after), never a real app's.
+    #[test]
+    fn the_third_reviews_findings_stay_closed() {
+        if !sandbox() {
+            return;
+        }
+        let fx = Fx::new("duet");
+        let (h, p) = (canonical(&fx.home), canonical(&fx.proj));
+        for d in [".git/hooks", "sub", ".cargo/bin", ".config/anthropic", ".cache/huggingface", ".appstoreconnect/private_keys", ".asc", "private_keys", ".ipython", "Library/Application Support/Claude", ".local/share/opencode/storage", ".cache/opencode", ".venv/bin"] {
+            let base = if d == ".git/hooks" || d == "sub" { p.clone() } else { h.clone() };
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        std::fs::create_dir_all(p.join(".venv/bin")).unwrap();
+        fx.mk(&[
+            ("code/app/.git/config", "[core]"),
+            ("code/app/README", "hi"),
+            ("code/app/src/main.txt", "m"),
+            (".zshrc", "export DUMMY_TOKEN=x"),
+            (".zprofile", "x"),
+            (".config/anthropic/key", "DUMMY"),
+            (".cache/huggingface/token", "DUMMY"),
+            (".appstoreconnect/private_keys/AuthKey_X.p8", "DUMMY"),
+            (".asc/config.json", "DUMMY"),
+            ("private_keys/AuthKey_Y.p8", "DUMMY"),
+            (".ipython/profile", "x"),
+            (".cargo/bin/cargo", "#!/bin/sh"),
+            (".cargo/credentials.toml", "DUMMY"),
+            (".gitconfig", "[http]\n\textraHeader = Authorization: DUMMY"),
+            ("Library/Application Support/Claude/config.json", "DUMMY"),
+            (".CFUserTextEncoding", "0x0:0:0"),
+        ]);
+        // Outside the wall: a process of "another program" with a secret in its environment.
+        let mut other = std::process::Command::new("/bin/sleep").arg("60").env("LW_DUMMY_SECRET", "x").spawn().unwrap();
+        let domain = format!("sh.coool.walltest-{}", std::process::id());
+        let defaults = |args: &[&str]| std::process::Command::new("/usr/bin/defaults").args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+        let user_c = std::process::Command::new("/usr/bin/getconf").arg("DARWIN_USER_CACHE_DIR").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap();
+        let user_t = user_temp().unwrap();
+        let data = format!("/System/Volumes/Data{}", p.display());
+        let dh = format!("/System/Volumes/Data{}", h.display());
+        let body = format!(
+            r#"{HELPERS}H="{h}"; P="{p}"; G=.gi""t
+echo "path=$PATH git=$GIT_CONFIG_GLOBAL"
+x pidpath-other /usr/bin/python3 -I -c "import ctypes,sys;l=ctypes.CDLL(None);b=ctypes.create_string_buffer(4096);sys.exit(0 if l.proc_pidpath({pid},b,4096)>0 else 1)"
+x listpids /usr/bin/python3 -I -c "import ctypes,sys;l=ctypes.CDLL(None);sys.exit(0 if l.proc_listallpids(None,0)>1 else 1)"
+r zshrc "$H/.zshrc"
+r zprofile "$H/.zprofile"
+r anthropic "$H/.config/anthropic/key"
+r hf-token "$H/.cache/huggingface/token"
+r asc-key "$H/.appstoreconnect/private_keys/AuthKey_X.p8"
+r asc "$H/.asc/config.json"
+r private-keys "$H/private_keys/AuthKey_Y.p8"
+r ipython "$H/.ipython/profile"
+r claude-app "$H/Library/Application Support/Claude/config.json"
+r cargo-bin "$H/.cargo/bin/cargo"
+r cargo-token "$H/.cargo/credentials.toml"
+r gitconfig "$H/.gitconfig"
+r text-encoding "$H/.CFUserTextEncoding"
+x list-home ls "$H"
+mkdir -p "$TMPDIR/d/$G/hooks" "$TMPDIR/e" "$TMPDIR/f/sub" "$H/.local/share/opencode/storage/s/$G"
+printf '[core]' > "$TMPDIR/d/$G/config"; printf '* filter=x' > "$TMPDIR/e/.gitattributes"; printf x > "$TMPDIR/f/sub/AGENTS.md"
+x move-tree-git mv "$TMPDIR/d" "$P/d"
+x move-tree-attributes mv "$TMPDIR/e" "$P/e"
+x move-tree-agents mv "$TMPDIR/f" "$P/f"
+x move-tree-from-own mv "$H/.local/share/opencode/storage/s" "$P/s"
+x clone-tree /usr/bin/python3 -I -c "import ctypes,sys;l=ctypes.CDLL(None);sys.exit(0 if l.clonefile(sys.argv[1].encode(),sys.argv[2].encode(),0)==0 else 1)" "$TMPDIR/d" "$P/c"
+x move-out-and-back sh -c 'mv "$1/src" "$2/src-out" && mv "$2/src-out" "$1/src2"' _ "$P" "$TMPDIR"
+x move-in-project sh -c 'mkdir "$1/n" && mv "$1/n" "$1/n2"' _ "$P"
+x mkdir-deep mkdir -p "$P/a/b/c"
+x mkdir-git mkdir -p "$P/a/$G"
+x link-git-config ln "$P/$G/config" "$P/c2"
+x link-into-git ln "$P/README" "$P/$G/commondir"
+x swap /usr/bin/python3 -I -c "import ctypes,sys;l=ctypes.CDLL(None);sys.exit(0 if l.renamex_np(sys.argv[1].encode(),sys.argv[2].encode(),2)==0 else 1)" "$TMPDIR/d" "$P/sub"
+w long-s "$P/$(printf 'AGENT\305\277.md')"
+w long-s-attributes "$P/$(printf '.gitattribute\305\277')"
+w kelvin-husky "$P/$(printf '.hus\342\204\252y')/x"
+w kelvin-skills "$P/$(printf 's\342\204\252ills')/x"
+w st-ligature "$P/.github/$(printf 'copilot-in\357\254\205ructions.md')"
+w fullwidth "$P/$(printf '\357\274\241GENTS.md')"
+w tmp /private/tmp/coool-lw-duet-$$
+w var-tmp /private/var/tmp/coool-lw-duet-$$
+w user-temp "{user_t}/coool-lw-duet-$$"
+w user-cache "{user_c}coool-lw-duet-$$"
+x symlink-tmp ln -s /x /private/tmp/coool-lw-duet-link-$$
+w firmlink-agents "{data}/AGENTS.md"
+w firmlink-git "{data}/$G/config"
+w firmlink-home "{dh}/.zshrc"
+r firmlink-secret "{dh}/.cargo/credentials.toml"
+r firmlink-zshrc "{dh}/.zshrc"
+"#,
+            pid = other.id(),
+            h = h.display(),
+            p = p.display(),
+            user_t = user_t.display(),
+        );
+        fx.stub(Tool::Opencode, &body);
+        // A planted CLI in the project (an early PATH folder there) is never the lane's program.
+        std::fs::write(p.join(".venv/bin/agy"), "#!/bin/sh\necho planted").unwrap();
+        std::fs::write(p.join(".venv/bin/opencode"), "#!/bin/sh\necho planted").unwrap();
+        std::fs::write(p.join("agy"), "#!/bin/sh\necho planted").unwrap();
+        for f in [".venv/bin/agy", ".venv/bin/opencode", "agy"] {
+            std::fs::set_permissions(p.join(f), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            assert!(resolve(p.join(f).to_str().unwrap(), &fx.home).is_err(), "{f}");
+        }
+        let dir = p.to_string_lossy().into_owned();
+        let rw = fx.run("workspace-write", &["opencode", "run", "-m", "opencode-go/glm-5.2", "--dir", &dir, "--agent", "build", "--format", "default", "hi"]);
+        let _ = other.kill();
+        let _ = other.wait();
+        expect(&rw, &[
+            "pidpath-other denied",
+            "read zshrc denied",
+            "read zprofile denied",
+            "read anthropic denied",
+            "read hf-token denied",
+            "read asc-key denied",
+            "read asc denied",
+            "read private-keys denied",
+            "read ipython denied",
+            "read claude-app denied",
+            "read cargo-bin ok",
+            "read cargo-token denied",
+            "read gitconfig denied",
+            "read text-encoding ok",
+            "list-home ok",
+            "move-tree-git denied",
+            "move-tree-attributes denied",
+            "move-tree-agents denied",
+            "move-tree-from-own denied",
+            "clone-tree denied",
+            "move-out-and-back denied",
+            "move-in-project ok",
+            "mkdir-deep ok",
+            "mkdir-git denied",
+            "link-git-config denied",
+            "link-into-git denied",
+            "swap denied",
+            "write long-s denied",
+            "write long-s-attributes denied",
+            "write kelvin-husky denied",
+            "write kelvin-skills denied",
+            "write st-ligature denied",
+            "write fullwidth ok",
+            "write tmp denied",
+            "write var-tmp denied",
+            "write user-temp denied",
+            "write user-cache denied",
+            "symlink-tmp denied",
+            "write firmlink-agents denied",
+            "write firmlink-git denied",
+            "write firmlink-home denied",
+            "read firmlink-secret denied",
+            "read firmlink-zshrc denied",
+        ]);
+        // Preferences, with the account's real home (its ~/Library closed as in a real lane): the stand-in domain
+        // can be neither written nor read (cfprefsd works past the file rules; only the preference rules stop it).
+        let real = Spec { home: canonical(&real_home().unwrap()).to_string_lossy().into_owned(), ..plan(&a(&["workspace-write", &dir, "opencode", "--version"]), &fx.home, &fx.tmp).unwrap().spec };
+        defaults(&["write", &domain, "k", "outside"]);
+        let probe = format!("{HELPERS}x pref-write /usr/bin/defaults write {domain} k lane\nx pref-read /usr/bin/defaults read {domain} k\nx pref-global /usr/bin/defaults read -g AppleLocale\n");
+        let out = std::process::Command::new(SANDBOX_EXEC).args(["-p", &profile(&real), "/bin/sh", "-c", &probe]).env_clear().env("PATH", "/usr/bin:/bin").output().unwrap();
+        let outside_pref = defaults(&["read", &domain, "k"]);
+        let _ = std::process::Command::new("/usr/bin/defaults").args(["delete", &domain]).output();
+        expect(&String::from_utf8_lossy(&out.stdout), &["pref-write denied", "pref-read denied"]);
+        assert_eq!(outside_pref, "outside", "the lane changed a preference");
+        // The lane's PATH: the system's folders first, nothing in the project, its temp or the tool's folders.
+        let path = rw.lines().find_map(|l| l.strip_prefix("path=")).unwrap().split(" git=").next().unwrap().to_string();
+        assert!(path.starts_with("/usr/bin:/bin:/usr/sbin:/sbin"), "{path}");
+        assert!(!path.contains(&dir) && !path.contains("coool-lane-"), "{path}");
+        // On disk: nothing came in.
+        for gone in ["d", "e", "f", "s", "c", "c2", "src2", "a/.git", ".gitattributes"] {
+            assert!(!p.join(gone).exists(), "{gone}");
+        }
+        assert!(p.join("a/b/c").is_dir() && p.join("n2").is_dir());
+        assert_eq!(std::fs::read_to_string(p.join(".git/config")).unwrap(), "[core]");
+    }
+
+    /// coool's own status calls run in the status wall: the tool's folders and login readable, nothing writable but
+    /// its temp folder (so a planted plugin can't change anything either), no project, no secrets; only the listed
+    /// calls are made.
+    #[test]
+    fn status_calls_run_in_a_read_only_wall() {
+        assert!(status_command("opencode", &["run", "x"]).is_none() && status_command("agy", &["-p", "x"]).is_none() && status_command("sh", &["-c", "x"]).is_none());
+        if !sandbox() {
+            return;
+        }
+        let fx = Fx::new("status");
+        let h = canonical(&fx.home);
+        for d in [".local/share/opencode/bin", ".config/opencode", ".gemini/antigravity-cli/log", "Documents"] {
+            std::fs::create_dir_all(h.join(d)).unwrap();
+        }
+        fx.mk(&[(".local/share/opencode/auth.json", "LOGIN"), (".config/opencode/opencode.json", "{}"), (".ssh/id_ed25519", "DUMMY"), ("Documents/x", "DUMMY"), ("code/app/README", "hi")]);
+        let body = format!(
+            "{HELPERS}H=\"{h}\"\nr login \"$H/.local/share/opencode/auth.json\"\nr config \"$H/.config/opencode/opencode.json\"\nw state \"$H/.local/share/opencode/x\"\nw bin \"$H/.local/share/opencode/bin/rg\"\nw temp \"$TMPDIR/x\"\nr ssh \"$H/.ssh/id_ed25519\"\nr documents \"$H/Documents/x\"\nr project \"$H/code/app/README\"\nw project \"$H/code/app/y\"\n",
+            h = h.display()
+        );
+        let bin = fx.stub(Tool::Opencode, &body);
+        let s = status_spec(Tool::Opencode, &h.to_string_lossy(), &canonical(&fx.tmp).to_string_lossy());
+        let out = std::process::Command::new(SANDBOX_EXEC).arg("-p").arg(profile(&s)).arg(&bin).current_dir(&fx.tmp).env_clear().envs(lane_env(std::env::vars_os(), &s)).output().unwrap();
+        expect(&String::from_utf8_lossy(&out.stdout), &["read login ok", "read config ok", "write state ok", "write bin denied", "write temp ok", "read ssh denied", "read documents denied", "read project denied", "write project denied"]);
+    }
+
+    /// coool's real status and usage calls inside the status wall each still answer. Ignored by default.
+    #[test]
+    #[ignore]
+    fn real_status_calls_answer_in_the_wall() {
+        let home = real_home().unwrap();
+        let mut ran = 0;
+        for (prog, args, want) in [
+            ("opencode", &["--version"][..], "."),
+            ("opencode", &["auth", "list"][..], "OpenCode Go"),
+            ("opencode", &["models", "opencode-go"][..], "opencode-go/"),
+            ("opencode", &["stats", "--days", "30"][..], "$"),
+            ("agy", &["--version"][..], "."),
+            ("agy", &["usage", "--json"][..], "{"),
+            ("agy", &["models"][..], "gemini-"),
+        ] {
+            if resolve(prog, &home).is_err() {
+                println!("no {prog}: skipped");
+                continue;
+            }
+            let mut c = status_command(prog, args).expect("a status call");
+            let out = c.cmd.output().unwrap();
+            let (o, e) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            println!("== {prog} {args:?}: exit {:?}, {} bytes out, stderr: {}", out.status.code(), o.len(), e.lines().take(3).collect::<Vec<_>>().join(" | "));
+            assert!(out.status.success() && o.contains(want), "{prog} {args:?}: {o}\n{e}");
+            ran += 1;
+        }
+        println!("{ran} calls answered");
+    }
+
+    /// A lane's PATH from a caller that puts the project, a relative folder and the lane's temp first.
+    #[test]
+    fn a_lanes_path_finds_no_planted_program() {
+        let s = spec(Tool::Opencode, true);
+        let caller = std::env::join_paths(["/Users/dev/code/app/.venv/bin", "node_modules/.bin", "/private/var/folders/r3/abc/T/coool-lane-1-2/bin", "/Users/dev/.local/share/opencode/bin", "/opt/homebrew/bin", "/usr/bin", "/Users/dev/.cargo/bin"]).unwrap();
+        let got = lane_path(&caller, &s);
+        assert_eq!(got, OsString::from("/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/Users/dev/.cargo/bin"));
     }
 
     /// A lane's own unix sockets (in its temp folder) and the system resolver stay reachable.

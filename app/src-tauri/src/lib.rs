@@ -42,6 +42,7 @@ mod trace;
 mod update;
 mod view3d;
 mod voice;
+mod wallshare;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
