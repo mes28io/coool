@@ -56,6 +56,9 @@ pub struct PlanFile {
     pub binary: bool,
     /// It changed outside the chat's turns since then (by the person, another tool, a branch switch).
     pub outside: bool,
+    /// An ACP chat's protected path ([`Held`]): left as it is (`action` "leave"), never restored or trashed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
     /// Its (mode, blob) in the now-snapshot (None: not there): what the path must still hold when it is touched.
@@ -263,12 +266,38 @@ pub fn is_lfs_pointer(b: &[u8]) -> bool {
 
 // ------------------------------------------------------------------------------------------------ the plan
 
+/// The paths an ACP chat's rewind (OpenCode, Antigravity; APP_SPEC "Ladder 3.8") never writes or moves to the Trash,
+/// in its preview, its apply and its Undo: the walls' protected names ([`crate::chat::WALL_NOTES`] at any depth,
+/// `skills` at the top: the policy's `protected`) and git's hooks folder when `core.hooksPath` puts it inside the
+/// project ([`crate::chat::acp::walls::hooks_dir`]). Claude and Codex chats have none (`None` wherever one is taken).
+pub struct Held(crate::chat::acp::policy::Policy);
+
+impl Held {
+    /// For the chat folder `root`.
+    pub fn new(root: &Path) -> Held {
+        Held(crate::chat::acp::policy::Policy::new(&root.to_string_lossy(), &[]))
+    }
+
+    /// Why `git_path` (from the repository's top) is held, or None.
+    pub fn why(&self, repo: &Repo, git_path: &str) -> Option<String> {
+        use crate::chat::acp::policy::{normalize, protected, resolve_existing};
+        let by_name = protected(Path::new(&rel_to(repo, git_path))).or_else(|| protected(Path::new(git_path)));
+        let w = by_name.or_else(|| self.0.protected(&resolve_existing(&normalize(&repo.abs(git_path)))))?;
+        Some(format!("{w}: coool's walls keep this chat's agent from changing it, so a rewind doesn't either (held)"))
+    }
+}
+
+/// [`plan`] with nothing held (Claude, Codex).
+pub fn plan(repo: &Repo, then: &str, now_tree: &str, later: &[&str], outside: &[(&str, &str)]) -> Result<Vec<PlanFile>, GitErr> {
+    plan_held(repo, then, now_tree, later, outside, None)
+}
+
 /// The plan of a rewind to the checkpoint `then` (a commit; its tree and what it left out are read from it), from
 /// the folder as `now_tree` has it. `later`: trees of every snapshot after `then` (the now-snapshot not included).
 /// `outside`: pairs of trees between which only something outside the chat's turns ran (a turn's end and the next
-/// turn's start; the last snapshot and now). Reads stored objects and attributes only: no program of the
-/// repository's runs.
-pub fn plan(repo: &Repo, then: &str, now_tree: &str, later: &[&str], outside: &[(&str, &str)]) -> Result<Vec<PlanFile>, GitErr> {
+/// turn's start; the last snapshot and now). `held`: an ACP chat's protected paths ([`Held`]), each left (`held`).
+/// Reads stored objects and attributes only: no program of the repository's runs.
+pub fn plan_held(repo: &Repo, then: &str, now_tree: &str, later: &[&str], outside: &[(&str, &str)], held: Option<&Held>) -> Result<Vec<PlanFile>, GitErr> {
     let then_tree = tree_of(repo, then).ok_or_else(|| GitErr::Failed("that checkpoint isn't in the repository any more".into()))?;
     let then_tree = then_tree.as_str();
     let deltas = diff_trees(repo, then_tree, now_tree)?;
@@ -300,6 +329,10 @@ pub fn plan(repo: &Repo, then: &str, now_tree: &str, later: &[&str], outside: &[
         let then_mode = then_modes.get(&d.path).filter(|_| good).map(|(m, _)| m.as_str());
         let now_mode = now_modes.get(&d.path).filter(|_| good).map(|(m, _)| m.as_str());
         let mut act = decide(d, &created, then_mode, now_mode, on_disk, there_then);
+        let held_why = held.filter(|_| good).and_then(|h| h.why(repo, &d.path));
+        if let Some(w) = &held_why {
+            act = Act::Leave(w.clone());
+        }
         if !matches!(act, Act::Leave(_)) && in_other_repo(repo, &d.path) {
             act = Act::Leave("it is inside another git repository: coool leaves it to git".into());
         }
@@ -333,7 +366,7 @@ pub fn plan(repo: &Repo, then: &str, now_tree: &str, later: &[&str], outside: &[
             Act::Leave(w) => ("leave", Some(w)),
         };
         let now_id = now_modes.get(&d.path).filter(|_| good).cloned();
-        files.push(PlanFile { rel: rel_to(repo, &d.path), git_path: d.path.clone(), action, added, removed, binary, outside: good && out_set.contains(&d.path), why, now_id, conv: convs.get(&d.path).cloned().unwrap_or_default() });
+        files.push(PlanFile { rel: rel_to(repo, &d.path), git_path: d.path.clone(), action, added, removed, binary, outside: good && out_set.contains(&d.path), held: held_why.is_some(), why, now_id, conv: convs.get(&d.path).cloned().unwrap_or_default() });
     }
     files.sort_by(|a, b| (a.action == "leave").cmp(&(b.action == "leave")).then(a.rel.cmp(&b.rel)));
     Ok(files)
@@ -358,6 +391,9 @@ pub fn plan_token(then: &str, files: &[PlanFile], context: &str) -> String {
             field(&mut r, f.action.as_bytes());
             field(&mut r, f.git_path.as_bytes());
             field(&mut r, if f.outside { b"outside" } else { b"-" });
+            if f.held {
+                field(&mut r, b"held");
+            }
             if f.action != "leave" {
                 let (m, id) = f.now_id.as_ref().map_or(("-", "-"), |(m, id)| (m.as_str(), id.as_str()));
                 field(&mut r, m.as_bytes());
@@ -943,6 +979,12 @@ fn stopped<'a>(r: &mut Restored, rest: impl Iterator<Item = (&'a str, String)>, 
 /// Carries out `files` (from [`plan`]) against the target tree `then`: writes and Trash only, inside `root`, each
 /// path only while it still holds what the plan saw (as `now_tree`, the snapshot the plan was made from, records it).
 pub fn restore(repo: &Repo, root: &Path, then: &str, now_tree: &str, files: &[PlanFile], progress: Progress, trash: Trash) -> Restored {
+    restore_held(repo, root, then, now_tree, files, progress, trash, None)
+}
+
+/// [`restore`] with an ACP chat's protected paths ([`Held`]) left as they are, whatever the plan says.
+#[allow(clippy::too_many_arguments)]
+pub fn restore_held(repo: &Repo, root: &Path, then: &str, now_tree: &str, files: &[PlanFile], progress: Progress, trash: Trash, held: Option<&Held>) -> Restored {
     let mut r = Restored::default();
     let wanted: Vec<&str> = files.iter().filter(|f| matches!(f.action, "restore" | "recreate")).map(|f| f.git_path.as_str()).collect();
     let fail_all = |r: &mut Restored, why: String| {
@@ -967,6 +1009,10 @@ pub fn restore(repo: &Repo, root: &Path, then: &str, now_tree: &str, files: &[Pl
     let acting: Vec<&PlanFile> = files.iter().filter(|f| f.action != "leave").collect();
     for (i, f) in acting.iter().enumerate() {
         let rest = || acting[i + 1..].iter().map(|f| (f.git_path.as_str(), f.rel.clone()));
+        if let Some(w) = held.and_then(|h| h.why(repo, &f.git_path)) {
+            r.add(&f.git_path, f.rel.clone(), false, Step::Left(w));
+            continue;
+        }
         let to = match f.action {
             "restore" | "recreate" => match modes.get(&f.git_path) {
                 Some(m) => Some(m),
@@ -1030,14 +1076,15 @@ pub fn apply(
     before_touch: &mut dyn FnMut(&[PlanFile]) -> Result<(), String>,
     progress: Progress,
     trash: Trash,
+    held: Option<&Held>,
 ) -> Result<Applying, String> {
-    let files = plan(repo, then, &now.tree, later, outside).map_err(|e| e.to_string())?;
+    let files = plan_held(repo, then, &now.tree, later, outside, held).map_err(|e| e.to_string())?;
     if token != Some(plan_token(then, &files, context).as_str()) {
         return Ok(Applying::Changed(files));
     }
     before_touch(&files)?;
     let then_tree = tree_of(repo, then).ok_or("that checkpoint isn't in the repository any more")?;
-    Ok(Applying::Done(restore(repo, root, &then_tree, &now.tree, &files, progress, trash)))
+    Ok(Applying::Done(restore_held(repo, root, &then_tree, &now.tree, &files, progress, trash, held)))
 }
 
 /// "Undo rewind": the paths a rewind changed back to how they were in `before` (the snapshot right before it), each
@@ -1049,6 +1096,12 @@ pub fn apply(
 /// snapshots. A path an earlier Undo already put back (its `undone`) is skipped: a retry acts only on the rest. Err:
 /// git couldn't read the checkpoints (nothing touched).
 pub fn undo(repo: &Repo, root: &Path, before: &str, target: &str, paths: Option<&[RewoundPath]>, outcomes: bool, progress: Progress, trash: Trash) -> Result<Restored, String> {
+    undo_held(repo, root, before, target, paths, outcomes, progress, trash, None)
+}
+
+/// [`undo`] with an ACP chat's protected paths ([`Held`]) left as they are.
+#[allow(clippy::too_many_arguments)]
+pub fn undo_held(repo: &Repo, root: &Path, before: &str, target: &str, paths: Option<&[RewoundPath]>, outcomes: bool, progress: Progress, trash: Trash, held: Option<&Held>) -> Result<Restored, String> {
     let derived: Vec<RewoundPath>;
     let paths = if let Some(p) = paths {
         p
@@ -1074,6 +1127,10 @@ pub fn undo(repo: &Repo, root: &Path, before: &str, target: &str, paths: Option<
     for (i, p) in todo.iter().enumerate() {
         let rest = |from: usize| todo[from..].iter().map(|p| (p.path.as_str(), rel_to(repo, &p.path)));
         let rel = rel_to(repo, &p.path);
+        if let Some(w) = held.and_then(|h| h.why(repo, &p.path)) {
+            r.add(&p.path, rel, false, Step::Left(w));
+            continue;
+        }
         if left.get(&p.path).is_some_and(|(m, _)| m == LINK || m == SUBMODULE) {
             r.add(&p.path, rel, false, Step::Left("a link or a submodule: coool leaves it to git".into()));
             continue;

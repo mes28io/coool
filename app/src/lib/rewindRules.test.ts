@@ -43,6 +43,10 @@ test("the plan in words", () => {
   assert.equal(l.kept, "1 file is left as it is.");
   assert.equal(planLines({ ...p, leaving: 1, files: [] }).leave, "Turn 4 leaves the conversation.");
   assert.equal(planLines({ ...p, files: [], files_blocked: "No checkpoint." }).files, "No checkpoint.");
+  assert.equal(l.held, null, "nothing held (a Claude or Codex chat)");
+  const h = planLines({ ...p, files: [...p.files, file("AGENTS.md", "leave", { held: true, why: "held" })] });
+  assert.match(h.held!, /^1 protected file .* is held/);
+  assert.equal(h.kept, "2 files are left as they are.");
   assert.equal(fileWord(file("x", "delete")), "to the Trash");
   assert.equal(fileWord(file("x", "restore", { added: 0, removed: 0 })), "mode");
 });

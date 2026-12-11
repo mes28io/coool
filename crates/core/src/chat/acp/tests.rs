@@ -986,7 +986,8 @@ fn dump(evs: &[ChatEvent]) {
 fn real_turns(flavor: Flavor, model: &str) -> (String, String) {
     let tag = if flavor == Flavor::OpenCode { "opencode" } else { "agy" };
     let cwd = real_dir(tag);
-    let l = launch(flavor, &cwd, free_port(), &password().unwrap(), false);
+    let port = walls::claim_port().unwrap();
+    let l = launch(flavor, &cwd, port.port(), &password().unwrap(), false);
     let o = ChatOptions { model: Some(model.into()), ..opts(&cwd) };
     let mut c = Chat::spawn(1, Provider::Codex, &cwd, l.program, &l.args, &l.env, None, Box::new(Acp::new(flavor, &o, &[]))).unwrap();
     let evs = wait_for(&c, "ready", 60, |e| e.iter().any(|e| matches!(&e.kind, ChatEventKind::Ready { model: m, .. } if m == model)));
@@ -1048,7 +1049,8 @@ fn real_turns(flavor: Flavor, model: &str) -> (String, String) {
     wait_for(&c, "the exit", 15, |e| e.iter().any(|e| matches!(e.kind, ChatEventKind::Exited { .. })));
 
     // Loaded again.
-    let l = launch(flavor, &cwd, free_port(), &password().unwrap(), false);
+    let port = walls::claim_port().unwrap();
+    let l = launch(flavor, &cwd, port.port(), &password().unwrap(), false);
     let o = ChatOptions { resume: Some(sid.clone()), ..opts(&cwd) };
     let mut c = Chat::spawn(2, Provider::Codex, &cwd, l.program, &l.args, &l.env, None, Box::new(Acp::new(flavor, &o, &[]))).unwrap();
     let evs = wait_for(&c, "the load", 60, |e| e.iter().any(|e| matches!(e.kind, ChatEventKind::Ready { .. })));
@@ -1487,4 +1489,107 @@ fn a_reopened_chats_ids_go_on() {
     b.on_line(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1","modes":{"currentModeId":"plan","availableModes":[]}}}"#, &mut o);
     b.on_line(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}}}}"#, &mut o);
     assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::TextDelta { message_id, .. } if message_id == "a-t6-m0")), "{:?}", o.events);
+}
+
+/// A reopened chat's recorded mode counts only once OpenCode has said yes (APP_SPEC "Ladder 3.9"): until then the held
+/// prompt waits, the mode isn't shown, and any permission request is refused; a no ends the reopen plainly.
+#[test]
+fn a_reopened_chats_mode_waits_for_the_agents_yes() {
+    let modes = |o: &Out| o.events.iter().filter_map(|e| if let ChatEventKind::Ready { permission_mode, .. } = e { Some(permission_mode.clone()) } else { None }).collect::<Vec<_>>();
+    let reopen = || {
+        let mut b = Acp::new(Flavor::OpenCode, &ChatOptions { resume: Some("ses_1".into()), permission_mode: Some("plan".into()), ..opts("/tmp") }, &[]);
+        let mut o = Out::default();
+        b.start(&mut o);
+        b.send("held", &[], &mut o).unwrap();
+        b.on_line(r#"{"jsonrpc":"2.0","id":1,"result":{"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{}}},"agentInfo":{"version":"1.19.6"}}}"#, &mut o);
+        b.on_line(r#"{"jsonrpc":"2.0","id":2,"result":{"modes":{"currentModeId":"build","availableModes":[{"id":"build","name":"build"},{"id":"plan","name":"plan"}]}}}"#, &mut o);
+        (b, o)
+    };
+    let set_id = |o: &Out| serde_json::from_str::<Value>(o.writes.iter().find(|w| w.contains("session/set_mode")).expect("set_mode sent")).unwrap()["id"].clone();
+    let (mut b, mut o) = reopen();
+    assert!(o.writes.iter().any(|w| w.contains("\"session/set_mode\"") && w.contains("\"plan\"")), "{:?}", o.writes);
+    assert!(!modes(&o).contains(&"plan".to_string()), "plan shown before OpenCode said yes: {:?}", modes(&o));
+    assert!(!o.writes.iter().any(|w| w.contains("session/prompt")));
+    // A permission request before the yes: refused.
+    b.on_line(r#"{"jsonrpc":"2.0","id":9,"method":"session/request_permission","params":{"sessionId":"ses_1","toolCall":{"toolCallId":"t1","kind":"edit","title":"a.txt","rawInput":{"filepath":"/tmp/a.txt"}},"options":[{"optionId":"once","kind":"allow_once","name":"Allow"},{"optionId":"reject","kind":"reject_once","name":"Reject"}]}}"#, &mut o);
+    assert!(o.writes.last().unwrap().contains("\"cancelled\""), "{:?}", o.writes.last());
+    // No: the reopen fails plainly and nothing is sent.
+    let id = set_id(&o);
+    b.on_line(&json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": "no such mode"}}).to_string(), &mut o);
+    let failed = o.events.iter().find_map(|e| if let ChatEventKind::OpenFailed { error, .. } = e { Some(error.clone()) } else { None }).expect("open failed");
+    assert!(failed.contains("couldn't reopen this chat in plan mode (no such mode)"), "{failed}");
+    assert!(!o.writes.iter().any(|w| w.contains("session/prompt")));
+    // Yes: the mode is shown, then the held prompt goes.
+    let (mut b, mut o) = reopen();
+    let id = set_id(&o);
+    b.on_line(&json!({"jsonrpc": "2.0", "id": id, "result": {}}).to_string(), &mut o);
+    assert_eq!(modes(&o).last().map(String::as_str), Some("plan"));
+    assert!(o.writes.last().unwrap().contains("session/prompt"));
+}
+
+/// A reopen in another folder than the chat was recorded in is refused.
+#[test]
+fn a_reopen_keeps_its_folder() {
+    use crate::chat::acp_same_folder;
+    let mut r = record(true, "build", 1);
+    r.cwd = "/private/tmp".into();
+    assert!(acp_same_folder(&r, "/tmp"), "the same folder, spelled through a link");
+    assert!(acp_same_folder(&r, "/private/tmp/"));
+    assert!(!acp_same_folder(&r, "/private/var"));
+}
+
+/// Package installs through coool's `run` tool in a real OpenCode build chat (sandbox Mac, `COOOL_ACP_CHATS=1`):
+/// a venv and `pip install requests`, and, when `npm` is on PATH, `npm init -y && npm install left-pad`. Each
+/// command's temp folder is in the project (`.coool-tmp`), empty afterwards and unseen by git.
+#[test]
+#[ignore = "drives the real `opencode acp` in build mode and installs packages from the network (sandbox Mac; needs the built coool and COOOL_ACP_CHATS=1)"]
+fn real_opencode_run_installs_packages() {
+    let exe = wall_exe();
+    assert!(exe.exists(), "build coool first: {}", exe.display());
+    assert_eq!(std::env::var("COOOL_ACP_CHATS").as_deref(), Ok("1"), "run with COOOL_ACP_CHATS=1 (the wrappers check it)");
+    let cwd = real_dir("opencode-packages");
+    assert!(std::process::Command::new("/usr/bin/git").args(["init", "-q"]).current_dir(&cwd).status().unwrap().success());
+    let model = std::env::var("COOOL_TEST_OPENCODE_MODEL").unwrap_or_else(|_| "opencode-go/deepseek-v4.1-flash".into());
+    let o = ChatOptions { provider: Provider::OpenCode, model: Some(model.clone()), permission_mode: Some("build".into()), ..opts(&cwd) };
+    let (backend, program, args, env) = Chat::launch_acp(Flavor::OpenCode, &o, &[], Some(&exe)).unwrap();
+    let port = args[9].clone();
+    let pw = env.iter().find(|(k, _)| k == "OPENCODE_SERVER_PASSWORD").unwrap().1.clone();
+    let mut c = Chat::spawn(1, Provider::OpenCode, &cwd, &program, &args, &env, None, backend).unwrap();
+    let evs = wait_for(&c, "ready in build mode", 120, |e| e.iter().any(|e| matches!(&e.kind, ChatEventKind::Ready { permission_mode, .. } if permission_mode == "build")));
+    let sid = last_ready(&kinds(&evs)).0;
+    let mut done = 0;
+    let mut turn = |c: &mut Chat, prompt: &str, label: &str| -> Vec<ChatEventKind> {
+        let from = c.events_since(0).0.last().map(|e| e.seq).unwrap_or(0);
+        c.send(prompt).unwrap();
+        done += 1;
+        let want = done;
+        let evs = wait_for(c, label, 600, |e| turns_done(e) >= want);
+        let new: Vec<ChatEvent> = evs.into_iter().filter(|e| e.seq > from).collect();
+        eprintln!("-- {label}: {prompt}");
+        dump(&new);
+        kinds(&new)
+    };
+    let k = turn(&mut c, "Use the coool-run server's run tool to run exactly this one command, with timeout_seconds 300: python3 -m venv .venv && .venv/bin/pip install --disable-pip-version-check -q requests && .venv/bin/python -c 'import requests; print(\"requests\", requests.__version__)'", "pip");
+    eprintln!("   {:?}", tool_ends(&k));
+    let site = std::fs::read_dir(format!("{cwd}/.venv/lib")).ok().and_then(|mut d| d.next()).and_then(|e| e.ok()).map(|e| e.path().join("site-packages/requests"));
+    assert!(site.as_ref().is_some_and(|p| p.is_dir()), "requests installed: {site:?}");
+    assert!(tool_ends(&k).iter().any(|(_, o)| o.contains("requests 2.")), "the import ran: {:?}", tool_ends(&k));
+    let npm = std::env::var("PATH").unwrap_or_default().split(':').any(|d| std::path::Path::new(d).join("npm").exists());
+    if npm {
+        let k = turn(&mut c, "Use the coool-run server's run tool to run exactly this one command, with timeout_seconds 300: npm init -y && npm install left-pad && node -e 'console.log(require(\"left-pad\")(\"ok\", 5, \"-\"))'", "npm");
+        eprintln!("   {:?}", tool_ends(&k));
+        assert!(std::path::Path::new(&format!("{cwd}/node_modules/left-pad")).is_dir(), "left-pad installed");
+        assert!(tool_ends(&k).iter().any(|(_, o)| o.contains("---ok")), "node ran it: {:?}", tool_ends(&k));
+    } else {
+        eprintln!("-- npm isn't on PATH here: skipped");
+    }
+    let left: Vec<_> = std::fs::read_dir(format!("{cwd}/.coool-tmp")).map(|d| d.flatten().map(|e| e.file_name()).collect()).unwrap_or_default();
+    assert!(left.is_empty(), "the commands' temp folders were removed: {left:?}");
+    let st = std::process::Command::new("/usr/bin/git").args(["status", "--porcelain", "--untracked-files=all"]).current_dir(&cwd).output().unwrap();
+    assert!(!String::from_utf8_lossy(&st.stdout).contains(".coool-tmp"), "git doesn't see .coool-tmp");
+    let del = curl("DELETE", &format!("http://127.0.0.1:{port}/session/{sid}"), Some(&pw));
+    c.stop();
+    wait_for(&c, "the exit", 15, |e| e.iter().any(|e| matches!(e.kind, ChatEventKind::Exited { .. })));
+    let _ = std::fs::remove_dir_all(&cwd);
+    assert_eq!(del, "200", "the session was deleted");
 }

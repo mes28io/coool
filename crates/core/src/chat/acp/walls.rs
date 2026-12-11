@@ -3,8 +3,9 @@
 //!
 //! - [`secret`]: the chat's secrets (OpenCode's server password, the `run` server's token, output nonces) come from
 //!   the OS's random source (`getentropy`), never a fallback; when it fails, the chat doesn't start.
-//! - [`PortClaim`], [`owned_ports`]: every TCP port coool serves a chat on (each OpenCode server, each `run` server),
-//!   for this whole process. Every command is denied all of them, whichever chat runs it.
+//! - [`chat_ports`], [`claim_port`], [`bind_port`]: every TCP port coool serves a chat on (each OpenCode server, each
+//!   `run` server), in this process and the chat host alike, comes from one fixed set of 64; every command wall denies
+//!   the whole set, whichever chat runs it and whenever another chat opens. No free one: the chat doesn't start.
 //! - [`secret_file`]: the file names a wall never lets a command or OpenCode read inside the project, at any depth.
 //! - [`hooks_dir`]: git's hooks folder when `core.hooksPath` puts it inside the project (protected like `.git`).
 //! - [`protected_paths`], [`guarded_folders`]: the protected paths already in a project and the folders above them,
@@ -29,20 +30,64 @@ fn secret_with(n: usize, fill: impl FnOnce(&mut [u8]) -> std::io::Result<()>) ->
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
-static PORTS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+/// The first of coool's chat ports: every chat endpoint (each OpenCode server, each `run` server), in the app and in
+/// the chat host alike, is one of the [`CHAT_PORT_COUNT`] ports from here ([`chat_ports`]), and every command wall
+/// denies all of them, so a command can't reach a chat opened after it started or in the other process.
+pub const CHAT_PORT_FIRST: u16 = 61740;
+/// How many chat ports there are (61740 to 61803).
+pub const CHAT_PORT_COUNT: u16 = 64;
+/// What a chat says when every chat port is taken.
+pub const NO_CHAT_PORT: &str = "starting while no chat port is free (coool's chat ports, 61740 to 61803, are all in use: close another OpenCode chat)";
 
-/// A port coool serves a chat on, listed in [`owned_ports`] while this lives.
+/// coool's chat ports ([`CHAT_PORT_FIRST`]).
+pub fn chat_ports() -> std::ops::RangeInclusive<u16> {
+    CHAT_PORT_FIRST..=CHAT_PORT_FIRST + (CHAT_PORT_COUNT - 1)
+}
+
+static PORTS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A chat port this process serves (or is about to serve) a chat on, listed in [`owned_ports`] and never handed out
+/// again while this lives.
 #[derive(Debug)]
 pub struct PortClaim(u16);
 
 impl PortClaim {
-    /// None for port 0 (no port).
-    pub fn new(port: u16) -> Option<PortClaim> {
-        (port != 0).then(|| {
-            PORTS.lock().unwrap_or_else(|e| e.into_inner()).push(port);
-            PortClaim(port)
-        })
+    pub fn port(&self) -> u16 {
+        self.0
     }
+}
+
+/// A free chat port for a server another program binds (OpenCode's): one not claimed in this process that 127.0.0.1
+/// can bind now. None when every one is taken ([`NO_CHAT_PORT`]).
+pub fn claim_port() -> Option<PortClaim> {
+    claim_in(&chat_ports().collect::<Vec<_>>()).map(|(_, c)| c)
+}
+
+/// A chat port bound on 127.0.0.1 for a server of this process (a `run` server), claimed as [`claim_port`]'s.
+pub fn bind_port() -> std::io::Result<(std::net::TcpListener, PortClaim)> {
+    claim_in(&chat_ports().collect::<Vec<_>>()).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::AddrInUse, NO_CHAT_PORT))
+}
+
+/// The first of `set` (starting at a different place each time and in each process, so the app and the chat host
+/// rarely try the same one at once) not claimed here that binds on 127.0.0.1, bound and claimed.
+fn claim_in(set: &[u16]) -> Option<(std::net::TcpListener, PortClaim)> {
+    if set.is_empty() {
+        return None;
+    }
+    let mut v = PORTS.lock().unwrap_or_else(|e| e.into_inner());
+    let start = (std::process::id() as usize).wrapping_add(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    for i in 0..set.len() {
+        let p = set[(start + i) % set.len()];
+        if v.contains(&p) {
+            continue;
+        }
+        if let Ok(l) = std::net::TcpListener::bind(("127.0.0.1", p)) {
+            v.push(p);
+            return Some((l, PortClaim(p)));
+        }
+    }
+    None
 }
 
 impl Drop for PortClaim {
@@ -92,10 +137,128 @@ pub const SECRET_SUFFIXES: &[&str] = &[".env", ".pem", ".key", ".p12", ".pfx", "
 /// Any name starting with `.env` is a secret but these.
 pub const ENV_EXAMPLES: &[&str] = &[".env.example", ".env.sample", ".env.template"];
 
+/// Public certificate bundles, by name: never secrets, so readable though named like one (`*.pem`). Only reading is
+/// exempt: they still can't be renamed, linked or cloned (nothing can be moved in under their names to be read).
+pub const PUBLIC_CERT_FILES: &[&str] = &["cacert.pem", "ca-bundle.crt", "ca-bundle.pem", "ca-certificates.crt", "cert.pem"];
+/// Folders whose `*.pem` / `*.crt` files are packages' public certificates (pip's and requests' `certifi`, node
+/// packages' test and CA files), at any depth below them: readable.
+pub const PUBLIC_CERT_DIRS: &[&str] = &["site-packages", "dist-packages", "node_modules", "certifi"];
+/// The endings [`PUBLIC_CERT_DIRS`] exempt.
+pub const PUBLIC_CERT_SUFFIXES: &[&str] = &[".pem", ".crt"];
+
+/// Whether `rel` (a path in a project, relative to it) is a public certificate bundle ([`PUBLIC_CERT_FILES`], or a
+/// `*.pem` / `*.crt` below one of [`PUBLIC_CERT_DIRS`]): readable though secret-named. The walls' read rule is built
+/// from the same tables ([`public_cert_regexes`]).
+pub fn public_cert(rel: &Path) -> bool {
+    let Some(name) = rel.file_name().map(|n| fold(&n.to_string_lossy())) else { return false };
+    if PUBLIC_CERT_FILES.contains(&name.as_str()) {
+        return true;
+    }
+    PUBLIC_CERT_SUFFIXES.iter().any(|s| name.ends_with(s))
+        && rel.parent().is_some_and(|p| p.components().any(|c| PUBLIC_CERT_DIRS.contains(&fold(&c.as_os_str().to_string_lossy()).as_str())))
+}
+
+/// [`public_cert`] as SBPL regexes over a path below a folder `levels` deep (`levels` the regex of its components,
+/// e.g. `/Users/me/code/app` as `/[^/]+/[^/]+/[^/]+/[^/]+`): each one short (`sandbox-exec` reads no long string).
+pub fn public_cert_regexes(levels: &str) -> Vec<String> {
+    let names: Vec<String> = PUBLIC_CERT_FILES.iter().map(|n| name_regex(n)).collect();
+    let dirs: Vec<String> = PUBLIC_CERT_DIRS.iter().map(|n| name_regex(n)).collect();
+    let ends: Vec<String> = PUBLIC_CERT_SUFFIXES.iter().map(|n| name_regex(n)).collect();
+    vec![format!("^{levels}(/[^/]+)*/({})$", names.join("|")), format!("^{levels}(/[^/]+)*/({})(/[^/]+)*/[^/]*({})$", dirs.join("|"), ends.join("|"))]
+}
+
+/// The one folding spec for protected and secret names: the letters outside ASCII that the Mac's file system
+/// (case-insensitive APFS, full Unicode case folding; checked on this volume by `apfs_folds_onto_ascii_only_these`)
+/// takes for ASCII letters. [`fold`] (the Rust matcher) and [`name_regex`] (the walls' SBPL regexes) both read it, so
+/// a name the policy calls `secrets.json` is one the walls refuse, however it is spelled.
+pub const FOLDS: &[(char, &str)] = &[
+    ('\u{17F}', "s"),   // LATIN SMALL LETTER LONG S
+    ('\u{212A}', "k"),  // KELVIN SIGN
+    ('\u{DF}', "ss"),   // LATIN SMALL LETTER SHARP S
+    ('\u{1E9E}', "ss"), // LATIN CAPITAL LETTER SHARP S
+    ('\u{FB00}', "ff"),
+    ('\u{FB01}', "fi"),
+    ('\u{FB02}', "fl"),
+    ('\u{FB03}', "ffi"),
+    ('\u{FB04}', "ffl"),
+    ('\u{FB05}', "st"),
+    ('\u{FB06}', "st"),
+];
+
+/// A name as the Mac's file system compares it (case-insensitive APFS): lowercased, each letter of [`FOLDS`] the ASCII
+/// letters it folds to, so `.ENV`, `Claude.md` or `ſecrets.json` is the name it opens.
+pub fn fold(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        match FOLDS.iter().find(|(x, _)| *x == c) {
+            Some((_, t)) => o.push_str(t),
+            None => o.extend(c.to_lowercase()),
+        }
+    }
+    o
+}
+
+/// One character of an (ASCII) name as an SBPL regex: a letter in either case and every letter of [`FOLDS`] that
+/// folds to it alone, a dot literal.
+fn name_atom(c: char) -> String {
+    if c.is_ascii_alphabetic() {
+        let (l, u) = (c.to_ascii_lowercase(), c.to_ascii_uppercase());
+        let extra: Vec<String> = FOLDS.iter().filter(|(_, t)| t.len() == 1 && t.starts_with(l)).map(|(x, _)| x.to_string()).collect();
+        if extra.is_empty() { format!("[{l}{u}]") } else { format!("([{l}{u}]|{})", extra.join("|")) }
+    } else if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '/') {
+        c.to_string()
+    } else {
+        format!("[{c}]")
+    }
+}
+
+/// The letters of [`FOLDS`] that stand for more than one letter and the length of what they stand for, where `s`
+/// begins with it.
+fn ligatures_at(s: &[char]) -> Vec<(char, usize)> {
+    FOLDS.iter().filter(|(_, t)| t.len() > 1 && s.len() >= t.len() && s.iter().take(t.len()).copied().eq(t.chars())).map(|(c, t)| (*c, t.len())).collect()
+}
+
+/// Every way to spell `s` with letters and ligatures, as regexes.
+fn spellings(s: &[char]) -> Vec<String> {
+    let Some(first) = s.first() else { return vec![String::new()] };
+    let mut v: Vec<String> = spellings(&s[1..]).into_iter().map(|r| format!("{}{r}", name_atom(*first))).collect();
+    for (c, n) in ligatures_at(s) {
+        v.extend(spellings(&s[n..]).into_iter().map(|r| format!("{c}{r}")));
+    }
+    v
+}
+
+/// An ASCII name as an SBPL regex matching every spelling [`fold`] takes for it (letter case, and [`FOLDS`]: `s` is
+/// `([sS]|ſ)`, `ss` may be `ß`), dots literal. The walls build their name rules from this only. A run of letters a
+/// ligature could stand for is one local group (`ss` is `(([sS]|ſ)([sS]|ſ)|ß|ẞ)`), so the regex stays short.
+pub fn name_regex(name: &str) -> String {
+    let s: Vec<char> = name.to_ascii_lowercase().chars().collect();
+    let mut out = String::new();
+    let mut j = 0;
+    while j < s.len() {
+        let here = ligatures_at(&s[j..]);
+        if here.is_empty() {
+            out.push_str(&name_atom(s[j]));
+            j += 1;
+            continue;
+        }
+        // The whole run of overlapping ligature places, spelled every way.
+        let mut end = j + here.iter().map(|(_, n)| n).max().unwrap_or(&1);
+        let mut k = j + 1;
+        while k < end {
+            end = end.max(k + ligatures_at(&s[k..]).iter().map(|(_, n)| *n).max().unwrap_or(0));
+            k += 1;
+        }
+        out.push_str(&format!("({})", spellings(&s[j..end]).join("|")));
+        j = end;
+    }
+    out
+}
+
 /// Whether a file named `name` is one no wall lets be read inside a project: any name starting with `.env` (`.env`,
 /// `.env.local`, `.envrc`, `.env-prod`; not the examples), `*.env`, [`SECRET_FILES`], [`SECRET_SUFFIXES`]. (`.npmrc` stays readable: npm needs a project's registry settings.)
 pub fn secret_file(name: &str) -> bool {
-    let n = super::policy::fold(name);
+    let n = fold(name);
     if ENV_EXAMPLES.contains(&n.as_str()) {
         return false;
     }
@@ -110,9 +273,28 @@ fn git() -> Option<&'static str> {
 /// Git's hooks folder for the project `dir` (canonical) when `core.hooksPath` puts it inside the project outside
 /// `.git` (`git rev-parse --git-path hooks`, which runs nothing of the project's), else None.
 pub fn hooks_dir(dir: &Path) -> Option<PathBuf> {
+    repo(dir, dir, false)?.hooks
+}
+
+/// What git itself says about the repository at `at` (`git rev-parse`, which runs nothing of the project's).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Repo {
+    /// Its hooks folder, resolved, when it lies inside the project outside every `.git`.
+    pub hooks: Option<PathBuf>,
+    /// What in the project decides where git looks for hooks, kept from any change: the hooks folder, every symlink
+    /// inside the project on the way to it (changed, it would send git elsewhere) and the first missing folder on the
+    /// way (made later as a symlink, the same).
+    pub keep: Vec<PathBuf>,
+    /// Its git folders (its own and the common one).
+    pub git_dirs: Vec<PathBuf>,
+}
+
+/// Git's view of the repository at `at` inside the project `project` (both canonical). None when git can't say, or
+/// (`exact`) when the repository git finds isn't the one at `at` (a folder named `.git` git doesn't take for one).
+pub fn repo(at: &Path, project: &Path, exact: bool) -> Option<Repo> {
     let out = std::process::Command::new(git()?)
-        .args(["-c", "core.fsmonitor=false", "rev-parse", "--git-path", "hooks"])
-        .current_dir(dir)
+        .args(["-c", "core.fsmonitor=false", "rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir", "--git-path", "hooks"])
+        .current_dir(at)
         .env_clear()
         .env("HOME", dirs::home_dir().unwrap_or_default())
         .env("PATH", "/usr/bin:/bin")
@@ -121,44 +303,139 @@ pub fn hooks_dir(dir: &Path) -> Option<PathBuf> {
         .output()
         .ok()
         .filter(|o| o.status.success())?;
-    let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if p.is_empty() {
+    let text = String::from_utf8(out.stdout).ok()?;
+    let lines: Vec<&str> = text.lines().collect();
+    let [top, git_dir, common, hooks] = lines.as_slice() else { return None };
+    let abs = |p: &str| if Path::new(p).is_absolute() { PathBuf::from(p) } else { at.join(p) };
+    let canon = |p: PathBuf| p.canonicalize().unwrap_or(p);
+    if exact && fold(&canon(abs(top)).to_string_lossy()) != fold(&canon(at.to_path_buf()).to_string_lossy()) {
         return None;
     }
-    let abs = if Path::new(&p).is_absolute() { PathBuf::from(&p) } else { dir.join(&p) };
-    let abs = super::policy::resolve_existing(&super::policy::normalize(&abs));
-    let rel = abs.strip_prefix(dir).ok()?;
-    let in_git = rel.components().next().is_some_and(|c| c.as_os_str().eq_ignore_ascii_case(".git"));
-    (!in_git).then_some(abs)
+    let mut r = Repo { git_dirs: vec![canon(abs(git_dir)), canon(abs(common))], ..Repo::default() };
+    r.git_dirs.dedup();
+    if hooks.is_empty() {
+        return Some(r);
+    }
+    let (end, mut keep) = path_entries(&abs(hooks), project)?;
+    let in_git = |p: &Path| p.strip_prefix(project).is_ok_and(|rel| rel.components().any(|c| fold(&c.as_os_str().to_string_lossy()) == ".git"));
+    if inside_ci(&end, project) && !in_git(&end) {
+        keep.push(end.clone());
+        r.hooks = Some(end);
+    }
+    keep.retain(|k| !in_git(k));
+    keep.dedup();
+    r.keep = keep;
+    Some(r)
+}
+
+/// `p` inside `dir` (or `dir` itself), letter case aside (the volume ignores it).
+fn inside_ci(p: &Path, dir: &Path) -> bool {
+    let (p, d) = (fold(&p.to_string_lossy()), fold(&dir.to_string_lossy()));
+    p == d || p.starts_with(&format!("{}/", d.trim_end_matches('/')))
+}
+
+/// The name of `name` in `parent` as the folder stores it (another letter case resolves to the same entry).
+fn stored_name(parent: &Path, name: &std::ffi::OsStr) -> std::ffi::OsString {
+    let Ok(rd) = std::fs::read_dir(parent) else { return name.to_os_string() };
+    let want = fold(&name.to_string_lossy());
+    let mut hit = None;
+    for e in rd.flatten() {
+        let n = e.file_name();
+        if n == name {
+            return n;
+        }
+        if hit.is_none() && fold(&n.to_string_lossy()) == want {
+            hit = Some(n);
+        }
+    }
+    hit.unwrap_or_else(|| name.to_os_string())
+}
+
+/// Follows the absolute path `p` one component at a time, as the kernel does, and returns where it ends (in the
+/// names the folders store) and the entries inside `project` that decide it: each symlink on the way and the first
+/// missing component. None past 40 symlinks.
+pub fn path_entries(p: &Path, project: &Path) -> Option<(PathBuf, Vec<PathBuf>)> {
+    use std::path::Component;
+    let mut todo: std::collections::VecDeque<std::ffi::OsString> = p.components().filter_map(|c| if let Component::RootDir = c { None } else { Some(c.as_os_str().to_os_string()) }).collect();
+    let mut cur = PathBuf::from("/");
+    let (mut keep, mut hops, mut missing) = (Vec::new(), 0, false);
+    while let Some(c) = todo.pop_front() {
+        if c == "." || c.is_empty() {
+            continue;
+        }
+        if c == ".." {
+            cur.pop();
+            continue;
+        }
+        if missing {
+            cur.push(&c);
+            continue;
+        }
+        let next = cur.join(stored_name(&cur, &c));
+        match std::fs::symlink_metadata(&next) {
+            Err(_) => {
+                missing = true;
+                if inside_ci(&next, project) && fold(&next.to_string_lossy()) != fold(&project.to_string_lossy()) {
+                    keep.push(next.clone());
+                }
+                cur = next;
+            }
+            Ok(m) if m.file_type().is_symlink() => {
+                hops += 1;
+                if hops > 40 {
+                    return None;
+                }
+                if inside_ci(&next, project) {
+                    keep.push(next.clone());
+                }
+                let t = std::fs::read_link(&next).ok()?;
+                if t.is_absolute() {
+                    cur = PathBuf::from("/");
+                }
+                for c in t.components().rev() {
+                    if !matches!(c, Component::RootDir) {
+                        todo.push_front(c.as_os_str().to_os_string());
+                    }
+                }
+            }
+            Ok(_) => cur = next,
+        }
+    }
+    Some((cur, keep))
 }
 
 /// Folders a protected-path walk doesn't enter (packages and build output: big, and nothing there is read as a
 /// project's instructions).
-pub const WALK_SKIP: &[&str] = &["node_modules", "target"];
+pub const WALK_SKIP: &[&str] = &["node_modules", "target", WORK_TMP];
+
+/// The folder in a project holding the command wall's temp folders (app/src-tauri/src/lanewall.rs `prepare_work`).
+pub const WORK_TMP: &str = ".coool-tmp";
 /// The most entries a walk looks at, and how deep.
 pub const WALK_MAX: usize = 200_000;
 pub const WALK_DEPTH: usize = 40;
 
-/// The protected paths existing in the project `dir` ([`super::policy::protected`]), not followed into (nor symlinks,
-/// nor [`WALK_SKIP`]), plus `extra` (a hooks folder). `false` with them when the walk hit its limits.
+/// The protected paths existing in the project `dir` ([`super::policy::protected`]) and its secret-named files
+/// ([`secret_file`]), not followed into (nor symlinks, nor [`WALK_SKIP`]), plus `extra` (what a hooks setting keeps).
+/// `false` with them when the walk hit its limits or couldn't read an entry (a folder it can't list may hold either).
 pub fn protected_paths(dir: &Path, extra: &[PathBuf]) -> (Vec<PathBuf>, bool) {
     let mut found: Vec<PathBuf> = extra.iter().filter(|e| e.starts_with(dir) && e.as_path() != dir).cloned().collect();
     let mut stack: Vec<(PathBuf, usize)> = vec![(dir.to_path_buf(), 0)];
     let mut seen = 0usize;
     while let Some((d, depth)) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
-        for e in rd.flatten() {
+        let Ok(rd) = std::fs::read_dir(&d) else { return (found, false) };
+        for e in rd {
+            let Ok(e) = e else { return (found, false) };
             seen += 1;
             if seen > WALK_MAX {
                 return (found, false);
             }
             let p = e.path();
             let Ok(rel) = p.strip_prefix(dir) else { continue };
-            if super::policy::protected(rel).is_some() {
+            if super::policy::protected(rel).is_some() || secret_file(&e.file_name().to_string_lossy()) {
                 found.push(p);
                 continue;
             }
-            let Ok(t) = e.file_type() else { continue };
+            let Ok(t) = e.file_type() else { return (found, false) };
             if t.is_dir() && !WALK_SKIP.iter().any(|s| e.file_name().eq_ignore_ascii_case(s)) {
                 if depth + 1 >= WALK_DEPTH {
                     return (found, false);
@@ -233,19 +510,37 @@ mod tests {
     }
 
     #[test]
-    fn ports_are_claimed_for_the_whole_process() {
-        let (a, b) = (PortClaim::new(40001).unwrap(), PortClaim::new(40002).unwrap());
-        let dup = PortClaim::new(40001).unwrap();
-        assert!(PortClaim::new(0).is_none());
+    fn chat_ports_come_from_the_set_once_each() {
+        assert_eq!((*chat_ports().start(), *chat_ports().end(), chat_ports().count()), (61740, 61803, 64));
+        let a = claim_port().unwrap();
+        let (l, b) = bind_port().unwrap();
+        assert!(chat_ports().contains(&a.port()) && chat_ports().contains(&b.port()) && a.port() != b.port());
+        assert_eq!(l.local_addr().unwrap().port(), b.port());
+        assert_eq!(l.local_addr().unwrap().ip(), std::net::Ipv4Addr::LOCALHOST);
         let now = owned_ports();
-        assert!(now.contains(&40001) && now.contains(&40002));
-        assert_eq!(now.iter().filter(|p| **p == 40001).count(), 1);
+        assert!(now.contains(&a.port()) && now.contains(&b.port()));
+        let (ap, bp) = (a.port(), b.port());
         drop(a);
-        assert!(owned_ports().contains(&40001), "still claimed once");
-        drop(dup);
         drop(b);
         let now = owned_ports();
-        assert!(!now.contains(&40001) && !now.contains(&40002));
+        assert!(!now.contains(&ap) && !now.contains(&bp));
+    }
+
+    /// A set whose ports are all taken (bound by another program, or claimed here) gives none: the chat fails.
+    #[test]
+    fn an_exhausted_set_gives_no_port() {
+        let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (bp, fp) = (busy.local_addr().unwrap().port(), free.local_addr().unwrap().port());
+        drop(free);
+        assert!(claim_in(&[bp]).is_none(), "in use elsewhere");
+        let (l, c) = claim_in(&[bp, fp]).unwrap();
+        assert_eq!(c.port(), fp);
+        drop(l);
+        assert!(claim_in(&[bp, fp]).is_none(), "claimed here, even unbound");
+        drop(c);
+        assert!(claim_in(&[bp, fp]).is_some_and(|(_, c)| c.port() == fp));
+        assert!(claim_in(&[]).is_none());
     }
 
     #[test]
@@ -268,7 +563,7 @@ mod tests {
     #[test]
     fn protected_paths_and_the_folders_above_them() {
         let d = scratch("walk");
-        for f in ["pkg/.vscode/settings.json", "pkg/sub/AGENTS.md", "a/b/c/.github/copilot-instructions.md", "src/main.rs", "node_modules/x/AGENTS.md", "skills/s.md", "lib/skills/ok.md", ".git/HEAD"] {
+        for f in ["pkg/.vscode/settings.json", "pkg/sub/AGENTS.md", "a/b/c/.github/copilot-instructions.md", "src/main.rs", "node_modules/x/AGENTS.md", "skills/s.md", "lib/skills/ok.md", ".git/HEAD", "keys/deploy/id_rsa", "conf/ſecrets.json"] {
             std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
             std::fs::write(d.join(f), "x").unwrap();
         }
@@ -277,10 +572,147 @@ mod tests {
         found.sort();
         assert!(complete);
         let rel: Vec<String> = found.iter().map(|p| p.strip_prefix(&d).unwrap().to_string_lossy().into_owned()).collect();
-        assert_eq!(rel, [".git", "a/b/c/.github/copilot-instructions.md", "hooks", "pkg/.vscode", "pkg/sub/AGENTS.md", "skills"]);
+        assert_eq!(rel, [".git", "a/b/c/.github/copilot-instructions.md", "conf/ſecrets.json", "hooks", "keys/deploy/id_rsa", "pkg/.vscode", "pkg/sub/AGENTS.md", "skills"]);
+        // Secret-named files' folders are guarded too (moved out, a key would leave the project's secret rule).
         let g: Vec<String> = guarded_folders(&d, &found).iter().map(|p| p.strip_prefix(&d).unwrap().to_string_lossy().into_owned()).collect();
-        assert_eq!(g, ["a", "a/b", "a/b/c", "a/b/c/.github", "pkg", "pkg/sub"]);
+        assert_eq!(g, ["a", "a/b", "a/b/c", "a/b/c/.github", "conf", "keys", "keys/deploy", "pkg", "pkg/sub"]);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A folder the walk can't list may hold anything: the walk is incomplete (so every folder is guarded).
+    #[test]
+    fn an_unreadable_folder_makes_the_walk_incomplete() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = scratch("unreadable");
+        std::fs::create_dir_all(d.join("locked/inner")).unwrap();
+        std::fs::write(d.join("a.txt"), "x").unwrap();
+        assert!(protected_paths(&d, &[]).1);
+        std::fs::set_permissions(d.join("locked"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let listed = std::fs::read_dir(d.join("locked")).is_ok();
+        let (_, complete) = protected_paths(&d, &[]);
+        std::fs::set_permissions(d.join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        if !listed {
+            assert!(!complete);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The one folding spec: the Rust matcher and the walls' regexes take the same spellings for a name.
+    #[test]
+    fn one_folding_spec_for_the_matcher_and_the_regexes() {
+        // Every letter whose lowercase is ASCII (beyond ASCII itself) is in the table.
+        for c in (0u32..=0x10FFFF).filter_map(char::from_u32).filter(|c| !c.is_ascii()) {
+            let l: String = c.to_lowercase().collect();
+            if l.is_ascii() {
+                assert!(FOLDS.iter().any(|(x, _)| *x == c), "{c:?} lowercases to {l:?} but isn't in FOLDS");
+            }
+        }
+        let names: Vec<&str> = SECRET_FILES.iter().chain(super::super::policy::WALL_NOTES).chain(ENV_EXAMPLES).copied().chain([".keystore", ".htpasswd", ".pgpass", ".pre-commit-config.yaml", "lefthook-local.yml"]).collect();
+        for n in &names {
+            let re = regex::Regex::new(&format!("^(?:{})$", name_regex(n))).unwrap();
+            // Every spelling: either case, and each folding letter in place of what it folds to.
+            let mut variants = vec![n.to_string(), n.to_uppercase()];
+            for (c, t) in FOLDS {
+                let lower = n.to_ascii_lowercase();
+                if lower.contains(t) {
+                    variants.push(lower.replacen(t, &c.to_string(), 1));
+                    variants.push(lower.replace(t, &c.to_string()));
+                }
+            }
+            for v in &variants {
+                assert_eq!(fold(v), n.to_ascii_lowercase(), "{v}");
+                assert!(re.is_match(v), "{n}: {v} not matched by {}", name_regex(n));
+            }
+            for other in [format!("x{n}"), format!("{n}x"), n.replacen('.', "_", 1)] {
+                if fold(&other) != fold(n) {
+                    assert!(!re.is_match(&other), "{n}: {other} matched");
+                }
+            }
+        }
+        assert!(secret_file("ſecrets.json") && secret_file("tls.\u{212A}EY") && secret_file(".htpaßwd") && secret_file("x.keyﬆore"));
+        assert_eq!(name_regex("tls.key"), "[tT][lL]([sS]|\u{17F})[.]([kK]|\u{212A})[eE][yY]");
+        assert_eq!(name_regex("pass"), "[pP][aA](([sS]|\u{17F})([sS]|\u{17F})|\u{DF}|\u{1E9E})");
+        // Overlapping places (`ffi`: ff+i, f+fi, ffi) are one group, spelled every way.
+        let re = regex::Regex::new(&format!("^(?:{})$", name_regex("office"))).unwrap();
+        for v in ["office", "OFFICE", "o\u{FB00}ice", "of\u{FB01}ce", "o\u{FB03}ce"] {
+            assert!(re.is_match(v) && fold(v) == "office", "{v}");
+        }
+    }
+
+    /// The table is what this volume does: every BMP letter APFS takes for one or two ASCII letters (or `ffi`/`ffl`)
+    /// is in [`FOLDS`], and each entry is one it takes. Only empty files in /private/tmp.
+    #[test]
+    fn apfs_folds_onto_ascii_only_these() {
+        let d = scratch("apfs");
+        std::fs::write(d.join("qaq"), "").unwrap();
+        if !d.join("qAq").exists() {
+            let _ = std::fs::remove_dir_all(&d);
+            return; // a case-sensitive volume: nothing to compare with
+        }
+        let letters: Vec<char> = ('a'..='z').collect();
+        for a in &letters {
+            std::fs::write(d.join(format!("q{a}q")), "").unwrap();
+            for b in &letters {
+                std::fs::write(d.join(format!("q{a}{b}q")), "").unwrap();
+            }
+        }
+        for t in ["ffi", "ffl"] {
+            std::fs::write(d.join(format!("q{t}q")), "").unwrap();
+        }
+        for c in (0x80u32..=0xFFFF).filter_map(char::from_u32).filter(|c| !c.is_control() && !c.is_whitespace()) {
+            if std::fs::symlink_metadata(d.join(format!("q{c}q"))).is_ok() {
+                assert!(FOLDS.iter().any(|(x, _)| *x == c), "the volume takes {c:?} (U+{:04X}) for ASCII letters; add it to FOLDS", c as u32);
+            }
+        }
+        for (c, t) in FOLDS {
+            assert!(d.join(format!("q{c}q")).exists() && fold(&format!("q{c}q")) == format!("q{t}q"), "{c:?}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn git_in(d: &Path, args: &[&str]) -> bool {
+        std::process::Command::new("/usr/bin/git").args(args).current_dir(d).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+    }
+
+    /// `core.hooksPath` through a symlink in the project: the symlink is kept too (changed, git would look elsewhere),
+    /// and a missing folder on the way; a nested repository answers for itself, a `.git` git doesn't take for one
+    /// doesn't.
+    #[test]
+    fn a_hooks_path_keeps_its_symlinks_and_nested_repositories_answer() {
+        let d = scratch("hookslink").canonicalize().unwrap();
+        if git().is_none() || !git_in(&d, &["init", "-q"]) {
+            return;
+        }
+        let out = scratch("hookslink-out").canonicalize().unwrap();
+        std::fs::create_dir_all(out.join("hooks")).unwrap();
+        std::fs::create_dir_all(d.join("real/hooks")).unwrap();
+        std::os::unix::fs::symlink(&out, d.join("away")).unwrap();
+        std::os::unix::fs::symlink("real", d.join("lnk")).unwrap();
+        // Out of the project through a project symlink: the symlink is kept, the folder isn't the walls' to keep.
+        git_in(&d, &["config", "core.hooksPath", "away/hooks"]);
+        let r = repo(&d, &d, false).unwrap();
+        assert_eq!((r.hooks.clone(), r.keep.clone()), (None, vec![d.join("away")]));
+        assert!(r.git_dirs.contains(&d.join(".git")));
+        // Into the project through one: both.
+        git_in(&d, &["config", "core.hooksPath", "lnk/hooks"]);
+        let r = repo(&d, &d, false).unwrap();
+        assert_eq!(r.hooks, Some(d.join("real/hooks")));
+        assert_eq!(r.keep, vec![d.join("lnk"), d.join("real/hooks")]);
+        // A folder that isn't there yet: its first missing folder is kept.
+        git_in(&d, &["config", "core.hooksPath", "tools/git/hooks"]);
+        assert_eq!(repo(&d, &d, false).unwrap().keep, vec![d.join("tools"), d.join("tools/git/hooks")]);
+        // A nested repository: its own hooks setting, its own git folder.
+        let n = d.join("vendor/lib");
+        std::fs::create_dir_all(n.join("h")).unwrap();
+        git_in(&n, &["init", "-q"]);
+        git_in(&n, &["config", "core.hooksPath", "h"]);
+        let r = repo(&n, &d, true).unwrap();
+        assert_eq!((r.hooks, r.git_dirs), (Some(n.join("h")), vec![n.join(".git")]));
+        // A folder named .git git doesn't take for a repository: no answer for it (the walls seal it).
+        std::fs::create_dir_all(d.join("fake/.git")).unwrap();
+        assert_eq!(repo(&d.join("fake"), &d, true), None);
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&out);
     }
 
     #[test]
