@@ -184,7 +184,7 @@ export function ModelsBreakdown({ data, current, cards, history }: { data: Model
 }
 
 /** Header button: the current model, "+N" when others ran too; toggles the Models panel. */
-export function ModelsChip({ data, current, open, onToggle }: { data: ModelsData; current: string | null; open: boolean; onToggle: () => void }) {
+export function ModelsChip({ data, current, open, onToggle, provider }: { data: ModelsData; current: string | null; open: boolean; onToggle: () => void; provider?: Provider }) {
   const ids = new Set<string>();
   for (const r of data.main) ids.add(r.model);
   for (const a of data.agents) for (const r of a.models) ids.add(r.model);
@@ -204,7 +204,8 @@ export function ModelsChip({ data, current, open, onToggle }: { data: ModelsData
         open ? "bg-hover text-dim" : "text-dim hover:bg-hover",
       )}
     >
-      <ProviderMark provider={providerOf(shown)} size={14} />
+      {/* An OpenCode chat's model names say nothing about the CLI: the chat's own mark. */}
+      <ProviderMark provider={provider === "opencode" || provider === "antigravity" ? provider : providerOf(shown)} size={14} />
       {modelLabel(shown)}
       {/* Plain text, no tag background: a tinted tag on the open (hover-tinted) chip read as a muddy box. */}
       {others > 0 && <span className="text-small text-faint tnum">+{others}</span>}

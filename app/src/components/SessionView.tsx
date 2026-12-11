@@ -678,7 +678,7 @@ export function SessionView({
           )
         ) : (
           <div className="ml-1 flex shrink-0 items-center gap-2.5">
-            {!compact && wide && models && (models.main.length > 0 || model) && <ModelsChip data={models} current={model} open={modelsOpen} onToggle={() => toggleRight("models")} />}
+            {!compact && wide && models && (models.main.length > 0 || model) && <ModelsChip data={models} current={model} open={modelsOpen} onToggle={() => toggleRight("models")} provider={provider} />}
             {showTokens && <ContextMeter context={context} model={model} window={chat?.contextWindow} hideValues={compact} />}
           </div>
         )}
