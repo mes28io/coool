@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { dropRewound, filesOnlyNote, fileWord, foldRewound, planLines, rewindNote, undoable, type RewindFile, type RewindPlan, type Rewound } from "./rewindRules.ts";
+import { dropRewound, filesOnlyNote, fileWord, foldRewound, planLines, rewindNote, stillThere, undoable, type RewindFile, type RewindPlan, type Rewound } from "./rewindRules.ts";
 import type { ChatItem } from "./chat";
 
 const prompt = (ts: number, text: string): ChatItem => ({ kind: "prompt", key: `p${ts}`, id: `u${ts}`, text, ts });
@@ -50,6 +50,13 @@ test("the plan in words", () => {
 test("the agent's note after files only, and what undo can take back", () => {
   assert.match(filesOnlyNote(3, "add the parser"), /before turn 3 \(“add the parser”\)/);
   assert.equal(filesOnlyNote(3, "x".repeat(200)).includes("x".repeat(80)), false);
+  // Peer review 2 #10: after a partial rewind the note names exactly the files still as the later turns left them.
+  const plan: RewindPlan = { turn: 3, leaving: 1, prompt: "p", ts: 1, files: [file("a.ts", "restore"), file("sub", "leave", { why: "a submodule" })] };
+  const still = stillThere(plan, { refused: [["b.ts", "changed"]], failed: [["c.ts", "no"]] });
+  assert.deepEqual(still, ["sub", "b.ts", "c.ts"]);
+  const n = filesOnlyNote(3, "add the parser", still);
+  assert.match(n, /except in these files, which are still as the later turns left them: sub, b\.ts, c\.ts\./);
+  assert.doesNotMatch(filesOnlyNote(3, "p", ["one.ts"]), /these files/);
   assert.equal(undoable([]), null);
   assert.equal(undoable([rw(1, 2)])?.from, 1);
 });
@@ -65,7 +72,7 @@ test("after two rewinds, Undo takes back the second, then the first", () => {
 test("a rewind that isn't simply done says so", () => {
   assert.equal(rewindNote(rw(1, 2)), null);
   assert.match(rewindNote({ ...rw(1, 2), interrupted: true })!, /stopped part way\. Undo rewind puts back the files it changed/);
-  assert.match(rewindNote({ ...rw(1, 2), pending: true })!, /still dropping the later turns/);
+  assert.match(rewindNote({ ...rw(1, 2), pending: true })!, /hasn't confirmed yet that it dropped the later turns/);
   const refused = rewindNote({ ...rw(1, 2), files_only: true, cut_refused: "Codex stopped before it answered" })!;
   assert.match(refused, /^Only the files went back/);
   assert.match(refused, /still remembers them/);

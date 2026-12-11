@@ -37,8 +37,10 @@ export interface RepoState {
   staged: number;
   remotes: number;
   remote: string | null;
-  /** Where a push to `remote` really goes (its push URL, insteadOf / pushInsteadOf applied). */
+  /** Where a push to `remote` really goes (its push URL, insteadOf / pushInsteadOf applied; a credential as `***`). */
   remote_url: string | null;
+  /** That URL in full, as a keyed id (the backend checks the offer against it). */
+  remote_url_id: string | null;
   /** How many URLs a push to `remote` goes to (more than one: refused). */
   push_urls: number;
   github: boolean;
@@ -55,6 +57,10 @@ export interface RepoState {
   upstream_branch: string | null;
   upstream_known: boolean;
   ahead: number;
+  /** Commits the upstream has that the branch doesn't. */
+  behind: number;
+  /** The tree of what is staged (a commit from here holds exactly it). */
+  index_tree: string | null;
   over_default: number;
   default_branch: string | null;
   gh: Gh;
@@ -104,6 +110,9 @@ export interface Seen {
   commit: string | null;
   remote: string;
   url: string | null;
+  url_id: string | null;
+  /** What was staged when the offer was shown (a commit-and-push's commit must hold exactly it). */
+  index_tree: string | null;
   dst: string;
   pr_repo: string | null;
   pr_head: string | null;
@@ -118,6 +127,8 @@ export function seenOf(repo: RepoState, commit: string | null = null): Seen {
     commit,
     remote: repo.remote ?? "",
     url: repo.remote_url,
+    url_id: repo.remote_url_id ?? null,
+    index_tree: repo.index_tree ?? null,
     dst: repo.upstream_branch ?? repo.branch ?? "",
     pr_repo: repo.pr_repo,
     pr_head: repo.pr_head,

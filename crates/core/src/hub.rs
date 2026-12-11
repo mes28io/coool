@@ -615,13 +615,19 @@ impl Hub {
     /// A rewind (APP_SPEC "Checkpoints and rewind"): restart chat `id` with the later turns dropped from its
     /// conversation. Claude Code: resuming only up to message `at` (`--resume-session-at`); Codex: resuming its thread
     /// and dropping turn `at` and every later one in place (`thread/revert`, same thread id; the outcome:
-    /// [`crate::chat::take_revert_outcome`]). Always in this process (a chat host restarts with the options it has),
-    /// so a hosted chat now runs inside coool.
-    pub fn rewind_chat_in(hub: &std::sync::Mutex<Hub>, id: usize, at: &str) -> Result<()> {
-        Self::restart_chat_with(hub, id, Some(at), None)
+    /// [`crate::chat::take_revert_outcome`] with the ticket this returns for Codex). Always in this process (a chat
+    /// host restarts with the options it has), so a hosted chat now runs inside coool.
+    pub fn rewind_chat_in(hub: &std::sync::Mutex<Hub>, id: usize, at: &str) -> Result<Option<u64>> {
+        let ticket = std::sync::Mutex::new(None);
+        Self::restart_chat_cut(hub, id, Some(at), None, &ticket)?;
+        Ok(ticket.into_inner().unwrap_or(None))
     }
 
     fn restart_chat_with(hub: &std::sync::Mutex<Hub>, id: usize, at: Option<&str>, ladder: Option<crate::ladder::Ladder>) -> Result<()> {
+        Self::restart_chat_cut(hub, id, at, ladder, &std::sync::Mutex::new(None))
+    }
+
+    fn restart_chat_cut(hub: &std::sync::Mutex<Hub>, id: usize, at: Option<&str>, ladder: Option<crate::ladder::Ladder>, ticket: &std::sync::Mutex<Option<u64>>) -> Result<()> {
         let lock = || hub.lock().unwrap_or_else(|e| e.into_inner());
         let (hosted, keep, handle, cut) = {
             let mut h = lock();
@@ -635,7 +641,7 @@ impl Hub {
                 let sid = c.session_id().context("the chat has no session yet")?;
                 match c.provider {
                     Provider::Claude => crate::chat::resume_at_once(&sid, at),
-                    Provider::Codex => crate::chat::revert_once(&sid, at),
+                    Provider::Codex => *ticket.lock().unwrap_or_else(|e| e.into_inner()) = Some(crate::chat::revert_once(&sid, at)),
                 }
                 cut = Some(sid);
             }

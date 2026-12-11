@@ -24,8 +24,10 @@ export interface RewindPlan {
   files: RewindFile[];
   files_blocked?: string;
   conversation_blocked?: string;
-  /** What the person confirms: Apply carries out this plan and nothing else. */
+  /** What the person confirms (the full rewind as shown): Apply carries out this plan and nothing else. */
   token?: string;
+  /** The same for "Restore files only". */
+  token_files?: string;
 }
 
 /** A rewind of the chat, as recorded (crates/core/src/changes Rewound). */
@@ -96,10 +98,24 @@ export function fileWord(f: RewindFile): string {
   return "";
 }
 
-/** The note for the agent after "Restore files only" (it still remembers the later turns). */
-export function filesOnlyNote(turn: number, prompt: string): string {
+/** The files a rewind left as the later turns made them: those the plan left, and those it couldn't put back. */
+export function stillThere(plan: RewindPlan | null, r: Pick<RewindApplied, "refused" | "failed">): string[] {
+  const out = new Set<string>();
+  for (const f of plan?.files ?? []) if (f.action === "leave") out.add(f.rel);
+  for (const [p] of r.refused ?? []) out.add(p);
+  for (const [p] of r.failed ?? []) out.add(p);
+  return [...out];
+}
+
+/** The note for the agent after "Restore files only" (it still remembers the later turns), naming exactly the files
+ *  still as the later turns left them. */
+export function filesOnlyNote(turn: number, prompt: string, still: string[] = []): string {
   const p = prompt.length > 80 ? prompt.slice(0, 79) + "…" : prompt;
-  return `Note from coool: the person restored this project's files to how they were before turn ${turn} (“${p}”). Changes made from that turn on are gone from disk; look before relying on them.`;
+  const head = `Note from coool: the person restored this project's files to how they were before turn ${turn} (“${p}”).`;
+  if (!still.length) return `${head} Changes made from that turn on are gone from disk; look before relying on them.`;
+  const shown = still.slice(0, 50).join(", ");
+  const more = still.length > 50 ? ` and ${still.length - 50} more` : "";
+  return `${head} Changes made from that turn on are gone from disk, except in ${still.length === 1 ? "this file, which is" : "these files, which are"} still as the later turns left ${still.length === 1 ? "it" : "them"}: ${shown}${more}. Look before relying on anything.`;
 }
 
 /** A notice standing in for the turns a rewind took out (`rewound` holds them, drawn greyed when unfolded). */
@@ -171,7 +187,7 @@ export function undoable(rewinds: Rewound[]): Rewound | null {
 /** A line about a rewind that isn't simply done: stopped part way, the agent still dropping the turns, or not. */
 export function rewindNote(r: Rewound): string | null {
   if (r.interrupted) return "This rewind stopped part way. Undo rewind puts back the files it changed.";
-  if (r.pending) return "The agent is still dropping the later turns. This says so if it can't.";
+  if (r.pending) return "The agent hasn't confirmed yet that it dropped the later turns. This says so once it has, or if it didn't.";
   if (r.cut_refused) return `Only the files went back: the agent couldn't drop the later turns (${r.cut_refused}), so it still remembers them.`;
   return null;
 }

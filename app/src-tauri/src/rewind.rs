@@ -223,6 +223,8 @@ pub fn checkpoints_state(core: tauri::State<'_, Arc<Core>>, target: Target) -> R
         None => None,
     };
     // The paths each rewind recorded stay in the backend (Undo reads them there).
+    // Cuts still pending that no watcher of this run waits on are settled from the agents' histories first.
+    reconcile(&core, &target.key());
     let rewinds = core.changes.rewound(&target.key()).into_iter().map(|w| Rewound { paths: None, ..w }).collect();
     Ok(CheckpointsState { on: reason.is_none(), reason, count, rewinds })
 }
@@ -245,9 +247,35 @@ pub struct Plan {
     /// Why the agent can't forget the later turns here; None: it can (a full rewind).
     #[serde(skip_serializing_if = "Option::is_none")]
     conversation_blocked: Option<String>,
-    /// What the person confirms ([`rw::plan_token`]): Apply does nothing else.
+    /// What the person confirms ([`rw::plan_token`], keyed with this launch's secret): the full rewind as shown (its
+    /// files, the turns that leave, where the conversation is cut). Apply does nothing else.
     #[serde(skip_serializing_if = "Option::is_none")]
     token: Option<String>,
+    /// The same for "Restore files only".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    token_files: Option<String>,
+}
+
+impl Plan {
+    /// The part of a token that isn't the files: which turns leave and where the conversation is cut (or why it
+    /// can't be), and whether only the files go back.
+    fn context(&self, files_only: bool, cut: Option<&str>) -> String {
+        format!(
+            "{}\nturn={}\nleaving={}\nts={}\ncut={}\nblocked={}",
+            if files_only { "files" } else { "full" },
+            self.turn,
+            self.leaving,
+            self.ts,
+            cut.unwrap_or("-"),
+            self.conversation_blocked.as_deref().unwrap_or("-")
+        )
+    }
+    /// Sets both tokens for target `then` (None: no files can go back, so nothing to confirm).
+    fn seal(&mut self, then: Option<&str>, cut: Option<&str>) {
+        let Some(then) = then else { return };
+        self.token_files = Some(rw::plan_token(then, &self.files, &self.context(true, cut)));
+        self.token = self.conversation_blocked.is_none().then(|| rw::plan_token(then, &self.files, &self.context(false, cut)));
+    }
 }
 
 struct Ctx {
@@ -258,7 +286,8 @@ struct Ctx {
     /// The turns' times and the chat's snapshots (for the pairs outside the turns).
     turns: Vec<u64>,
     snaps: Vec<Snap>,
-    keep_at: Option<String>,
+    /// Where the conversation is cut, and (Claude Code) the prompt it drops.
+    keep_at: Option<(String, Option<String>)>,
 }
 
 fn prepare(core: &Core, t: &Target, at: u64) -> Res<Ctx> {
@@ -270,7 +299,7 @@ fn prepare(core: &Core, t: &Target, at: u64) -> Res<Ctx> {
     let key = t.key();
     let snaps = cp::list(&folder, &key);
     let repo = cp::repo_of(&folder);
-    let mut plan = Plan { turn: n, leaving: list.len() - i, prompt: list[i].1.clone(), ts: list[i].0, files: Vec::new(), files_blocked: None, conversation_blocked: None, token: None };
+    let mut plan = Plan { turn: n, leaving: list.len() - i, prompt: list[i].1.clone(), ts: list[i].0, files: Vec::new(), files_blocked: None, conversation_blocked: None, token: None, token_files: None };
     let mut target = None;
     let mut later = Vec::new();
     match (&repo, rw::target_for(&tts, &snaps, n)) {
@@ -283,14 +312,13 @@ fn prepare(core: &Core, t: &Target, at: u64) -> Res<Ctx> {
                 let pairs = rw::outside_pairs(&tts, &snaps, s.ts, &now.tree);
                 let pairs: Vec<(&str, &str)> = pairs.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
                 plan.files = rw::plan(repo, &s.commit, &now.tree, &lt, &pairs).map_err(|e| e.to_string())?;
-                plan.token = Some(rw::plan_token(&s.commit, &plan.files));
                 target = Some(s);
                 later = l;
             }
         },
     }
     // Can the agent forget the later turns? Claude Code: the message to resume at; Codex: the turn to revert before.
-    let mut keep_at = None;
+    let mut keep_at: Option<(String, Option<String>)> = None;
     plan.conversation_blocked = (|| {
         let id = t.chat.ok_or("This chat isn't open in coool, so its conversation can't be rewound from here.")?;
         {
@@ -321,34 +349,37 @@ fn prepare(core: &Core, t: &Target, at: u64) -> Res<Ctx> {
     })()
     .err()
     .map(str::to_string);
+    plan.seal(target.as_ref().map(|s| s.commit.as_str()), keep_at.as_ref().map(|k| k.0.as_str()));
     Ok(Ctx { plan, repo, target, later, turns: tts, snaps, keep_at })
 }
 
 /// Where the conversation is cut to drop the turn whose prompt is at `ts` (and every later one), from the chat's
 /// transcript: Claude Code's message to resume at (`--resume-session-at`), Codex's turn to revert before
-/// (`thread/revert`'s `beforeTurnId`). Err: why it can't be (said in the confirmation; only the files can go back).
-fn conversation_cut(provider: Provider, transcript: &[u8], ts: u64) -> Result<String, &'static str> {
+/// (`thread/revert`'s `beforeTurnId`), with Claude Code's prompt it drops. Err: why it can't be (said in the
+/// confirmation; only the files can go back).
+fn conversation_cut(provider: Provider, transcript: &[u8], ts: u64) -> Result<(String, Option<String>), &'static str> {
     match provider {
         Provider::Claude => {
             let cut = rw::claude_cut(transcript, ts).ok_or("coool can't find that turn in Claude Code's transcript.")?;
-            cut.keep.ok_or("Claude Code's transcript has nothing to go on from before that turn (a compaction is in the way).")
+            Ok((cut.keep.ok_or("Claude Code's transcript has nothing to go on from before that turn (a compaction is in the way).")?, Some(cut.prompt)))
         }
         Provider::Codex => {
             let cut = rw::codex_cut(transcript, ts).ok_or("coool can't find that turn in Codex's history.")?;
             if !cut.paginated {
                 return Err("Codex keeps this conversation in its older format, whose turns can't be dropped (only threads with a paginated history can be reverted).");
             }
-            cut.turn.ok_or("Codex's history doesn't record that turn's id, so the conversation can't be cut there.")
+            Ok((cut.turn.ok_or("Codex's history doesn't record that turn's id, so the conversation can't be cut there.")?, None))
         }
     }
 }
 
 /// After a Codex chat's rewind restart: waits for Codex's answer to `thread/revert` (sent before the chat takes
-/// anything). Ok(true): the turns are gone; Ok(false): no answer yet; Err: Codex refused (the thread stays whole).
-fn codex_reverted(core: &Core, id: usize, thread: &str) -> Result<bool, String> {
+/// anything), by the rewind's ticket. Ok(true): the turns are gone; Ok(false): no answer yet; Err: Codex refused (the
+/// thread stays whole).
+fn codex_reverted(core: &Core, id: usize, ticket: u64) -> Result<bool, String> {
     let t = Instant::now();
     while t.elapsed() < Duration::from_secs(30) {
-        if let Some(r) = coool_core::chat::take_revert_outcome(thread) {
+        if let Some(r) = coool_core::chat::take_revert_outcome(ticket) {
             return r.map(|_| true);
         }
         if !core.hub.lock().unwrap().chat(id).is_some_and(|c| c.is_running()) {
@@ -372,29 +403,90 @@ fn claude_resumed(core: &Core, id: usize, within: Duration) -> Result<(), String
     Ok(())
 }
 
+/// Rewinds whose cut a watcher of this run is waiting on: (chat key, rewind time). The others still pending are
+/// settled from the agent's own history ([`reconcile`]).
+static WATCHED: Mutex<Option<std::collections::HashSet<(String, u64)>>> = Mutex::new(None);
+
+fn watched(k: &(String, u64), on: bool) {
+    let mut g = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
+    let s = g.get_or_insert_with(Default::default);
+    if on {
+        s.insert(k.clone());
+    } else {
+        s.remove(k);
+    }
+}
+
+/// A pending cut's answer from the agent's history (None: not known yet). Claude Code: the first line written after
+/// the rewind goes on from the kept message, or through the dropped prompt. Codex (only when no watcher of this run
+/// waits for it: coool quit or the watcher gave up, and a cut is only ever asked of the start right after the
+/// rewind): the reverted turn is gone from the thread's history, or still there.
+fn settled_from_history(core: &Core, key: &str, w: &coool_core::changes::Rewound) -> Option<Result<(), String>> {
+    let (p, sid) = key.split_once(':')?;
+    let provider = match p {
+        "claude" => Provider::Claude,
+        "codex" => Provider::Codex,
+        _ => return None,
+    };
+    let path = core.hub.lock().unwrap().transcript_path(provider, sid, None)?;
+    let bytes = std::fs::read(path).ok()?;
+    let cut = w.cut.as_deref()?;
+    match provider {
+        Provider::Claude => match rw::claude_cut_taken(&bytes, cut, w.cut_prompt.as_deref()?, w.to)? {
+            true => Some(Ok(())),
+            false => Some(Err("Claude Code went on with the whole conversation".into())),
+        },
+        Provider::Codex => Some(if rw::codex_has_turn(&bytes, cut) { Err("coool stopped before Codex answered, and the turns are still in its history".into()) } else { Ok(()) }),
+    }
+}
+
+/// Settles the chat's pending cuts that no watcher of this run is waiting on, from the agents' own histories.
+fn reconcile(core: &Core, key: &str) {
+    let pending: Vec<coool_core::changes::Rewound> = core.changes.rewound(key).into_iter().filter(|w| w.pending).collect();
+    for w in pending {
+        let k = (key.to_string(), w.to);
+        if WATCHED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.contains(&k)) {
+            continue;
+        }
+        if let Some(r) = settled_from_history(core, key, &w) {
+            let _ = core.changes.update_rewound(key, w.to, |x| x.settle_cut(r));
+        }
+    }
+}
+
 /// Waits (off the command) for the agent's answer to a rewind's cut and writes it into the rewind's record: Codex's
-/// answer to `thread/revert` (no answer in 10 minutes: the record stays "pending"), or Claude Code still running 20
-/// seconds after its restart.
-fn watch_cut(core: Arc<Core>, app: tauri::AppHandle, key: String, to: u64, id: usize, provider: Provider, thread: String) {
+/// answer to `thread/revert` by the rewind's ticket; Claude Code's from its transcript (the first line it writes
+/// after the restart). No answer in 10 minutes, or the Claude Code chat stopped: the record stays "pending" and is
+/// settled from the agent's history later ([`reconcile`]).
+fn watch_cut(core: Arc<Core>, app: tauri::AppHandle, key: String, to: u64, id: usize, provider: Provider, ticket: Option<u64>) {
+    let k = (key.clone(), to);
+    watched(&k, true);
     let _ = std::thread::Builder::new().name("coool-rewind-cut".into()).spawn(move || {
-        let r = match provider {
-            Provider::Claude => Some(claude_resumed(&core, id, Duration::from_secs(20))),
-            Provider::Codex => {
-                let t = Instant::now();
-                loop {
-                    if let Some(r) = coool_core::chat::take_revert_outcome(&thread) {
+        let t = Instant::now();
+        let r = loop {
+            match (provider, ticket) {
+                (Provider::Codex, Some(tk)) => {
+                    if let Some(r) = coool_core::chat::take_revert_outcome(tk) {
                         break Some(r);
                     }
-                    if !core.hub.lock().unwrap().chat(id).is_some_and(|c| c.is_running()) {
-                        break Some(Err("Codex stopped before it answered".into()));
+                }
+                _ => {
+                    if let Some(w) = core.changes.rewound(&key).into_iter().find(|w| w.to == to)
+                        && let Some(r) = settled_from_history(&core, &key, &w)
+                    {
+                        break Some(r);
                     }
-                    if t.elapsed() > Duration::from_secs(600) {
-                        break None;
-                    }
-                    std::thread::sleep(Duration::from_millis(200));
                 }
             }
+            if !core.hub.lock().unwrap().chat(id).is_some_and(|c| c.is_running()) {
+                break if provider == Provider::Codex { Some(Err("Codex stopped before it answered".into())) } else { None };
+            }
+            if t.elapsed() > Duration::from_secs(600) {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(if provider == Provider::Codex { 200 } else { 1000 }));
         };
+        watched(&k, false);
         if let Some(r) = r {
             let _ = core.changes.update_rewound(&key, to, |w| w.settle_cut(r));
             core.publish(&app);
@@ -473,20 +565,31 @@ pub fn rewind_apply(app: tauri::AppHandle, core: tauri::State<'_, Arc<Core>>, ta
     let root = coool_core::changes::canonical_root(&folder);
     let from = ctx.plan.ts.min(at);
     let turn = ctx.plan.turn;
+    // The token covers the conversation as it is now too (the turns that leave, where it is cut) and the choice.
+    let cut = ctx.keep_at.as_ref().map(|k| k.0.as_str());
+    let context = ctx.plan.context(files_only, cut);
     let mut record = |files: &[PlanFile]| -> Result<(), String> {
         cp::put_ref(&folder, &key, &before).map_err(|e| format!("coool couldn't keep the files as they are now, so it changed nothing: {e}"))?;
         // Written before the first file is touched; `files_only` until the agent accepts the cut.
-        let w = Rewound { turn, from, to, files_only: true, before: Some(before.commit.clone()), target: Some(then.commit.clone()), paths: Some(rw::to_record(files)), interrupted: true, ..Default::default() };
+        let w = Rewound { turn, from, to, files_only: true, before: Some(before.commit.clone()), target: Some(then.commit.clone()), paths: Some(rw::to_record(files)), interrupted: true, outcomes: true, ..Default::default() };
         core.changes.add_rewound(&key, w).map_err(|e| format!("coool couldn't record the rewind, so it changed nothing: {e:#}"))
     };
-    let done = match rw::apply(repo, &root, &then.commit, &before, &lt, &pairs, token.as_deref(), &mut record, &crate::changes::trash)? {
+    // What was really done to each path, written as it goes (a path begun on is "started" until its end is noted).
+    let mut progress = |path: &str, word: &str| {
+        let _ = core.changes.update_rewound(&key, to, |w| {
+            if let Some(p) = w.paths.as_mut().and_then(|v| v.iter_mut().find(|p| p.path == path)) {
+                p.done = Some(word.to_string());
+            }
+        });
+    };
+    let done = match rw::apply(repo, &root, &then.commit, &before, &lt, &pairs, token.as_deref(), &context, &mut record, &mut progress, &crate::changes::trash)? {
         Applying::Changed(files) => {
             let mut plan = ctx.plan.clone();
-            plan.token = Some(rw::plan_token(&then.commit, &files));
             plan.files = files;
+            plan.seal(Some(&then.commit), cut);
             return Ok(Applied {
                 ok: false,
-                message: "Files changed since you looked, so nothing was done. This is what a rewind would do now.".into(),
+                message: "Files or the conversation changed since you looked, so nothing was done. This is what a rewind would do now.".into(),
                 turn,
                 from,
                 to,
@@ -496,7 +599,14 @@ pub fn rewind_apply(app: tauri::AppHandle, core: tauri::State<'_, Arc<Core>>, ta
         }
         Applying::Done(d) => d,
     };
-    let _ = core.changes.update_rewound(&key, to, |w| w.interrupted = false);
+    let _ = core.changes.update_rewound(&key, to, |w| {
+        w.interrupted = false;
+        for (path, word) in &done.outcome {
+            if let Some(p) = w.paths.as_mut().and_then(|v| v.iter_mut().find(|p| p.path == *path)) {
+                p.done = Some(word.to_string());
+            }
+        }
+    });
     let mut out = Applied { ok: done.not_done() == 0, turn, from, to, ..Default::default() };
     let back = plural(done.written.len() + done.trashed.len(), "file");
     out.message = format!("{back} back to before turn {turn}");
@@ -511,15 +621,28 @@ pub fn rewind_apply(app: tauri::AppHandle, core: tauri::State<'_, Arc<Core>>, ta
     }
     if !files_only {
         let id = target.chat.ok_or("no live chat")?;
-        let at = ctx.keep_at.clone().ok_or("no place to cut the conversation")?;
+        let (at, dropped) = ctx.keep_at.clone().ok_or("no place to cut the conversation")?;
         let provider = target.provider;
         let agent = if provider == Provider::Codex { "Codex" } else { "Claude Code" };
+        // Where it is cut, kept with the record (what settles the cut later, from the agent's own history).
+        let _ = core.changes.update_rewound(&key, to, |w| {
+            w.cut = Some(at.clone());
+            w.cut_prompt = dropped.clone();
+        });
         core.notifier.user_stopped(id);
         crate::update::hold(&app, provider);
-        let r = Hub::rewind_chat_in(&core.hub, id, &at).map_err(|e| format!("{e:#}")).and_then(|_| crate::chat_restarted(&core, id, provider)).and_then(|_| match provider {
-            Provider::Claude => claude_resumed(&core, id, Duration::from_secs(3)).map(|_| false),
-            Provider::Codex => codex_reverted(&core, id, &target.session_id),
-        });
+        let mut ticket = None;
+        let r = Hub::rewind_chat_in(&core.hub, id, &at)
+            .map_err(|e| format!("{e:#}"))
+            .and_then(|t| {
+                ticket = t;
+                crate::chat_restarted(&core, id, provider)
+            })
+            .and_then(|_| match (provider, ticket) {
+                (Provider::Claude, _) => claude_resumed(&core, id, Duration::from_secs(3)).map(|_| false),
+                (Provider::Codex, Some(t)) => codex_reverted(&core, id, t),
+                (Provider::Codex, None) => Err("coool couldn't ask Codex to drop the turns".into()),
+            });
         match r {
             Ok(answered) => {
                 // The turns leave the chat's timeline now; the record says "pending" until the agent has answered.
@@ -530,8 +653,8 @@ pub fn rewind_apply(app: tauri::AppHandle, core: tauri::State<'_, Arc<Core>>, ta
                 out.conversation = answered;
                 out.message = format!("Rewound to before turn {turn}: {} left the conversation; {back} restored", plural(ctx.plan.leaving, "turn"));
                 if !answered {
-                    out.message.push_str(&format!(" ({agent} is still dropping the turns: coool says so here if it can't)"));
-                    watch_cut(core.inner().clone(), app.clone(), key.clone(), to, id, provider, target.session_id.clone());
+                    out.message.push_str(&format!(" ({agent} hasn't confirmed it dropped the turns yet: coool says so here once it has, or if it didn't)"));
+                    watch_cut(core.inner().clone(), app.clone(), key.clone(), to, id, provider, ticket);
                 }
             }
             Err(e) => {
@@ -566,26 +689,23 @@ pub fn rewind_undo(core: tauri::State<'_, Arc<Core>>, target: Target, to: Option
     let (now, _) = cp::snapshot(&folder, &key, Kind::Rewind, now_ms(), &Limits::default(), true).map_err(|s| format!("coool couldn't keep the files as they are now, so it didn't undo anything: {}", s.reason()))?;
     let _ = core.changes.update_rewound(&key, w.to, |x| x.undo_before = Some(now.commit.clone()));
     let root = coool_core::changes::canonical_root(&folder);
-    let done = rw::undo(&repo, &root, &before, &then, w.paths.as_deref(), &crate::changes::trash);
-    // Undone only when nothing failed: else Undo stays, to try again (what went back already is skipped then).
-    if done.failed.is_empty() {
+    let done = rw::undo(&repo, &root, &before, &then, w.paths.as_deref(), w.outcomes, &mut |_, _| {}, &crate::changes::trash)?;
+    // Undone unless some of it may still go through (a failure, or a file coool won't do now): then Undo stays, to
+    // try again (what went back already is skipped then).
+    if !done.retry {
         core.changes.update_rewound(&key, w.to, |x| x.undone = true).map_err(|e| format!("{e:#}"))?;
     }
     let n = done.written.len() + done.trashed.len();
     let mut message = format!("{} back as before the rewind", plural(n, "file"));
     if !done.refused.is_empty() {
-        message.push_str(&format!(
-            "; {} changed after the rewind, so {} left as {} ({})",
-            plural(done.refused.len(), "file"),
-            if done.refused.len() == 1 { "it was" } else { "they were" },
-            if done.refused.len() == 1 { "it is" } else { "they are" },
-            names(&done.refused)
-        ));
+        message.push_str(&format!("; {} left as {} ({}: {})", plural(done.refused.len(), "file"), if done.refused.len() == 1 { "it is" } else { "they are" }, names(&done.refused), done.refused[0].1));
     }
     if !done.failed.is_empty() {
-        message.push_str(&format!("; {} couldn't be put back ({}: {}): Undo rewind is still there to try again", plural(done.failed.len(), "file"), names(&done.failed), done.failed[0].1));
+        message.push_str(&format!("; {} couldn't be put back ({}: {})", plural(done.failed.len(), "file"), names(&done.failed), done.failed[0].1));
     }
-    if !w.files_only && done.failed.is_empty() {
+    if done.retry {
+        message.push_str(": Undo rewind is still there to try again");
+    } else if !w.files_only {
         message.push_str("; the conversation stays rewound");
     }
     Ok(Applied { ok: done.not_done() == 0, message, files: done, conversation: false, turn: w.turn, from: w.from, to: w.to, changed: None })
@@ -603,7 +723,7 @@ mod tests {
         let meta = |mode: &str| format!(r#"{{"timestamp":"2026-12-10T10:00:00Z","type":"session_meta","payload":{{"id":"t","history_mode":"{mode}"}}}}"#);
         let prompt = r#"{"timestamp":"2026-12-10T10:02:00Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-2","item":{"type":"UserMessage","content":[{"type":"text","text":"again"}]}}}"#;
         let ok = format!("{}\n{prompt}\n", meta("paginated"));
-        assert_eq!(conversation_cut(Provider::Codex, ok.as_bytes(), at), Ok("turn-2".into()));
+        assert_eq!(conversation_cut(Provider::Codex, ok.as_bytes(), at), Ok(("turn-2".into(), None)));
         let legacy = format!("{}\n{prompt}\n", meta("legacy"));
         assert!(conversation_cut(Provider::Codex, legacy.as_bytes(), at).unwrap_err().contains("older format"));
         let bare = format!("{}\n{}\n", meta("paginated"), r#"{"timestamp":"2026-12-10T10:02:00Z","type":"event_msg","payload":{"type":"user_message","message":"again"}}"#);

@@ -1,6 +1,38 @@
 use serde_json::Value;
 use std::time::{Duration, SystemTime};
 
+/// A secret made once per launch (32 random bytes from the system), never written anywhere: what [`keyed_hash`]
+/// keys with, so a value it gives can only have come from this run of coool.
+fn launch_secret() -> &'static [u8; 32] {
+    static S: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        let mut k = [0u8; 32];
+        let ok = std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut k)).is_ok();
+        if !ok {
+            // No /dev/urandom: the clock and the process, hashed (still unknown to anything outside this process).
+            use sha2::Digest;
+            let t = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+            let d = sha2::Sha256::digest(format!("{t}:{}:{:p}", std::process::id(), &k));
+            k.copy_from_slice(&d);
+        }
+        k
+    })
+}
+
+/// HMAC-SHA256 of `msg` under this launch's secret, as hex: a value only this run of coool can make.
+pub fn keyed_hash(msg: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let key = launch_secret();
+    let (mut ipad, mut opad) = ([0x36u8; 64], [0x5cu8; 64]);
+    for i in 0..32 {
+        ipad[i] ^= key[i];
+        opad[i] ^= key[i];
+    }
+    let inner = Sha256::new().chain_update(ipad).chain_update(msg).finalize();
+    let out = Sha256::new().chain_update(opad).chain_update(inner).finalize();
+    out.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// "2026-11-14T08:09:06.024Z" -> "08:09:06" converted to local time.
 ///
 /// The offset is looked up for the timestamp's own instant, so half-hour zones

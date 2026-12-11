@@ -28,6 +28,7 @@ const repoState = (r: Partial<RepoState> = {}): RepoState => ({
   remotes: 2,
   remote: "origin",
   remote_url: "git@github.com:me/proj.git",
+  remote_url_id: "id1",
   push_urls: 1,
   github: true,
   head: "a41c2d9e8f7b6a5c4d3e2f1a0b9c8d7e6f5a4b3c",
@@ -39,6 +40,8 @@ const repoState = (r: Partial<RepoState> = {}): RepoState => ({
   upstream_branch: null,
   upstream_known: false,
   ahead: 2,
+  behind: 0,
+  index_tree: null,
   over_default: 2,
   default_branch: "main",
   gh: "ready",
@@ -48,7 +51,7 @@ const repoState = (r: Partial<RepoState> = {}): RepoState => ({
 
 test("a click sends back what it showed", () => {
   const r = repoState();
-  assert.deepEqual(seenOf(r), { branch: "fix-march", head: r.head, commit: null, remote: "origin", url: "git@github.com:me/proj.git", dst: "fix-march", pr_repo: "up/proj", pr_head: "me:fix-march", pr_base: "trunk" });
+  assert.deepEqual(seenOf(r), { branch: "fix-march", head: r.head, commit: null, remote: "origin", url: "git@github.com:me/proj.git", url_id: "id1", index_tree: null, dst: "fix-march", pr_repo: "up/proj", pr_head: "me:fix-march", pr_base: "trunk" });
   // A branch tracking another remote branch: that one is the destination; the click's own commit rides along.
   assert.deepEqual(seenOf(repoState({ upstream_branch: "fix/march" }), "abc1234"), { ...seenOf(r), dst: "fix/march", commit: "abc1234" });
   // The sheet names the repository, the head (with its owner from a fork) and the base; nothing when unknown.

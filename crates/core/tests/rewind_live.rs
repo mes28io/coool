@@ -209,14 +209,14 @@ fn codex_files(sid: &str) -> Vec<PathBuf> {
 }
 
 /// Rewinds chat `id` (thread `sid`) to before the turn whose prompt is at `ts`, as the app does, and waits for Codex.
-fn codex_rewind(hub: &Mutex<Hub>, id: usize, sid: &str, path: &Path, ts: u64) {
+fn codex_rewind(hub: &Mutex<Hub>, id: usize, _sid: &str, path: &Path, ts: u64) {
     let cut = rw::codex_cut(&history(Provider::Codex, path), ts).expect("cut");
     println!("codex_cut = {cut:?}");
     assert!(cut.paginated);
-    Hub::rewind_chat_in(hub, id, cut.turn.as_deref().expect("turn id")).unwrap();
+    let ticket = Hub::rewind_chat_in(hub, id, cut.turn.as_deref().expect("turn id")).unwrap().expect("a Codex rewind has a ticket");
     let deadline = Instant::now() + Duration::from_secs(60);
     let outcome = loop {
-        if let Some(r) = coool_core::chat::take_revert_outcome(sid) {
+        if let Some(r) = coool_core::chat::take_revert_outcome(ticket) {
             break r;
         }
         assert!(Instant::now() < deadline, "no thread/revert answer");
@@ -493,7 +493,7 @@ fn live_claude_files_rewind() {
     let before = snap(&d, &key, Kind::Rewind);
     let files = rw::plan(&repo, &then.tree, &before.tree, &lt, &[]).unwrap();
     let root = coool_core::changes::canonical_root(&d);
-    let done = rw::restore(&repo, &root, &then.tree, &files, &trash);
+    let done = rw::restore(&repo, &root, &then.tree, &before.tree, &files, &mut |_, _| {}, &trash);
     println!("restored: {done:?}");
     Hub::rewind_chat_in(&hub, id, cut.keep.as_deref().unwrap()).unwrap();
     println!("after the rewind:\n{}", state(&d));
@@ -518,7 +518,7 @@ fn live_claude_files_rewind() {
     for f in &files {
         println!("  {:?} {} why={:?}", f.rel, f.action, f.why);
     }
-    let done = rw::restore(&repo, &root, &before.tree, &files, &trash);
+    let done = rw::restore(&repo, &root, &before.tree, &now.tree, &files, &mut |_, _| {}, &trash);
     println!("undone: {done:?}\nafter the undo:\n{}", state(&d));
     assert!(read(&d, "app.txt").unwrap().contains("turn2"));
     assert!(read(&d, "new ü file.txt").is_some());

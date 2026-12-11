@@ -76,29 +76,34 @@ pub(crate) fn is_sandbox_mode(mode: &str) -> bool {
     SANDBOX_MODES.contains(&mode)
 }
 
-/// Rewinds waiting for their restart (CHAT_SPEC "Rewind"): thread id -> the turn to drop with every later one. Taken
-/// once, by the next start in this process that resumes that thread, so a later restart resumes it as it is.
-static REVERT: std::sync::Mutex<Option<HashMap<String, String>>> = std::sync::Mutex::new(None);
-/// What became of each rewind's `thread/revert`: Ok, or Codex's error. Read once by the rewind waiting for it.
-static REVERTED: std::sync::Mutex<Option<HashMap<String, std::result::Result<(), String>>>> = std::sync::Mutex::new(None);
+/// Rewinds waiting for their restart (CHAT_SPEC "Rewind"): thread id -> the turn to drop with every later one, and
+/// the rewind's ticket. Taken once, by the next start in this process that resumes that thread, so a later restart
+/// resumes it as it is.
+static REVERT: std::sync::Mutex<Option<HashMap<String, (String, u64)>>> = std::sync::Mutex::new(None);
+/// What became of each rewind's `thread/revert`, by its ticket: Ok, or Codex's error. Read once by the rewind
+/// waiting for it (two rewinds of one thread never read each other's answer).
+static REVERTED: std::sync::Mutex<Option<HashMap<u64, std::result::Result<(), String>>>> = std::sync::Mutex::new(None);
+static TICKET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// The next start of `thread` in this process drops turn `before` and every later turn from it (`thread/revert`).
-pub fn revert_once(thread: &str, before: &str) {
-    REVERTED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).remove(thread);
-    REVERT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(thread.to_string(), before.to_string());
+/// Returns the rewind's ticket ([`take_revert_outcome`]).
+pub fn revert_once(thread: &str, before: &str) -> u64 {
+    let ticket = TICKET.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    REVERT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(thread.to_string(), (before.to_string(), ticket));
+    ticket
 }
 
-pub(super) fn take_revert(thread: &str) -> Option<String> {
+pub(super) fn take_revert(thread: &str) -> Option<(String, u64)> {
     REVERT.lock().unwrap_or_else(|e| e.into_inner()).as_mut()?.remove(thread)
 }
 
-fn set_revert_outcome(thread: &str, r: std::result::Result<(), String>) {
-    REVERTED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(thread.to_string(), r);
+fn set_revert_outcome(ticket: u64, r: std::result::Result<(), String>) {
+    REVERTED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(ticket, r);
 }
 
-/// Whether Codex has answered `thread`'s rewind yet (taken: asked once). None: not yet.
-pub fn take_revert_outcome(thread: &str) -> Option<std::result::Result<(), String>> {
-    REVERTED.lock().unwrap_or_else(|e| e.into_inner()).as_mut()?.remove(thread)
+/// Whether Codex has answered the rewind `ticket` yet (taken: asked once). None: not yet.
+pub fn take_revert_outcome(ticket: u64) -> Option<std::result::Result<(), String>> {
+    REVERTED.lock().unwrap_or_else(|e| e.into_inner()).as_mut()?.remove(&ticket)
 }
 
 pub(crate) fn args() -> Vec<String> {
@@ -145,7 +150,7 @@ enum Req {
     ConfigRead,
     Thread,
     /// `thread/revert` of the thread just opened (its id), before anything else is sent on it (a rewind).
-    Revert(String),
+    Revert(String, u64),
     /// `turn/start`; with the note it carries, if any.
     Turn(Option<String>),
     /// `turn/steer` for a note.
@@ -170,7 +175,7 @@ pub(crate) struct Codex {
     fork: Option<Fork>,
     /// CHAT_SPEC "Rewind": once `resume` is open, drop this turn and every later one (`thread/revert`) before the
     /// thread takes anything. Set by [`revert_once`] for this start only.
-    revert: Option<String>,
+    revert: Option<(String, u64)>,
     thread_id: Option<String>,
     model: String,
     approval: String,
@@ -543,8 +548,8 @@ impl Codex {
                 // An older or limited CLI: the chips show the thread's own model, and any id can be typed.
                 Req::ModelList => return,
                 // The thread is open as it was: the chat goes on with the whole conversation, and says so.
-                Req::Revert(t) => {
-                    set_revert_outcome(&t, Err(msg.to_string()));
+                Req::Revert(t, ticket) => {
+                    set_revert_outcome(ticket, Err(msg.to_string()));
                     o.ev(ChatEventKind::notice(NoticeLevel::Error, format!("Codex couldn't drop the rewound turns ({msg}): it still remembers them.")));
                     self.thread_id = Some(t);
                     self.opened(o);
@@ -616,16 +621,16 @@ impl Codex {
                 // A rewind: the later turns leave before the thread is ready, so nothing typed meanwhile reaches the
                 // conversation it had (prompts wait in the queue, as before any thread).
                 if let Some(t) = tid.clone().filter(|t| Some(t) == self.resume.as_ref())
-                    && let Some(before) = self.revert.take()
+                    && let Some((before, ticket)) = self.revert.take()
                 {
-                    self.request("thread/revert", json!({"threadId": t, "beforeTurnId": before}), Req::Revert(t), o);
+                    self.request("thread/revert", json!({"threadId": t, "beforeTurnId": before}), Req::Revert(t, ticket), o);
                     return;
                 }
                 self.thread_id = tid;
                 self.opened(o);
             }
-            Req::Revert(t) => {
-                set_revert_outcome(&t, Ok(()));
+            Req::Revert(t, ticket) => {
+                set_revert_outcome(ticket, Ok(()));
                 self.thread_id = Some(t);
                 self.opened(o);
             }
@@ -1800,7 +1805,7 @@ mod tests {
     #[test]
     fn rewind_reverts_the_resumed_thread_before_it_is_ready() {
         let sent = |o: &Out, method: &str| o.writes.iter().map(|w| serde_json::from_str::<Value>(w).unwrap()).find(|v| v["method"] == method);
-        revert_once("t-rw-ok", "turn-4");
+        let ticket = revert_once("t-rw-ok", "turn-4");
         let mut c = Codex::new(&ChatOptions { resume: Some("t-rw-ok".into()), ..opts() });
         let mut o = Out::default();
         c.start(&mut o);
@@ -1814,7 +1819,7 @@ mod tests {
         let v = sent(&o, "thread/revert").unwrap();
         assert_eq!(v["params"], json!({"threadId": "t-rw-ok", "beforeTurnId": "turn-4"}));
         assert!(!o.events.iter().any(|e| matches!(e, ChatEventKind::Ready { .. })), "not ready until the turns are gone");
-        assert_eq!(take_revert_outcome("t-rw-ok"), None);
+        assert_eq!(take_revert_outcome(ticket), None);
         // Typed while Codex reverts: held, sent once it answers.
         c.send("try again", &[], &mut o).unwrap();
         assert!(sent(&o, "turn/start").is_none());
@@ -1823,8 +1828,8 @@ mod tests {
         c.on_line(&format!(r#"{{"id":{rid},"result":{{"thread":{{"id":"t-rw-ok","turns":[]}},"turnsBackwardsCursor":null,"itemsBackwardsCursor":null}}}}"#), &mut o);
         assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::Ready { session_id, .. } if session_id == "t-rw-ok")));
         assert_eq!(sent(&o, "turn/start").unwrap()["params"]["threadId"], "t-rw-ok");
-        assert_eq!(take_revert_outcome("t-rw-ok"), Some(Ok(())));
-        assert_eq!(take_revert_outcome("t-rw-ok"), None, "read once");
+        assert_eq!(take_revert_outcome(ticket), Some(Ok(())));
+        assert_eq!(take_revert_outcome(ticket), None, "read once");
         // The next start of that thread resumes it as it is.
         let mut n = Codex::new(&ChatOptions { resume: Some("t-rw-ok".into()), ..opts() });
         let mut o = Out::default();
@@ -1837,7 +1842,7 @@ mod tests {
         revert_once("t-rw-src", "turn-1");
         let f = Codex::new(&ChatOptions { resume: Some("t-rw-src".into()), fork: Some(Fork::default()), ..opts() });
         assert!(f.revert.is_none());
-        assert_eq!(take_revert("t-rw-src").as_deref(), Some("turn-1"));
+        assert_eq!(take_revert("t-rw-src").map(|r| r.0).as_deref(), Some("turn-1"));
     }
 
     /// A refused revert (a legacy thread: "thread/revert only supports paginated threads") leaves the thread whole: the
@@ -1845,7 +1850,9 @@ mod tests {
     #[test]
     fn a_refused_revert_opens_the_thread_whole_and_says_so() {
         let sent = |o: &Out, method: &str| o.writes.iter().map(|w| serde_json::from_str::<Value>(w).unwrap()).find(|v| v["method"] == method);
-        revert_once("t-rw-no", "turn-2");
+        let ticket = revert_once("t-rw-no", "turn-2");
+        // An earlier rewind of the same thread, still waiting, never takes this one's answer.
+        let earlier = 0;
         let mut c = Codex::new(&ChatOptions { resume: Some("t-rw-no".into()), ..opts() });
         let mut o = Out::default();
         c.start(&mut o);
@@ -1858,7 +1865,8 @@ mod tests {
         assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::Ready { session_id, .. } if session_id == "t-rw-no")));
         assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::Notice { level: NoticeLevel::Error, text, .. } if text.contains("still remembers"))), "{:?}", o.events);
         assert!(!o.close, "the chat goes on");
-        assert_eq!(take_revert_outcome("t-rw-no"), Some(Err("thread/revert only supports paginated threads".into())));
+        assert_eq!(take_revert_outcome(earlier), None);
+        assert_eq!(take_revert_outcome(ticket), Some(Err("thread/revert only supports paginated threads".into())));
     }
 
     /// The owner's case: a resumed thread an older Codex can't read. The chat ends for good: no working state, the
