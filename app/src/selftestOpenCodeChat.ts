@@ -1,6 +1,6 @@
 // Self-test `opencode-chat` (APP_SPEC "Ladder 3.9"): an OpenCode chat end to end in the real app, closed and reopened,
 // against the stand-in `opencode` (app/scripts/standin-acp.py: no model, no account, no network) inside coool's wall.
-// app/scripts/opencodechat-e2e.sh sets it up (debug build, COOOL_ACP_CHATS=1) and runs it. Not in `all`. Run it in the
+// app/scripts/opencodechat-e2e.sh sets it up (OpenCode chats on, nothing to set) and runs it. Not in `all`. Run it in the
 // sandbox Mac, never on the person's own (it launches coool).
 //
 // Steps, with the log markers the driver checks the folder and the processes at:
@@ -88,6 +88,31 @@ export function openCodeChatScenarios(k: OpenCodeChatKit): Record<string, () => 
       let build = -1;
       let sid = "";
       let again = -1;
+
+      await step("opencode-chat: the New session sheet offers OpenCode (never Antigravity), plan or build, with build's line", async () => {
+        useStore.getState().setSheet({ kind: "new", cwd: dir, provider: "opencode" });
+        await waitFor("the sheet", () => $("[data-ns-sheet]"), 5_000);
+        const agents = await waitFor("the agents", () => {
+          const a = $all("[data-ns-agent]").map((b) => b.dataset.nsAgent ?? "");
+          return a.includes("opencode") ? a : null;
+        }, 15_000);
+        if (agents.includes("antigravity")) throw new Error(`agents ${agents.join(",")}`);
+        if ($("[data-ns-agent=opencode]")?.getAttribute("aria-checked") !== "true") throw new Error("OpenCode isn't selected");
+        await waitFor("plan's line", () => $("[data-ns-opencode-note=plan]"), 5_000);
+        $("[data-ns-mode]")?.closest("button")?.click();
+        const modes = await waitFor("the modes", () => {
+          const m = $all("[data-mode-option]").map((b) => b.dataset.modeOption ?? "");
+          return m.length ? m : null;
+        }, 5_000);
+        if (modes.slice().sort().join(",") !== "build,plan") throw new Error(`modes ${modes.join(",")}`);
+        $("[data-mode-option=build]")?.click();
+        const note = await waitFor("build's line", () => $("[data-ns-opencode-note=build]"), 5_000);
+        if (!/without asking/.test(text(note))) throw new Error(`the line: ${text(note)}`);
+        await shot("opencode-new-session-build", 400);
+        useStore.getState().setSheet(null);
+        await waitFor("the sheet gone", () => !$("[data-ns-sheet]"), 5_000);
+        return `agents ${agents.join(",")}; modes ${modes.join(",")}`;
+      });
 
       await step("opencode-chat: a plan chat reads, and its read-only wall refuses an edit", async () => {
         plan = await start("plan", "read the note");

@@ -7,7 +7,7 @@
 #
 #   COOOL_BIN=<debug build with the current frontend> sh app/scripts/opencodechat-e2e.sh
 #
-# OpenCode chats are on only in a debug build with COOOL_ACP_CHATS=1 (set here). One launch on a fresh HOME and
+# OpenCode chats are on in every build (APP_SPEC "Ladder 3.10"; nothing to set). One launch on a fresh HOME and
 # repository under $OCCHAT_ROOT (default /private/tmp/coool-opencodechat-e2e). Run it in the sandbox Mac, never on the
 # person's own: it launches coool, and it stops if a real OpenCode is installed in the account's home.
 set -eu
@@ -65,7 +65,7 @@ LOG="$ROOT/logs/opencode-chat.log"
 STORE="$ROOT/acp-chats"
 env -i HOME="$H" USER="${USER:-demo}" LOGNAME="${LOGNAME:-demo}" TMPDIR="${TMPDIR:-/tmp/}" LANG=en_US.UTF-8 SHELL=/bin/zsh \
   PATH="$ROOT/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
-  COOOL_ACP_CHATS=1 COOOL_SELFTEST_ACP_STORE="$STORE" \
+  COOOL_SELFTEST_ACP_STORE="$STORE" \
   COOOL_SELFTEST=opencode-chat COOOL_SELFTEST_DIR="$W" COOOL_SELFTEST_SHOTS="$ROOT/shots" COOOL_SELFTEST_LOG="$LOG" \
   COOOL_SELFTEST_SIZE=1280x760 \
   "$ROOT/app/$NAME" >> "$ROOT/logs/app.out" 2>&1 &

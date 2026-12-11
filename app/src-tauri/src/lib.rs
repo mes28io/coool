@@ -889,6 +889,16 @@ fn terminal_launch_ok(provider: Provider) -> Res<()> {
     }
 }
 
+/// A chat starts only on a provider whose chats are on ([`Provider::enabled`]: OpenCode unless `COOOL_ACP_CHATS=0`,
+/// never Antigravity; APP_SPEC "Ladder 3.10"), whatever the caller (the page, coool Remote, a direct command).
+fn chat_launch_ok(provider: Provider) -> Res<()> {
+    if provider.enabled() {
+        Ok(())
+    } else {
+        Err(format!("{} chats are off in this build", provider.name()))
+    }
+}
+
 fn check_launch(provider: Provider, dir: &str) -> Res<()> {
     if !std::path::Path::new(dir).is_dir() {
         return Err(format!("not a folder: {dir}"));
@@ -1032,6 +1042,7 @@ fn start_chat_with(app: &AppHandle, core: &Core, opts: ChatOptions) -> Res<usize
     if opts.safe_commands.is_none() {
         opts.safe_commands = Some(settings::load(core.selftest.as_ref()).safe_commands);
     }
+    chat_launch_ok(opts.provider)?;
     opts.ladder = opts.ladder.map(|l| launch_ladder(core, opts.provider, opts.model.as_deref(), l));
     opts.cwd = private_alias(&expand_tilde(&opts.cwd));
     check_launch(opts.provider, &opts.cwd)?;
@@ -3138,6 +3149,19 @@ mod tests {
             assert!(terminal_launch_ok(p).is_err());
         }
         assert!(terminal_launch_ok(Provider::Claude).is_ok() && terminal_launch_ok(Provider::Codex).is_ok());
+    }
+
+    /// APP_SPEC "Ladder 3.10": `start_chat` (the page, coool Remote, a direct call) refuses Antigravity before
+    /// anything runs; OpenCode starts unless `COOOL_ACP_CHATS=0`; the pickers list the same.
+    #[test]
+    fn the_start_chat_command_starts_opencode_never_antigravity() {
+        let off = std::env::var("COOOL_ACP_CHATS").as_deref() == Ok("0");
+        assert_eq!(chat_launch_ok(Provider::Antigravity).unwrap_err(), "Antigravity chats are off in this build");
+        assert_eq!(chat_launch_ok(Provider::OpenCode).is_ok(), !off);
+        assert!(chat_launch_ok(Provider::Claude).is_ok() && chat_launch_ok(Provider::Codex).is_ok());
+        let listed = Provider::enabled_all();
+        assert!(!listed.contains(&Provider::Antigravity));
+        assert_eq!(listed.contains(&Provider::OpenCode), !off);
     }
 
     fn rest(pending: &[usize]) -> String {

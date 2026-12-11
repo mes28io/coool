@@ -7882,7 +7882,7 @@ scenarios["lane-helper"] = (c: Ctx) => laneHelperScenarios({ dir: c.cfg.dir, log
 scenarios["helper-ask"] = (c: Ctx) => helperAskScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s) })["helper-ask"]();
 // `opencode-chat` (selftestOpenCodeChat.ts, APP_SPEC "Ladder 3.9"): plan and build OpenCode chats inside coool's wall,
 // closed and reopened from coool's own record, then rewound (files only), with the stand-in `opencode`
-// (app/scripts/opencodechat-e2e.sh; debug build, COOOL_ACP_CHATS=1). No model calls. Not in `all`.
+// (app/scripts/opencodechat-e2e.sh; OpenCode chats on, nothing to set). No model calls. Not in `all`.
 scenarios["opencode-chat"] = (c: Ctx) => openCodeChatScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s) })["opencode-chat"]();
 for (const n of ["projectfile", "ship"]) {
   scenarios[n] = (c: Ctx) => shipScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s), invoke: (cmd, a) => invoke(cmd, a) })[n]();

@@ -939,10 +939,10 @@ pub fn acp_reads(home: &str, program: &str) -> String {
     s
 }
 
-/// The ACP form is off where OpenCode chats are ([`coool_core::model::Provider::enabled`]): a release build refuses it
-/// even from a direct caller.
+/// The ACP form is off where OpenCode chats are ([`coool_core::model::Provider::enabled`]: on unless
+/// `COOOL_ACP_CHATS=0`), even for a direct caller.
 pub fn acp_gate(enabled: bool) -> Result<(), String> {
-    if enabled { Ok(()) } else { Err("coool lane wall: OpenCode chats are off in this build".into()) }
+    if enabled { Ok(()) } else { Err("coool lane wall: OpenCode chats are switched off (COOOL_ACP_CHATS=0)".into()) }
 }
 
 /// Whether file descriptor `fd` is a pipe or a socket (an OpenCode chat's stdin: the protocol's requests, never a
@@ -1883,6 +1883,40 @@ x() { l=$1; shift; if "$@" >/dev/null 2>&1; then echo "$l ok"; else echo "$l den
         }
     }
 
+    /// APP_SPEC "Ladder 3.10": the chats' gate is OpenCode's ACP form only. It is open unless `COOOL_ACP_CHATS=0`;
+    /// the ordinary `opencode run` / `agy -p` lanes never consult it; Antigravity has no ACP form at all.
+    #[test]
+    fn the_chats_gate_is_opencodes_acp_form_only() {
+        use coool_core::model::Provider;
+        let off = std::env::var("COOOL_ACP_CHATS").as_deref() == Ok("0");
+        assert_eq!(acp_gate(Provider::OpenCode.enabled()).is_ok(), !off);
+        assert!(!Provider::Antigravity.enabled());
+        let fx = Fx::new("gate");
+        fx.stub(Tool::Opencode, "true");
+        fx.stub(Tool::Antigravity, "true");
+        let dir = fx.proj.to_str().unwrap();
+        let go = |mode: &str, rest: &[&str]| {
+            let mut v = vec![mode, dir, "--"];
+            v.extend(rest);
+            plan(&a(&v), &fx.home, &fx.tmp)
+        };
+        // The lanes: no ACP rules, so the gate is never asked (it is checked only where `acp` is set).
+        for lane in [
+            vec!["opencode", "run", "-m", "opencode-go/glm-5.2", "--dir", dir, "--agent", "plan", "--format", "default", "Review it."],
+            vec!["opencode", "run", "-m", "opencode-go/deepseek-v4-pro", "--dir", dir, "--agent", "build", "--format", "default", "Write it."],
+            vec!["agy", "-p", "Write the parser.", "--model", "gemini-4-hydrogen-low", "--mode", "accept-edits", "--output-format", "text"],
+        ] {
+            assert_eq!(go("workspace-write", &lane).unwrap_or_else(|e| panic!("{lane:?}: {e}")).acp, None, "{lane:?}");
+        }
+        // OpenCode's chat form is the gated one; Antigravity's has no walled form in either mode.
+        assert_eq!(go("read-only", &["opencode", "acp", "--cwd", dir, "--port", "45123"]).unwrap().acp, Some(45123));
+        for mode in ["read-only", "workspace-write"] {
+            for agy in [vec!["agy", "acp"], vec!["agy", "acp", "--cwd", dir, "--port", "45123"], vec!["agy", "--acp"]] {
+                assert!(go(mode, &agy).is_err(), "{mode} {agy:?}");
+            }
+        }
+    }
+
     /// Findings 11-14: Antigravity's and OpenCode's arguments are exactly the lanes' shapes.
     #[test]
     fn the_wrapper_takes_only_the_lanes_arguments() {
@@ -2736,7 +2770,7 @@ r opencode-config "$H/.config/opencode/opencode.json"
         std::os::unix::fs::symlink(&fx.proj, &alias).unwrap();
         let p = go("read-only", &["opencode", "acp", "--cwd", alias.to_str().unwrap(), "--port", "45124"]).unwrap();
         assert_eq!(p.args[3..].iter().map(|x| x.to_string_lossy().into_owned()).collect::<Vec<_>>(), a(&["acp", "--cwd", dir, "--port", "45124"]));
-        // Release builds refuse the form; the gate is checked where it runs.
+        // Where OpenCode chats are switched off the form is refused; the gate is checked where it runs.
         assert!(acp_gate(false).is_err() && acp_gate(true).is_ok());
         // The lane forms carry no ACP rules.
         assert_eq!(go("read-only", &["opencode", "--version"]).unwrap().acp, None);
