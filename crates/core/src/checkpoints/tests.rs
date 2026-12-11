@@ -929,3 +929,22 @@ fn the_token_covers_what_the_confirmation_showed() {
     assert_ne!(t, plan_token("c1", &[f(false)], "files|leaving=2"), "files only");
     assert_ne!(t, plan_token("c1", &[f(true)], "full|leaving=2"), "an outside change shown");
 }
+
+/// Peer review 2 #11: whether Claude Code took a cut is read from the transcript (the first line written after the
+/// rewind goes on from the kept message, or through the dropped prompt), not from a timer; Codex's from its history.
+#[test]
+fn a_cut_is_settled_from_the_transcript() {
+    let l = |uuid: &str, parent: Option<&str>, ty: &str, ts: &str| serde_json::json!({"uuid": uuid, "parentUuid": parent, "type": ty, "timestamp": ts, "message": {"content": "x"}}).to_string();
+    let ms = |s: &str| crate::util::parse_rfc3339_ms(s).unwrap();
+    let base = [l("u1", None, "user", "2026-12-10T10:00:00Z"), l("a1", Some("u1"), "assistant", "2026-12-10T10:00:05Z"), l("u2", Some("a1"), "user", "2026-12-10T10:01:00Z"), l("a2", Some("u2"), "assistant", "2026-12-10T10:01:05Z")];
+    let since = ms("2026-12-10T10:02:00Z");
+    let t = base.join("\n");
+    assert_eq!(claude_cut_taken(t.as_bytes(), "a1", "u2", since), None, "nothing written since: not known yet");
+    let took = format!("{t}\n{}", l("u3", Some("a1"), "user", "2026-12-10T10:03:00Z"));
+    assert_eq!(claude_cut_taken(took.as_bytes(), "a1", "u2", since), Some(true));
+    let whole = format!("{t}\n{}", l("u3", Some("a2"), "user", "2026-12-10T10:03:00Z"));
+    assert_eq!(claude_cut_taken(whole.as_bytes(), "a1", "u2", since), Some(false), "it went on through the dropped turn");
+    let r = br#"{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-2"}}"#;
+    assert!(codex_has_turn(r, "turn-2"));
+    assert!(!codex_has_turn(r, "turn-3"));
+}

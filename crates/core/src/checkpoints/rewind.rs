@@ -1145,7 +1145,48 @@ pub fn claude_cut(transcript: &[u8], at: u64) -> Option<Cut> {
     Some(cut)
 }
 
+/// Whether Claude Code took a cut, from the transcript itself: the first conversation line written at or after
+/// `since` (the rewind) goes on from `keep` (Some(true)) or through the dropped prompt `dropped` (Some(false): it
+/// resumed the whole conversation). None: nothing written since, or its chain can't be followed (not known yet).
+pub fn claude_cut_taken(transcript: &[u8], keep: &str, dropped: &str, since: u64) -> Option<bool> {
+    let mut parents: HashMap<String, Option<String>> = HashMap::new();
+    let mut first: Option<(String, Option<String>)> = None;
+    for line in transcript.split(|&c| c == b'\n') {
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) else { continue };
+        let Some(uuid) = v["uuid"].as_str() else { continue };
+        let parent = v["parentUuid"].as_str().map(str::to_string);
+        parents.insert(uuid.to_string(), parent.clone());
+        let ty = v["type"].as_str().unwrap_or("");
+        let ts = v["timestamp"].as_str().and_then(crate::util::parse_rfc3339_ms).unwrap_or(0);
+        if first.is_none() && ts >= since && matches!(ty, "user" | "assistant") && v["isSidechain"].as_bool() != Some(true) && uuid != dropped {
+            first = Some((uuid.to_string(), parent));
+        }
+    }
+    let (_, mut cur) = first?;
+    for _ in 0..100_000 {
+        let u = cur?;
+        if u == dropped {
+            return Some(false);
+        }
+        if u == keep {
+            return Some(true);
+        }
+        cur = parents.get(&u)?.clone();
+    }
+    None
+}
+
 // ------------------------------------------------------------------------------------------------ Codex
+
+/// Whether Codex's history still has turn `turn` (a reverted turn leaves the thread's durable history: Codex 0.175
+/// "Replace a paginated thread's durable history with the prefix before one turn").
+pub fn codex_has_turn(rollout: &[u8], turn: &str) -> bool {
+    rollout.split(|&c| c == b'\n').any(|line| {
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) else { return false };
+        let p = &v["payload"];
+        [&p["turn_id"], &p["turn_attribution"]["turn_id"], &p["item"]["turn_id"]].iter().any(|x| x.as_str() == Some(turn))
+    })
+}
 
 /// Where a Codex thread is cut to drop a turn and everything after it (`thread/revert {threadId, beforeTurnId}`).
 #[derive(Clone, Debug, PartialEq, Eq)]
