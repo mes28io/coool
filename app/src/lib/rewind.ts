@@ -8,7 +8,7 @@ import { api, type RewindTarget } from "./backend";
 import { queueAgentNote } from "./changeNotes";
 import { type Chat, useChats } from "./chat";
 import { fillDraft } from "./drafts";
-import { type CheckpointsState, filesOnlyNote, type RewindPlan, undoable } from "./rewindRules";
+import { type CheckpointsState, filesOnlyNote, type RewindPlan, stillThere, undoable } from "./rewindRules";
 
 const toast = (t: string, tone: "info" | "error" = "info") => useStore.getState().toast(t, tone);
 
@@ -60,7 +60,7 @@ export async function applyRewind(filesOnly: boolean) {
   if (!a || !t || a.busy) return;
   setAsk(() => ({ busy: true, error: null }));
   try {
-    const r = await api().rewindApply(t, a.at, filesOnly, a.plan?.token);
+    const r = await api().rewindApply(t, a.at, filesOnly, filesOnly ? a.plan?.token_files : a.plan?.token);
     // The files changed while the confirmation was open: nothing was done; it shows what a rewind would do now.
     if (r.changed) {
       setAsk(() => ({ busy: false, plan: r.changed!, error: r.message }));
@@ -68,7 +68,7 @@ export async function applyRewind(filesOnly: boolean) {
     }
     closeRewind();
     // Only the files went back (asked for, or the conversation was left as it is): the agent hears about it.
-    if (filesOnly || (!r.ok && !r.conversation)) queueAgentNote(a.chatId, filesOnlyNote(r.turn, a.text));
+    if (filesOnly || (!r.ok && !r.conversation)) queueAgentNote(a.chatId, filesOnlyNote(r.turn, a.text, stillThere(a.plan, r)));
     else fillDraft(a.chatId, a.text);
     toast(r.message, r.ok ? "info" : "error");
     void refreshCheckpoints(a.chatId);
@@ -93,6 +93,8 @@ export async function undoRewind(chatId: number) {
 }
 
 const watching = new Set<number>();
+/** How many times in a row a chat's pending cut was looked at again (the wait grows: 3 s, then up to 30 s). */
+const tries = new Map<number, number>();
 
 export async function refreshCheckpoints(chatId: number) {
   const c = useChats.getState().chats[chatId];
@@ -102,12 +104,15 @@ export async function refreshCheckpoints(chatId: number) {
     const s = await api().checkpointsState(t);
     useRewind.setState((st) => ({ states: { ...st.states, [chatId]: s } }));
     // The agent hasn't answered a rewind's cut yet: look again until it has (its answer can change the record).
-    if (s.rewinds.some((r) => r.pending) && !watching.has(chatId)) {
+    if (!s.rewinds.some((r) => r.pending)) tries.delete(chatId);
+    else if (!watching.has(chatId)) {
+      const n = tries.get(chatId) ?? 0;
+      tries.set(chatId, n + 1);
       watching.add(chatId);
       setTimeout(() => {
         watching.delete(chatId);
         void refreshCheckpoints(chatId);
-      }, 3000);
+      }, Math.min(30_000, 3000 * 2 ** Math.floor(n / 10)));
     }
   } catch {
     // A build without checkpoints: the card stays as it was.

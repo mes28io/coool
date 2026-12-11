@@ -37,6 +37,7 @@ export const mockRewind = {
         { rel: "notes/todo.md", git_path: "notes/todo.md", action: "leave", added: 0, removed: 0, binary: false, outside: true, why: "made after the last checkpoint, not during the turns being rewound" },
       ],
       token: "mock-plan",
+      token_files: "mock-plan-files",
       // `/legacy` in the folder: a Codex thread in the older format, which can't be reverted.
       conversation_blocked:
         i === 0
@@ -50,7 +51,7 @@ export const mockRewind = {
     const p = await this.plan(t, at);
     await delay(400);
     if (!filesOnly && p.conversation_blocked) throw new Error(p.conversation_blocked);
-    if (token !== p.token) return { ok: false, message: "Files changed since you looked, so nothing was done. This is what a rewind would do now.", written: [], trashed: [], refused: [], conversation: false, turn: p.turn, from: p.ts, to: Date.now(), changed: p };
+    if (token !== (filesOnly ? p.token_files : p.token)) return { ok: false, message: "Files changed since you looked, so nothing was done. This is what a rewind would do now.", written: [], trashed: [], refused: [], conversation: false, turn: p.turn, from: p.ts, to: Date.now(), changed: p };
     const r: Rewound = { turn: p.turn, from: Math.min(p.ts, at), to: Date.now(), files_only: filesOnly, before: "mock-before", target: "mock-target", undone: false };
     rewinds.set(key(t), [...(rewinds.get(key(t)) ?? []), r]);
     const moved = p.files.filter((f) => f.action !== "leave");
