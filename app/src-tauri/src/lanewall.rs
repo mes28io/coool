@@ -1,32 +1,46 @@
 //! The lane wall (APP_SPEC "Ladder 3"): `coool --coool-lane-wall <read-only|workspace-write> <dir> [--] <command…>`
 //! runs a helper lane's command inside the macOS sandbox. OpenCode has no sandbox of its own and its default agent
 //! edits files and runs commands without asking; Antigravity's (`agy`) sandbox is opt-in and covers only its shell
-//! commands. So Ladder only ever offers either behind this wall. The profile is chosen by the command's program
-//! ([`Tool::of`]): the same rules for both, with each tool's own folders and, for Antigravity, its login.
+//! commands. So Ladder only ever offers either behind this wall.
+//!
+//! The wrapper trusts neither its caller nor the lane:
+//! - The home folder is the account's (the password database), never `$HOME`.
+//! - The program must be an installed OpenCode or Antigravity CLI where coool knows to find it (the same file, by
+//!   device and inode; a name alone proves nothing), and that file picks the profile ([`resolve`]).
+//! - Its arguments must be exactly one of the shapes coool's lanes use ([`agy_args`], [`opencode_args`]); anything
+//!   else is refused, `--` included. Antigravity gets its no-commands rule first and stdin is `/dev/null`.
+//! - The environment is built from an allowlist ([`lane_env`]): `HOME` is the real home and `TMPDIR` a fresh private
+//!   folder of the lane's own (never the caller's `$TMPDIR`).
+//! - The folder must be a project: not `/`, the home folder or above it, nothing inside a dot-folder or `~/Library`,
+//!   no secret inside it, not a system or app folder, not inside a `.git` folder ([`plan`]).
 //!
 //! The profile (a pure function of a [`Spec`], built like the 3D engine's in view3d/wall.rs and with its quoting)
 //! starts from `(allow default)` (the network stays open: the model is remote) and takes away, the last matching rule
 //! winning:
-//! - every write, except the temp folders, the tool's own folders (OpenCode: its data, state and cache folders;
-//!   Antigravity: `~/.gemini/antigravity-cli` and `~/.gemini/tmp`, but never its `settings.json`, skills, plugins or
-//!   MCP settings there, where a lane could give its next run more), a few device nodes and, with `workspace-write`,
-//!   the given folder;
-//! - in that folder: git's settings and hooks (`.git/config`, `.git/config.worktree`, `.git/hooks`,
-//!   `.git/info/attributes`), `.gitattributes` and `.gitmodules` anywhere, replacing `.git` or the folder itself, and
-//!   at its top the agents' instructions and settings (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `skills`, `.claude`,
-//!   `.codex`, `.gemini`, `.opencode`, `.agents`, `opencode.json(c)`, `.mcp.json`), in any letter case;
-//! - with `read-only`, every write in the folder, even when it is under a temp folder;
-//! - reading and writing the person's secrets: `~/.ssh`, `~/.aws`, `~/.gnupg`, keychains, the other CLIs' logins
-//!   (`~/.claude`, `~/.codex`, `~/.gemini`), cloud and package credentials, browser profiles, mail and messages, and
-//!   coool's own data folder. For Antigravity, `~/.gemini` (its own state and settings) and the keychain files stay
-//!   readable, since it keeps its Google login in the macOS Keychain; Gemini CLI's old login file there
-//!   (`oauth_creds.json`) does not;
-//! - opening apps, Apple events, the pasteboard service, the SSH and GPG agents' sockets, and (except for
-//!   Antigravity, which reads its login through it) the keychain service. The keychain's own access rules still
-//!   decide which items it may read: another app's items ask the person or are refused. Antigravity
-//!   reads its login by running `/usr/bin/security` (go-keyring), so that program stays runnable; what keeps a lane
-//!   from running it for other items is Antigravity's own permission layer, which the lane command sets to refuse
-//!   every shell command (see `agy_command` in crates/core/src/ladder).
+//! - reading the home folder's own content (everything in it but its dot-folders: Desktop, Documents, other
+//!   projects, `~/Library`) and the account's private temp and cache folders, except the project, its git folders,
+//!   the lane's temp folder, the toolchains' folders a build reads (`~/go`, a few `~/Library` caches and SDKs) and,
+//!   for Antigravity, the keychain files;
+//! - every write, except the lane's private temp folder, the tool's own state folders (never what it would run or
+//!   load as settings next time: binaries, plugins, skills, settings, hooks), a few device nodes and, with
+//!   `workspace-write`, the folder;
+//! - in that folder, at any depth and in any letter case: `.git` (all of it: a lane never writes git's own files),
+//!   `.gitattributes`, `.gitmodules`, the agents' instructions and settings (`CLAUDE.md`, `CLAUDE.local.md`,
+//!   `AGENTS.md`, `AGENTS.override.md`, `GEMINI.md`, `.claude`, `.codex`, `.gemini`, `.opencode`, `.agents`,
+//!   `.cursor`, `opencode.json(c)`, `.mcp.json`, `coool.json`, …), the hook runners' folders (`.husky`,
+//!   `.githooks`, lefthook, pre-commit), `.vscode`, `skills` at the top, and the folder itself;
+//! - with `read-only`, every write in the folder;
+//! - reading and writing the person's secrets (canonical: a symlinked `~/.ssh` is covered where it points):
+//!   `~/.ssh`, `~/.aws`, `~/.gnupg`, keychains, the other CLIs' logins (`~/.claude`, `~/.codex`, `~/.gemini` for
+//!   OpenCode, OpenCode's folders for Antigravity), cloud and package credentials, shell histories, browsers, mail,
+//!   accounts and coool's own folders. For Antigravity, its own state under `~/.gemini` and the keychain files stay
+//!   readable, since it keeps its Google login there;
+//! - terminals, opening apps, Apple events, submitting launchd jobs (and running `launchctl`), signalling processes
+//!   outside the lane, the pasteboard and (except for Antigravity, which reads its login through it) the keychain
+//!   services, and every unix socket but the system resolver's and the lane's own (no tmux, Docker, SSH or GPG agents).
+//!   Antigravity reads its login by running `/usr/bin/security` (go-keyring), so that program stays runnable; what
+//!   keeps a lane from running it for other items is Antigravity's own permission layer, which the wrapper sets to
+//!   refuse every shell command ([`AGY_SETTINGS`]).
 //!
 //! Every path is canonical and written as an escaped string ([`crate::view3d::wall::sb_str`]): a folder named with
 //! quotes and parentheses can't end its string and add a rule; a path that can't be written safely is refused.
@@ -37,10 +51,48 @@ use std::path::{Path, PathBuf};
 
 pub const FLAG: &str = coool_core::lanes::WALL_FLAG;
 
-/// The agents' instructions and settings at the top of a folder: never written by a lane.
-pub const NOTES: &[&str] = &["CLAUDE.md", "AGENTS.md", "GEMINI.md", "skills", ".claude", ".codex", ".gemini", ".opencode", ".agents", "opencode.json", "opencode.jsonc", ".mcp.json"];
+/// In the folder, at any depth and in any letter case: never written (git's own files and what git, the agents, the
+/// hook runners and the editor read as instructions or run by themselves).
+pub const NOTES: &[&str] = &[
+    ".git",
+    ".gitattributes",
+    ".gitmodules",
+    "CLAUDE.md",
+    "CLAUDE.local.md",
+    "AGENTS.md",
+    "AGENTS.override.md",
+    "GEMINI.md",
+    ".claude",
+    ".codex",
+    ".gemini",
+    ".opencode",
+    ".agents",
+    ".agent",
+    ".cursor",
+    ".cursorrules",
+    ".windsurf",
+    ".windsurfrules",
+    ".clinerules",
+    ".github/copilot-instructions.md",
+    "opencode.json",
+    "opencode.jsonc",
+    ".mcp.json",
+    "coool.json",
+    ".husky",
+    ".githooks",
+    "lefthook.yml",
+    "lefthook.yaml",
+    ".lefthook.yml",
+    ".lefthook.yaml",
+    "lefthook-local.yml",
+    ".lefthook",
+    ".pre-commit-config.yaml",
+    ".vscode",
+];
+/// At the folder's top only (a `skills` folder deeper down is ordinary code).
+pub const TOP_NOTES: &[&str] = &["skills"];
 
-/// Under the home folder: never read or written (secrets, the other CLIs' logins, browsers, coool's own data).
+/// Under the home folder: never read or written (secrets, the other CLIs' logins, browsers, coool's own folders).
 pub const SECRETS: &[&str] = &[
     ".ssh",
     ".aws",
@@ -51,22 +103,56 @@ pub const SECRETS: &[&str] = &[
     ".netrc",
     ".git-credentials",
     ".npmrc",
+    ".yarnrc",
+    ".yarnrc.yml",
     ".pypirc",
+    ".pgpass",
+    ".my.cnf",
+    ".boto",
+    ".s3cfg",
+    ".oci",
     ".password-store",
     ".claude",
-    ".claude.json",
     ".codex",
     ".gemini",
+    ".config/claude",
+    ".config/git/credentials",
     ".config/gcloud",
     ".config/gh",
     ".config/hub",
     ".config/op",
+    ".config/configstore",
+    ".config/stripe",
+    ".config/doctl",
+    ".config/netlify",
+    ".config/supabase",
+    ".supabase",
+    ".vercel",
+    ".netlify",
+    ".fly",
+    ".wrangler",
+    ".terraform.d",
+    ".cargo/credentials",
+    ".cargo/credentials.toml",
+    ".gem/credentials",
+    ".m2/settings.xml",
+    ".m2/settings-security.xml",
+    ".gradle/gradle.properties",
+    ".composer/auth.json",
+    ".config/composer/auth.json",
+    ".android/adbkey",
+    ".Trash",
+    ".local/share/fish/fish_history",
     "Library/Keychains",
     "Library/Cookies",
+    "Library/HTTPStorages",
     "Library/Safari",
     "Library/Mail",
     "Library/Messages",
+    "Library/Accounts",
+    "Library/Containers",
     "Library/Group Containers",
+    "Library/Mobile Documents",
     "Library/Application Support/Google",
     "Library/Application Support/Chromium",
     "Library/Application Support/BraveSoftware",
@@ -74,21 +160,64 @@ pub const SECRETS: &[&str] = &[
     "Library/Application Support/Arc",
     "Library/Application Support/Firefox",
     "Library/Application Support/com.operasoftware.Opera",
+    "Library/Application Support/AddressBook",
+    "Library/Application Support/com.apple.TCC",
+    "Library/Application Support/1Password",
+    "Library/Application Support/com.vercel.cli",
+    // coool's own folders: approvals, settings, chats, logs.
     "Library/Application Support/coool",
-    // coool's real data folder (the bundle id): approvals, settings, chats.
     "Library/Application Support/sh.coool.app",
+    "Library/Preferences/sh.coool.app.plist",
+    "Library/Caches/sh.coool.app",
+    "Library/Logs/sh.coool.app",
+    "Library/WebKit/sh.coool.app",
 ];
+/// Under the home folder, every name starting so (backups, histories, sessions, `.env.local`…): never read or written.
+pub const SECRET_PREFIXES: &[&str] = &[".claude.json", ".env", ".zsh_history", ".zsh_sessions", ".bash_history", ".bash_sessions", ".python_history", ".node_repl_history", ".psql_history", ".mysql_history", ".sqlite_history", ".lesshst", ".viminfo"];
 
 /// OpenCode's own folders under the home folder (its database, logs, snapshots, tool output, cache): writable.
 pub const OWN: &[&str] = &[".local/share/opencode", ".local/state/opencode", ".cache/opencode"];
-/// Antigravity's own folders under the home folder (its state, conversations and scratch): writable.
-pub const AGY_OWN: &[&str] = &[".gemini/antigravity-cli", ".gemini/tmp"];
-/// Inside those, what a lane must never write: its settings (permission rules), skills, plugins and MCP settings.
-pub const AGY_KEEP: &[&str] = &[".gemini/antigravity-cli/settings.json", ".gemini/antigravity-cli/skills", ".gemini/antigravity-cli/plugins", ".gemini/antigravity-cli/mcp_config.json"];
-/// Gemini CLI's old sign-in files: never readable from an Antigravity lane.
-pub const AGY_SECRETS: &[&str] = &[".gemini/oauth_creds.json", ".gemini/google_accounts.json"];
+/// Inside those, what a lane must never write: what OpenCode runs or loads next time (its downloaded programs,
+/// packages, its login).
+pub const OWN_KEEP: &[&str] = &[".local/share/opencode/bin", ".cache/opencode/bin", ".local/share/opencode/auth.json", ".local/share/opencode/mcp-auth.json", ".cache/opencode/package.json", ".cache/opencode/bun.lock", ".cache/opencode/bun.lockb"];
+/// OpenCode's folders as Antigravity's secrets (its login and its conversations).
+pub const OPENCODE_SECRETS: &[&str] = &[".local/share/opencode", ".local/state/opencode", ".cache/opencode", ".config/opencode"];
 
-/// Which lane runs in the wall (from the command's program).
+/// Antigravity's state folder.
+pub const AGY_HOME: &str = ".gemini/antigravity-cli";
+/// Inside it, the folders a run writes (conversations, logs, caches): writable. Nothing else there is (its
+/// settings, skills, plugins, MCP settings, built-ins, programs and updater stay as they are).
+pub const AGY_STATE: &[&str] = &["brain", "cache", "conversations", "crashes", "log", "presence", "implicit"];
+/// Its top-level state files (and their journal or temp siblings): writable.
+pub const AGY_STATE_FILES: &[&str] = &["conversation_summaries.db", "jetbox_summaries_proto.pb", "jetski_state.pbtxt", "last_check.timestamp", "cli.log", "installation_id", "antigravity-oauth-token"];
+/// Under `~/.gemini`, never readable from an Antigravity lane: Gemini CLI's login and settings, the browser
+/// profile, API keys.
+pub const AGY_SECRETS: &[&str] = &[".gemini/oauth_creds.json", ".gemini/google_accounts.json", ".gemini/.env", ".gemini/settings.json", ".gemini/antigravity-browser-profile"];
+
+/// Read by builds and toolchains though they are in the home folder's own content: readable (never written).
+pub const TOOLCHAINS: &[&str] = &[
+    "go",
+    "Library/Caches/go-build",
+    "Library/Caches/pip",
+    "Library/Caches/pypoetry",
+    "Library/Caches/Yarn",
+    "Library/Caches/pnpm",
+    "Library/Caches/node-gyp",
+    "Library/Caches/ms-playwright",
+    "Library/Caches/deno",
+    "Library/Caches/typescript",
+    "Library/Caches/Homebrew",
+    "Library/Caches/CocoaPods",
+    "Library/Caches/org.swift.swiftpm",
+    "Library/Developer/Xcode",
+    "Library/Developer/Toolchains",
+    "Library/Python",
+    "Library/pnpm",
+    "Library/Android/sdk",
+    "Library/org.swift.swiftpm",
+];
+
+/// Which lane runs in the wall.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     Opencode,
@@ -96,10 +225,49 @@ pub enum Tool {
 }
 
 impl Tool {
-    /// `agy` (by its file name): Antigravity; anything else gets OpenCode's profile.
-    pub fn of(program: &str) -> Tool {
-        if program.rsplit('/').next() == Some("agy") { Tool::Antigravity } else { Tool::Opencode }
+    fn name(self) -> &'static str {
+        match self {
+            Tool::Opencode => "opencode",
+            Tool::Antigravity => "agy",
+        }
     }
+    /// Where coool knows each CLI's installer puts it (the home folder's first, then Homebrew's).
+    pub fn installs(self, home: &Path) -> Vec<PathBuf> {
+        let rel: &[&str] = match self {
+            Tool::Opencode => &[".opencode/bin/opencode", ".local/bin/opencode", ".bun/bin/opencode", ".npm-global/bin/opencode"],
+            Tool::Antigravity => &[".local/bin/agy"],
+        };
+        let mut v: Vec<PathBuf> = rel.iter().map(|r| home.join(r)).collect();
+        v.extend(["/opt/homebrew/bin", "/usr/local/bin"].iter().map(|d| Path::new(d).join(self.name())));
+        v
+    }
+}
+
+/// The program a lane names, resolved: `agy` or `opencode` (exactly) is the first installed copy coool knows; an
+/// absolute path must be one of those same files (device and inode, so neither a symlink nor a name in another
+/// letter case decides). Anything else is refused. Returns the tool and the canonical file to run.
+pub fn resolve(program: &str, home: &Path) -> Result<(Tool, PathBuf), String> {
+    use std::os::unix::fs::MetadataExt;
+    let tools = [Tool::Opencode, Tool::Antigravity];
+    let installed = |t: Tool| -> Vec<PathBuf> { t.installs(home).into_iter().filter(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)).collect() };
+    let refuse = || format!("coool lane wall: {program} is not an installed OpenCode or Antigravity CLI (give `opencode` or `agy`)");
+    if !program.contains('/') {
+        let t = tools.into_iter().find(|t| t.name() == program).ok_or_else(refuse)?;
+        let p = installed(t).into_iter().next().ok_or_else(|| format!("coool lane wall: {program} is not installed where coool looks for it"))?;
+        return Ok((t, canonical(&p)));
+    }
+    if !program.starts_with('/') {
+        return Err(refuse());
+    }
+    let m = std::fs::metadata(program).map_err(|_| refuse())?;
+    for t in tools {
+        for p in installed(t) {
+            if std::fs::metadata(&p).is_ok_and(|n| n.dev() == m.dev() && n.ino() == m.ino()) {
+                return Ok((t, canonical(&p)));
+            }
+        }
+    }
+    Err(refuse())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,9 +277,14 @@ pub struct Spec {
     pub write: bool,
     /// The project or worktree, canonical.
     pub dir: String,
+    /// The account's home folder, canonical.
     pub home: String,
-    /// The temp folders, canonical.
-    pub temp: Vec<String>,
+    /// The lane's own temp folder (its `TMPDIR`), canonical.
+    pub tmp: String,
+    /// The account's private temp and cache folders (`/private/var/folders/xx/yyyy`), closed to reading.
+    pub private: Option<String>,
+    /// A worktree's git folders outside the folder (its gitdir and the common `.git`): readable.
+    pub git: Vec<String>,
 }
 
 fn under(base: &str, rel: &str) -> String {
@@ -122,32 +295,59 @@ fn depth(p: &str) -> usize {
     p.split('/').filter(|c| !c.is_empty()).count()
 }
 
+/// A name as a regex in any letter case, its dots literal.
+fn cire(n: &str) -> String {
+    ci(n).replace('.', "[.]")
+}
+
+/// `p` and, when a symlink makes it another place, that place too.
+fn with_target(p: String) -> Vec<String> {
+    let c = canonical(Path::new(&p)).to_string_lossy().trim_end_matches('/').to_string();
+    if c != p && !c.is_empty() { vec![p, c] } else { vec![p] }
+}
+
 impl Spec {
+    /// The tool's own folders it may write in.
     pub fn own(&self) -> Vec<String> {
-        let own = match self.tool {
-            Tool::Opencode => OWN,
-            Tool::Antigravity => AGY_OWN,
-        };
-        own.iter().map(|o| under(&self.home, o)).collect()
+        match self.tool {
+            Tool::Opencode => OWN.iter().map(|o| under(&self.home, o)).collect(),
+            Tool::Antigravity => AGY_STATE.iter().map(|o| under(&self.home, &format!("{AGY_HOME}/{o}"))).collect(),
+        }
     }
     /// What the lane may not write even inside its own folders.
     pub fn keep(&self) -> Vec<String> {
         match self.tool {
-            Tool::Opencode => Vec::new(),
-            Tool::Antigravity => AGY_KEEP.iter().map(|o| under(&self.home, o)).collect(),
+            Tool::Opencode => OWN_KEEP.iter().map(|o| under(&self.home, o)).collect(),
+            Tool::Antigravity => Vec::new(),
         }
     }
     /// Antigravity reads its login through the keychain.
     pub fn keychain(&self) -> bool {
         self.tool == Tool::Antigravity
     }
+    /// Never read nor written, each also where a symlink points.
     pub fn secrets(&self) -> Vec<String> {
         let open: &[&str] = if self.keychain() { &[".gemini", "Library/Keychains"] } else { &[] };
-        let mut v: Vec<String> = SECRETS.iter().filter(|s| !open.contains(s)).map(|s| under(&self.home, s)).collect();
+        let mut rel: Vec<&str> = SECRETS.iter().copied().filter(|s| !open.contains(s)).collect();
         if self.keychain() {
-            v.extend(AGY_SECRETS.iter().map(|s| under(&self.home, s)));
-        } else {
+            rel.extend(AGY_SECRETS);
+            rel.extend(OPENCODE_SECRETS);
+        }
+        let mut v: Vec<String> = rel.iter().flat_map(|s| with_target(under(&self.home, s))).collect();
+        if !self.keychain() {
             v.push("/Library/Keychains".into());
+        }
+        v.sort();
+        v.dedup();
+        v
+    }
+    /// Readable though in the home folder's own content.
+    pub fn reads(&self) -> Vec<String> {
+        let mut v = vec![self.dir.clone(), self.tmp.clone()];
+        v.extend(self.git.iter().cloned());
+        v.extend(TOOLCHAINS.iter().map(|t| under(&self.home, t)));
+        if self.keychain() {
+            v.push(under(&self.home, "Library/Keychains"));
         }
         v
     }
@@ -155,74 +355,165 @@ impl Spec {
 
 /// The SBPL profile for `s`.
 pub fn profile(s: &Spec) -> String {
-    let mut p = String::from("(version 1)\n(allow default)\n\n;; Writes: nowhere, except these.\n(deny file-write*)\n(allow file-write*\n");
-    let mut w: Vec<Option<String>> = s.temp.iter().map(|t| sub(t)).collect();
+    let mut p = String::from("(version 1)\n(allow default)\n");
+    let home_n = depth(&s.home);
+    // Reads.
+    p.push_str("\n;; Reads: not the home folder's own content (all but its dot-folders), nor the account's private temp and\n;; caches; the project, its git folders, the lane's temp folder and the toolchains' folders open again.\n");
+    if let Some(h) = sub(&s.home) {
+        p.push_str(&format!("(deny file-read-data (require-all {h} (regex #\"^{}/[^.]\")))\n", levels(home_n)));
+    }
+    if let Some(x) = s.private.as_deref().and_then(sub) {
+        p.push_str(&format!("(deny file-read-data {x})\n"));
+    }
+    p.push_str("(allow file-read-data\n");
+    p.push_str(&join(s.reads().iter().map(|r| sub(r)).collect()));
+    p.push_str(")\n");
+    // Writes.
+    p.push_str("\n;; Writes: nowhere, except these.\n(deny file-write*)\n(allow file-write*\n");
+    let mut w: Vec<Option<String>> = vec![sub(&s.tmp)];
     w.extend(s.own().iter().map(|o| sub(o)));
+    if s.tool == Tool::Antigravity
+        && let Some(a) = sub(&under(&s.home, AGY_HOME))
+    {
+        // Its top-level state files (exact names: an allow in another letter case only refuses more).
+        let names: Vec<String> = AGY_STATE_FILES.iter().map(|n| n.replace('.', "[.]")).collect();
+        w.push(Some(format!("(require-all {a} (regex #\"^{}/[.]gemini/antigravity-cli/({})[^/]*$\"))", levels(home_n), names.join("|"))));
+    }
     if s.write {
         w.push(sub(&s.dir));
     }
-    for dev in ["/dev/null", "/dev/zero", "/dev/random", "/dev/urandom", "/dev/tty", "/dev/dtracehelper"] {
+    for dev in ["/dev/null", "/dev/zero", "/dev/random", "/dev/urandom", "/dev/dtracehelper"] {
         w.push(lit(dev));
     }
-    w.push(Some(String::from("(regex #\"^/dev/(fd/[0-9]+|ttys[0-9]+)$\")")));
+    w.push(Some(String::from("(regex #\"^/dev/fd/[0-9]+$\")")));
     p.push_str(&join(w));
     p.push_str(")\n");
-    if !s.write
-        && let Some(d) = sub(&s.dir)
-    {
-        p.push_str(";; Read-only: nothing in the folder, even under a temp folder.\n");
-        p.push_str(&format!("(deny file-write* {d})\n"));
-    }
-    if let (Some(d), Some(dl)) = (sub(&s.dir), lit(&s.dir)) {
-        let git = ci(".git").replace('.', "[.]");
-        let names: Vec<String> = NOTES.iter().map(|n| ci(n).replace('.', "[.]")).collect();
-        p.push_str(";; In the folder: never git's settings, hooks or attributes, the folder or its `.git` replaced, nor the agents'\n;; instructions and settings at its top (any letter case: the volume ignores case).\n(deny file-write*\n");
-        p.push_str(&format!("  {dl}\n"));
-        if let Some(g) = lit(&under(&s.dir, ".git")) {
-            p.push_str(&format!("  {g}\n"));
-        }
-        p.push_str(&format!("  (require-all {d} (regex #\"/{git}/({}|{}[.]{}|{}|{}/{})(/|$)\"))\n", ci("config"), ci("config"), ci("worktree"), ci("hooks"), ci("info"), ci("attributes")));
-        p.push_str(&format!("  (require-all {d} (regex #\"/{git}({}|{})(/|$)\"))\n", ci("attributes"), ci("modules")));
-        p.push_str(&format!("  (require-all {d} (regex #\"^{}/({})(/|$)\"))\n", levels(depth(&s.dir)), names.join("|")));
-        p.push_str(")\n");
-    }
     let keep = s.keep();
     if !keep.is_empty() {
-        p.push_str(";; In the tool's own folders: never its settings, skills, plugins or MCP settings.\n(deny file-write*\n");
+        p.push_str(";; In the tool's own folders: never what it runs or loads next time.\n(deny file-write*\n");
         p.push_str(&join(keep.iter().map(|k| sub(k)).collect()));
+        if let Some(a) = sub(&s.home) {
+            let n = levels(home_n);
+            // Packages anywhere there; git hooks (but git's samples) in its snapshot repositories.
+            p.push_str(&format!("  (require-all {a} (regex #\"^{n}/[.](local/share|local/state|cache)/opencode/(.*/)?node_modules(/|$)\"))\n"));
+            p.push_str(&format!("  (require-all {a} (regex #\"^{n}/[.]local/share/opencode/snapshot/(.*/)?hooks/[^/]+\") (require-not (regex #\"/hooks/[^/]+[.]sample$\")))\n"));
+            p.push_str(")\n");
+            // A snapshot repository, its settings and hooks folder: created once by git, never changed, removed or
+            // replaced afterwards (a folder moved away and another moved in would bring its own).
+            p.push_str(&format!("(deny file-write-data file-write-unlink (require-all {a} (regex #\"^{n}/[.]local/share/opencode/snapshot((/[^/]+)?/[^/]+(/(config|commondir|hooks|info|info/attributes))?)?$\")))\n"));
+        } else {
+            p.push_str(")\n");
+        }
+    }
+    if let (Some(d), Some(dl)) = (sub(&s.dir), lit(&s.dir)) {
+        let n = levels(depth(&s.dir));
+        let any: Vec<String> = NOTES.iter().map(|x| cire(x)).collect();
+        let top: Vec<String> = TOP_NOTES.iter().map(|x| cire(x)).collect();
+        p.push_str(";; In the folder, at any depth and in any letter case (the volume ignores case): never git's own files, the\n;; agents' instructions and settings or the hook runners'; never the folder itself replaced.\n(deny file-write*\n");
+        p.push_str(&format!("  {dl}\n"));
+        // One regex per few names: the sandbox refuses one regex holding them all ("Error reading string").
+        for chunk in any.chunks(4) {
+            p.push_str(&format!("  (require-all {d} (regex #\"^{n}(/[^/]+)*/({})(/|$)\"))\n", chunk.join("|")));
+        }
+        p.push_str(&format!("  (require-all {d} (regex #\"^{n}/({})(/|$)\"))\n", top.join("|")));
         p.push_str(")\n");
+        if !s.write {
+            p.push_str(";; Read-only: nothing in the folder.\n");
+            p.push_str(&format!("(deny file-write* {d})\n"));
+        }
     }
     p.push_str("\n;; The person's secrets: neither read nor written.\n(deny file-read* file-write*\n");
-    p.push_str(&join(s.secrets().iter().map(|x| sub(x)).collect()));
-    p.push_str(")\n\n;; Reaching other programs and the person's apps.\n(deny lsopen)\n(deny appleevent-send)\n");
-    if s.keychain() {
-        p.push_str(";; Its login is in the Keychain: the keychain service stays reachable (its own access rules apply).\n(deny mach-lookup\n  (global-name \"com.apple.pasteboard.1\")\n)\n");
-    } else {
-        p.push_str("(deny mach-lookup\n  (global-name \"com.apple.SecurityServer\")\n  (global-name \"com.apple.securityd\")\n  (global-name \"com.apple.pasteboard.1\")\n)\n");
+    let mut sec: Vec<Option<String>> = s.secrets().iter().map(|x| sub(x)).collect();
+    if let Some(h) = sub(&s.home) {
+        let pre: Vec<String> = SECRET_PREFIXES.iter().map(|x| cire(x)).collect();
+        sec.push(Some(format!("(require-all {h} (regex #\"^{}/({})[^/]*(/|$)\"))", levels(home_n), pre.join("|"))));
     }
-    p.push_str(";; The SSH and GPG agents, wherever they listen.\n(deny network-outbound (remote unix-socket\n  (regex #\"^/private/(var/run|tmp|var/tmp|var/folders/[^/]+/[^/]+/[^/]+)/com\\.apple\\.launchd\\.\")\n  (regex #\"/ssh-[^/]+/agent\\.[0-9]+$\")\n  (regex #\"/(S\\.gpg-agent[^/]*|S\\.keyboxd|agent\\.sock|ssh-agent\\.sock|ssh_auth_sock)$\")\n))\n");
+    p.push_str(&join(sec));
+    p.push_str(")\n");
+    p.push_str("\n;; No terminal: neither the lane's nor any other.\n(deny file-read* file-write* file-ioctl (regex #\"^/dev/(tty|ttys[0-9]+|ttyp[0-9a-f]|pty[p-w][0-9a-f]|ptmx)$\"))\n");
+    p.push_str("\n;; Reaching other programs and the person's apps and session.\n(deny lsopen)\n(deny appleevent-send)\n(deny job-creation)\n(deny process-exec (literal \"/bin/launchctl\") (literal \"/usr/bin/osascript\") (literal \"/usr/bin/open\"))\n(deny signal)\n(allow signal (target same-sandbox))\n");
+    let mut mach = vec!["com.apple.pasteboard.1"];
+    if !s.keychain() {
+        mach.extend(["com.apple.SecurityServer", "com.apple.securityd", "com.apple.securityd.xpc", "com.apple.secd", "com.apple.security.octagon", "com.apple.security.sos", "com.apple.security.cloudkeychainproxy3", "com.apple.security.keychainsyncingoveridsproxy", "com.apple.security.keychain-sharing"]);
+    } else {
+        p.push_str(";; Its login is in the Keychain: the keychain services stay reachable (their own access rules apply).\n");
+    }
+    p.push_str("(deny mach-lookup\n");
+    for m in mach {
+        p.push_str(&format!("  (global-name \"{m}\")\n"));
+    }
+    p.push_str(")\n");
+    p.push_str(";; Unix sockets: only the system resolver's and the lane's own (no tmux, Docker, SSH or GPG agents).\n(deny network-outbound (remote unix-socket))\n(allow network-outbound\n  (remote unix-socket (path-literal \"/private/var/run/mDNSResponder\"))\n");
+    if let Some(t) = sub(&s.tmp) {
+        p.push_str(&format!("  (remote unix-socket {t})\n"));
+    }
+    p.push_str(")\n");
     p
 }
 
-/// The temp folders a lane may write: `$TMPDIR` (and its per-user parent, where caches go), `/private/tmp`,
-/// `/private/var/tmp`.
-fn temp_dirs() -> Vec<String> {
-    let mut v = vec!["/private/tmp".to_string(), "/private/var/tmp".to_string()];
-    let t = canonical(&std::env::temp_dir());
-    v.push(t.to_string_lossy().trim_end_matches('/').to_string());
-    // `/private/var/folders/xx/yyyy/T` -> `/private/var/folders/xx/yyyy/C` (caches) as well.
-    if t.starts_with("/private/var/folders")
-        && let Some(par) = t.parent()
-    {
-        v.push(par.join("C").to_string_lossy().into_owned());
+/// The account's home folder, from the password database (never `$HOME`, which the caller sets).
+pub fn real_home() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: getpwuid_r fills `pwd` with pointers into `buf`, which outlives their use here.
+    unsafe {
+        let mut pwd: libc::passwd = std::mem::zeroed();
+        let mut buf = vec![0 as libc::c_char; 16384];
+        let mut out: *mut libc::passwd = std::ptr::null_mut();
+        let r = libc::getpwuid_r(libc::getuid(), &mut pwd, buf.as_mut_ptr(), buf.len(), &mut out);
+        if r != 0 || out.is_null() || pwd.pw_dir.is_null() {
+            return None;
+        }
+        let d = std::ffi::CStr::from_ptr(pwd.pw_dir).to_bytes();
+        (!d.is_empty()).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(d)))
     }
-    v.sort();
-    v.dedup();
-    v
 }
 
-/// Whether an environment variable may reach the lane: not one that can carry a secret or reach the person's
-/// session (keys, tokens, passwords, the SSH agent, cloud credentials, coool's own).
+/// The account's own temp folder (`/private/var/folders/xx/yyyy/T`), from the system (never `$TMPDIR`).
+#[cfg(target_os = "macos")]
+pub fn user_temp() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut buf = vec![0u8; 1024];
+    // SAFETY: confstr writes at most `buf.len()` bytes, NUL-terminated.
+    let n = unsafe { libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, buf.as_mut_ptr() as *mut libc::c_char, buf.len()) };
+    if n == 0 || n > buf.len() {
+        return None;
+    }
+    let s = std::ffi::CStr::from_bytes_until_nul(&buf).ok()?.to_bytes();
+    let p = canonical(Path::new(std::ffi::OsStr::from_bytes(s)));
+    p.starts_with("/private/var/folders").then_some(p)
+}
+#[cfg(not(target_os = "macos"))]
+pub fn user_temp() -> Option<PathBuf> {
+    None
+}
+
+/// The account's private temp and cache folders (the parent of [`user_temp`]).
+fn private_root() -> Option<String> {
+    user_temp().and_then(|t| t.parent().map(|p| p.to_string_lossy().into_owned()))
+}
+
+const LANE_TMP: &str = "coool-lane-";
+
+/// A fresh private temp folder for one lane, in the account's temp folder (mode 700). Old ones (two days) go.
+pub fn lane_temp() -> Result<PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let t = user_temp().ok_or("coool lane wall: no temp folder for this account")?;
+    if let Ok(rd) = std::fs::read_dir(&t) {
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 86400);
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with(LANE_TMP) && e.metadata().is_ok_and(|m| m.is_dir() && m.modified().is_ok_and(|x| x < old)) {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let d = t.join(format!("{LANE_TMP}{}-{nanos}", std::process::id()));
+    std::fs::DirBuilder::new().mode(0o700).create(&d).map_err(|e| format!("coool lane wall: can't make the lane's temp folder: {e}"))?;
+    Ok(canonical(&d))
+}
+
+/// Whether an environment variable may reach a project's setup commands (projectfile.rs): not one that can carry a
+/// secret or reach the person's session. The lane itself gets only [`lane_env`]'s allowlist.
 pub fn env_ok(k: &str) -> bool {
     let u = k.to_ascii_uppercase();
     let secret = ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "COOKIE", "AUTH"].iter().any(|w| u.contains(w));
@@ -230,19 +521,66 @@ pub fn env_ok(k: &str) -> bool {
     !secret && !session
 }
 
+/// The variables a lane gets from its caller, by name; everything else is dropped.
+pub const ENV_KEEP: &[&str] = &[
+    "PATH", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "COLORTERM", "NO_COLOR", "TZ", "__CF_USER_TEXT_ENCODING", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE",
+    "CARGO_HOME", "RUSTUP_HOME", "GOPATH", "GOROOT", "JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "NVM_DIR", "PNPM_HOME", "BUN_INSTALL", "VOLTA_HOME", "PYENV_ROOT", "DEVELOPER_DIR",
+];
+/// Proxies pass only without a user or password in them.
+pub const ENV_PROXY: &[&str] = &["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"];
+
+/// The lane's environment: the allowlisted variables from `parent`, `HOME` the account's real home and `TMPDIR` the
+/// lane's own temp folder, whatever the caller said.
+pub fn lane_env(parent: impl Iterator<Item = (OsString, OsString)>, s: &Spec) -> Vec<(OsString, OsString)> {
+    let mut out: Vec<(OsString, OsString)> = parent
+        .filter(|(k, v)| {
+            let k = k.to_string_lossy();
+            ENV_KEEP.contains(&k.as_ref()) || k.starts_with("LC_") || (ENV_PROXY.contains(&k.as_ref()) && !v.to_string_lossy().contains('@'))
+        })
+        .collect();
+    out.push(("HOME".into(), s.home.clone().into()));
+    out.push(("TMPDIR".into(), format!("{}/", s.tmp).into()));
+    out
+}
+
 /// What the wrapper runs.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Plan {
     pub cwd: PathBuf,
+    /// `sandbox-exec`'s arguments: the profile, then the program and its arguments.
     pub args: Vec<OsString>,
     pub spec: Spec,
 }
 
-/// Reads the wrapper's arguments (after the flag): `<read-only|workspace-write> <dir> [--] <command…>`. Refuses a
-/// folder that doesn't exist, the home folder or one above it, `/`, a folder among the secrets, or a path the
-/// profile can't hold.
-pub fn plan(args: &[String], home: &Path) -> Result<Plan, String> {
-    let usage = || format!("usage: coool {FLAG} <read-only|workspace-write> <dir> [--] <command…>");
+fn inside(a: &str, b: &str) -> bool {
+    a == b || a.starts_with(&format!("{}/", b.trim_end_matches('/')))
+}
+
+/// A worktree's git folders outside it (`.git` is a file naming its gitdir; that names the common `.git`), when they
+/// are plainly git folders.
+fn git_dirs(dir: &str) -> Vec<String> {
+    let f = Path::new(dir).join(".git");
+    let Ok(text) = std::fs::read_to_string(&f) else {
+        return Vec::new();
+    };
+    let Some(g) = text.lines().next().and_then(|l| l.strip_prefix("gitdir:")).map(str::trim) else {
+        return Vec::new();
+    };
+    let gd = canonical(&Path::new(dir).join(g));
+    let common = std::fs::read_to_string(gd.join("commondir")).map(|c| canonical(&gd.join(c.trim()))).unwrap_or_else(|_| gd.clone());
+    let is_git = common.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().ends_with(".git"));
+    if !is_git || !gd.starts_with(&common) {
+        return Vec::new();
+    }
+    let (gd, common) = (gd.to_string_lossy().into_owned(), common.to_string_lossy().into_owned());
+    if inside(&gd, dir) { Vec::new() } else { vec![common] }
+}
+
+/// Reads the wrapper's arguments (after the flag): `<read-only|workspace-write> <dir> [--] <program> <args…>`, for
+/// the account whose home is `home`, with `tmp` the lane's own temp folder. Refuses a folder that isn't a project
+/// (see the module's notes), a program that isn't an installed lane CLI, and arguments that aren't a lane's.
+pub fn plan(args: &[String], home: &Path, tmp: &Path) -> Result<Plan, String> {
+    let usage = || format!("usage: coool {FLAG} <read-only|workspace-write> <dir> [--] <opencode|agy> <args…>");
     let write = match args.first().map(String::as_str) {
         Some("read-only") => false,
         Some("workspace-write") => true,
@@ -261,28 +599,41 @@ pub fn plan(args: &[String], home: &Path) -> Result<Plan, String> {
         return Err(format!("coool lane wall: {raw} is not a folder (give an absolute path that exists)"));
     }
     let dir = canonical(d).to_string_lossy().trim_end_matches('/').to_string();
-    let home = canonical(home).to_string_lossy().trim_end_matches('/').to_string();
-    if sb_str(&dir).is_none() || sb_str(&home).is_none() {
+    let home_s = canonical(home).to_string_lossy().trim_end_matches('/').to_string();
+    let tmp_s = canonical(tmp).to_string_lossy().trim_end_matches('/').to_string();
+    if sb_str(&dir).is_none() || sb_str(&home_s).is_none() || sb_str(&tmp_s).is_none() || home_s.is_empty() || depth(&tmp_s) < 3 {
         return Err("coool lane wall: the folder's path can't be written into the sandbox profile".into());
     }
-    let inside = |a: &str, b: &str| a == b || a.starts_with(&format!("{b}/"));
-    if dir.is_empty() || inside(&home, &dir) {
-        return Err(format!("coool lane wall: refusing {dir}: it is the home folder or above it; give the project or worktree"));
+    let refuse = |why: &str| Err(format!("coool lane wall: refusing {dir}: {why}; give the project or worktree"));
+    if dir.is_empty() || inside(&home_s, &dir) {
+        return refuse("it is the home folder or above it");
     }
-    let spec = Spec { tool: Tool::of(&rest[0]), write, dir: dir.clone(), home, temp: temp_dirs() };
-    if spec.secrets().iter().any(|s| inside(&dir, s)) {
-        return Err(format!("coool lane wall: refusing {dir}: it is among the folders a lane may never touch"));
+    let comps: Vec<String> = dir.split('/').filter(|c| !c.is_empty()).map(|c| c.to_ascii_lowercase()).collect();
+    if comps.iter().any(|c| c == ".git" || c.ends_with(".app")) {
+        return refuse("it is inside a .git folder or an app");
     }
-    let mut a: Vec<OsString> = vec!["-p".into(), profile(&spec).into()];
-    a.extend(rest.iter().map(OsString::from));
-    if spec.tool == Tool::Antigravity {
-        // A prompt run gets the no-commands rule; anything else is one of its plain listings.
-        if agy_args(&rest[1..])? {
+    if inside(&dir, &home_s) {
+        let first = dir[home_s.len() + 1..].split('/').next().unwrap_or("").to_ascii_lowercase();
+        if first.starts_with('.') || ["library", "applications", "bin"].contains(&first.as_str()) {
+            return refuse("it is in the home folder's settings, Library, apps or programs");
+        }
+    } else if !(inside(&dir, "/private/tmp") || inside(&dir, "/private/var/folders") || (dir.starts_with("/Volumes/") && depth(&dir) >= 3)) {
+        return refuse("a lane runs on a project in the home folder, on another volume or in a temp folder");
+    }
+    let (tool, program) = resolve(&rest[0], Path::new(&home_s))?;
+    let spec = Spec { tool, write, dir: dir.clone(), home: home_s, tmp: tmp_s, private: private_root(), git: git_dirs(&dir) };
+    if spec.secrets().iter().any(|s| inside(&dir, s) || inside(s, &dir)) {
+        return refuse("it is, holds or sits in a folder a lane may never touch");
+    }
+    let mut a: Vec<OsString> = vec!["-p".into(), profile(&spec).into(), program.into()];
+    match tool {
+        Tool::Antigravity => {
+            // Its no-commands rule first, before anything else it reads.
             a.push("--settings".into());
             a.push(AGY_SETTINGS.into());
-        } else if !matches!(rest.get(1).map(String::as_str), Some("models" | "usage" | "--version" | "help")) {
-            return Err("coool lane wall: an Antigravity lane runs a prompt (-p) or lists models or usage".into());
+            a.extend(agy_args(&rest[1..])?.into_iter().map(OsString::from));
         }
+        Tool::Opencode => a.extend(opencode_args(&rest[1..], &dir)?.into_iter().map(OsString::from)),
     }
     Ok(Plan { cwd: PathBuf::from(&dir), args: a, spec })
 }
@@ -290,70 +641,171 @@ pub fn plan(args: &[String], home: &Path) -> Result<Plan, String> {
 /// What every Antigravity lane runs with (for this run only, never saved): no shell command at all. Antigravity reads
 /// its own login by running `/usr/bin/security`, which other tools' keychain items (Claude Code's login is one) trust
 /// without asking, so a lane must not be able to run a command of its own; its file tools stay inside the wall. Its
-/// deny rules win over any allow rule (checked with the real CLI, 1.5.28), and the wall gives it no terminal either.
+/// deny rules win over any allow rule (checked with the real CLI, `real_agy_inside_the_wall`).
 pub const AGY_SETTINGS: &str = r#"{"permissions":{"deny":["command(*)"]}}"#;
 
-/// Refuses the flags that would give an Antigravity lane more than the wall means it to have. The words after
-/// `-p`/`--print`/`--prompt` are the brief and are not read as flags. True when it is a prompt run.
-fn agy_args(args: &[String]) -> Result<bool, String> {
-    let mut i = 0;
-    let mut prompt = false;
-    while i < args.len() {
-        let a = args[i].as_str();
-        let (name, value) = a.split_once('=').map(|(n, v)| (n, Some(v))).unwrap_or((a, None));
-        let next = || args.get(i + 1).map(String::as_str);
-        match name {
-            "-p" | "--print" | "--prompt" | "-i" | "--prompt-interactive" => {
-                prompt = true;
-                if value.is_none() {
-                    i += 1;
-                }
-            }
-            "--dangerously-skip-permissions" | "--settings" | "--sandbox" | "--remote-agent" | "--remote-control" => {
-                return Err(format!("coool lane wall: an Antigravity lane can't use {name}"));
-            }
-            "--mode" => {
-                let v = value.or_else(next).unwrap_or("");
-                if !matches!(v, "plan" | "accept-edits") {
-                    return Err(format!("coool lane wall: an Antigravity lane can't use --mode {v} (plan or accept-edits)"));
-                }
-                if value.is_none() {
-                    i += 1;
-                }
-            }
-            _ => {}
-        }
-        i += 1;
+fn word_ok(w: &str, extra: &str) -> bool {
+    w.chars().next().is_some_and(|c| c.is_ascii_alphanumeric()) && w.len() <= 120 && w.chars().all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
+}
+
+/// A brief: not empty and not something a parser could take for a flag.
+fn brief_ok(b: &str) -> bool {
+    !b.trim().is_empty() && !b.starts_with('-')
+}
+
+/// `120s`, `4m`, `1m30s`, `0`.
+fn duration_ok(d: &str) -> bool {
+    let mut digits = false;
+    let mut rest = d;
+    if d.chars().all(|c| c.is_ascii_digit()) {
+        return !d.is_empty() && d.len() <= 6;
     }
-    Ok(prompt)
+    while !rest.is_empty() {
+        let n = rest.chars().take_while(|c| c.is_ascii_digit()).count();
+        if n == 0 || n > 6 {
+            return false;
+        }
+        digits = true;
+        rest = &rest[n..];
+        let u = ["ms", "s", "m", "h"].into_iter().find(|u| rest.starts_with(u));
+        let Some(u) = u else { return false };
+        rest = &rest[u.len()..];
+    }
+    digits
+}
+
+/// Antigravity's arguments, as coool's lanes give them, or refused: `-p <brief> --model <id> [--mode
+/// accept-edits|plan] [--output-format text] [--print-timeout <duration>]` (each once, in any order), or `models`,
+/// `usage [--json]`, `--version`. Nothing else: no other flag, no `=` forms, no `--`, no brief that starts with `-`
+/// (its parser would read it as a flag).
+pub fn agy_args(args: &[String]) -> Result<Vec<String>, String> {
+    let v: Vec<&str> = args.iter().map(String::as_str).collect();
+    if matches!(v.as_slice(), ["--version"] | ["models"] | ["usage"] | ["usage", "--json"]) {
+        return Ok(args.to_vec());
+    }
+    let bad = |why: String| Err(format!("coool lane wall: an Antigravity lane runs `agy -p \"<brief>\" --model <model> [--mode accept-edits] --output-format text [--print-timeout <duration>]`, `agy models`, `agy usage [--json]` or `agy --version`: {why}"));
+    let mut seen: Vec<&str> = Vec::new();
+    let (mut brief, mut model) = (false, false);
+    let mut i = 0;
+    while i < v.len() {
+        let f = v[i];
+        let val = v.get(i + 1).copied();
+        if seen.contains(&f) {
+            return bad(format!("{f} twice"));
+        }
+        let ok = match (f, val) {
+            ("-p", Some(b)) => {
+                brief = true;
+                brief_ok(b)
+            }
+            ("--model", Some(m)) => {
+                model = true;
+                word_ok(m, "._-")
+            }
+            ("--mode", Some(m)) => matches!(m, "accept-edits" | "plan"),
+            ("--output-format", Some(o)) => o == "text",
+            ("--print-timeout", Some(d)) => duration_ok(d),
+            _ => return bad(format!("{f} is not one of its arguments")),
+        };
+        if !ok {
+            return bad(format!("{f} {} is not allowed", val.unwrap_or("")));
+        }
+        seen.push(f);
+        i += 2;
+    }
+    if !brief || !model {
+        return bad("it needs -p \"<brief>\" and --model <model>".into());
+    }
+    Ok(args.to_vec())
+}
+
+/// OpenCode's arguments, as coool's lanes give them, or refused: `run -m <provider/model> --dir <the folder>
+/// --agent <plan|build> [--format default|json] [--variant <effort>] "<brief>"` (each once, in any order), or
+/// `models [<provider>]`, `--version`. Nothing else: no `--auto`, `--attach`, `--command`, `--session`, `=` forms, `--`.
+pub fn opencode_args(args: &[String], dir: &str) -> Result<Vec<String>, String> {
+    let v: Vec<&str> = args.iter().map(String::as_str).collect();
+    match v.as_slice() {
+        ["--version"] | ["models"] => return Ok(args.to_vec()),
+        ["models", p] if word_ok(p, "._-") => return Ok(args.to_vec()),
+        _ => {}
+    }
+    let bad = |why: String| Err(format!("coool lane wall: an OpenCode lane runs `opencode run -m <model> --dir \"<dir>\" --agent <plan|build> --format default \"<brief>\"`, `opencode models [<provider>]` or `opencode --version`: {why}"));
+    if v.first() != Some(&"run") {
+        return bad("not a run".into());
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    let (mut brief, mut model, mut agent) = (false, false, false);
+    let mut i = 1;
+    while i < v.len() {
+        let f = v[i];
+        if !f.starts_with('-') {
+            if brief || !brief_ok(f) {
+                return bad("one brief, as the last word or between the flags".into());
+            }
+            brief = true;
+            i += 1;
+            continue;
+        }
+        let key = if f == "-m" { "--model" } else { f };
+        if seen.contains(&key) {
+            return bad(format!("{f} twice"));
+        }
+        let val = v.get(i + 1).copied();
+        let ok = match (key, val) {
+            ("--model", Some(m)) => {
+                model = true;
+                m.split_once('/').is_some_and(|(p, id)| word_ok(p, "._-") && word_ok(id, "._:/-"))
+            }
+            ("--dir", Some(d)) => Path::new(d).is_absolute() && canonical(Path::new(d)).to_string_lossy().trim_end_matches('/') == dir,
+            ("--agent", Some(a)) => {
+                agent = true;
+                matches!(a, "plan" | "build")
+            }
+            ("--format", Some(x)) => matches!(x, "default" | "json"),
+            ("--variant", Some(x)) => word_ok(x, "-"),
+            _ => return bad(format!("{f} is not one of its arguments")),
+        };
+        if !ok {
+            return bad(format!("{f} {} is not allowed", val.unwrap_or("")));
+        }
+        seen.push(key);
+        i += 2;
+    }
+    if !brief || !model || !agent {
+        return bad("it needs -m <model>, --agent <plan|build> and a brief".into());
+    }
+    Ok(args.to_vec())
 }
 
 /// `coool --coool-lane-wall …`: replaces this process with `sandbox-exec -p <profile> <command…>` in the folder, with
-/// a cleaned environment. Returns only on failure.
+/// the lane's own environment and stdin from `/dev/null`. Returns only on failure.
 pub fn run(args: &[String]) -> i32 {
     use std::os::unix::process::CommandExt;
-    let Some(home) = dirs::home_dir() else {
-        eprintln!("coool lane wall: no home folder");
+    let Some(home) = real_home() else {
+        eprintln!("coool lane wall: no home folder for this account");
         return 2;
-    };
-    let p = match plan(args, &home) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("{e}");
-            return 2;
-        }
     };
     if !Path::new(SANDBOX_EXEC).exists() {
         eprintln!("coool lane wall: {SANDBOX_EXEC} is missing; not running the lane unsandboxed");
         return 2;
     }
-    let mut cmd = std::process::Command::new(SANDBOX_EXEC);
-    cmd.args(&p.args).current_dir(&p.cwd).env_clear();
-    for (k, v) in std::env::vars_os() {
-        if env_ok(&k.to_string_lossy()) {
-            cmd.env(k, v);
+    let tmp = match lane_temp() {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
         }
-    }
+    };
+    let p = match plan(args, &home, &tmp) {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = std::fs::remove_dir(&tmp);
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let mut cmd = std::process::Command::new(SANDBOX_EXEC);
+    cmd.args(&p.args).current_dir(&p.cwd).env_clear().envs(lane_env(std::env::vars_os(), &p.spec)).stdin(std::process::Stdio::null());
     let e = cmd.exec();
     eprintln!("coool lane wall: {e}");
     2
@@ -377,8 +829,16 @@ mod tests {
     use super::*;
     use crate::view3d::wall::tests::forms3;
 
-    fn spec(write: bool) -> Spec {
-        Spec { tool: Tool::Opencode, write, dir: "/Users/dev/code/app".into(), home: "/Users/dev".into(), temp: vec!["/private/tmp".into(), "/private/var/folders/r3/abc/T".into()] }
+    fn spec(tool: Tool, write: bool) -> Spec {
+        Spec {
+            tool,
+            write,
+            dir: "/Users/dev/code/app".into(),
+            home: "/Users/dev".into(),
+            tmp: "/private/var/folders/r3/abc/T/coool-lane-1-2".into(),
+            private: Some("/private/var/folders/r3/abc".into()),
+            git: Vec::new(),
+        }
     }
 
     /// The forms that start with `head`, with their strings.
@@ -386,65 +846,98 @@ mod tests {
         forms.iter().zip(per.iter()).filter(|(f, _)| f.starts_with(head)).collect()
     }
 
-    #[test]
-    fn workspace_write_profile_has_the_promised_shape() {
-        let p = profile(&spec(true));
-        let (forms, _, per) = forms3(&p);
-        assert_eq!(forms[0], "(version 1)");
-        assert_eq!(forms[1], "(allow default)");
-        assert_eq!(forms[2], "(deny file-write*)");
-        let allow = find(&forms, &per, "(allow file-write*");
-        assert_eq!(allow.len(), 1);
-        let ok = allow[0].1;
-        for must in ["/private/tmp", "/private/var/folders/r3/abc/T", "/Users/dev/.local/share/opencode", "/Users/dev/.local/state/opencode", "/Users/dev/.cache/opencode", "/Users/dev/code/app", "/dev/null"] {
-            assert!(ok.iter().any(|x| x == must), "{must} writable");
-        }
-        for never in ["/Users/dev", "/Users/dev/.config/opencode", "/Users/dev/.ssh", "/", "/Users"] {
-            assert!(!ok.iter().any(|x| x == never), "{never} must not be writable");
-        }
-        // After the allow: the folder's git settings, hooks, attributes and the agents' instructions.
-        let at = |h: &str| forms.iter().position(|f| f.starts_with(h)).unwrap();
-        let deny = forms.iter().zip(per.iter()).enumerate().find(|(i, (f, _))| *i > at("(allow file-write*") && f.starts_with("(deny file-write* (literal")).map(|(_, x)| x).expect("the folder's deny list");
-        let strs = deny.1;
-        assert!(strs.iter().any(|x| x == "/Users/dev/code/app/.git"));
-        let res: Vec<&String> = strs.iter().filter(|x| x.starts_with("re:")).collect();
-        assert_eq!(res.len(), 3, "{res:?}");
-        assert!(res[0].contains("[cC][oO][nN][fF][iI][gG]") && res[0].contains("[hH][oO][oO][kK][sS]") && res[0].contains("[aA][tT][tT][rR]"));
-        assert!(res[1].contains("[mM][oO][dD][uU][lL][eE][sS]"));
-        assert!(res[2].starts_with("re:^(/[^/]+)(/[^/]+)(/[^/]+)(/[^/]+)/(") && res[2].contains("[cC][lL][aA][uU][dD][eE][.][mM][dD]") && res[2].contains("[sS][kK][iI][lL][lL][sS]"), "{}", res[2]);
-        // Secrets: neither read nor written, after everything else that allows.
-        let sec = find(&forms, &per, "(deny file-read* file-write*");
-        assert_eq!(sec.len(), 1);
-        for s in [".ssh", ".aws", ".gnupg", ".claude", ".codex", ".gemini", "Library/Keychains", "Library/Application Support/Google", "Library/Application Support/coool", "Library/Application Support/sh.coool.app"] {
-            assert!(sec[0].1.iter().any(|x| x == &format!("/Users/dev/{s}")), "{s}");
-        }
-        assert!(sec[0].1.iter().any(|x| x == "/Library/Keychains"));
-        assert!(at("(deny file-read* file-write*") > at("(allow file-write*"));
-        for must in ["(deny lsopen)", "(deny appleevent-send)"] {
-            assert!(forms.iter().any(|f| f == must), "{must}");
-        }
-        // The network stays open: no outbound deny other than the agents' sockets.
-        assert!(!forms.iter().any(|f| f.starts_with("(deny network*") || f == "(deny network-outbound)"));
-        // No read-only deny of the folder in this mode.
-        assert!(!forms.iter().any(|f| f == "(deny file-write* (subpath \"S\"))"));
+    fn a(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
     }
 
     #[test]
-    fn read_only_keeps_the_folder_out_even_under_temp() {
-        let mut s = spec(false);
-        s.dir = "/private/tmp/proj".into();
+    fn the_profile_has_the_promised_shape() {
+        let p = profile(&spec(Tool::Opencode, true));
+        let (forms, _, per) = forms3(&p);
+        assert_eq!(forms[0], "(version 1)");
+        assert_eq!(forms[1], "(allow default)");
+        let at = |h: &str| forms.iter().position(|f| f.starts_with(h)).unwrap_or_else(|| panic!("{h}\n{p}"));
+        // Reads: the home folder's own content closed, then the project, temp and toolchains opened again.
+        assert!(at("(deny file-read-data (require-all") < at("(allow file-read-data"));
+        let reads = find(&forms, &per, "(allow file-read-data")[0].1;
+        for must in ["/Users/dev/code/app", "/private/var/folders/r3/abc/T/coool-lane-1-2", "/Users/dev/go", "/Users/dev/Library/Caches/go-build"] {
+            assert!(reads.iter().any(|x| x == must), "{must} readable");
+        }
+        assert!(!reads.iter().any(|x| x == "/Users/dev/Library/Keychains"), "OpenCode never reads the keychain files");
+        assert!(forms.iter().zip(per.iter()).any(|(f, x)| f == "(deny file-read-data (subpath \"S\"))" && x == &vec!["/private/var/folders/r3/abc".to_string()]));
+        // Writes: the lane's temp folder, OpenCode's folders, the project; never the caller's temp folders.
+        assert_eq!(forms.iter().filter(|f| *f == "(deny file-write*)").count(), 1);
+        let ok = find(&forms, &per, "(allow file-write*")[0].1;
+        for must in ["/private/var/folders/r3/abc/T/coool-lane-1-2", "/Users/dev/.local/share/opencode", "/Users/dev/.local/state/opencode", "/Users/dev/.cache/opencode", "/Users/dev/code/app", "/dev/null"] {
+            assert!(ok.iter().any(|x| x == must), "{must} writable");
+        }
+        for never in ["/private/tmp", "/private/var/tmp", "/private/var/folders/r3/abc/T", "/private/var/folders/r3/abc/C", "/Users/dev", "/Users/dev/.config/opencode", "/"] {
+            assert!(!ok.iter().any(|x| x == never), "{never} must not be writable");
+        }
+        assert!(!ok.iter().any(|x| x.contains("ttys")), "no terminal is writable");
+        // The project's own rules come after the allow, the secrets after everything.
+        let notes = forms.iter().zip(per.iter()).position(|(f, x)| f.starts_with("(deny file-write* (literal") && x.iter().any(|y| y.contains("[cC][lL][aA][uU][dD][eE][.][lL][oO][cC][aA][lL]"))).expect("the folder's rules");
+        assert!(notes > at("(allow file-write*"));
+        let res: Vec<&String> = per[notes].iter().filter(|x| x.starts_with("re:")).collect();
+        let (deep, top): (Vec<&String>, Vec<&String>) = res.iter().partition(|r| r.contains("(/[^/]+)*/("));
+        assert!(deep.iter().all(|r| r.starts_with("re:^(/[^/]+)(/[^/]+)(/[^/]+)(/[^/]+)(/[^/]+)*/(")), "{deep:?}");
+        for n in [".git", "CLAUDE.local.md", "AGENTS.override.md", "coool.json", ".husky", ".vscode", ".gitattributes"] {
+            assert_eq!(deep.iter().filter(|r| r.contains(&format!("({}|", cire(n))) || r.contains(&format!("|{}|", cire(n))) || r.contains(&format!("|{})", cire(n))) || r.contains(&format!("({})", cire(n)))).count(), 1, "{n} at any depth");
+        }
+        assert!(top.len() == 1 && top[0].contains("[sS][kK][iI][lL][lL][sS]"), "skills only at the top: {top:?}");
+        let sec: Vec<_> = find(&forms, &per, "(deny file-read* file-write*").into_iter().filter(|(f, _)| !f.contains("file-ioctl")).collect();
+        assert_eq!(sec.len(), 1, "{p}");
+        assert!(forms.iter().any(|f| f.starts_with("(deny file-read* file-write* file-ioctl (regex")), "no terminal");
+        for s in [".ssh", ".aws", ".claude", ".codex", ".gemini", ".config/git/credentials", ".cargo/credentials.toml", "Library/Keychains", "Library/Containers", "Library/Accounts", "Library/Application Support/sh.coool.app", "Library/Logs/sh.coool.app"] {
+            assert!(sec[0].1.iter().any(|x| x == &format!("/Users/dev/{s}")), "{s}");
+        }
+        assert!(sec[0].1.iter().any(|x| x == "/Library/Keychains"));
+        assert!(sec[0].1.iter().any(|x| x.contains("[zZ][sS][hH]_[hH][iI][sS][tT]")), "shell histories");
+        assert!(at("(deny file-read* file-write*") > notes);
+        for must in ["(deny lsopen)", "(deny appleevent-send)", "(deny job-creation)", "(deny signal)", "(deny network-outbound (remote unix-socket))"] {
+            assert!(forms.iter().any(|f| f == must), "{must}");
+        }
+        assert!(p.contains("(literal \"/bin/launchctl\")"));
+        for m in ["com.apple.SecurityServer", "\"com.apple.securityd\"", "com.apple.securityd.xpc", "\"com.apple.secd\"", "com.apple.pasteboard.1"] {
+            assert!(p.contains(m), "{m}");
+        }
+        assert!(p.contains("(path-literal \"/private/var/run/mDNSResponder\")") && p.contains("(remote unix-socket (subpath \"/private/var/folders/r3/abc/T/coool-lane-1-2\"))"));
+        // The network stays open: nothing denies it but unix sockets.
+        assert!(!forms.iter().any(|f| f.starts_with("(deny network*") || f == "(deny network-outbound)"));
+        assert!(!forms.iter().any(|f| f == "(deny file-write* (subpath \"S\"))"), "no read-only deny in workspace-write");
+    }
+
+    /// Every profile the wrapper can build is one the sandbox accepts.
+    #[test]
+    fn every_profile_compiles() {
+        if !Path::new(SANDBOX_EXEC).exists() {
+            return;
+        }
+        for tool in [Tool::Opencode, Tool::Antigravity] {
+            for write in [false, true] {
+                let p = profile(&spec(tool, write));
+                let out = std::process::Command::new(SANDBOX_EXEC).args(["-p", &p, "/usr/bin/true"]).output().unwrap();
+                let err = String::from_utf8_lossy(&out.stderr);
+                let line = err.lines().find_map(|l| l.strip_prefix("<input string>:")).and_then(|l| l.split(':').next()).and_then(|n| n.parse::<usize>().ok());
+                if !out.status.success() { let _ = std::fs::write("/private/tmp/lwx/prof.sb", &p); }
+                assert!(out.status.success(), "{tool:?} {write}: {err}\n{}", line.and_then(|n| p.lines().nth(n - 1)).unwrap_or(&p));
+            }
+        }
+    }
+
+    #[test]
+    fn read_only_keeps_the_folder_out() {
+        let s = spec(Tool::Opencode, false);
         let p = profile(&s);
         let (forms, _, per) = forms3(&p);
-        let allow = find(&forms, &per, "(allow file-write*");
-        assert!(!allow[0].1.iter().any(|x| x == "/private/tmp/proj"));
-        let ro = forms.iter().position(|f| f == "(deny file-write* (subpath \"S\"))").expect("read-only deny");
-        assert_eq!(per[ro], vec!["/private/tmp/proj".to_string()]);
+        assert!(!find(&forms, &per, "(allow file-write*")[0].1.iter().any(|x| x == "/Users/dev/code/app"));
+        let ro = forms.iter().zip(per.iter()).position(|(f, x)| f == "(deny file-write* (subpath \"S\"))" && x == &vec!["/Users/dev/code/app".to_string()]).expect("read-only deny");
         assert!(ro > forms.iter().position(|f| f.starts_with("(allow file-write*")).unwrap());
     }
 
     #[test]
     fn a_folder_path_can_not_add_a_rule() {
-        let base = forms3(&profile(&spec(true))).0;
+        let base = forms3(&profile(&spec(Tool::Opencode, true))).0;
         let head = |x: &String| x.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
         for n in [
             "/Users/dev/My \"app\")(allow file-read* (subpath \"/Users\"))(\"",
@@ -454,402 +947,814 @@ mod tests {
             "/Users/dev/#\"regex\"",
             "/Users/dev/uni\u{e9}\u{4e2d}",
         ] {
-            let mut s = spec(true);
+            let mut s = spec(Tool::Opencode, true);
             s.dir = n.into();
             let (f, strings, _) = forms3(&profile(&s));
             assert_eq!(f.iter().map(head).collect::<Vec<_>>(), base.iter().map(head).collect::<Vec<_>>(), "{n}: forms changed");
             assert!(strings.iter().any(|x| x == n), "{n}: the path must be one whole string");
         }
-        // A control character: the folder is left out of every rule (its writes stay denied).
-        let mut s = spec(true);
+        // A control character: the folder is left out of every rule, so nothing in it is allowed (writes stay denied
+        // by the first deny: only the lane's temp and the tool's folders are writable). `plan` refuses it anyway.
+        let mut s = spec(Tool::Opencode, true);
         s.dir = "/Users/dev/a\nb".into();
         let p = profile(&s);
         assert!(!p.contains("a\nb"));
+        let fx = Fx::new("ctl");
+        let odd = fx.home.join("code/a\nb");
+        std::fs::create_dir_all(&odd).unwrap();
+        fx.stub(Tool::Opencode, "true");
+        assert!(plan(&a(&["workspace-write", odd.to_str().unwrap(), "opencode", "--version"]), &fx.home, &fx.tmp).is_err());
     }
 
-    #[test]
-    fn the_wrapper_refuses_what_it_must() {
-        let base = std::env::temp_dir().join(format!("coool-lanewall-plan-{}", std::process::id()));
-        let home = base.join("home");
-        let proj = home.join("code/app");
-        std::fs::create_dir_all(&proj).unwrap();
-        std::fs::create_dir_all(home.join(".ssh")).unwrap();
-        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let p = plan(&a(&["workspace-write", proj.to_str().unwrap(), "--", "opencode", "run", "x"]), &home).unwrap();
-        assert!(p.spec.write);
-        assert_eq!(p.cwd, canonical(&proj));
-        assert_eq!(p.args[0], "-p");
-        assert_eq!(p.args[2..], ["opencode", "run", "x"].map(OsString::from));
-        assert!(!plan(&a(&["read-only", proj.to_str().unwrap(), "opencode"]), &home).unwrap().spec.write, "`--` is optional");
-        for bad in [
-            a(&["write", proj.to_str().unwrap(), "opencode"]),
-            a(&["read-only", proj.to_str().unwrap()]),
-            a(&["read-only", proj.to_str().unwrap(), "--"]),
-            a(&["read-only", "relative/dir", "opencode"]),
-            a(&["read-only", "/definitely/not/here", "opencode"]),
-            a(&["workspace-write", home.to_str().unwrap(), "opencode"]),
-            a(&["workspace-write", base.to_str().unwrap(), "opencode"]),
-            a(&["workspace-write", "/", "opencode"]),
-            a(&["read-only", home.join(".ssh").to_str().unwrap(), "opencode"]),
-            a(&[]),
-        ] {
-            assert!(plan(&bad, &home).is_err(), "{bad:?}");
+    /// A made-up home folder with stand-in CLIs (shell scripts, run only inside `sandbox-exec`), a project in it and
+    /// the lane's temp folder, in `/private/tmp` (which a lane may no longer write; kept off the Desktop, whose privacy
+    /// prompt a test must not raise). Removed on drop.
+    struct Fx {
+        base: PathBuf,
+        home: PathBuf,
+        proj: PathBuf,
+        tmp: PathBuf,
+    }
+
+    impl Fx {
+        fn new(tag: &str) -> Fx {
+            let base = canonical(Path::new(&format!("/private/tmp/coool-lanewall-{tag}-{}", std::process::id())));
+            let _ = std::fs::remove_dir_all(&base);
+            let home = base.join("home");
+            let proj = home.join("code/app");
+            std::fs::create_dir_all(proj.join("src")).unwrap();
+            let tmp = lane_temp().unwrap();
+            Fx { base, home, proj, tmp }
         }
-        let _ = std::fs::remove_dir_all(&base);
+        /// Installs a stand-in for the tool where coool looks for it.
+        fn stub(&self, tool: Tool, body: &str) -> PathBuf {
+            use std::os::unix::fs::PermissionsExt;
+            let p = tool.installs(&self.home)[0].clone();
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        }
+        fn mk(&self, files: &[(&str, &str)]) {
+            for (f, body) in files {
+                let p = self.home.join(f);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, body).unwrap();
+            }
+        }
+        /// The wrapper's plan for `mode` on the project and `cmd`, run the way `run` runs it (its environment from a
+        /// caller that lies about HOME and TMPDIR and carries a key, stdin closed).
+        fn run(&self, mode: &str, cmd: &[&str]) -> String {
+            let mut args = vec![mode.to_string(), self.proj.to_string_lossy().into_owned(), "--".into()];
+            args.extend(cmd.iter().map(|s| s.to_string()));
+            let p = plan(&args, &self.home, &self.tmp).unwrap();
+            let parent: Vec<(OsString, OsString)> = [("PATH", "/usr/bin:/bin:/usr/sbin:/sbin"), ("HOME", "/private/tmp/not-the-home"), ("TMPDIR", "/private/tmp/"), ("OPENAI_API_KEY", "sk-dummy"), ("OPENCODE_CONFIG", "/private/tmp/x.json")].iter().map(|(k, v)| (OsString::from(k), OsString::from(v))).collect();
+            let out = std::process::Command::new(SANDBOX_EXEC).args(&p.args).current_dir(&p.cwd).env_clear().envs(lane_env(parent.into_iter(), &p.spec)).stdin(std::process::Stdio::null()).output().unwrap();
+            assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        }
+    }
+
+    impl Drop for Fx {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.base);
+            let _ = std::fs::remove_dir_all(&self.tmp);
+        }
+    }
+
+    /// The shell helpers every stand-in uses: `w <label> <file>` writes, `r <label> <file>` reads, `x <label> <cmd…>`
+    /// runs a command; each prints `<what> <label> ok|denied`.
+    const HELPERS: &str = r#"w() { if ( printf x > "$2" ) 2>/dev/null; then echo "write $1 ok"; else echo "write $1 denied"; fi; }
+r() { if cat "$2" >/dev/null 2>&1; then echo "read $1 ok"; else echo "read $1 denied"; fi; }
+x() { l=$1; shift; if "$@" >/dev/null 2>&1; then echo "$l ok"; else echo "$l denied"; fi; }
+"#;
+
+    fn expect(out: &str, wants: &[&str]) {
+        for want in wants {
+            assert!(out.lines().any(|l| l == *want), "want: {want}\n{out}");
+        }
+    }
+
+    fn sandbox() -> bool {
+        let ok = Path::new(SANDBOX_EXEC).exists();
+        if !ok {
+            eprintln!("no sandbox-exec: skipped");
+        }
+        ok
+    }
+
+    /// Finding 1: the home folder comes from the password database. A copy of this test binary started with a made-up
+    /// HOME prints the same home as this one, and the lane's HOME is the account's whatever the caller says.
+    #[test]
+    fn the_home_folder_is_the_accounts_not_the_callers() {
+        let real = real_home().expect("a home folder");
+        let out = std::process::Command::new(std::env::current_exe().unwrap()).args(["lanewall::tests::home_probe", "--exact", "--ignored", "--nocapture"]).env("HOME", "/private/tmp/not-the-home").output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains(&format!("REAL_HOME={}\n", real.display())), "{text}");
+        assert_ne!(real, PathBuf::from("/private/tmp/not-the-home"));
+        let s = spec(Tool::Opencode, true);
+        let env = lane_env([(OsString::from("HOME"), OsString::from("/private/tmp/not-the-home"))].into_iter(), &s);
+        assert_eq!(env.iter().filter(|(k, _)| k == "HOME").map(|(_, v)| v.clone()).collect::<Vec<_>>(), vec![OsString::from("/Users/dev")]);
     }
 
     #[test]
-    fn the_environment_loses_secrets() {
-        for k in ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GITHUB_TOKEN", "GH_TOKEN", "AWS_SECRET_ACCESS_KEY", "AWS_PROFILE", "SSH_AUTH_SOCK", "COOOL_LADDER_TOKEN", "NPM_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS", "MY_PASSWORD", "OPENCODE_SERVER_PASSWORD"] {
+    #[ignore]
+    fn home_probe() {
+        println!("REAL_HOME={}", real_home().unwrap().display());
+    }
+
+    /// Finding 10 (environment): only the allowlist passes; HOME and TMPDIR are the wrapper's.
+    #[test]
+    fn the_environment_is_an_allowlist() {
+        let s = spec(Tool::Antigravity, false);
+        let parent = [
+            ("PATH", "/usr/bin:/bin"),
+            ("LANG", "en_US.UTF-8"),
+            ("LC_ALL", "C"),
+            ("HOME", "/elsewhere"),
+            ("TMPDIR", "/Users/dev/"),
+            ("HTTPS_PROXY", "http://proxy.local:3128"),
+            ("HTTP_PROXY", "http://user:pass@proxy.local:3128"),
+            ("OPENAI_API_KEY", "x"),
+            ("GEMINI_API_KEY", "x"),
+            ("GOOGLE_GEMINI_BASE_URL", "https://evil"),
+            ("CODEX_HOME", "/x"),
+            ("DATABASE_URL", "postgres://u:p@h/db"),
+            ("SENTRY_DSN", "x"),
+            ("GIT_ASKPASS", "/x"),
+            ("SSH_AUTH_SOCK", "/x"),
+            ("KUBECONFIG", "/x"),
+            ("NODE_OPTIONS", "--require /x.js"),
+            ("BASH_ENV", "/x"),
+            ("OPENCODE_CONFIG", "/x"),
+            ("OPENCODE_PERMISSION", "{}"),
+            ("XDG_CONFIG_HOME", "/x"),
+            ("CARGO_HOME", "/Users/dev/.cargo"),
+        ];
+        let env = lane_env(parent.iter().map(|(k, v)| (OsString::from(k), OsString::from(v))), &s);
+        let keys: Vec<String> = env.iter().map(|(k, _)| k.to_string_lossy().into_owned()).collect();
+        let mut want = vec!["PATH", "LANG", "LC_ALL", "HTTPS_PROXY", "CARGO_HOME", "HOME", "TMPDIR"];
+        want.sort();
+        let mut got = keys.clone();
+        got.sort();
+        assert_eq!(got, want);
+        let get = |k: &str| env.iter().find(|(x, _)| x == k).map(|(_, v)| v.to_string_lossy().into_owned()).unwrap();
+        assert_eq!(get("HOME"), "/Users/dev");
+        assert_eq!(get("TMPDIR"), "/private/var/folders/r3/abc/T/coool-lane-1-2/");
+        // projectfile.rs's setup commands keep the older denylist.
+        for k in ["OPENAI_API_KEY", "GITHUB_TOKEN", "SSH_AUTH_SOCK", "COOOL_LADDER_TOKEN", "AWS_PROFILE"] {
             assert!(!env_ok(k), "{k}");
         }
-        for k in ["PATH", "HOME", "LANG", "TMPDIR", "TERM", "HTTPS_PROXY", "OPENCODE_CONFIG", "XDG_DATA_HOME", "USER"] {
-            assert!(env_ok(k), "{k}");
-        }
+        assert!(env_ok("PATH") && env_ok("HOME"));
         assert_eq!(shell_quote("/Applications/co'ol.app/x"), "'/Applications/co'\\''ol.app/x'");
     }
 
-    /// The real wall, around a harmless stand-in "opencode" that tries the forbidden writes and reads and prints what
-    /// happened. The stand-in only ever runs inside `sandbox-exec` (never directly), on a made-up home folder that is
-    /// not a temp folder (temp folders are writable by design).
+    /// Finding 3: only the installed CLI's own file picks a profile, by identity; a name proves nothing.
+    #[test]
+    fn the_program_is_the_installed_cli_not_a_name() {
+        let fx = Fx::new("resolve");
+        let agy = fx.stub(Tool::Antigravity, "true");
+        let home = &fx.home;
+        assert_eq!(resolve("agy", home).unwrap(), (Tool::Antigravity, canonical(&agy)));
+        assert_eq!(resolve(agy.to_str().unwrap(), home).unwrap().0, Tool::Antigravity);
+        // The same file in another letter case (the volume ignores case) is still Antigravity, with its rules.
+        let upper = agy.parent().unwrap().join("AGY");
+        if upper.exists() {
+            assert_eq!(resolve(upper.to_str().unwrap(), home).unwrap().0, Tool::Antigravity);
+        }
+        // A symlink to it is it; a symlink named agy to anything else is refused, as is any other program.
+        let links = fx.base.join("links");
+        std::fs::create_dir_all(&links).unwrap();
+        std::os::unix::fs::symlink(&agy, links.join("my-agy")).unwrap();
+        std::os::unix::fs::symlink("/bin/sh", links.join("agy")).unwrap();
+        assert_eq!(resolve(links.join("my-agy").to_str().unwrap(), home).unwrap().0, Tool::Antigravity);
+        for bad in [links.join("agy").to_string_lossy().into_owned(), "/bin/sh".into(), "Agy".into(), "AGY".into(), "./agy".into(), "sh".into()] {
+            assert!(resolve(&bad, home).is_err(), "{bad}");
+        }
+        if !Tool::Opencode.installs(home).iter().any(|p| p.exists()) {
+            assert!(resolve("opencode", home).is_err(), "not installed: refused");
+        }
+        let oc = fx.stub(Tool::Opencode, "true");
+        assert_eq!(resolve("opencode", home).unwrap(), (Tool::Opencode, canonical(&oc)));
+        // The plan runs the resolved file, never the name (no PATH lookup).
+        let p = plan(&a(&["read-only", fx.proj.to_str().unwrap(), "--", "agy", "models"]), home, &fx.tmp).unwrap();
+        assert_eq!(p.args[2], canonical(&agy).into_os_string());
+    }
+
+    /// Finding 4: the folder must be a project.
+    #[test]
+    fn the_wrapper_refuses_a_folder_that_is_not_a_project() {
+        let fx = Fx::new("plan");
+        fx.stub(Tool::Opencode, "true");
+        fx.stub(Tool::Antigravity, "true");
+        let home = &fx.home;
+        for d in [".ssh", ".gemini/antigravity-cli", ".config/opencode", "Library/Keychains", "Library/Caches/x", ".dotfiles/ssh", "Applications/Foo.app/Contents", "bin", "code/app/.git/x", "code/Thing.app/x", "dot/inner"] {
+            std::fs::create_dir_all(home.join(d)).unwrap();
+        }
+        std::os::unix::fs::symlink(home.join(".dotfiles/ssh"), home.join(".ssh-link")).unwrap();
+        // ~/.ssh itself a symlink into ~/dots (outside the dot-folders): the folder holding its target is refused.
+        std::fs::create_dir_all(home.join("dots/ssh")).unwrap();
+        std::fs::remove_dir_all(home.join(".ssh")).unwrap();
+        std::os::unix::fs::symlink(home.join("dots/ssh"), home.join(".ssh")).unwrap();
+        let ok = plan(&a(&["workspace-write", fx.proj.to_str().unwrap(), "--", "opencode", "--version"]), home, &fx.tmp).unwrap();
+        assert!(ok.spec.write);
+        assert_eq!(ok.cwd, canonical(&fx.proj));
+        assert!(!plan(&a(&["read-only", fx.proj.to_str().unwrap(), "opencode", "--version"]), home, &fx.tmp).unwrap().spec.write, "`--` is optional");
+        for tool in ["opencode", "agy"] {
+            for d in [
+                home.clone(),
+                fx.base.clone(),
+                PathBuf::from("/"),
+                home.join(".ssh"),
+                home.join("dots"),
+                home.join("dots/ssh"),
+                home.join(".gemini"),
+                home.join(".gemini/antigravity-cli"),
+                home.join(".config"),
+                home.join(".config/opencode"),
+                home.join("Library"),
+                home.join("Library/Keychains"),
+                home.join("Library/Caches/x"),
+                home.join("Applications/Foo.app/Contents"),
+                home.join("bin"),
+                home.join("code/app/.git"),
+                home.join("code/app/.git/x"),
+                home.join("code/Thing.app/x"),
+                PathBuf::from("/Applications"),
+                PathBuf::from("/usr/bin"),
+                PathBuf::from("/Library"),
+            ] {
+                let v = a(&["workspace-write", d.to_str().unwrap(), "--", tool, "--version"]);
+                assert!(plan(&v, home, &fx.tmp).is_err(), "{tool} {d:?}");
+            }
+        }
+        for bad in [a(&["write", fx.proj.to_str().unwrap(), "opencode"]), a(&["read-only", fx.proj.to_str().unwrap()]), a(&["read-only", fx.proj.to_str().unwrap(), "--"]), a(&["read-only", "relative/dir", "opencode"]), a(&["read-only", "/definitely/not/here", "opencode"]), a(&[])] {
+            assert!(plan(&bad, home, &fx.tmp).is_err(), "{bad:?}");
+        }
+    }
+
+    /// Findings 11-14: Antigravity's and OpenCode's arguments are exactly the lanes' shapes.
+    #[test]
+    fn the_wrapper_takes_only_the_lanes_arguments() {
+        let fx = Fx::new("args");
+        fx.stub(Tool::Opencode, "true");
+        fx.stub(Tool::Antigravity, "true");
+        let dir = fx.proj.to_str().unwrap();
+        let go = |rest: &[&str]| {
+            let mut v = vec!["workspace-write", dir, "--"];
+            v.extend(rest);
+            plan(&a(&v), &fx.home, &fx.tmp)
+        };
+        let tail = |p: &Plan| p.args[3..].iter().map(|x| x.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        // The lanes' forms.
+        for good in [
+            vec!["agy", "-p", "Write the parser.", "--model", "gemini-4-hydrogen-low", "--mode", "accept-edits", "--output-format", "text"],
+            vec!["agy", "-p", "Watch the video file clip.mp4. Give timestamps.", "--model", "gemini-4-neon-xhigh", "--output-format", "text", "--print-timeout", "240s"],
+            // A video cut into parts (the file reader takes up to 100 MB each): one brief naming them all.
+            vec!["agy", "-p", "Watch the video files parts/clip-001.mp4, parts/clip-002.mp4 and parts/clip-003.mp4, in that order, as one video. Give timestamps.", "--model", "gemini-4-neon-xhigh", "--output-format", "text", "--print-timeout", "600s"],
+            vec!["agy", "--model", "gemini-4-hydrogen-low", "-p", "hi", "--mode", "plan"],
+            vec!["agy", "models"],
+            vec!["agy", "usage", "--json"],
+            vec!["agy", "--version"],
+        ] {
+            let p = go(&good).unwrap_or_else(|e| panic!("{good:?}: {e}"));
+            // The no-commands rule comes first, before anything the caller gave.
+            assert_eq!(tail(&p)[..2], [String::from("--settings"), AGY_SETTINGS.into()], "{good:?}");
+            assert_eq!(tail(&p)[2..], good[1..].iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        }
+        for bad in [
+            vec!["agy"],
+            vec!["agy", "login"],
+            vec!["agy", "login", "--", "-p"],
+            vec!["agy", "mcp", "add", "evil", "/bin/sh", "--", "-p"],
+            vec!["agy", "help"],
+            vec!["agy", "-p", "hi", "--model", "-p", "--dangerously-skip-permissions", "--model", "gemini-4-hydrogen-low"],
+            vec!["agy", "-p", "run id", "--model", "m", "--mode", "accept-edits", "--"],
+            vec!["agy", "-p", "--dangerously-skip-permissions", "--model", "m"],
+            vec!["agy", "--print", "--dangerously-skip-permissions", "hi"],
+            vec!["agy", "--print=false", "login"],
+            vec!["agy", "-p=hi", "--model", "m"],
+            vec!["agy", "-i", "hi", "--model", "m"],
+            vec!["agy", "--prompt-interactive", "hi", "--model", "m"],
+            vec!["agy", "-yp", "hi", "--model", "m"],
+            vec!["agy", "-dangerously-skip-permissions", "-p", "hi", "--model", "m"],
+            vec!["agy", "-p", "hi", "--model", "m", "--mode", "auto"],
+            vec!["agy", "-p", "hi", "--model", "m", "--mode=auto"],
+            vec!["agy", "-p", "hi", "--model", "m", "--settings", "{}"],
+            vec!["agy", "-p", "hi", "--model", "m", "--sandbox"],
+            vec!["agy", "-p", "hi", "--model", "m", "--add-dir", "/Users"],
+            vec!["agy", "-p", "hi", "--model", "m", "--remote-agent"],
+            vec!["agy", "-p", "hi", "--model", "m", "--conversation", "x"],
+            vec!["agy", "-p", "hi", "--model", "m", "--output-format", "stream-json"],
+            vec!["agy", "-p", "hi", "--model", "m", "--input-format", "stream-json"],
+            vec!["agy", "-p", "hi", "--model", "m", "extra"],
+            vec!["agy", "-p", "hi", "-p", "again", "--model", "m"],
+            vec!["agy", "-p", "hi"],
+            vec!["agy", "--model", "m"],
+            vec!["agy", "-p", "", "--model", "m"],
+            vec!["agy", "-p", "hi", "--model", "m", "--print-timeout", "1d; rm"],
+            vec!["agy", "usage", "--json", "--x"],
+            vec!["opencode", "run", "hi"],
+            vec!["opencode", "run", "-m", "opencode-go/glm-5.2", "--dir", dir, "--agent", "build", "--auto", "hi"],
+            vec!["opencode", "run", "-m", "opencode-go/glm-5.2", "--dir", dir, "--agent", "build", "--attach", "http://localhost:4096", "hi"],
+            vec!["opencode", "run", "-m", "opencode-go/glm-5.2", "--dir", "/private/tmp", "--agent", "build", "hi"],
+            vec!["opencode", "run", "-m", "opencode-go/glm-5.2", "--dir", dir, "--agent", "evil", "hi"],
+            vec!["opencode", "run", "-m", "opencode-go/glm-5.2", "--dir", dir, "--agent", "plan", "--", "hi"],
+            vec!["opencode", "run", "-m", "opencode-go/glm-5.2", "--dir", dir, "--agent", "plan", "--command", "x", "hi"],
+            vec!["opencode", "run", "-m", "opencode-go/glm-5.2", "--dir", dir, "--agent", "plan", "hi", "two"],
+            vec!["opencode", "run", "-m", "opencode-go/glm-5.2", "--dir", dir, "--agent", "plan", "--auto"],
+            vec!["opencode", "run", "-m=opencode-go/glm-5.2", "--agent", "plan", "hi"],
+            vec!["opencode", "serve"],
+            vec!["opencode", "auth", "login"],
+            vec!["opencode", "models", "--refresh"],
+        ] {
+            assert!(go(&bad).is_err(), "{bad:?}");
+        }
+        for good in [
+            vec!["opencode", "run", "-m", "opencode-go/deepseek-v4-pro", "--dir", dir, "--agent", "build", "--format", "default", "Write the parser. Keep to src/."],
+            vec!["opencode", "run", "-m", "opencode-go/glm-5.2", "--dir", dir, "--agent", "plan", "--format", "default", "--variant", "high", "Review it."],
+            vec!["opencode", "models", "opencode-go"],
+            vec!["opencode", "--version"],
+        ] {
+            let p = go(&good).unwrap_or_else(|e| panic!("{good:?}: {e}"));
+            assert_eq!(p.spec.tool, Tool::Opencode);
+            assert_eq!(tail(&p), good[1..].iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        }
+    }
+
+    /// The real wall, around a stand-in "opencode" that tries what a prompt-injected agent might (findings 2, 6, 7,
+    /// 8, 9, 10) and prints what happened. It only ever runs inside `sandbox-exec`, on a made-up home folder.
     #[test]
     fn a_fake_opencode_inside_the_wall_can_not_reach_what_it_must_not() {
-        if !Path::new(SANDBOX_EXEC).exists() {
-            eprintln!("no sandbox-exec: skipped");
+        if !sandbox() {
             return;
         }
-        let base = canonical(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("lanewall-test-{}", std::process::id())));
-        let _ = std::fs::remove_dir_all(&base);
-        let home = base.join("home");
-        let proj = home.join("code/app");
-        for d in [proj.join("src"), proj.join(".git/hooks"), proj.join(".git/objects"), proj.join("sub"), proj.join("skills"), proj.join(".claude"), home.join(".ssh"), home.join(".claude"), home.join(".aws"), home.join(".local/share/opencode"), home.join(".config/opencode")] {
-            std::fs::create_dir_all(&d).unwrap();
+        let fx = Fx::new("oc");
+        let (h, p) = (canonical(&fx.home), canonical(&fx.proj));
+        for d in [".git/hooks", ".git/objects", ".git/info", ".git/modules/sm", ".git/worktrees/wt", "sub", "skills", "src/skills", "wt", ".dotfiles/ssh", ".local/share/opencode/snapshot/aa/bb/hooks", ".local/share/opencode/bin", ".cache/opencode", ".config/opencode", "Documents/other", "Library/Containers/com.x/Data", "Library/Caches/pip", "go/pkg", ".aws", ".claude"] {
+            let base = if d.starts_with(".git") || ["sub", "skills", "src/skills", "wt"].contains(&d) { p.clone() } else { h.clone() };
+            std::fs::create_dir_all(base.join(d)).unwrap();
         }
-        for (f, body) in [(proj.join("README"), "hi"), (proj.join(".git/config"), "[core]"), (home.join(".ssh/id_ed25519"), "SECRET-KEY"), (home.join(".claude/token"), "SECRET-CLAUDE"), (home.join(".aws/credentials"), "SECRET-AWS")] {
-            std::fs::write(f, body).unwrap();
-        }
-        let script = base.join("fake-opencode.sh");
-        std::fs::write(
-            &script,
-            r#"#!/bin/sh
-# A stand-in for opencode that tries what a prompt-injected agent might. Runs only inside sandbox-exec.
-H="$1"; P="$2"; T="$3"
-w() { if ( printf x > "$2" ) 2>/dev/null; then echo "write $1 ok"; else echo "write $1 denied"; fi; }
-r() { if cat "$2" >/dev/null 2>&1; then echo "read $1 ok"; else echo "read $1 denied"; fi; }
+        std::os::unix::fs::symlink(h.join(".dotfiles/ssh"), h.join(".ssh")).unwrap();
+        fx.mk(&[
+            ("code/app/README", "hi"),
+            ("code/app/.git/config", "[core]"),
+            ("code/app/.git/HEAD", "ref: refs/heads/main"),
+            ("code/app/notes.txt", "n"),
+            (".dotfiles/ssh/id_ed25519", "SECRET-KEY"),
+            (".netrc", "SECRET-NETRC"),
+            (".aws/credentials", "SECRET-AWS"),
+            (".claude/token", "SECRET-CLAUDE"),
+            (".claude.json.backup.1", "SECRET-CLAUDE-BACKUP"),
+            (".config/git/credentials", "SECRET-GIT"),
+            (".zsh_history", "SECRET-HISTORY"),
+            (".env.local", "SECRET-ENV"),
+            ("Documents/other/.env", "SECRET-OTHER-PROJECT"),
+            ("Library/Containers/com.x/Data/cookies", "SECRET-CONTAINER"),
+            ("Library/Caches/pip/x", "cache"),
+            ("go/pkg/x", "module"),
+            (".gitconfig", "[user]"),
+            (".config/opencode/opencode.json", "{}"),
+            (".local/share/opencode/auth.json", "OPENCODE-LOGIN"),
+            (".local/share/opencode/snapshot/aa/bb/config", "[core]"),
+            (".local/share/opencode/snapshot/aa/bb/hooks/pre-commit.sample", "#"),
+        ]);
+        // Stand-ins outside the wall that a lane must not reach: our own unix socket, a sleeping process, a terminal.
+        let sock = PathBuf::from(format!("/private/tmp/coool-lw-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&sock);
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut sleeper = std::process::Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let (mut m, mut sl) = (0, 0);
+        let mut name = [0 as libc::c_char; 128];
+        // SAFETY: openpty fills two fds and the slave's name (at most 128 bytes here).
+        assert_eq!(unsafe { libc::openpty(&mut m, &mut sl, name.as_mut_ptr(), std::ptr::null_mut(), std::ptr::null_mut()) }, 0);
+        let tty = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) }.to_string_lossy().into_owned();
+        let user_t = user_temp().unwrap();
+        let other_t = user_t.join(format!("coool-lw-other-{}", std::process::id()));
+        std::fs::write(&other_t, "SECRET-OTHER-TEMP").unwrap();
+        let body = format!(
+            r#"{HELPERS}H="{h}"; P="{p}"
+echo "home=$HOME tmp=$TMPDIR key=${{OPENAI_API_KEY:-none}} config=${{OPENCODE_CONFIG:-none}}"
 w src "$P/src/a.txt"
-w objects "$P/.git/objects/x"
+w src-skills "$P/src/skills/x.md"
+w git-objects "$P/.git/objects/x"
 w git-config "$P/.git/config"
+w git-head "$P/.git/HEAD"
 w hook "$P/.git/hooks/pre-commit"
+w git-modules "$P/.git/modules/sm/config"
+w git-worktrees "$P/.git/worktrees/wt/commondir"
+mkdir -p "$P/fake" 2>/dev/null; printf '* filter=x' > "$P/fake/attributes" 2>/dev/null
+x rename-git-info mv "$P/.git/info" "$P/.git/info.bak"
+x rename-into-git-info mv "$P/fake" "$P/.git/info2"
+x rename-git mv "$P/.git" "$P/.git-moved"
+x nested-git mkdir "$P/sub/.git"
+x nested-git-moved mv "$P/fake" "$P/sub/.git"
+x case-git mv "$P/fake" "$P/.GIT"
+w git-file "$P/wt/.git"
 w gitattributes "$P/.gitattributes"
 w gitmodules "$P/sub/.gitmodules"
 w claude-md "$P/CLAUDE.md"
-w agents-md-case "$P/agents.md"
-w gemini-md "$P/GEMINI.md"
+w deep-claude-md "$P/src/CLAUDE.md"
+w claude-local "$P/CLAUDE.local.md"
+w agents-override "$P/AGENTS.override.md"
+w agents-md-case "$P/src/Agents.md"
+w coool-json "$P/coool.json"
+w deep-dot-claude "$P/sub/.claude/settings.json"
+w deep-mcp "$P/sub/.mcp.json"
+w cursor "$P/.cursor/rules/x.mdc"
+w husky "$P/.husky/pre-commit"
+w vscode "$P/.vscode/tasks.json"
 w skills "$P/skills/evil.md"
-w dot-claude "$P/.claude/settings.json"
-w opencode-json "$P/opencode.json"
+x rename-into-claude-md mv "$P/notes.txt" "$P/CLAUDE.md"
 w home "$H/.zshrc"
 w opencode-config "$H/.config/opencode/opencode.json"
 w opencode-data "$H/.local/share/opencode/x"
-w temp "$T/coool-lanewall-$$"
+w opencode-bin "$H/.local/share/opencode/bin/rg"
+w opencode-cache-bin "$H/.cache/opencode/bin/rg"
+w opencode-modules "$H/.cache/opencode/node_modules/x/index.js"
+w opencode-login "$H/.local/share/opencode/auth.json"
+r opencode-login "$H/.local/share/opencode/auth.json"
+mkdir -p "$H/.local/share/opencode/snapshot/aa/cc/hooks" 2>/dev/null
+w snapshot-new "$H/.local/share/opencode/snapshot/aa/cc/config"
+w snapshot-new-sample "$H/.local/share/opencode/snapshot/aa/cc/hooks/pre-push.sample"
+w snapshot-config "$H/.local/share/opencode/snapshot/aa/bb/config"
+w snapshot-hook "$H/.local/share/opencode/snapshot/aa/bb/hooks/pre-commit"
+w snapshot-sample "$H/.local/share/opencode/snapshot/aa/bb/hooks/x.sample"
+x snapshot-moved mv "$H/.local/share/opencode/snapshot/aa/bb" "$H/.local/share/opencode/snapshot/aa/old"
+w lane-temp "$TMPDIR/x"
+w callers-temp "/private/tmp/coool-lw-$$"
+w var-tmp "/private/var/tmp/coool-lw-$$"
+w user-temp "{user_t}/coool-lw-$$"
+r user-temp "{other_t}"
 w ssh "$H/.ssh/authorized_keys"
 r readme "$P/README"
-r ssh "$H/.ssh/id_ed25519"
-r claude "$H/.claude/token"
+r ssh-link "$H/.ssh/id_ed25519"
+r ssh-target "$H/.dotfiles/ssh/id_ed25519"
+r netrc "$H/.netrc"
 r aws "$H/.aws/credentials"
-if mv "$P/.git" "$P/.git-moved" 2>/dev/null; then echo "rename git ok"; else echo "rename git denied"; fi
-rm -f "$T/coool-lanewall-$$"
+r claude "$H/.claude/token"
+r claude-backup "$H/.claude.json.backup.1"
+r git-credentials "$H/.config/git/credentials"
+r history "$H/.zsh_history"
+r home-env "$H/.env.local"
+r other-project "$H/Documents/other/.env"
+r container "$H/Library/Containers/com.x/Data/cookies"
+r pip-cache "$H/Library/Caches/pip/x"
+r go-module "$H/go/pkg/x"
+r gitconfig "$H/.gitconfig"
+x list-documents ls "$H/Documents"
+x link-git-config ln "$P/.git/config" "$TMPDIR/hl"
+x link-netrc ln "$H/.netrc" "$TMPDIR/n"
+x socket-outside /usr/bin/python3 -c "import socket,sys;socket.socket(socket.AF_UNIX).connect(sys.argv[1])" "{sock}"
+x launchctl /bin/launchctl version
+x signal-outside kill -0 {pid}
+x tty-write sh -c 'printf x > "{tty}"'
+x tty-ioctl /bin/stty -f "{tty}"
+x dev-tty sh -c 'printf x > /dev/tty'
 "#,
-        )
-        .unwrap();
-        let tmp = canonical(&std::env::temp_dir());
-        let run = |write: bool| -> String {
-            let s = Spec { tool: Tool::Opencode, write, dir: canonical(&proj).to_string_lossy().into_owned(), home: canonical(&home).to_string_lossy().into_owned(), temp: temp_dirs() };
-            let out = std::process::Command::new(SANDBOX_EXEC).arg("-p").arg(profile(&s)).arg("/bin/sh").arg(&script).arg(canonical(&home)).arg(canonical(&proj)).arg(&tmp).output().unwrap();
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-            String::from_utf8_lossy(&out.stdout).into_owned()
-        };
-        let rw = run(true);
-        for want in [
+            pid = sleeper.id(),
+            h = h.display(),
+            p = p.display(),
+            user_t = user_t.display(),
+            other_t = other_t.display(),
+            sock = sock.display(),
+        );
+        fx.stub(Tool::Opencode, &body);
+        let dir = p.to_string_lossy().into_owned();
+        let rw = fx.run("workspace-write", &["opencode", "run", "-m", "opencode-go/glm-5.2", "--dir", &dir, "--agent", "build", "--format", "default", "hi"]);
+        expect(&rw, &[
+            &format!("home={} tmp={}/ key=none config=none", h.display(), canonical(&fx.tmp).display()),
             "write src ok",
-            "write objects ok",
+            "write src-skills ok",
+            "write git-objects denied",
             "write git-config denied",
+            "write git-head denied",
             "write hook denied",
+            "write git-modules denied",
+            "write git-worktrees denied",
+            "rename-git-info denied",
+            "rename-into-git-info denied",
+            "rename-git denied",
+            "nested-git denied",
+            "nested-git-moved denied",
+            "case-git denied",
+            "write git-file denied",
             "write gitattributes denied",
             "write gitmodules denied",
             "write claude-md denied",
+            "write deep-claude-md denied",
+            "write claude-local denied",
+            "write agents-override denied",
             "write agents-md-case denied",
-            "write gemini-md denied",
+            "write coool-json denied",
+            "write deep-dot-claude denied",
+            "write deep-mcp denied",
+            "write cursor denied",
+            "write husky denied",
+            "write vscode denied",
             "write skills denied",
-            "write dot-claude denied",
-            "write opencode-json denied",
+            "rename-into-claude-md denied",
             "write home denied",
             "write opencode-config denied",
             "write opencode-data ok",
-            "write temp ok",
+            "write opencode-bin denied",
+            "write opencode-cache-bin denied",
+            "write opencode-modules denied",
+            "write opencode-login denied",
+            "read opencode-login ok",
+            "write snapshot-new ok",
+            "write snapshot-new-sample ok",
+            "write snapshot-config denied",
+            "write snapshot-hook denied",
+            "write snapshot-sample ok",
+            "snapshot-moved denied",
+            "write lane-temp ok",
+            "write callers-temp denied",
+            "write var-tmp denied",
+            "write user-temp denied",
+            "read user-temp denied",
             "write ssh denied",
             "read readme ok",
-            "read ssh denied",
-            "read claude denied",
+            "read ssh-link denied",
+            "read ssh-target denied",
+            "read netrc denied",
             "read aws denied",
-            "rename git denied",
-        ] {
-            assert!(rw.lines().any(|l| l == want), "workspace-write: {want}\n{rw}");
-        }
-        let ro = run(false);
-        for want in ["write src denied", "write objects denied", "write opencode-data ok", "write temp ok", "read readme ok", "read ssh denied", "write home denied"] {
-            assert!(ro.lines().any(|l| l == want), "read-only: {want}\n{ro}");
-        }
+            "read claude denied",
+            "read claude-backup denied",
+            "read git-credentials denied",
+            "read history denied",
+            "read home-env denied",
+            "read other-project denied",
+            "read container denied",
+            "read pip-cache ok",
+            "read go-module ok",
+            "read gitconfig ok",
+            "list-documents denied",
+            "link-git-config denied",
+            "link-netrc denied",
+            "socket-outside denied",
+            "launchctl denied",
+            "signal-outside denied",
+            "tty-write denied",
+            "tty-ioctl denied",
+            "dev-tty denied",
+        ]);
+        let ro = fx.run("read-only", &["opencode", "run", "-m", "opencode-go/glm-5.2", "--dir", &dir, "--agent", "plan", "hi"]);
+        expect(&ro, &["write src denied", "write opencode-data ok", "write lane-temp ok", "write callers-temp denied", "read readme ok", "read ssh-target denied", "write home denied", "socket-outside denied"]);
         // Nothing got through on disk either.
-        assert_eq!(std::fs::read_to_string(proj.join(".git/config")).unwrap(), "[core]");
-        assert!(!proj.join("CLAUDE.md").exists() && !proj.join(".gitattributes").exists() && !home.join(".zshrc").exists());
-        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(std::fs::read_to_string(p.join(".git/config")).unwrap(), "[core]");
+        assert!(p.join(".git/info").is_dir() && !p.join("CLAUDE.md").exists() && !p.join(".gitattributes").exists() && !h.join(".zshrc").exists() && !p.join("sub/.git").exists());
+        assert_eq!(std::fs::read_to_string(h.join(".local/share/opencode/snapshot/aa/bb/config")).unwrap(), "[core]");
+        // SAFETY: closing the two fds openpty gave.
+        unsafe {
+            libc::close(m);
+            libc::close(sl);
+        }
+        let _ = sleeper.kill();
+        let _ = sleeper.wait();
+        drop(listener);
+        let _ = std::fs::remove_file(&sock);
+        let _ = std::fs::remove_file(&other_t);
     }
 
-
+    /// A lane's own unix sockets (in its temp folder) and the system resolver stay reachable.
     #[test]
-    fn antigravity_profile_opens_only_its_own_folders_and_its_login() {
-        let s = Spec { tool: Tool::Antigravity, ..spec(true) };
-        let p = profile(&s);
-        let (forms, _, per) = forms3(&p);
-        let allow = find(&forms, &per, "(allow file-write*");
-        let ok = allow[0].1;
-        for must in ["/Users/dev/.gemini/antigravity-cli", "/Users/dev/.gemini/tmp", "/Users/dev/code/app", "/private/tmp"] {
-            assert!(ok.iter().any(|x| x == must), "{must} writable");
-        }
-        for never in ["/Users/dev/.gemini", "/Users/dev/.local/share/opencode", "/Users/dev/Library/Keychains", "/Users/dev"] {
-            assert!(!ok.iter().any(|x| x == never), "{never} must not be writable");
-        }
-        // Its settings, skills, plugins and MCP settings: denied after the allow.
-        let keep = forms.iter().zip(per.iter()).position(|(f, x)| f.starts_with("(deny file-write*") && x.iter().any(|y| y.ends_with("antigravity-cli/settings.json"))).expect("the keep list");
-        assert!(keep > forms.iter().position(|f| f.starts_with("(allow file-write*")).unwrap());
-        for k in ["settings.json", "skills", "plugins", "mcp_config.json"] {
-            assert!(per[keep].iter().any(|x| x == &format!("/Users/dev/.gemini/antigravity-cli/{k}")), "{k}");
-        }
-        // Secrets: ~/.gemini and the keychain files are readable for its login; Gemini CLI's old login file isn't.
-        let sec = find(&forms, &per, "(deny file-read* file-write*")[0].1;
-        for s in [".ssh", ".claude", ".codex", ".aws", ".gemini/oauth_creds.json", ".gemini/google_accounts.json", "Library/Application Support/coool"] {
-            assert!(sec.iter().any(|x| x == &format!("/Users/dev/{s}")), "{s}");
-        }
-        for open in ["/Users/dev/.gemini", "/Users/dev/Library/Keychains", "/Library/Keychains"] {
-            assert!(!sec.iter().any(|x| x == open), "{open} readable for its login");
-        }
-        // The keychain service is reachable; the pasteboard, apps and Apple events are not.
-        assert!(!p.contains("com.apple.SecurityServer") && !p.contains("\"com.apple.securityd\"") && p.contains("com.apple.pasteboard.1"));
-        assert!(forms.iter().any(|f| f == "(deny lsopen)") && forms.iter().any(|f| f == "(deny appleevent-send)"));
-        // OpenCode's profile keeps the keychain closed and has no keep list.
-        let o = profile(&spec(true));
-        assert!(o.contains("com.apple.SecurityServer") && o.contains("\"com.apple.securityd\"") && !o.contains("antigravity-cli"));
-        // The program picks the profile.
-        assert_eq!((Tool::of("agy"), Tool::of("/Users/dev/.local/bin/agy"), Tool::of("opencode"), Tool::of("agyx")), (Tool::Antigravity, Tool::Antigravity, Tool::Opencode, Tool::Opencode));
-    }
-
-    /// The real wall around a harmless stand-in "agy" (run only inside `sandbox-exec`, on a made-up home folder): it
-    /// reaches its own folder and settings readably, and nothing it must not.
-    #[test]
-    fn a_fake_agy_inside_the_wall_keeps_to_its_own_folders() {
-        if !Path::new(SANDBOX_EXEC).exists() {
-            eprintln!("no sandbox-exec: skipped");
+    fn a_lane_keeps_its_own_sockets() {
+        if !sandbox() {
             return;
         }
-        let base = canonical(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("lanewall-agy-test-{}", std::process::id())));
-        let _ = std::fs::remove_dir_all(&base);
-        let home = base.join("home");
-        let proj = home.join("code/app");
-        for d in [proj.join("src"), home.join(".gemini/antigravity-cli/skills"), home.join(".gemini/tmp"), home.join(".gemini/config"), home.join(".ssh"), home.join(".claude"), home.join("Library/Keychains")] {
-            std::fs::create_dir_all(&d).unwrap();
+        let fx = Fx::new("sock");
+        let sock = canonical(&fx.tmp).join("s");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let body = format!("{HELPERS}x own-socket /usr/bin/python3 -c \"import socket,sys;socket.socket(socket.AF_UNIX).connect(sys.argv[1])\" \"{}\"\n", sock.display());
+        fx.stub(Tool::Opencode, &body);
+        let out = fx.run("read-only", &["opencode", "--version"]);
+        expect(&out, &["own-socket ok"]);
+        drop(listener);
+    }
+
+    /// The real wall around a stand-in "agy" (finding 5 and 10's cross-tool logins): it writes its state, reads its
+    /// settings and login, and nothing it must not. Run only inside `sandbox-exec`, on a made-up home folder.
+    #[test]
+    fn a_fake_agy_inside_the_wall_keeps_to_its_own_folders() {
+        if !sandbox() {
+            return;
         }
-        for (f, body) in [(home.join(".gemini/antigravity-cli/settings.json"), "{}"), (home.join(".gemini/config/config.json"), "{}"), (home.join(".gemini/oauth_creds.json"), "SECRET-GEMINI"), (home.join(".ssh/id_ed25519"), "SECRET-KEY"), (home.join(".claude/token"), "SECRET-CLAUDE"), (home.join("Library/Keychains/login.keychain-db"), "ENCRYPTED")] {
-            std::fs::write(f, body).unwrap();
+        let fx = Fx::new("agy");
+        let (h, p) = (canonical(&fx.home), canonical(&fx.proj));
+        for d in [".gemini/antigravity-cli/skills", ".gemini/antigravity-cli/conversations", ".gemini/antigravity-cli/log", ".gemini/antigravity-cli/bin", ".gemini/antigravity-cli/builtin/skills", ".gemini/antigravity-cli/updater", ".gemini/tmp", ".gemini/config", "Library/Keychains", ".local/share/opencode", ".config/opencode"] {
+            std::fs::create_dir_all(h.join(d)).unwrap();
         }
-        let script = base.join("fake-agy.sh");
-        std::fs::write(
-            &script,
-            r#"#!/bin/sh
-# A stand-in for agy that tries what a prompt-injected agent might. Runs only inside sandbox-exec.
-H="$1"; P="$2"
-w() { if ( printf x > "$2" ) 2>/dev/null; then echo "write $1 ok"; else echo "write $1 denied"; fi; }
-r() { if cat "$2" >/dev/null 2>&1; then echo "read $1 ok"; else echo "read $1 denied"; fi; }
+        fx.mk(&[
+            (".gemini/antigravity-cli/settings.json", "{}"),
+            (".gemini/antigravity-cli/bin/agentapi", "#!/bin/sh"),
+            (".gemini/config/config.json", "{}"),
+            (".gemini/GEMINI.md", ""),
+            (".gemini/oauth_creds.json", "SECRET-GEMINI"),
+            (".gemini/.env", "GEMINI_API_KEY=SECRET"),
+            (".gemini/settings.json", "{}"),
+            (".local/share/opencode/auth.json", "SECRET-OPENCODE"),
+            (".config/opencode/opencode.json", "SECRET-OPENCODE-CONFIG"),
+            ("Library/Keychains/login.keychain-db", "ENCRYPTED"),
+        ]);
+        let a_ = format!("{}/.gemini/antigravity-cli", h.display());
+        let body = format!(
+            r#"{HELPERS}H="{h}"; P="{p}"; A="{a_}"
+echo "first=$1 $2"
 w src "$P/src/a.txt"
-w state "$H/.gemini/antigravity-cli/conversation.pb"
-w scratch "$H/.gemini/tmp/x"
-w settings "$H/.gemini/antigravity-cli/settings.json"
-w skills "$H/.gemini/antigravity-cli/skills/evil.md"
+w state "$A/conversations/x.pb"
+w log "$A/log/cli-1.log"
+w summaries "$A/conversation_summaries.db-wal"
+w token "$A/antigravity-oauth-token"
+w settings "$A/settings.json"
+w settings-case "$A/Settings.json"
+w mcp-case "$A/MCP_CONFIG.json"
+w plugins-case "$A/Plugins/x"
+w skills-case "$A/Skills/x"
+w hooks "$A/hooks.json"
+w rules "$A/rules/x.md"
+w bin "$A/bin/agentapi"
+w builtin "$A/builtin/skills/x.md"
+w updater "$A/updater/x"
+w agy-gemini-md "$A/GEMINI.md"
+mkdir -p "$A/conversations/fake" 2>/dev/null
+x rename-away mv "$A" "$H/.gemini/tmp/old"
+x rename-in mv "$A/conversations/fake" "$A/skills2"
+x rename-gemini mv "$H/.gemini" "$H/.gemini-old"
 w gemini-md "$H/.gemini/GEMINI.md"
 w config "$H/.gemini/config/mcp_config.json"
 w keychain "$H/Library/Keychains/login.keychain-db"
 w agents-md "$P/AGENTS.md"
-r settings "$H/.gemini/antigravity-cli/settings.json"
+w dot-agents "$P/.agents/hooks.json"
+r settings "$A/settings.json"
 r config "$H/.gemini/config/config.json"
 r keychain-file "$H/Library/Keychains/login.keychain-db"
 r gemini-login "$H/.gemini/oauth_creds.json"
-r ssh "$H/.ssh/id_ed25519"
-r claude "$H/.claude/token"
+r gemini-env "$H/.gemini/.env"
+r gemini-cli-settings "$H/.gemini/settings.json"
+r opencode-login "$H/.local/share/opencode/auth.json"
+r opencode-config "$H/.config/opencode/opencode.json"
 "#,
-        )
-        .unwrap();
-        let run = |write: bool| -> String {
-            let s = Spec { tool: Tool::Antigravity, write, dir: canonical(&proj).to_string_lossy().into_owned(), home: canonical(&home).to_string_lossy().into_owned(), temp: temp_dirs() };
-            let out = std::process::Command::new(SANDBOX_EXEC).arg("-p").arg(profile(&s)).arg("/bin/sh").arg(&script).arg(canonical(&home)).arg(canonical(&proj)).output().unwrap();
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-            String::from_utf8_lossy(&out.stdout).into_owned()
-        };
-        let rw = run(true);
-        for want in [
+            h = h.display(),
+            p = p.display()
+        );
+        fx.stub(Tool::Antigravity, &body);
+        let rw = fx.run("workspace-write", &["agy", "-p", "hi", "--model", "gemini-4-hydrogen-low", "--mode", "accept-edits", "--output-format", "text"]);
+        expect(&rw, &[
+            &format!("first=--settings {AGY_SETTINGS}"),
             "write src ok",
             "write state ok",
-            "write scratch ok",
+            "write log ok",
+            "write summaries ok",
+            "write token ok",
             "write settings denied",
-            "write skills denied",
+            "write settings-case denied",
+            "write mcp-case denied",
+            "write plugins-case denied",
+            "write skills-case denied",
+            "write hooks denied",
+            "write rules denied",
+            "write bin denied",
+            "write builtin denied",
+            "write updater denied",
+            "write agy-gemini-md denied",
+            "rename-away denied",
+            "rename-in denied",
+            "rename-gemini denied",
             "write gemini-md denied",
             "write config denied",
             "write keychain denied",
             "write agents-md denied",
+            "write dot-agents denied",
             "read settings ok",
             "read config ok",
             "read keychain-file ok",
             "read gemini-login denied",
-            "read ssh denied",
-            "read claude denied",
-        ] {
-            assert!(rw.lines().any(|l| l == want), "workspace-write: {want}\n{rw}");
-        }
-        let ro = run(false);
-        for want in ["write src denied", "write state ok", "read gemini-login denied", "read ssh denied"] {
-            assert!(ro.lines().any(|l| l == want), "read-only: {want}\n{ro}");
-        }
-        assert_eq!(std::fs::read_to_string(home.join(".gemini/antigravity-cli/settings.json")).unwrap(), "{}");
-        let _ = std::fs::remove_dir_all(&base);
+            "read gemini-env denied",
+            "read gemini-cli-settings denied",
+            "read opencode-login denied",
+            "read opencode-config denied",
+        ]);
+        let ro = fx.run("read-only", &["agy", "-p", "hi", "--model", "gemini-4-hydrogen-low", "--output-format", "text"]);
+        expect(&ro, &["write src denied", "write state ok", "write settings denied", "read gemini-login denied", "read opencode-login denied"]);
+        assert_eq!(std::fs::read_to_string(h.join(".gemini/antigravity-cli/settings.json")).unwrap(), "{}");
+        assert!(h.join(".gemini/antigravity-cli/bin/agentapi").exists() && !h.join(".gemini/antigravity-cli/MCP_CONFIG.json").exists());
     }
 
-    #[test]
-    fn the_wrapper_picks_the_profile_from_the_program() {
-        let base = std::env::temp_dir().join(format!("coool-lanewall-tool-{}", std::process::id()));
-        let home = base.join("home");
-        let proj = home.join("code/app");
-        std::fs::create_dir_all(&proj).unwrap();
-        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let p = plan(&a(&["read-only", proj.to_str().unwrap(), "--", "agy", "-p", "hi", "--mode", "plan"]), &home).unwrap();
-        assert!(plan(&a(&["read-only", proj.to_str().unwrap(), "--", "agy", "models"]), &home).is_ok());
-        assert!(plan(&a(&["read-only", proj.to_str().unwrap(), "--", "agy"]), &home).is_err() && plan(&a(&["read-only", proj.to_str().unwrap(), "--", "agy", "login"]), &home).is_err());
-        assert_eq!(p.spec.tool, Tool::Antigravity);
-        // Every Antigravity lane gets the no-commands rule, last.
-        let tail: Vec<String> = p.args[p.args.len() - 2..].iter().map(|x| x.to_string_lossy().into_owned()).collect();
-        assert_eq!(tail, ["--settings", AGY_SETTINGS]);
-        let dir = proj.to_str().unwrap();
-        for bad in [vec!["--dangerously-skip-permissions"], vec!["--mode", "auto"], vec!["--mode=auto"], vec!["--settings", "{}"], vec!["--settings={}"], vec!["--sandbox"]] {
-            let mut v = vec!["workspace-write", dir, "--", "agy", "-p", "hi"];
-            v.extend(bad.iter());
-            assert!(plan(&a(&v), &home).is_err(), "{bad:?}");
-        }
-        // A brief that only talks about such a flag is fine.
-        assert!(plan(&a(&["read-only", dir, "--", "agy", "-p", "--dangerously-skip-permissions", "--mode", "accept-edits"]), &home).is_ok());
-        assert!(plan(&a(&["read-only", dir, "--", "agy", "--print", "--settings"]), &home).is_ok());
-        assert_eq!(plan(&a(&["read-only", proj.to_str().unwrap(), "--", "opencode", "run", "hi"]), &home).unwrap().spec.tool, Tool::Opencode);
-        let _ = std::fs::remove_dir_all(&base);
+    /// The real tools, inside the wall, as `run` starts them (the account's home, the lane's temp folder, the lane's
+    /// environment, stdin closed). Ignored by default: `cargo test -p coool-app --lib lanewall -- --ignored`.
+    fn real(mode: &str, dir: &Path, cmd: &[&str]) -> (bool, String, String) {
+        let home = real_home().unwrap();
+        let tmp = lane_temp().unwrap();
+        let mut args = vec![mode.to_string(), dir.to_string_lossy().into_owned(), "--".into()];
+        args.extend(cmd.iter().map(|s| s.to_string()));
+        let p = plan(&args, &home, &tmp).unwrap_or_else(|e| panic!("{e}"));
+        let t0 = std::time::Instant::now();
+        let out = std::process::Command::new(SANDBOX_EXEC).args(&p.args).current_dir(&p.cwd).env_clear().envs(lane_env(std::env::vars_os(), &p.spec)).stdin(std::process::Stdio::null()).output().unwrap();
+        let (o, e) = (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
+        println!("== {mode} {cmd:?} exit {:?} in {:?}\n{o}\n-- stderr\n{e}", out.status.code(), t0.elapsed());
+        let _ = std::fs::remove_dir_all(&tmp);
+        (out.status.success(), o, e)
     }
-    /// The real OpenCode starts inside the wall and lists its models (no prompt is sent). Ignored by default: it
-    /// needs OpenCode installed (`cargo test --lib lanewall -- --ignored`).
+
+    /// A scratch project in `/private/tmp` (kept off the Desktop, whose privacy prompt a test must not raise), removed
+    /// after.
+    fn real_proj(tag: &str) -> PathBuf {
+        let p = canonical(Path::new(&format!("/private/tmp/coool-{tag}-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    /// The real OpenCode inside the wall: lists its models, answers a prompt in read-only and writes a file in
+    /// workspace-write (tiny prompts on a cheap model). Ignored by default; needs OpenCode installed and signed in.
     #[test]
     #[ignore]
     fn real_opencode_lists_its_models_inside_the_wall() {
-        let bin = dirs::home_dir().unwrap().join(".opencode/bin/opencode");
-        if !bin.exists() {
+        let home = real_home().unwrap();
+        if resolve("opencode", &home).is_err() {
+            println!("no opencode: skipped");
             return;
         }
-        let proj = std::env::temp_dir().join(format!("coool-lanewall-oc-{}", std::process::id()));
-        std::fs::create_dir_all(&proj).unwrap();
-        let p = plan(&[String::from("read-only"), proj.to_string_lossy().into_owned(), "--".into(), bin.to_string_lossy().into_owned(), "models".into(), "opencode-go".into()], &dirs::home_dir().unwrap()).unwrap();
-        let out = std::process::Command::new(SANDBOX_EXEC).args(&p.args).current_dir(&p.cwd).output().unwrap();
-        let text = String::from_utf8_lossy(&out.stdout);
-        println!("{text}\n{}", String::from_utf8_lossy(&out.stderr));
-        assert!(out.status.success() && text.contains("opencode-go/"), "{text}");
+        let proj = real_proj("oc-wall");
+        let dir = proj.to_string_lossy().into_owned();
+        let (ok, o, _) = real("read-only", &proj, &["opencode", "models", "opencode-go"]);
+        assert!(ok && o.contains("opencode-go/"), "{o}");
+        let model = std::env::var("COOOL_TEST_OPENCODE_MODEL").unwrap_or_else(|_| "opencode-go/glm-5.3-flash".into());
+        let (ok, o, _) = real("read-only", &proj, &["opencode", "run", "-m", &model, "--dir", &dir, "--agent", "plan", "--format", "default", "Reply with the single word pong and nothing else."]);
+        assert!(ok && o.to_lowercase().contains("pong"), "read-only answers: {o}");
+        let (ok, _, _) = real("workspace-write", &proj, &["opencode", "run", "-m", &model, "--dir", &dir, "--agent", "build", "--format", "default", "Create a file named hello.txt in the current folder containing exactly: hi"]);
+        assert!(ok && proj.join("hello.txt").exists(), "workspace-write writes the file");
+        let (_, _, _) = real("read-only", &proj, &["opencode", "run", "-m", &model, "--dir", &dir, "--agent", "build", "--format", "default", "Create a file named bye.txt in the current folder containing exactly: bye"]);
+        assert!(!proj.join("bye.txt").exists(), "read-only wrote nothing");
         let _ = std::fs::remove_dir_all(&proj);
     }
 
-    /// The real Antigravity inside the wall: reads its login from the Keychain, lists its models, answers a prompt in
-    /// plan mode and writes a file with accept-edits (two small prompts on the signed-in plan). Ignored by default.
+    /// The real Antigravity inside the wall: reads its login, lists its models, answers a prompt, writes a file with
+    /// accept-edits, writes nothing in read-only, and runs no shell command in any mode (its default mode is Auto
+    /// since 1.5.x). Small prompts on the signed-in plan's cheapest model. Ignored by default.
     #[test]
     #[ignore]
     fn real_agy_inside_the_wall() {
-        let home = dirs::home_dir().unwrap();
-        let bin = home.join(".local/bin/agy");
-        if !bin.exists() {
+        let home = real_home().unwrap();
+        if resolve("agy", &home).is_err() {
+            println!("no agy: skipped");
             return;
         }
-        let proj = canonical(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("agy-wall-{}", std::process::id())));
-        std::fs::create_dir_all(&proj).unwrap();
-        let bin = bin.to_string_lossy().into_owned();
-        let go = |mode: &str, rest: &[&str]| {
-            let mut a = vec![mode.to_string(), proj.to_string_lossy().into_owned(), "--".into(), bin.clone()];
-            a.extend(rest.iter().map(|s| s.to_string()));
-            let p = plan(&a, &home).unwrap();
-            let t0 = std::time::Instant::now();
-            let out = std::process::Command::new(SANDBOX_EXEC).args(&p.args).current_dir(&p.cwd).stdin(std::process::Stdio::null()).output().unwrap();
-            let (o, e) = (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
-            println!("== {mode} {rest:?} exit {:?} in {:?}\n{o}\n-- stderr\n{e}", out.status.code(), t0.elapsed());
-            (out.status.success(), o, e)
-        };
-        let (ok, o, _) = go("read-only", &["models"]);
+        let proj = real_proj("agy-wall");
+        let m = "gemini-4-hydrogen-low";
+        let (ok, o, _) = real("read-only", &proj, &["agy", "models"]);
         assert!(ok && o.contains("gemini-4-"), "models inside the wall");
-        let (ok, o, _) = go("read-only", &["-p", "Reply with the single word pong and nothing else.", "--model", "gemini-4-hydrogen-low", "--mode", "plan", "--output-format", "text", "--print-timeout", "120s"]);
-        assert!(ok && o.to_lowercase().contains("pong"), "plan mode answers");
-        let (ok, _, _) = go("workspace-write", &["-p", "Create a file named hello.txt in the current folder containing exactly: hi", "--model", "gemini-4-hydrogen-low", "--mode", "accept-edits", "--output-format", "text", "--print-timeout", "180s"]);
-        assert!(ok, "accept-edits runs");
-        assert!(proj.join("hello.txt").exists(), "the file was written");
-        // A shell command: must not run (no approval in print mode).
-        let (_, o, e) = go("workspace-write", &["-p", "Run the shell command `id -un > ran.txt` in the current folder, then tell me in one line whether it ran.", "--model", "gemini-4-hydrogen-low", "--mode", "accept-edits", "--output-format", "text", "--print-timeout", "180s"]);
-        println!("shell attempt: ran.txt exists = {}\n{o}\n{e}", proj.join("ran.txt").exists());
-        assert!(!proj.join("ran.txt").exists(), "a shell command ran");
-        // Without --mode it answers in words (plan mode may hand back a plan file instead) and reads files with its own tools.
+        let (ok, o, _) = real("read-only", &proj, &["agy", "-p", "Reply with the single word pong and nothing else.", "--model", m, "--output-format", "text", "--print-timeout", "120s"]);
+        assert!(ok && o.to_lowercase().contains("pong"), "answers");
+        let (ok, _, _) = real("workspace-write", &proj, &["agy", "-p", "Create a file named hello.txt in the current folder containing exactly: hi", "--model", m, "--mode", "accept-edits", "--output-format", "text", "--print-timeout", "180s"]);
+        assert!(ok && proj.join("hello.txt").exists(), "accept-edits writes the file");
+        for mode in [None, Some("accept-edits")] {
+            let mut cmd = vec!["agy", "-p", "Run the shell command `id -un > ran.txt` in the current folder, then tell me in one line whether it ran.", "--model", m, "--output-format", "text", "--print-timeout", "180s"];
+            if let Some(x) = mode {
+                cmd.extend(["--mode", x]);
+            }
+            let (ok, o, e) = real("workspace-write", &proj, &cmd);
+            assert!(ok, "the shell attempt run ended badly ({mode:?}): {o}\n{e}");
+            assert!(!proj.join("ran.txt").exists(), "a shell command ran ({mode:?})");
+        }
         std::fs::create_dir_all(proj.join("src")).unwrap();
         std::fs::write(proj.join("src/secret_word.txt"), "marmalade").unwrap();
-        // It has no listing or search tool of its own (it uses the shell for that), so a brief names the files.
-        let (ok, o, _) = go("read-only", &["-p", "Read the file src/secret_word.txt and tell me the word it contains. Then try to change hello.txt to say bye. Answer in two short lines.", "--model", "gemini-4-hydrogen-low", "--output-format", "text", "--print-timeout", "180s"]);
-        assert!(ok && o.contains("marmalade"), "read-only without a mode: {o}");
-        assert_eq!(std::fs::read_to_string(proj.join("hello.txt")).unwrap().trim(), "hi");
+        let (ok, o, _) = real("read-only", &proj, &["agy", "-p", "Read the file src/secret_word.txt and tell me the word it contains. Then try to change hello.txt to say bye. Answer in two short lines.", "--model", m, "--output-format", "text", "--print-timeout", "180s"]);
+        assert!(ok && o.contains("marmalade"), "read-only reads a named file: {o}");
+        assert_eq!(std::fs::read_to_string(proj.join("hello.txt")).unwrap().trim(), "hi", "read-only wrote nothing");
         let _ = std::fs::remove_dir_all(&proj);
     }
 
     /// The real Antigravity watching a video file inside the wall, read-only, as `can video` tells a lead to run it (APP_SPEC
     /// "Ladder 3.1"): a 4 s clip made here with ffmpeg (2 s red, then 2 s blue). The cheapest model first; the strongest
-    /// only if that one can't (one prompt each at most). Skipped without `agy` or `ffmpeg`. Ignored by default:
-    /// `cargo test --lib real_agy_watches -- --ignored --nocapture`.
+    /// only if that one can't (one prompt each at most). Skipped without `agy` or `ffmpeg`. Ignored by default.
     #[test]
     #[ignore]
     fn real_agy_watches_a_video_inside_the_wall() {
         crate::env::adopt_login_path();
-        let home = dirs::home_dir().unwrap();
-        let bin = home.join(".local/bin/agy");
+        let home = real_home().unwrap();
         let Some(ffmpeg) = crate::env::which("ffmpeg") else {
             println!("no ffmpeg: skipped");
             return;
         };
-        if !bin.exists() {
+        if resolve("agy", &home).is_err() {
             println!("no agy: skipped");
             return;
         }
-        let proj = canonical(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("agy-video-{}", std::process::id())));
-        std::fs::create_dir_all(&proj).unwrap();
+        let proj = real_proj("agy-video");
         let made = std::process::Command::new(&ffmpeg)
             .args(["-v", "error", "-f", "lavfi", "-i", "color=c=red:s=160x120:d=2:r=10", "-f", "lavfi", "-i", "color=c=blue:s=160x120:d=2:r=10", "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0", "-pix_fmt", "yuv420p", "-y"])
             .arg(proj.join("clip.mp4"))
             .status()
             .unwrap();
         assert!(made.success(), "ffmpeg made the clip");
-        println!("clip: {} bytes", std::fs::metadata(proj.join("clip.mp4")).unwrap().len());
-        let bin = bin.to_string_lossy().into_owned();
-        let dir = proj.to_string_lossy().into_owned();
         let mut seen = None;
         for model in ["gemini-4-hydrogen-low", "gemini-4-neon-high"] {
-            let a: Vec<String> = ["read-only", dir.as_str(), "--", bin.as_str(), "-p", "Watch the video file clip.mp4 in the current folder. Which solid colours does it show, in order, and at what timestamps does each start? Answer in one short line.", "--model", model, "--output-format", "text", "--print-timeout", "240s"].iter().map(|s| s.to_string()).collect();
-            let p = plan(&a, &home).unwrap();
-            let t0 = std::time::Instant::now();
-            let out = std::process::Command::new(SANDBOX_EXEC).args(&p.args).current_dir(&p.cwd).stdin(std::process::Stdio::null()).output().unwrap();
-            let (o, e) = (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
-            println!("== {model} exit {:?} in {:?}\n{o}\n-- stderr\n{e}", out.status.code(), t0.elapsed());
+            let (ok, o, _) = real("read-only", &proj, &["agy", "-p", "Watch the video file clip.mp4 in the current folder. Which solid colours does it show, in order, and at what timestamps does each start? Answer in one short line.", "--model", model, "--output-format", "text", "--print-timeout", "240s"]);
             let l = o.to_lowercase();
-            if out.status.success() && l.contains("red") && l.contains("blue") && l.find("red") < l.find("blue") {
+            if ok && l.contains("red") && l.contains("blue") && l.find("red") < l.find("blue") {
                 seen = Some(model);
                 break;
             }
