@@ -26,6 +26,21 @@ for c in opencode agy; do cp "$HERE/lanehelper/$c" "$ROOT/bin/$c"; done
 cp "$HERE/lanehelper/opencode" "$H/.opencode/bin/opencode"
 cp "$HERE/lanehelper/agy" "$H/.local/bin/agy"
 chmod +x "$ROOT/bin/"* "$H/.opencode/bin/opencode" "$H/.local/bin/agy"
+# coool's lane wall finds the CLIs in the account's own home (getpwuid), not $HOME: the stand-ins go there too, and
+# are removed at the end. Never over a real install (a file there that isn't this stand-in): then the run stops.
+RH=$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory | awk '{print $2}')
+PLANTED=""
+plant() { # <stand-in> <path under the account's home>
+  if [ -e "$RH/$2" ] && ! cmp -s "$HERE/lanehelper/$1" "$RH/$2"; then echo "$RH/$2 exists and isn't the stand-in: run this in the sandbox Mac"; exit 1; fi
+  [ -e "$RH/$2" ] || PLANTED="$PLANTED $RH/$2"
+  mkdir -p "$(dirname "$RH/$2")"
+  cp "$HERE/lanehelper/$1" "$RH/$2"
+  chmod +x "$RH/$2"
+}
+unplant() { for f in $PLANTED; do rm -f "$f"; done; }
+trap unplant EXIT
+plant opencode .opencode/bin/opencode
+plant agy .local/bin/agy
 cp "$BIN" "$ROOT/app/$NAME"
 env -i HOME="$H" PATH=/usr/bin:/bin git -C "$W" init -q -b main
 echo "# repo" > "$W/README.md"
@@ -48,7 +63,7 @@ kill $APP 2>/dev/null || true
 wait $APP 2>/dev/null || true
 cat "$LOG" 2>/dev/null || true
 # No stand-in lane may outlive the app.
-if pgrep -f "$H/.opencode/bin/opencode|$H/.local/bin/agy" >/dev/null; then echo "FAIL a lane process outlived the app"; exit 1; fi
+if pgrep -f "$H/.opencode/bin/opencode|$H/.local/bin/agy|$RH/.opencode/bin/opencode|$RH/.local/bin/agy" >/dev/null; then echo "FAIL a lane process outlived the app"; exit 1; fi
 grep -q '^.*FAIL' "$LOG" && exit 1
 grep -q ' END$' "$LOG" || exit 1
 echo "screenshots: $ROOT/shots"

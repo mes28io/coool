@@ -45,7 +45,11 @@ export function laneHelperScenarios(k: LaneHelperKit): Record<string, () => Prom
       await step("lane-helper: a Claude chat with Ladder on spawns an OpenCode helper", async () => {
         const before = new Set(Object.keys(chats()).map(Number));
         await newChat({ provider: "claude", cwd: dir, model: "opus", permissionMode: "default", prompt: "lane helper demo", ladder: { on: true } });
-        lead = (await waitFor("the lead chat", () => Object.keys(chats()).map(Number).find((i) => !before.has(i)), 20_000))!;
+        // Wrapped: the first chat's id is 0, which waitFor would take for "not yet".
+        lead = (await waitFor("the lead chat", () => {
+          const id = Object.keys(chats()).map(Number).find((i) => !before.has(i));
+          return id === undefined ? null : { id };
+        }, 20_000)).id;
         useStore.getState().open({ kind: "chat", id: lead });
         const r = await poll("its OpenCode helper", () => rows().find((x) => x.cli === "opencode"), 30_000);
         return `helper ${r.id}: ${r.model} · ${r.state} · ${r.write ? "may edit" : "read-only"}`;
