@@ -58,7 +58,7 @@ test("legacy providers have CLI paths, plan usage and start modes; the new ones 
   assert.deepEqual(planUsage(u, "claude"), { plan: "Max" });
   assert.equal(planUsage(u, "antigravity"), null);
   assert.equal(planUsage(null, "claude"), null);
-  assert.deepEqual(START_MODES.opencode, []);
+  assert.deepEqual(START_MODES.antigravity, []);
 });
 
 test("chatModels: what chats reported, else the Ladder's lists for OpenCode and Antigravity only", () => {
@@ -70,4 +70,7 @@ test("chatModels: what chats reported, else the Ladder's lists for OpenCode and 
   const seen = [{ id: "x", label: "X" }];
   assert.deepEqual(chatModels("opencode", seen, st), seen);
   assert.deepEqual(chatModels("opencode", [], null), []);
+  // A model listed without a label is named by its id, less the prefix.
+  const bare = { opencode_models: [{ id: "opencode-go/glm-5.3-flash", label: "" }, { id: "opencode-go/kimi-k3", label: "Kimi K3" }] };
+  assert.deepEqual(chatModels("opencode", undefined, bare), [{ id: "opencode-go/glm-5.3-flash", label: "glm-5.3-flash" }, { id: "opencode-go/kimi-k3", label: "Kimi K3" }]);
 });

@@ -78,10 +78,13 @@ export interface ListedModels {
  */
 export function chatModels(p: Provider, seen: { id: string; label: string }[] | undefined, st: ListedModels | null | undefined): { id: string; label: string }[] {
   if (seen?.length) return seen;
-  if (p === "opencode") return st?.opencode_models ?? [];
-  if (p === "antigravity") return st?.antigravity_models ?? [];
+  if (p === "opencode") return named(st?.opencode_models ?? []);
+  if (p === "antigravity") return named(st?.antigravity_models ?? []);
   return seen ?? [];
 }
+
+/** A listed model without a label is named by its id, less the provider prefix ("opencode-go/glm-5.3" → "glm-5.3"). */
+const named = (list: { id: string; label: string }[]) => (list.some((m) => !m.label) ? list.map((m) => (m.label ? m : { id: m.id, label: m.id.replace(/^[^/]+\//, "") })) : list);
 
 /** A provider's plan usage; null for one coool reads none for here (the new ones) or while it is unknown. */
 export function planUsage(u: PlanUsages | null | undefined, p: Provider): PlanUsage | null {

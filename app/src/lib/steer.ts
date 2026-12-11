@@ -16,6 +16,7 @@ import { chatCall } from "./actions";
 import { api, isNotAvailable } from "./backend";
 import { type Chat, useChats } from "./chat";
 import type { Attachment } from "./attachRules";
+import { PROVIDER_CAPS } from "./providers";
 
 let missing = false;
 let n = 0;
@@ -54,7 +55,8 @@ export async function steer(chat: Chat, text: string, now: boolean, atts: Attach
   if (!t && !atts.length) return false;
   const st = useChats.getState();
   const extra = atts.length ? { attachments: atts } : {};
-  if (!missing) {
+  // A provider that can't steer (PROVIDER_CAPS: OpenCode, Antigravity) takes the fallback: held until the turn ends.
+  if (!missing && PROVIDER_CAPS[chat.provider].steer) {
     try {
       const id = await api().chatSteer(chat.id, t, now, atts);
       // The events decide the state (a `now` note acts like a queued one while an approval is pending).

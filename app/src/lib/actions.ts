@@ -12,6 +12,7 @@ import { restartLadder } from "./restartRules";
 import { contextOptions, noteContextLaunched } from "./agentContext";
 import { estimateSize } from "./termlite";
 import { setDraft } from "./drafts";
+import { startMode } from "./startModes";
 import type { Provider, RememberOption, ResetOutcome, Session } from "./types";
 import { sessionKey } from "./types";
 import type { Attachment } from "./attachRules";
@@ -35,7 +36,8 @@ export async function newChat(a: { provider: Provider; cwd: string; prompt?: str
     // Settings > General: what a new chat starts with, unless the caller chose.
     const d = getChatDefaults()[a.provider];
     const model = a.model === undefined ? d.model : a.model;
-    const mode = a.permissionMode === undefined ? d.mode : a.permissionMode;
+    // OpenCode starts in plan whatever was saved (phase 1: read-only).
+    const mode = startMode(a.provider, a.permissionMode === undefined ? d.mode : a.permissionMode);
     // Settings > Ladder (or the sheet's own choice): the tier table from the models this CLI reported.
     const ladder = ladderOptions(a.provider, model ?? null, seenModelsNow(), a.ladder);
     const context = contextOptions(a.context);

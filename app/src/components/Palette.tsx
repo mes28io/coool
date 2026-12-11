@@ -5,6 +5,8 @@ import { sessionKey } from "../lib/types";
 import { seenAt, isUnseen, leaves, resolveTarget, useStore } from "../store";
 import { askRestart, openChatInTerminal } from "../lib/actions";
 import { api } from "../lib/backend";
+import { useChats } from "../lib/chat";
+import { PROVIDER_CAPS } from "../lib/providers";
 import { useOpenWithName } from "../lib/prefs";
 import { openOnboarding } from "../lib/onboarding";
 import { IFolder, IGauge, IGear, IGrid, IMoon, IRefresh, ISpark, IPlus, ISearch, ISplitDown, ISplitRight, IStop, ISun, ITerminal } from "./icons";
@@ -149,7 +151,9 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
     const label = r.session ? displayTitle(r.session) : "this session";
     if (r.chat !== null) {
       const chatId = r.chat;
-      out.push({ id: "a:term", group: "Actions", label: `Open "${label}" in terminal`, icon: <ITerminal size={16} />, run: done(() => openChatInTerminal(chatId, r.session)) });
+      const provider = useChats.getState().chats[chatId]?.provider ?? r.session?.provider;
+      if (!provider || PROVIDER_CAPS[provider].terminal)
+        out.push({ id: "a:term", group: "Actions", label: `Open "${label}" in terminal`, icon: <ITerminal size={16} />, run: done(() => openChatInTerminal(chatId, r.session)) });
       // CHAT_SPEC "Restart": the CLI starts again on this conversation (settings, MCP, instructions read again).
       out.push({ id: "a:restart", group: "Actions", label: "Restart this chat", hint: "Starts the CLI again on this conversation: it reads its settings, MCP and instructions again", icon: <IRefresh size={16} />, run: done(() => askRestart(chatId)) });
     }

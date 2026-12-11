@@ -256,7 +256,7 @@ fn the_launch_record_matches_the_real_launch() {
         account: None,
         fork: None,
     };
-    let (_, _, args) = Chat::launch(&opts, "coool", &[], Some(&t.root.join("lp")), None).unwrap();
+    let (_, _, args, _) = Chat::launch(&opts, "coool", &[], Some(&t.root.join("lp")), None).unwrap();
     let rec = Chat::launch_record(&opts, &args, &[], None);
     let ov = overview(Provider::Claude, &t.deep, &t.home, &Inputs { launch: Some(rec), ..Inputs::default() });
     let ladder = ov.items.iter().find(|i| i.id.starts_with("coool:ladder")).unwrap();
@@ -269,7 +269,7 @@ fn the_launch_record_matches_the_real_launch() {
     let joined = appended_prompts(&args).concat();
     assert!(tokens(joined.len() as u64).abs_diff(ladder.tokens + incoool.tokens) <= 1, "the two parts cover the flag's text");
     let codex = ChatOptions { provider: Provider::Codex, ..opts };
-    let (_, _, args) = Chat::launch(&codex, "coool", &[], None, None).unwrap();
+    let (_, _, args, _) = Chat::launch(&codex, "coool", &[], None, None).unwrap();
     let rec = Chat::launch_record(&codex, &args, &[], None);
     let di = rec.developer_instructions.clone().unwrap();
     assert!(di.starts_with("# Ladder") && di.contains("\n# coool\n"));

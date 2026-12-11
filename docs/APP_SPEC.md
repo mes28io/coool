@@ -603,6 +603,18 @@ The content area is a `Surface`, so a second kind can come: the engine drawing w
 
 **Ladder** (the name is one constant: `LADDER` in `app/src/lib/ladderTiers.ts`, `NAME` in `crates/core/src/ladder/mod.rs`): the chat's own model leads and checks; cheaper models do the pieces, several at once, and results are checked before they are reported. coool hands every chat it starts a short delegation policy and a tier table at launch, through the CLI's own per-launch mechanisms (CHAT_SPEC "Ladder (launch)"); nothing in `~/.claude`, `~/.codex` or the project changes, and sessions run in the person's own terminal are never touched. On by default for new chats.
 
+### Ladder 3.7 (2026-12-11): OpenCode chats inside the wall (chat providers, phase 1)
+
+An OpenCode chat (CHAT_SPEC "OpenCode chats") runs `opencode acp` inside the lane wall, through its own form: `<coool> --coool-lane-wall read-only <dir> -- opencode acp --cwd <dir> --port <n>` (`opencode_acp_args` in `app/src-tauri/src/lanewall.rs`). Exactly that: `<dir>` the wall's folder, canonical; `<n>` 1024 to 65535; no `--hostname`, `--mdns`, `--cors`, `--print-logs`, `--pure`, `=` forms or `--`; `agy acp` refused; `workspace-write` refused for now. What it allows beyond a read-only lane:
+- stdin is the caller's pipe (JSON-RPC), where a lane gets `/dev/null`;
+- `OPENCODE_SERVER_PASSWORD` from the caller, by name (32 to 128 letters and digits, else nothing runs; never on a command line, never logged);
+- the wall sets `OPENCODE_CONFIG_CONTENT` itself (`coool_core::chat::opencode_chat_config`: bash, edit, external_directory and question deny, webfetch allow, on the agents too), `XDG_CONFIG_HOME` to an empty folder in the lane's temp folder and `OPENCODE_DISABLE_PROJECT_CONFIG=1`: neither the person's OpenCode settings nor the project's are read, so no MCP server, plugin, agent or command of theirs starts (a project's `opencode.json` could name a program to run as an MCP server; a remote one waiting on a sign-in held a new session for 60 s). Its login and models are in its data folder, still read;
+- it may listen on port `<n>` only and take connections there only (`acp_rules`). The sandbox can't tell addresses apart in these rules (`localhost` matches 0.0.0.0 too, checked on macOS 27): 127.0.0.1 is OpenCode's default and nothing left can change it.
+
+The port and the password: OpenCode's ACP command talks to its own HTTP server, so a port is unavoidable (it opens on the first session). Any local process, of any user, can connect to 127.0.0.1:<n>; the password (HTTP Basic, user `opencode`) is what refuses them, and refuses a web page's requests (cross-site or DNS rebinding). It does not stop a process of the same user: a process's environment is readable by any process of its user (`kern.procargs2`, past any sandbox rule; see `wallshare.rs`), so a lane or a same-user program can read it and drive that server, which can do no more than the chat's wall allows. Checked with the real CLI: no password 401, a wrong one 401, the right one 200.
+
+Tests: `the_wall_takes_only_the_acp_form`, `an_opencode_chat_gets_its_password_and_the_walls_config`, `a_fake_opencode_chat_inside_the_wall_listens_on_its_port_only` (the lane forms' tests unchanged); with the real CLI (ignored), `cargo build -p coool-app --bin coool` then `cargo test -p coool-core real_opencode_chat_inside_the_wall -- --ignored --nocapture`.
+
 ### Ladder 3.6 (2026-12-11): `spawn` on OpenCode and Antigravity
 
 A lead can `spawn` an OpenCode or Antigravity helper the person can watch. These are not chats: they take no follow-ups, keep no session list and can't be resumed. coool runs the lane once inside its wall and shows it as the lead's child (`app/src-tauri/src/ladder/lanehelper.rs`).

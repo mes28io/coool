@@ -66,7 +66,7 @@ import { voiceRef } from "./voice/VoiceHost";
 import { nextFrame } from "../lib/frame";
 import { bringNear, KeepScope, useKept, Windowed, type WindowApi } from "./Windowed";
 import { useKeepReadingPlace } from "../lib/layoutAnchor";
-import { PROVIDER_NAME, PROVIDER_SHORT } from "../lib/providers";
+import { PROVIDER_CAPS, PROVIDER_NAME, PROVIDER_SHORT } from "../lib/providers";
 
 type Perm = Extract<ChatItem, { kind: "permission" }>;
 type Ask = Extract<ChatItem, { kind: "question" }>;
@@ -479,7 +479,7 @@ export function ChatTimeline({
           // Opaque from the header's bottom edge to the bar's bottom edge, then a short fade; in flow, so an expanded bar pushes the timeline down.
           <div ref={bar} className="sticky -top-1 z-20 bg-bg pt-1" data-checkpoints-sticky>
             <div className={cx("mx-auto max-w-[700px] pb-2 pt-2", compact ? "px-4" : "px-8")}>
-              <CheckpointsSlot chat={chat} cps={cps} onJump={jumpTo} onFiles={openFiles} onRewind={chat.sessionId ? rewindAt : undefined} off={cpState && !cpState.on ? (cpState.reason ?? "off") : undefined} />
+              <CheckpointsSlot chat={chat} cps={cps} onJump={jumpTo} onFiles={openFiles} onRewind={chat.sessionId && PROVIDER_CAPS[chat.provider].rewindConversation ? rewindAt : undefined} off={cpState && !cpState.on ? (cpState.reason ?? "off") : undefined} />
             </div>
             <div aria-hidden className="pointer-events-none absolute inset-x-0 top-full h-5" style={{ background: "linear-gradient(to bottom, var(--bg), transparent)" }} />
           </div>
@@ -683,7 +683,7 @@ function ItemView({ item, chat, reaction, onOpenTerminal, onResume }: { item: Ch
           reaction={reaction}
           attachments={item.attachments}
           scope={item.key}
-          onRewind={chat.sessionId && !item.unsent ? () => void openRewind(chat.id, item.ts, item.text) : undefined}
+          onRewind={chat.sessionId && !item.unsent && PROVIDER_CAPS[chat.provider].rewindConversation ? () => void openRewind(chat.id, item.ts, item.text) : undefined}
         />
       );
     case "note":
@@ -698,7 +698,7 @@ function ItemView({ item, chat, reaction, onOpenTerminal, onResume }: { item: Ch
       return <QuestionCard item={item} chat={chat} />;
     case "notice":
       if ("rewound" in item) return <RewoundFold item={item as RewoundNotice} chatId={chat.id} />;
-      return <Notice item={item} onOpenTerminal={onOpenTerminal} />;
+      return <Notice item={item} onOpenTerminal={PROVIDER_CAPS[chat.provider].terminal ? onOpenTerminal : undefined} />;
     case "limit":
       return <LimitNotice item={item} chatId={chat.id} />;
     case "turn":
@@ -1545,15 +1545,18 @@ export function QuestionCard({ item, chat, bare }: { item: Ask; chat: Chat; bare
 
 // ---------- notices, turn ends, exit ----------
 
-function Notice({ item, onOpenTerminal }: { item: Extract<ChatItem, { kind: "notice" }>; onOpenTerminal: () => void }) {
+/** `onOpenTerminal` absent: the provider has no terminal UI (PROVIDER_CAPS), so such a notice shows without the button. */
+function Notice({ item, onOpenTerminal }: { item: Extract<ChatItem, { kind: "notice" }>; onOpenTerminal?: () => void }) {
   if (item.needsTerminal)
     return (
       <div className="flex items-center gap-3 rounded-[10px] border border-dashed border-line px-3.5 py-2.5">
         <ITerminal size={17} className="shrink-0 text-dim" />
         <span className="min-w-0 flex-1 text-base text-dim">{item.text}</span>
-        <Button variant="outline" onClick={onOpenTerminal}>
-          Open in terminal
-        </Button>
+        {onOpenTerminal && (
+          <Button variant="outline" onClick={onOpenTerminal}>
+            Open in terminal
+          </Button>
+        )}
       </div>
     );
   if (item.level === "error")

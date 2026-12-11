@@ -4,8 +4,9 @@
 //! - Claude Code: `claude -p --input-format stream-json --output-format stream-json`
 //!   (one long-lived process; user turns and control requests on stdin).
 //! - Codex: `codex app-server` (JSON-RPC 2.0 over stdio).
-//! - OpenCode and Antigravity: ACP ([`acp`]), behind [`Provider::enabled`] and coool's wall (not available yet:
-//!   see [`acp::walled`]).
+//! - OpenCode and Antigravity: ACP ([`acp`]), behind [`Provider::enabled`] and coool's wall. OpenCode (phase 1) runs
+//!   `opencode acp` inside the lane wall's ACP form, read-only, in plan mode ([`acp::walled`]); Antigravity can't
+//!   start yet.
 //!
 //! Frontends only ever see [`ChatEvent`]s; the wire formats stay in
 //! [`claude`] / [`codex`]. No async runtime: one reader, one stderr, one writer
@@ -17,8 +18,22 @@ mod codex;
 pub mod host;
 pub mod limit;
 
+pub use acp::opencode_chat_config;
 pub use claude::resume_at_once;
 pub use codex::{revert_once, take_revert_outcome};
+
+/// coool's own executable, the wall wrapper an ACP chat's CLI runs inside (`<coool> --coool-lane-wall …`). Set by the
+/// app at start and by the chat host (both are that executable); unset, no ACP chat starts.
+static WALL_PROGRAM: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Gives core coool's executable for the wall (the first call wins).
+pub fn set_wall_program(exe: std::path::PathBuf) {
+    let _ = WALL_PROGRAM.set(exe);
+}
+
+fn wall_program() -> Option<&'static std::path::Path> {
+    WALL_PROGRAM.get().map(|p| p.as_path())
+}
 
 /// A rewind's cut that no start took (its restart failed): dropped, so a later start resumes the session whole.
 pub fn forget_cut(session: &str) {
@@ -915,6 +930,9 @@ impl Chat {
     /// its events, numbering and readers carry on. The earlier process must have exited.
     pub(crate) fn start_into(id: usize, opts: ChatOptions, client_name: &str, mcp: &[McpServer], ladder_root: Option<&std::path::Path>, reuse: Option<&ChatHandle>) -> Result<Self> {
         Self::can_start(&opts)?;
+        // An OpenCode chat (phase 1) gets no MCP servers: coool's tools act outside its wall (the device, the Ladder's
+        // helpers), which a read-only chat must not reach.
+        let mcp: &[McpServer] = if opts.provider == Provider::OpenCode { &[] } else { mcp };
         // MCP servers never ride on the command line (their env holds the chat's device token, and `ps` shows any
         // process's arguments to this user): Claude Code reads them from a private file, removed as soon as the CLI
         // has started (its first output) or exited; Codex gets the env values in its own environment.
@@ -947,7 +965,7 @@ impl Chat {
             },
             _ => Vec::new(),
         };
-        let (backend, program, mut args) = match Self::launch(&opts, client_name, mcp, ladder_root, mcp_file.as_deref()) {
+        let (backend, program, mut args, extra_env) = match Self::launch(&opts, client_name, mcp, ladder_root, mcp_file.as_deref()) {
             Ok(l) => l,
             Err(e) => {
                 if let Some(p) = &mcp_file {
@@ -957,7 +975,8 @@ impl Chat {
             }
         };
         args.extend(account_args);
-        let r = Self::spawn_into(id, opts.provider, &opts.cwd, program, &args, &env, mcp_file.clone(), backend, reuse);
+        env.extend(extra_env);
+        let r = Self::spawn_into(id, opts.provider, &opts.cwd, &program, &args, &env, mcp_file.clone(), backend, reuse);
         if r.is_err()
             && let Some(p) = &mcp_file
         {
@@ -997,6 +1016,10 @@ impl Chat {
         if opts.account.is_some() && matches!(p, Provider::OpenCode | Provider::Antigravity) {
             return no("Claude Platform API keys");
         }
+        // OpenCode chats read and answer only (phase 1): plan mode; build (edits) comes with its command wall.
+        if p == Provider::OpenCode && opts.permission_mode.as_deref().is_some_and(|m| !m.trim().is_empty() && m != "plan") {
+            return no("build mode (edits)");
+        }
         Ok(())
     }
 
@@ -1021,10 +1044,11 @@ impl Chat {
         &self.launch
     }
 
-    /// The backend, program and arguments a chat starts with (unit-tested: nothing runs). `mcp_file`: where Claude
-    /// Code's MCP config is written (see [`Self::start`]).
-    pub(crate) fn launch(opts: &ChatOptions, client_name: &str, mcp: &[McpServer], ladder_root: Option<&std::path::Path>, mcp_file: Option<&std::path::Path>) -> std::result::Result<(Box<dyn Backend>, &'static str, Vec<String>), Unsupported> {
-        Ok(match opts.provider {
+    /// The backend, program, arguments and extra environment a chat starts with (unit-tested: nothing runs).
+    /// `mcp_file`: where Claude Code's MCP config is written (see [`Self::start`]).
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn launch(opts: &ChatOptions, client_name: &str, mcp: &[McpServer], ladder_root: Option<&std::path::Path>, mcp_file: Option<&std::path::Path>) -> std::result::Result<(Box<dyn Backend>, String, Vec<String>, Vec<(String, String)>), Unsupported> {
+        let (b, p, a): (Box<dyn Backend>, &str, Vec<String>) = match opts.provider {
             Provider::Claude => {
                 let b = claude::Claude::new(opts);
                 let mut args = b.args();
@@ -1055,19 +1079,29 @@ impl Chat {
                 }
                 (Box::new(b), "codex", args)
             }
-            Provider::OpenCode => Self::launch_acp(acp::Flavor::OpenCode, opts, mcp)?,
-            Provider::Antigravity => Self::launch_acp(acp::Flavor::Antigravity, opts, mcp)?,
-        })
+            Provider::OpenCode => return Self::launch_acp(acp::Flavor::OpenCode, opts, mcp, wall_program()),
+            Provider::Antigravity => return Self::launch_acp(acp::Flavor::Antigravity, opts, mcp, wall_program()),
+        };
+        Ok((b, p.to_string(), a, Vec::new()))
     }
 
     /// An ACP chat (OpenCode, Antigravity): the backend answers the CLI's permission requests with coool's policy and
-    /// the CLI runs inside coool's wall, never bare. The wall can't run an ACP server yet ([`acp::walled`]), so this is
-    /// a typed refusal for now.
-    fn launch_acp(flavor: acp::Flavor, opts: &ChatOptions, mcp: &[McpServer]) -> std::result::Result<(Box<dyn Backend>, &'static str, Vec<String>), Unsupported> {
-        let backend = acp::Acp::new(flavor, opts, mcp);
-        let l = acp::launch(flavor, &opts.cwd, acp::free_port(), &acp::password());
-        let (program, args) = acp::walled(opts.provider, &l)?;
-        Ok((Box::new(backend), program, args))
+    /// the CLI runs inside coool's wall (`exe`, coool's executable), never bare ([`acp::walled`]). OpenCode (phase 1):
+    /// read-only and in plan mode, its server password in the environment; Antigravity: a typed refusal for now.
+    #[allow(clippy::type_complexity)]
+    fn launch_acp(flavor: acp::Flavor, opts: &ChatOptions, mcp: &[McpServer], exe: Option<&std::path::Path>) -> std::result::Result<(Box<dyn Backend>, String, Vec<String>, Vec<(String, String)>), Unsupported> {
+        // The wall checks `--cwd` against the folder as it resolves it.
+        let cwd = std::fs::canonicalize(&opts.cwd).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| opts.cwd.clone());
+        let l = acp::launch(flavor, &cwd, acp::free_port(), &acp::password());
+        let (program, args) = acp::walled(opts.provider, &l, &cwd, exe)?;
+        let mut backend = acp::Acp::new(flavor, opts, mcp);
+        if flavor == acp::Flavor::OpenCode {
+            if opts.permission_mode.as_deref().is_some_and(|m| !m.trim().is_empty() && m != "plan") {
+                return Err(Unsupported { provider: opts.provider, what: "build mode (edits)" });
+            }
+            backend = backend.plan_only();
+        }
+        Ok((Box::new(backend), program, args, l.env))
     }
 
     #[cfg(test)]
@@ -2050,11 +2084,35 @@ mod tests {
             assert_eq!(Chat::can_start_when(&ladder_opts(p, "/tmp", true), true).unwrap_err().what, "leading a Ladder");
             let keyed = ChatOptions { account: Some("k".into()), ..o.clone() };
             assert_eq!(Chat::can_start_when(&keyed, true).unwrap_err().what, "Claude Platform API keys");
-            match Chat::launch(&o, "coool", &[], None, None) {
+            // Without coool's executable (the app gives it) nothing starts.
+            let flavor = if p == Provider::OpenCode { acp::Flavor::OpenCode } else { acp::Flavor::Antigravity };
+            match Chat::launch_acp(flavor, &o, &[], None) {
                 Err(e) => assert_eq!(e, Unsupported { provider: p, what: "starting inside coool's wall" }),
-                Ok((_, prog, args)) => panic!("{p:?} launched {prog} {args:?}"),
+                Ok((_, prog, args, _)) => panic!("{p:?} launched {prog} {args:?}"),
             }
         }
+        // OpenCode (phase 1): plan mode only; build is refused by name before anything runs.
+        let oc = ladder_opts(Provider::OpenCode, "/tmp", false);
+        for m in ["build", "default", "auto"] {
+            let o = ChatOptions { permission_mode: Some(m.into()), ..oc.clone() };
+            assert_eq!(Chat::can_start_when(&o, true), Err(Unsupported { provider: Provider::OpenCode, what: "build mode (edits)" }), "{m}");
+            assert_eq!(Chat::launch_acp(acp::Flavor::OpenCode, &o, &[], Some(std::path::Path::new("/x/coool"))).err().map(|e| e.what), Some("build mode (edits)"));
+        }
+        assert_eq!(Chat::can_start_when(&ChatOptions { permission_mode: Some("plan".into()), ..oc.clone() }, true), Ok(()));
+        // With coool's executable: the wrapper, read-only, the exact ACP form on the canonical folder, the password in
+        // the environment only.
+        let (mut b, prog, args, env) = Chat::launch_acp(acp::Flavor::OpenCode, &oc, &[], Some(std::path::Path::new("/x/coool"))).unwrap();
+        assert_eq!(prog, "/x/coool");
+        assert_eq!(args[..5], ["--coool-lane-wall", "read-only", "/private/tmp", "--", "opencode"]);
+        assert_eq!(args[5..8], ["acp", "--cwd", "/private/tmp"]);
+        assert_eq!(args[8], "--port");
+        assert!(args[9].parse::<u16>().is_ok_and(|n| n >= 1024) && args.len() == 10, "{args:?}");
+        let pw = &env.iter().find(|(k, _)| k == "OPENCODE_SERVER_PASSWORD").unwrap().1;
+        assert!(pw.len() >= 32 && !args.iter().any(|a| a.contains(pw.as_str())));
+        // The backend refuses build and starts in plan.
+        let mut out = Out::default();
+        assert_eq!(b.set_permission_mode("build", &mut out).unwrap_err().downcast_ref::<Unsupported>().map(|u| u.what), Some("build mode (edits)"));
+        b.set_permission_mode("plan", &mut out).unwrap();
         // Claude Code and Codex start as before.
         for p in [Provider::Claude, Provider::Codex] {
             assert_eq!(Chat::can_start(&ladder_opts(p, "/tmp", true)), Ok(()));
@@ -2075,12 +2133,12 @@ mod tests {
         let p = proj.to_str().unwrap();
         let has = |a: &[String], pre: &str| a.iter().any(|x| x.starts_with(pre));
 
-        let (_, prog, off) = Chat::launch(&ladder_opts(Provider::Claude, p, false), "coool", &[], Some(&root), None).unwrap();
+        let (_, prog, off, _) = Chat::launch(&ladder_opts(Provider::Claude, p, false), "coool", &[], Some(&root), None).unwrap();
         assert_eq!(prog, "claude");
         assert!(!has(&off, "--append-system-prompt") && !has(&off, "--plugin-dir"));
         assert!(!root.exists(), "off writes nothing");
 
-        let (_, _, on) = Chat::launch(&ladder_opts(Provider::Claude, p, true), "coool", &[], Some(&root), None).unwrap();
+        let (_, _, on, _) = Chat::launch(&ladder_opts(Provider::Claude, p, true), "coool", &[], Some(&root), None).unwrap();
         let policy = on.iter().find(|x| x.starts_with("--append-system-prompt=")).unwrap();
         assert!(policy.contains("  mid Sonnet 4.6 (`sonnet`)") && policy.contains("at most 3 at once"));
         let dir = on.iter().find_map(|x| x.strip_prefix("--plugin-dir=")).unwrap();
@@ -2090,10 +2148,10 @@ mod tests {
         assert_eq!(perm(&on), perm(&off));
         assert!(!on.iter().any(|x| x == "--dangerously-skip-permissions"));
 
-        let (_, prog, coff) = Chat::launch(&ladder_opts(Provider::Codex, p, false), "coool", &[], Some(&root), None).unwrap();
+        let (_, prog, coff, _) = Chat::launch(&ladder_opts(Provider::Codex, p, false), "coool", &[], Some(&root), None).unwrap();
         assert_eq!(prog, "codex");
         assert_eq!(coff, vec!["app-server"]);
-        let (_, _, con) = Chat::launch(&ladder_opts(Provider::Codex, p, true), "coool", &[], Some(&root), None).unwrap();
+        let (_, _, con, _) = Chat::launch(&ladder_opts(Provider::Codex, p, true), "coool", &[], Some(&root), None).unwrap();
         assert_eq!(con, vec!["app-server", "-c", "agents.max_threads=3", "-c", "agents.max_depth=2", "-c", "agents.default_subagent_model=\"gpt-5.6-luna\""]);
         assert!(!con.iter().any(|x| x.contains("approval") || x.contains("sandbox")));
 
@@ -2120,7 +2178,7 @@ mod tests {
         o.context = Some(AgentContext { browser: true, view3d: true, ..Default::default() });
         let file = std::path::Path::new("/private/coool-mcp/x.json");
         let prompt = |servers: &[McpServer]| {
-            let (_, _, a) = Chat::launch(&o, "coool", servers, None, Some(file)).unwrap();
+            let (_, _, a, _) = Chat::launch(&o, "coool", servers, None, Some(file)).unwrap();
             a.into_iter().find(|x| x.starts_with("--append-system-prompt=")).unwrap_or_default()
         };
         assert!(!prompt(&[srv("coool-device")]).contains("3D panel"));
@@ -2148,7 +2206,7 @@ mod tests {
                     o.context = ctx_on.then(|| has.clone());
                     let servers: &[McpServer] = if devices { &mcp } else { &[] };
                     let file = std::path::Path::new("/private/coool-mcp/x.json");
-                    let (_, _, a) = Chat::launch(&o, "coool", servers, Some(&tmp.join("data")), devices.then_some(file)).unwrap();
+                    let (_, _, a, _) = Chat::launch(&o, "coool", servers, Some(&tmp.join("data")), devices.then_some(file)).unwrap();
                     let prompts: Vec<&String> = a.iter().filter(|x| x.starts_with("--append-system-prompt=")).collect();
                     assert!(prompts.len() <= 1, "{what}: one flag at most: {prompts:?}");
                     let text = prompts.first().map(|s| s.as_str()).unwrap_or("");
@@ -2166,7 +2224,7 @@ mod tests {
 
                     let mut o = ladder_opts(Provider::Codex, p, ladder_on);
                     o.context = ctx_on.then(|| has.clone());
-                    let (mut b, _, args) = Chat::launch(&o, "coool", servers, None, None).unwrap();
+                    let (mut b, _, args, _) = Chat::launch(&o, "coool", servers, None, None).unwrap();
                     assert!(!args.iter().any(|x| x.contains("# coool\n")), "{what}: never on the command line");
                     let mut out = Out::default();
                     b.start(&mut out);
@@ -2281,9 +2339,9 @@ mod tests {
             tool_timeout_sec: Some(900),
         }];
         let file = std::path::Path::new("/private/coool-mcp/1-2.json");
-        let (_, _, a) = Chat::launch(&ladder_opts(Provider::Claude, "/", false), "coool", &mcp, None, Some(file)).unwrap();
+        let (_, _, a, _) = Chat::launch(&ladder_opts(Provider::Claude, "/", false), "coool", &mcp, None, Some(file)).unwrap();
         assert!(a.iter().any(|x| x == "--mcp-config=/private/coool-mcp/1-2.json"), "{a:?}");
-        let (_, _, b) = Chat::launch(&ladder_opts(Provider::Codex, "/", false), "coool", &mcp, None, None).unwrap();
+        let (_, _, b, _) = Chat::launch(&ladder_opts(Provider::Codex, "/", false), "coool", &mcp, None, None).unwrap();
         assert!(b.iter().any(|x| x.contains("mcp_servers.coool-device.env_vars=")), "{b:?}");
         for x in a.iter().chain(&b) {
             assert!(!x.contains("0123456789abcdef-token"), "token in argv: {x}");

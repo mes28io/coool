@@ -40,9 +40,9 @@ import { getChatDefaults, getDefaultCli, useSeenModels } from "../lib/prefs";
 import { useOverlaps } from "../lib/projectChanges";
 import { accountLabel, folderDefault, keyOf, keyTail, loadPlatform, SUBSCRIPTION, usePlatform } from "../lib/platform";
 import { AccountMenu } from "./Platform";
-import { modeWords, startProvider } from "../lib/startModes";
+import { modeWords, startMode, startProvider } from "../lib/startModes";
 import { estimateSize } from "../lib/termlite";
-import { chatModels, chatProviders, cliFound, planUsage, PROVIDER_NAME, PROVIDER_SHORT } from "../lib/providers";
+import { chatModels, chatProviders, cliFound, planUsage, PROVIDER_CAPS, PROVIDER_NAME, PROVIDER_SHORT } from "../lib/providers";
 import type { Environment, Provider, Session } from "../lib/types";
 import { sessionKey } from "../lib/types";
 import { useStore } from "../store";
@@ -222,7 +222,9 @@ export function NewSession({ initialCwd, initialProvider, close }: { initialCwd?
     setMode(undefined);
   }, [provider]);
   const modelNow = model === undefined ? defaults.model : model;
-  const modeNow = mode === undefined ? defaults.mode : mode;
+  // What newChat sends: OpenCode always plan in phase 1, whatever was saved.
+  const modeNow = startMode(provider, mode === undefined ? defaults.mode : mode) ?? null;
+  const caps = PROVIDER_CAPS[provider];
   // "Opus · Ask me before each change": what the chat starts with (the self-tests read it).
   const starts = [modelNow ? modelLabel(modelNow) : null, modeWords(provider, modeNow)].filter(Boolean).join(" · ");
   const [pop, setPop] = useState<null | "model" | "mode" | "account">(null);
@@ -238,7 +240,9 @@ export function NewSession({ initialCwd, initialProvider, close }: { initialCwd?
   const ladder = useSheetLadder(provider);
   const [worktree, setWorktree] = useState(false);
   const [withContext, setWithContext] = useState(false);
-  const [terminal, setTerminal] = useState(false);
+  const [terminalOn, setTerminal] = useState(false);
+  // A provider without a terminal UI (PROVIDER_CAPS) always starts a chat.
+  const terminal = terminalOn && caps.terminal;
   const [prompt, setPrompt] = useState("");
   const [busy, setBusy] = useState(false);
   // Compare models (APP_SPEC "New session"): the checked models, or null when one model is picked as usual.
@@ -800,7 +804,7 @@ export function NewSession({ initialCwd, initialProvider, close }: { initialCwd?
                   current={modeNow}
                   lidOn={false}
                   onPick={(m) => (setMode(m), setPop(null))}
-                  def={{ label: "The CLI's default", description: "Whatever its own settings say", onPick: () => (setMode(null), setPop(null)) }}
+                  def={provider === "opencode" ? undefined : { label: "The CLI's default", description: "Whatever its own settings say", onPick: () => (setMode(null), setPop(null)) }}
                 />
               </Popover>
             </div>
@@ -843,7 +847,7 @@ export function NewSession({ initialCwd, initialProvider, close }: { initialCwd?
               </Chip>
             )}
             {/* Ladder for this chat (its tiers), in the row so the sheet keeps its height for the folders. */}
-            <div className="ml-1 min-w-0 flex-1 pl-1">{!terminal && <LadderSheetRow l={ladder} />}</div>
+            <div className="ml-1 min-w-0 flex-1 pl-1">{!terminal && caps.ladderLead && <LadderSheetRow l={ladder} />}</div>
             <VoiceButton target={voiceId} />
           </div>
         </div>
@@ -859,7 +863,7 @@ export function NewSession({ initialCwd, initialProvider, close }: { initialCwd?
       >
         {missing ? (
           <span className="text-small text-err-text">Install the {provider} CLI first.</span>
-        ) : (
+        ) : !caps.terminal ? null : (
           <button
             type="button"
             onClick={() => setTerminal(!terminal)}

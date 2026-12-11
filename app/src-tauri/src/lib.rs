@@ -1501,13 +1501,21 @@ fn context_map(core: State<'_, Arc<Core>>, provider: Provider, session_id: Strin
 
 /// Which CLIs are installed, so the new-session sheet can say so up front.
 #[tauri::command(async)]
-fn environment() -> Environment {
+fn environment(core: State<'_, Arc<Core>>) -> Environment {
+    // OpenCode (when on) is listed once its CLI is installed and signed in to OpenCode Go, as the Ladder's status reads
+    // them (`opencode --version`, `opencode auth list`, each in the status wall); the first read waits for them.
+    let chat_providers = Provider::enabled_all().into_iter().filter(|p| *p != Provider::OpenCode || opencode_ready(&core.ladder.status(true).opencode)).collect();
     Environment {
         home: dirs::home_dir().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default(),
         claude: env::which("claude").map(|p| p.to_string_lossy().into_owned()),
         codex: env::which("codex").map(|p| p.to_string_lossy().into_owned()),
-        chat_providers: Provider::enabled_all(),
+        chat_providers,
     }
+}
+
+/// Whether OpenCode can take a chat: installed and signed in (the plan its models come from).
+fn opencode_ready(s: &coool_core::ladder::budget::Cli) -> bool {
+    s.installed && s.logged_in == Some(true)
 }
 
 /// PTYs and chats coool is running (what quitting would stop).
@@ -2324,7 +2332,16 @@ pub const LANE_WALL_FLAG: &str = lanewall::FLAG;
 /// "Chats that outlive the app"; chathost.rs starts it).
 /// `version`: the version of the app that started it (its bundle's), else this build's.
 pub fn chat_host(dir: &std::path::Path, version: Option<&str>) -> i32 {
+    set_wall_program();
     coool_core::chat::host::run(dir, version.unwrap_or(env!("CARGO_PKG_VERSION")))
+}
+
+/// Gives core this executable as the wall an ACP chat's CLI runs inside (`<coool> --coool-lane-wall …`), the same
+/// wrapper the lane helpers start (ladder/lanehelper.rs).
+fn set_wall_program() {
+    if let Ok(exe) = std::env::current_exe() {
+        coool_core::chat::set_wall_program(exe);
+    }
 }
 
 pub const CHAT_HOST_FLAG: &str = coool_core::chat::host::FLAG;
@@ -2380,6 +2397,7 @@ pub fn run() {
     env::adopt_login_path();
     perf::boot_mark("path");
     command_runtime();
+    set_wall_program();
 
     let selftest = selftest::SelfTest::from_env();
     let quiet = selftest.as_ref().is_some_and(|t| t.quiet_window());

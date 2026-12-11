@@ -39,6 +39,7 @@ import { withReviewNotes } from "../lib/reviewRules";
 import { ReviewChips } from "./ReviewNotes";
 import { goNextAfterSend } from "../lib/flow";
 import { PROVIDER_NAME, PROVIDER_SHORT } from "../lib/providers";
+import { PERMISSION_MODES } from "../lib/startModes";
 
 type Native = "model" | "clear" | "context" | "status" | "usage" | "mode" | "changes" | "restart";
 /** Handled here and never sent (CHAT_SPEC "Slash commands"). `only`: for one provider. */
@@ -60,33 +61,8 @@ const nativeFor = (name: string, provider: string) => {
   return n && (!n.only || n.only === provider) ? n : undefined;
 };
 
-/** Permission modes per provider. Names are the CLI's own, passed through untouched. */
-export const PERMISSION_MODES: Record<Provider, { id: string; label: string; description: string }[]> = {
-  claude: [
-    { id: "default", label: "Ask", description: "Ask before edits and commands" },
-    { id: "acceptEdits", label: "Accept edits", description: "Edit files freely, ask before commands" },
-    { id: "plan", label: "Plan", description: "Read and plan only, change nothing" },
-    { id: "bypassPermissions", label: "Bypass", description: "Never ask. Only in a sandbox you trust" },
-  ],
-  // Codex 0.145 dropped `on-failure` (the app-server refuses it: "unknown variant"); the core maps an old saved
-  // choice to `on-request` (chat/codex.rs).
-  codex: [
-    { id: "untrusted", label: "Untrusted", description: "Ask before anything not known to be safe" },
-    { id: "on-request", label: "On request", description: "The model decides when to ask" },
-    { id: "never", label: "Never ask", description: "Never ask for approval" },
-  ],
-  // ACP chats (crates/core/src/chat/acp.rs `Flavor::modes`): coool's policy answers their requests (edits in the
-  // project yes, their own shell no). Antigravity's `auto` is never offered.
-  opencode: [
-    { id: "build", label: "Build", description: "Edit files in the project; no commands of its own" },
-    { id: "plan", label: "Plan", description: "Read and plan only, change nothing" },
-  ],
-  antigravity: [
-    { id: "default", label: "Ask", description: "Read freely; coool answers its edit requests" },
-    { id: "accept-edits", label: "Accept edits", description: "Edit files in the project; no commands of its own" },
-    { id: "plan", label: "Plan", description: "Read and plan only, change nothing" },
-  ],
-};
+// Permission modes per provider: in lib/startModes.ts (pure, so a node test reads them); here for the components.
+export { PERMISSION_MODES };
 
 /**
  * Codex also takes a sandbox mode through the same call (CHAT_SPEC; the core
