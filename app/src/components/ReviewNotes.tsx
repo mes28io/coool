@@ -165,30 +165,31 @@ export function ReviewChips({ k, empty, canSend, onSend }: { k: ReviewKey; empty
       {n > 0 && (
         <motion.div key="review" initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.2, ease }} className="overflow-hidden" data-review-chips={n} data-review-text={text}>
           <div className="px-3.5 pt-3">
-            <div className="flex items-center gap-1.5">
+            <div className="@container flex min-w-0 items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setOpen(!open)}
                 aria-expanded={open}
                 title="Notes on lines of the diff. They go after your next message."
-                className={cx("inline-flex h-[24px] items-center gap-1 rounded-[8px] px-1.5 text-small text-fg transition-colors duration-150", open ? "bg-press" : "bg-[color-mix(in_oklab,var(--dim)_11%,transparent)] hover:bg-hover")}
+                className={cx("inline-flex h-[24px] min-w-0 items-center gap-1 rounded-[8px] px-1.5 text-small text-fg transition-colors duration-150", open ? "bg-press" : "bg-[color-mix(in_oklab,var(--dim)_11%,transparent)] hover:bg-hover")}
                 data-review-chip
               >
-                <IPencil size={11} className="text-dim" />
-                <span className="tnum">
-                  {n} review {n === 1 ? "note" : "notes"}
+                <IPencil size={11} className="shrink-0 text-dim" />
+                <span className="tnum min-w-0 truncate whitespace-nowrap">
+                  {n} <span className="@max-[250px]:hidden">review </span>
+                  {n === 1 ? "note" : "notes"}
                 </span>
-                <svg viewBox="0 0 10 10" className={cx("size-[9px] text-dim transition-transform duration-150 [.reduce-motion_&]:transition-none", open && "rotate-180")} aria-hidden>
+                <svg viewBox="0 0 10 10" className={cx("size-[9px] shrink-0 text-dim transition-transform duration-150 [.reduce-motion_&]:transition-none", open && "rotate-180")} aria-hidden>
                   <path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
               </button>
               {empty && (
-                <button type="button" disabled={!canSend} onClick={onSend} title={canSend ? "Send the notes to the agent, without a message" : "Not now: the chat can't take a message"} className="inline-flex h-[24px] items-center rounded-[8px] px-1.5 text-small font-medium text-dim hover:bg-hover hover:text-fg disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-dim" data-review-send>
-                  Send notes
+                <button type="button" disabled={!canSend} onClick={onSend} title={canSend ? "Send the notes to the agent, without a message" : "Not now: the chat can't take a message"} className="inline-flex h-[24px] shrink-0 items-center whitespace-nowrap rounded-[8px] px-1.5 text-small font-medium text-dim hover:bg-hover hover:text-fg disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-dim" data-review-send>
+                  Send<span className="@max-[250px]:hidden">&nbsp;notes</span>
                 </button>
               )}
-              <span className="flex-1" />
-              <button type="button" onClick={() => (clearNotes(k), setOpen(false))} className="inline-flex h-[24px] items-center rounded-[8px] px-1.5 text-small text-faint hover:bg-hover hover:text-fg" data-review-clear>
+              <span className="min-w-0 flex-1" />
+              <button type="button" onClick={() => (clearNotes(k), setOpen(false))} className="inline-flex h-[24px] shrink-0 items-center rounded-[8px] px-1.5 text-small text-faint hover:bg-hover hover:text-fg" data-review-clear>
                 Clear
               </button>
             </div>

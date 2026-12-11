@@ -312,6 +312,24 @@ export function ContextMeter({
   );
 }
 
+/** A compare chat's model, in its own chip: the title beside it truncates, this never does. */
+export function ModelTag({ model, className }: { model: string; className?: string }) {
+  return (
+    <span title={`Compared on ${model}`} data-model-tag className={cx("inline-flex h-[15px] shrink-0 items-center whitespace-nowrap rounded-[4px] bg-hover px-1 text-micro font-medium text-dim", className)}>
+      {model}
+    </span>
+  );
+}
+
+/** Marks one chat of a Compare models set: the rows of a set share it. */
+export function CompareTag({ className }: { className?: string }) {
+  return (
+    <span title="One of a set started to compare models" data-compare-tag className={cx("inline-flex h-[15px] shrink-0 items-center rounded-[4px] border border-hairline px-1 font-mono text-micro uppercase tracking-[0.06em] text-faint", className)}>
+      compare
+    </span>
+  );
+}
+
 /** Marks a session another tool or agent started (shown only when such runs are listed). */
 export function AutoTag({ className }: { className?: string }) {
   return (

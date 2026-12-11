@@ -5,6 +5,7 @@
 // backend against what the chat references). Thumbnails and players load only once they are near the screen.
 
 import { overlayRef } from "../lib/overlays";
+import { useFullscreen } from "../lib/fullscreen";
 import { AnimatePresence, motion } from "motion/react";
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { create } from "zustand";
@@ -158,10 +159,12 @@ function Viewer({ items, start, onClose }: { items: MediaItem[]; start: number; 
   }, [note]);
   const token = tokenOf(g);
   const Icon = KIND_ICON[it.kind];
+  // The window's traffic lights sit at the top left (not in full screen): the file pill starts to their right, like the app's own title bar.
+  const inset = !useFullscreen();
   return (
     <motion.div ref={overlayRef} className="fixed inset-0 z-[90] flex flex-col" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, transition: { duration: 0.14 } }} transition={{ duration: 0.18 }} data-media-viewer={i} data-media-kind={it.kind} role="dialog" aria-label={it.name}>
       <div className="absolute inset-0 bg-[var(--backdrop)] backdrop-blur-[14px]" onClick={onClose} />
-      <div className="relative z-10 flex h-[52px] shrink-0 items-center gap-3 px-4">
+      <div className={cx("relative z-10 flex h-[52px] shrink-0 items-center gap-3 pr-4 transition-[padding] duration-200", inset ? "pl-[84px]" : "pl-4")} data-media-bar>
         <div className="flex min-w-0 items-center gap-2 rounded-[11px] border border-hairline bg-raised px-3 py-1.5 shadow-pop">
           <Icon size={14} className="shrink-0 text-faint" />
           <span className="truncate text-small font-medium text-fg" title={g?.real ?? it.path ?? it.name}>
@@ -518,6 +521,8 @@ const Tile = memo(function Tile({ item, size, onOpen, more }: { item: MediaItem;
   const cm = useItemMenu(item, g, onOpen);
   const Icon = KIND_ICON[item.kind];
   const pic = item.kind === "image" ? (item.key ? src : thumb) : thumb;
+  // Charts, screenshots and drawings (png, svg, gif) show whole in the square; photos fill it.
+  const flat = item.kind === "image" && /\.(png|svg|gif|webp)$/i.test(item.name);
   return (
     <button
       ref={ref}
@@ -533,7 +538,7 @@ const Tile = memo(function Tile({ item, size, onOpen, more }: { item: MediaItem;
       style={{ width: size, height: size }}
     >
       {pic && !failed ? (
-        <img src={pic} alt={item.name} loading="lazy" decoding="async" draggable={item.kind === "image"} className="size-full object-cover transition-transform duration-300 group-hover:scale-[1.03]" />
+        <img src={pic} alt={item.name} loading="lazy" decoding="async" draggable={item.kind === "image"} className={cx("size-full transition-transform duration-300 group-hover:scale-[1.03]", flat ? "object-contain" : "object-cover")} />
       ) : (
         <span className={cx("flex size-full flex-col items-center justify-center gap-1.5 px-2", item.kind === "audio" && !failed ? "text-dim" : "text-faint")}>
           <Icon size={item.kind === "audio" ? 20 : 16} />

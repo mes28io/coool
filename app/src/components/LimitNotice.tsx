@@ -6,7 +6,7 @@ import { useState } from "react";
 import { api } from "../lib/backend";
 import { chatCall } from "../lib/actions";
 import { useClock } from "../lib/clock";
-import { limitNotice, type LimitItem } from "../lib/limitRules";
+import { limitNotice, text24, type LimitItem } from "../lib/limitRules";
 import { useStore } from "../store";
 import { IClock } from "./icons";
 import { ContinueButton } from "./CarryOn";
@@ -42,7 +42,7 @@ export function LimitNotice({ item, chatId }: { item: LimitItem; chatId: number 
             {notice.text}
           </span>
           {notice.detail && <span className="text-small text-dim">{notice.detail}</span>}
-          {item.text && <span className="selectable text-small text-faint">{item.text}</span>}
+          {item.text && <span className="selectable text-small text-faint">{text24(item.text)}</span>}
         </div>
       </div>
       {open && (

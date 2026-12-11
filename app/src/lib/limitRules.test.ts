@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CONTINUE_TEXT, MARGIN_MS, OVERDUE_MS, clock, limitNotice, limitStatusWord, limitWaiting, promptPhase, resumePhase, span, when, type LimitStatus } from "./limitRules.ts";
+import { CONTINUE_TEXT, MARGIN_MS, OVERDUE_MS, text24, clock, limitNotice, limitStatusWord, limitWaiting, promptPhase, resumePhase, span, when, type LimitStatus } from "./limitRules.ts";
 
 const MIN = 60_000;
 const H = 60 * MIN;
@@ -86,4 +86,12 @@ test("sidebar: an armed chat reads as waiting, with when it resumes", () => {
   assert.equal(limitStatusWord(null, NOW), null);
   assert.ok(limitWaiting(l) && limitWaiting({ ...l, phase: "ask" }));
   assert.ok(!limitWaiting({ ...l, phase: "sent" }) && !limitWaiting(undefined));
+});
+
+test("text24: the CLI's 12-hour times read in the app's 24-hour form", () => {
+  assert.equal(text24("You've hit your 5-hour limit · resets 12:25am (local)"), "You've hit your 5-hour limit · resets 00:25 (local)");
+  assert.equal(text24("resets 3pm"), "resets 15:00");
+  assert.equal(text24("resets 12:05 PM"), "resets 12:05");
+  assert.equal(text24("resets 21:19"), "resets 21:19");
+  assert.equal(text24("a spam of 5 pmx"), "a spam of 5 pmx");
 });

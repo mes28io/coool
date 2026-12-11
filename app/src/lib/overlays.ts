@@ -29,3 +29,21 @@ export function overlayCovers(r: { left: number; top: number; right: number; bot
   }
   return false;
 }
+
+// Sheets (the New session, Rewind, Push and PR sheets): while one is open the toasts move to the top of the window so
+// they never sit on its buttons (App.tsx Toasts).
+const sheets = new Set<HTMLElement>();
+const sheetListeners = new Set<() => void>();
+
+/** A callback ref for a sheet's root: it counts as an open sheet while mounted. */
+export const sheetRef = (el: HTMLElement | null) => {
+  if (!el) return;
+  sheets.add(el);
+  sheetListeners.forEach((f) => f());
+  return () => {
+    sheets.delete(el);
+    sheetListeners.forEach((f) => f());
+  };
+};
+export const onSheets = (f: () => void) => (sheetListeners.add(f), () => void sheetListeners.delete(f));
+export const sheetOpen = () => sheets.size > 0;

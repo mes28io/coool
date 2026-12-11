@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Chat } from "../lib/chat";
 import type { Outcome } from "../lib/changesRules";
-import { overlayRef } from "../lib/overlays";
+import { overlayRef, sheetRef } from "../lib/overlays";
 import { openPr, prApi, refreshShip, tellAgent, useChatPr, usePr } from "../lib/pr";
 import { chip, defaultBranchWarning, needsSheet, prWhere, seenOf, shortLabel, steps, type Offer, type PrInfo, type RepoState } from "../lib/prRules";
 import { IAlert, IArrowUpRight, IClose, IPullRequest } from "./icons";
@@ -28,6 +28,8 @@ export function ShipActions({ cwd, chat, staged, msg, readOnly, commit, onDone }
   // change it): it goes to the backend with the final click, which refuses if the repository is no longer that.
   const [confirm, setConfirm] = useState<{ offer: Offer; repo: RepoState } | null>(null);
   const [sheet, setSheet] = useState<{ offer: Offer; repo: RepoState } | null>(null);
+  // A refusal of the sheet's own Create or Push: shown inside the sheet, which stays open.
+  const [refused, setRefused] = useState<string | null>(null);
   useEffect(() => {
     void refreshShip(cwd);
   }, [cwd, staged]);
@@ -41,6 +43,7 @@ export function ShipActions({ cwd, chat, staged, msg, readOnly, commit, onDone }
     const plan = steps(o.kind, shown.ahead);
     const said: string[] = [];
     let seen = seenOf(shown);
+    setRefused(null);
     try {
       for (const s of plan) {
         if (s === "commit") {
@@ -66,7 +69,9 @@ export function ShipActions({ cwd, chat, staged, msg, readOnly, commit, onDone }
       onDone({ ok: true, message: said.join(" · ") });
       return true;
     } catch (e) {
-      onDone({ ok: false, message: [...said, String(e instanceof Error ? e.message : e)].join(" · ") });
+      const message = [...said, String(e instanceof Error ? e.message : e)].join(" · ");
+      setRefused(message);
+      onDone({ ok: false, message });
       return false;
     } finally {
       setBusy(null);
@@ -125,13 +130,13 @@ export function ShipActions({ cwd, chat, staged, msg, readOnly, commit, onDone }
       <div className="mt-1 truncate text-small text-faint" title={offers.map((o) => o.why ?? o.label).join("\n")} data-ship-line>
         {offers.find((o) => o.why)?.why ?? offers[0].label}
       </div>
-      {sheet && <PrSheet cwd={cwd} offer={sheet.offer} repo={sheet.repo} staged={staged} msg={msg} onClose={() => setSheet(null)} onSend={(t) => run(sheet.offer, sheet.repo, false, t)} />}
+      {sheet && <PrSheet refused={refused} cwd={cwd} offer={sheet.offer} repo={sheet.repo} staged={staged} msg={msg} onClose={() => (setSheet(null), setRefused(null))} onSend={(t) => run(sheet.offer, sheet.repo, false, t)} />}
     </div>
   );
 }
 
 /** The PR text, drafted from the commits and files, to edit before anything is sent. */
-function PrSheet({ cwd, offer, repo, staged, msg, onClose, onSend }: { cwd: string; offer: Offer; repo: RepoState; staged: number; msg: string; onClose: () => void; onSend: (t: { title: string; body: string; draft: boolean }) => Promise<boolean> }) {
+function PrSheet({ refused, cwd, offer, repo, staged, msg, onClose, onSend }: { refused: string | null; cwd: string; offer: Offer; repo: RepoState; staged: number; msg: string; onClose: () => void; onSend: (t: { title: string; body: string; draft: boolean }) => Promise<boolean> }) {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [draft, setDraft] = useState(false);
@@ -162,7 +167,7 @@ function PrSheet({ cwd, offer, repo, staged, msg, onClose, onSend }: { cwd: stri
     if (ok) onClose();
   };
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh]" data-pr-sheet>
+    <div ref={sheetRef} className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh]" data-pr-sheet>
       <div className="absolute inset-0 bg-[var(--backdrop)] backdrop-blur-[2px]" onMouseDown={() => !sending && onClose()} />
       <motion.div
         ref={overlayRef}
@@ -224,7 +229,11 @@ function PrSheet({ cwd, offer, repo, staged, msg, onClose, onSend }: { cwd: stri
             data-pr-body
           />
           <div className="mt-1 text-small text-faint">Drafted from the branch's commits and files. Nothing is sent until you click.</div>
-          {err && <div className="mt-2 text-small text-err-text">{err}</div>}
+          {(err || refused) && (
+            <div className="mt-2 text-small text-err-text" role="alert" data-pr-refused={refused ? "1" : undefined}>
+              {refused ?? err}
+            </div>
+          )}
         </div>
         <div className="flex items-center gap-2 border-t border-hairline bg-panel/60 px-4 py-3">
           <label className="flex cursor-pointer items-center gap-2 text-small text-fg">

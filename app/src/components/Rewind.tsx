@@ -2,6 +2,7 @@
 // the fold that stands in the timeline for the turns a rewind took out (readable, greyed).
 
 import { AnimatePresence, motion } from "motion/react";
+import { sheetRef } from "../lib/overlays";
 import { useEffect, useState } from "react";
 import type { ChatItem } from "../lib/chat";
 import { clockTime } from "../lib/format";
@@ -22,7 +23,7 @@ export function RewindSheet({ chatId }: { chatId: number }) {
   return (
     <AnimatePresence>
       {ask && (
-        <motion.div key="rewind" className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh]" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, transition: { duration: 0.14 } }} transition={{ duration: 0.18 }} data-rewind-sheet>
+        <motion.div key="rewind" ref={sheetRef} className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh]" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, transition: { duration: 0.14 } }} transition={{ duration: 0.18 }} data-rewind-sheet>
           <div className="absolute inset-0 bg-[var(--backdrop)] backdrop-blur-[2px]" onMouseDown={() => !ask.busy && closeRewind()} />
           <motion.div
             initial={{ opacity: 0, y: 12, scale: 0.985 }}

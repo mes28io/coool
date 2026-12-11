@@ -1,3 +1,4 @@
+import { sheetRef } from "../lib/overlays";
 import { keepLine } from "../lib/updateView";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, type ReactNode } from "react";
@@ -17,6 +18,7 @@ export function Sheets() {
       {sheet && (
         <motion.div
           key={sheet.kind}
+          ref={sheetRef}
           className={cx("fixed inset-0 z-50 flex items-start justify-center", sheet.kind === "new" ? "pt-[max(24px,5vh)]" : "pt-[14vh]")}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}

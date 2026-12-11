@@ -109,6 +109,25 @@ export function compareTitle(title: string, model: string, max = 72): string {
   return `${head} · ${model}`;
 }
 
+/** "<title> (continued)" / "<title> (fork)": the new chat of a carry-on. The source's title is cut so the word always shows. */
+export function carriedTitle(title: string | null | undefined, kind: "continue" | "fork", max = 72): string | null {
+  const t = (title ?? "").trim();
+  if (!t) return null;
+  const tag = kind === "fork" ? "(fork)" : "(continued)";
+  const room = max - tag.length - 1;
+  const head = t.length > room ? `${t.slice(0, Math.max(8, room - 1)).trimEnd()}…` : t;
+  return `${head} ${tag}`;
+}
+
+/**
+ * A compare chat's title taken apart: "Fix the login bug · Opus 5.5" is the title and its model. Rows show the model
+ * as its own chip so a long title cuts instead. Null for any other title (only model-like suffixes count).
+ */
+export function splitCompareTitle(title: string): { head: string; model: string } | null {
+  const m = /^(.+?) · ((?:opus|sonnet|haiku|fable|claude|gpt|codex|gemini|glm|kimi|qwen|deepseek|grok|o\d)[\w.\- ]{0,22})$/i.exec(title.trim());
+  return m && m[1].trim() ? { head: m[1].trim(), model: m[2].trim() } : null;
+}
+
 /** The new worktree's name (its branch is coool/<slug of this>): the prompt's first words and the model, so a set's branches differ. */
 export function compareWorktreeName(prompt: string, model: string): string {
   const words = prompt.trim().split(/\s+/).filter(Boolean).slice(0, 4).join(" ");

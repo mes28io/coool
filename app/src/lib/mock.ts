@@ -1385,6 +1385,18 @@ export function mockBackend(): Backend {
     void c.failOpen("hey");
     void import("../store").then(({ useStore }) => setTimeout(() => useStore.getState().open({ kind: "chat", id: c.id }), 300));
   }
+  // `?compare=demo`: a Compare models set (two chats, one prompt, titles "<title> · <model>"), the first one opened.
+  if (location.search.includes("compare=demo")) {
+    const prompt = "Run the changes demo on the payment retry worker and add a regression test for the flaky case";
+    const set = [newChat("claude", `${HOME}/code/repo/.worktrees/run-the-changes-demo-opus-5-5`, {}, 0), newChat("claude", `${HOME}/code/repo/.worktrees/run-the-changes-demo-sonnet-5-5`, {}, 0)];
+    void Promise.all(set.map((c) => c.seed([prompt], now - 60_000))).then(() => {
+      set.forEach((c, i) => {
+        if (c.session) mockRename("claude", c.session.id, `Run the changes demo on the payment retry worker and add… · ${i ? "Sonnet 5.5" : "Opus 5.5"}`);
+      });
+      emitSessions();
+      void import("../store").then(({ useStore }) => setTimeout(() => useStore.getState().open({ kind: "chat", id: set[0].id }), 300));
+    });
+  }
   // `?limit=ask|armed|unknown`: a chat whose turn hit the plan's usage limit (CHAT_SPEC "Usage limits"), opened on load.
   const limitKind = new URLSearchParams(location.search).get("limit");
   if (limitKind === "ask" || limitKind === "armed" || limitKind === "unknown") {
