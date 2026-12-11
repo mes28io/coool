@@ -238,9 +238,10 @@ pub struct Rewound {
     #[serde(default)]
     pub undone: bool,
     /// The paths the rewind set out to change, recorded before it touched the first one: only these are what Undo
-    /// may put back. Empty in a record from before coool 0.8.2 (Undo then works out the paths from the two snapshots).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub paths: Vec<RewoundPath>,
+    /// may put back (none: a rewind that changed nothing). None in a record from before coool 0.8.2 (Undo then works
+    /// out the paths from the two snapshots).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paths: Option<Vec<RewoundPath>>,
     /// The rewind was recorded but hasn't said it finished (coool stopped in the middle): Undo still puts back what
     /// it changed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

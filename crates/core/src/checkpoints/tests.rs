@@ -265,7 +265,7 @@ fn rewind_restores_file_by_file_and_undo_brings_it_back() {
     }
     assert_eq!(r.git(&["rev-parse", "HEAD"]), head, "HEAD never moves");
     // Undo rewind: the paths it changed, back to the snapshot taken right before it; what it recreated goes again.
-    let d = undo(&repo, &r.dir, &now.tree, &target.tree, &to_record(&files), &tr);
+    let d = undo(&repo, &r.dir, &now.tree, &target.tree, Some(&to_record(&files)), &tr);
     assert!(d.refused.is_empty() && d.failed.is_empty(), "{d:?}");
     assert_eq!(d.trashed, vec!["gone.txt".to_string()]);
     assert_eq!(r.read("a.txt").as_deref(), Some("a2\n"));
@@ -537,7 +537,7 @@ fn undo_puts_back_only_what_the_rewind_changed() {
     // After the rewind the person edits b.rs (which the rewind never touched) and a.rs (which it did).
     r.put("b.rs", "b mine\n");
     r.put("a.rs", "a mine\n");
-    let d = undo(&repo, &r.dir, &before.tree, &s.tree, &paths, &tr);
+    let d = undo(&repo, &r.dir, &before.tree, &s.tree, Some(&paths), &tr);
     assert_eq!(r.read("b.rs").as_deref(), Some("b mine\n"), "never part of the rewind");
     assert_eq!(r.read("a.rs").as_deref(), Some("a mine\n"), "changed since the rewind: left");
     assert_eq!(d.refused.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), vec!["a.rs"]);
@@ -547,10 +547,15 @@ fn undo_puts_back_only_what_the_rewind_changed() {
     assert!(d.failed.is_empty(), "{d:?}");
     // A record from an older coool (no paths): the paths come from the two snapshots, with the same guard.
     r.put("b.rs", "b mine again\n");
-    let d = undo(&repo, &r.dir, &before.tree, &s.tree, &[], &tr);
+    let d = undo(&repo, &r.dir, &before.tree, &s.tree, None, &tr);
     assert_eq!(r.read("b.rs").as_deref(), Some("b mine again\n"));
     assert_eq!(r.read("a.rs").as_deref(), Some("a mine\n"));
     assert_eq!(d.written.len() + d.trashed.len(), 0, "{d:?}");
+    // A rewind that changed nothing: its Undo changes nothing, even where a file now reads as the target has it.
+    r.put("a.rs", "a1\n");
+    let d = undo(&repo, &r.dir, &before.tree, &s.tree, Some(&[]), &tr);
+    assert_eq!(r.read("a.rs").as_deref(), Some("a1\n"));
+    assert_eq!(d.written.len() + d.trashed.len() + d.refused.len(), 0, "{d:?}");
 }
 
 /// Peer review #2: Apply carries out the plan the person confirmed. A file saved while the confirmation was open
@@ -619,7 +624,7 @@ fn an_interrupted_rewind_can_still_be_undone() {
     let first: Vec<PlanFile> = files.iter().filter(|f| f.rel == "a.rs").cloned().collect();
     restore(&repo, &r.dir, &s.tree, &first, &tr);
     assert_eq!(r.read("a.rs").as_deref(), Some("a1\n"));
-    let d = undo(&repo, &r.dir, &before.tree, &s.tree, &paths, &tr);
+    let d = undo(&repo, &r.dir, &before.tree, &s.tree, Some(&paths), &tr);
     assert_eq!(d.written, vec!["a.rs".to_string()]);
     assert_eq!(d.already.len(), 2, "{d:?}");
     assert_eq!(d.not_done(), 0);
@@ -628,7 +633,7 @@ fn an_interrupted_rewind_can_still_be_undone() {
     let done = restore(&repo, &r.dir, &s.tree, &files, &tr);
     assert_eq!(done.not_done(), 0, "{done:?}");
     let no_trash = |_: &Path| -> anyhow::Result<()> { anyhow::bail!("the Trash said no") };
-    let d = undo(&repo, &r.dir, &before.tree, &s.tree, &paths, &no_trash);
+    let d = undo(&repo, &r.dir, &before.tree, &s.tree, Some(&paths), &no_trash);
     assert_eq!(d.failed.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), vec!["gone.rs"]);
     assert_eq!(r.read("gone.rs").as_deref(), Some("g1\n"));
 }

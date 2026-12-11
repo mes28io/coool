@@ -426,13 +426,15 @@ pub fn apply(repo: &Repo, root: &Path, then: &str, now: &Snap, later: &[&str], o
     Ok(Applying::Done(restore(repo, root, &then_tree, &files, trash)))
 }
 
-/// "Undo rewind": the paths a rewind changed (`paths`; empty for a record from an older coool: every path that
+/// "Undo rewind": the paths a rewind changed (`paths`; None for a record from an older coool: every path that
 /// differs between the two snapshots) back to how they were in `before` (the snapshot right before it), each only
 /// while it still holds what the rewind left there (its content in `target`, or absent). A path changed since is
 /// left and named in `refused`; one already as it was is in `already` (a rewind that stopped part way).
-pub fn undo(repo: &Repo, root: &Path, before: &str, target: &str, paths: &[RewoundPath], trash: Trash) -> Restored {
+pub fn undo(repo: &Repo, root: &Path, before: &str, target: &str, paths: Option<&[RewoundPath]>, trash: Trash) -> Restored {
     let derived: Vec<RewoundPath>;
-    let paths = if paths.is_empty() {
+    let paths = if let Some(p) = paths {
+        p
+    } else {
         derived = diff_trees(repo, target, before)
             .unwrap_or_default()
             .into_iter()
@@ -440,8 +442,6 @@ pub fn undo(repo: &Repo, root: &Path, before: &str, target: &str, paths: &[Rewou
             .map(|d| RewoundPath { action: if d.status == 'A' { "trash".into() } else { "write".into() }, path: d.path })
             .collect();
         &derived
-    } else {
-        paths
     };
     let names: Vec<&str> = paths.iter().map(|p| p.path.as_str()).collect();
     let (was, left) = (entries(repo, before, &names), entries(repo, target, &names));

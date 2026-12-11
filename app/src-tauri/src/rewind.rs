@@ -223,7 +223,7 @@ pub fn checkpoints_state(core: tauri::State<'_, Arc<Core>>, target: Target) -> R
         None => None,
     };
     // The paths each rewind recorded stay in the backend (Undo reads them there).
-    let rewinds = core.changes.rewound(&target.key()).into_iter().map(|w| Rewound { paths: Vec::new(), ..w }).collect();
+    let rewinds = core.changes.rewound(&target.key()).into_iter().map(|w| Rewound { paths: None, ..w }).collect();
     Ok(CheckpointsState { on: reason.is_none(), reason, count, rewinds })
 }
 
@@ -471,7 +471,7 @@ pub fn rewind_apply(app: tauri::AppHandle, core: tauri::State<'_, Arc<Core>>, ta
     let mut record = |files: &[PlanFile]| -> Result<(), String> {
         cp::put_ref(&folder, &key, &before).map_err(|e| format!("coool couldn't keep the files as they are now, so it changed nothing: {e}"))?;
         // Written before the first file is touched; `files_only` until the agent accepts the cut.
-        let w = Rewound { turn, from, to, files_only: true, before: Some(before.commit.clone()), target: Some(then.commit.clone()), paths: rw::to_record(files), interrupted: true, ..Default::default() };
+        let w = Rewound { turn, from, to, files_only: true, before: Some(before.commit.clone()), target: Some(then.commit.clone()), paths: Some(rw::to_record(files)), interrupted: true, ..Default::default() };
         core.changes.add_rewound(&key, w).map_err(|e| format!("coool couldn't record the rewind, so it changed nothing: {e:#}"))
     };
     let done = match rw::apply(repo, &root, &then.commit, &before, &lt, &pairs, token.as_deref(), &mut record, &crate::changes::trash)? {
@@ -561,7 +561,7 @@ pub fn rewind_undo(core: tauri::State<'_, Arc<Core>>, target: Target, to: Option
     let (now, _) = cp::snapshot(&folder, &key, Kind::Rewind, now_ms(), &Limits::default(), true).map_err(|s| format!("coool couldn't keep the files as they are now, so it didn't undo anything: {}", s.reason()))?;
     let _ = core.changes.update_rewound(&key, w.to, |x| x.undo_before = Some(now.commit.clone()));
     let root = coool_core::changes::canonical_root(&folder);
-    let done = rw::undo(&repo, &root, &before, &then, &w.paths, &crate::changes::trash);
+    let done = rw::undo(&repo, &root, &before, &then, w.paths.as_deref(), &crate::changes::trash);
     // Undone only when nothing failed: else Undo stays, to try again (what went back already is skipped then).
     if done.failed.is_empty() {
         core.changes.update_rewound(&key, w.to, |x| x.undone = true).map_err(|e| format!("{e:#}"))?;
