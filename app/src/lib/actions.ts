@@ -13,6 +13,7 @@ import { contextOptions, noteContextLaunched } from "./agentContext";
 import { estimateSize } from "./termlite";
 import { setDraft } from "./drafts";
 import { startMode } from "./startModes";
+import { reopensFromOwnRecord } from "./providers";
 import type { Provider, RememberOption, ResetOutcome, Session } from "./types";
 import { sessionKey } from "./types";
 import type { Attachment } from "./attachRules";
@@ -80,7 +81,8 @@ export async function resumeSession(s: Session, leaf?: string, opts?: { terminal
         noteLaunched(id, ladder);
         noteContextLaunched(id, !!context);
         useChats.getState().ensure({ id, provider: s.provider, cwd: s.cwd, session_id: s.id, model: s.model || null, state: "idle", running: true });
-        useChats.getState().setEarlier(id, s.activity);
+        // A reopened OpenCode chat's earlier turns come first in its own events (coool's record): no Earlier of its own.
+        if (!reopensFromOwnRecord(s.provider)) useChats.getState().setEarlier(id, s.activity);
         st.setMode({ kind: "session", key: sessionKey(s) }, "activity");
         place({ kind: "chat", id }, leaf);
         return id;

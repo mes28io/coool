@@ -22,6 +22,7 @@ pub mod limit;
 
 pub use acp::run::refuse as run_refusal;
 pub use acp::live_turns as acp_turns;
+pub use acp::store as acp_store;
 pub use acp::walls;
 pub use acp::{TOP_NOTES, WALL_NOTES, opencode_chat_config};
 pub use claude::resume_at_once;
@@ -511,6 +512,14 @@ pub struct ChatInfo {
     /// The chat's latest usage limit and what became of it (CHAT_SPEC "Usage limits").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<limit::LimitStatus>,
+    /// A reopened ACP chat: its first events, up to this seq, are its earlier ones from coool's own record (shown,
+    /// not notified or checkpointed again). 0: none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub seeded: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// What a backend wants done after handling input: lines for the CLI's stdin
@@ -575,6 +584,15 @@ pub(crate) trait Backend: Send {
     }
     /// The process is gone: settle whatever was in flight.
     fn on_exit(&mut self, o: &mut Out);
+    /// A reopened chat's earlier events from coool's own record (ACP chats, [`acp::store::seed`]): (time, event), shown
+    /// before anything the CLI says now.
+    fn take_seed(&mut self) -> Vec<(u64, ChatEventKind)> {
+        Vec::new()
+    }
+    /// coool's own record of the chat, kept as its events happen ([`acp::store::Recorder`]).
+    fn take_recorder(&mut self) -> Option<acp::store::Recorder> {
+        None
+    }
 }
 
 /// The judge's settings for one chat (from [`ChatOptions::safe_commands`]).
@@ -618,9 +636,24 @@ pub(crate) struct Shared {
     limit: limit::LimitTrack,
     /// The safe-commands judge, where the CLI's backend runs (never in a hosted chat's mirror).
     judge: Option<JudgeCfg>,
+    /// coool's own record of an ACP chat, where its CLI runs (never in a hosted chat's mirror): every event pushed
+    /// goes to it ([`acp::store::Recorder`]).
+    recorder: Option<acp::store::Recorder>,
+    /// The first events are a reopened chat's earlier ones from that record (up to this seq): shown, never notified
+    /// or checkpointed again, never recorded twice.
+    seeded: u64,
 }
 
 impl Shared {
+    /// A reopened chat's earlier events, before anything else (their own times kept; not recorded again).
+    fn seed(&mut self, evs: Vec<(u64, ChatEventKind)>) {
+        for (ts, kind) in evs {
+            self.next_seq += 1;
+            self.events.push_back(ChatEvent { seq: self.next_seq, ts, kind });
+        }
+        self.seeded = self.next_seq;
+    }
+
     fn effective_state(&self) -> ChatState {
         if self.external.is_empty() { self.backend_state } else { ChatState::WaitingPermission }
     }
@@ -708,7 +741,11 @@ impl Shared {
         self.next_seq += 1;
         let ts = now_ms();
         self.limit.observe(&kind, self.next_seq, ts);
-        self.events.push_back(ChatEvent { seq: self.next_seq, ts, kind });
+        let e = ChatEvent { seq: self.next_seq, ts, kind };
+        if let Some(r) = self.recorder.as_mut() {
+            r.on_event(&e);
+        }
+        self.events.push_back(e);
         if self.events.len() > MAX_EVENTS {
             self.events.pop_front();
         }
@@ -764,6 +801,8 @@ impl Shared {
             open_failed: false,
             limit: limit::LimitTrack::default(),
             judge: None,
+            recorder: None,
+            seeded: info.seeded,
         }
     }
 }
@@ -859,6 +898,11 @@ impl ChatHandle {
     }
 
     /// The seq of the latest event.
+    /// A reopened ACP chat: its first events up to this seq are its earlier ones from coool's own record (0: none).
+    pub fn seeded(&self) -> u64 {
+        lock(&self.shared).seeded
+    }
+
     pub fn last_seq(&self) -> u64 {
         lock(&self.shared).next_seq
     }
@@ -1233,7 +1277,15 @@ impl Chat {
         if flavor == acp::Flavor::OpenCode && !matches!(mode, "" | "plan" | "build") {
             return Err(Unsupported { provider: opts.provider, what: "modes other than plan and build" });
         }
-        let build = flavor == acp::Flavor::OpenCode && mode == "build";
+        // coool's own record (APP_SPEC "Ladder 3.9"): a reopened chat keeps the wall it was started in, and its mode.
+        let store = acp::store::root();
+        let record = store.zip(opts.resume.as_deref()).and_then(|(root, sid)| acp::store::lookup(root, opts.provider, sid));
+        let (build, want) = if flavor == acp::Flavor::OpenCode {
+            acp_wall(mode, record.as_ref(), opts.resume.is_some() && store.is_some()).map_err(|what| Unsupported { provider: opts.provider, what })?
+        } else {
+            (false, Some(mode.to_string()).filter(|m| !m.is_empty()))
+        };
+        let opts = &ChatOptions { permission_mode: want, ..opts.clone() };
         let l = acp::launch(flavor, &cwd, port, &password, build);
         let (program, args) = acp::walled(opts.provider, &l, &cwd, exe, build)?;
         if build {
@@ -1258,9 +1310,39 @@ impl Chat {
             }
             .verify_permissions(port, &password);
         }
+        if let Some(root) = store {
+            let seed = opts.resume.as_deref().map(|sid| acp::store::seed(root, opts.provider, sid)).unwrap_or_default();
+            backend = backend.recorded(record.as_ref(), seed, Some(acp::store::Recorder::new(root, opts.provider, &cwd, build)));
+        }
         Ok((Box::new(backend), program, args, l.env))
     }
 
+}
+
+/// The wall (`build`: `workspace-write`, else `read-only`) and the mode an OpenCode chat opens with (APP_SPEC "Ladder
+/// 3.9"). A new chat: build only when `mode` is `build`. A reopened one (`reopening`: a resume with coool's record
+/// store on) keeps the wall its `record` says it was started in, whatever is asked now (a chat started read-only can't
+/// come back in build; one started in build keeps its wall), and its last mode unless one is asked for. A reopen coool
+/// has no record of runs read-only, in plan.
+pub(crate) fn acp_wall(mode: &str, record: Option<&acp::store::Record>, reopening: bool) -> std::result::Result<(bool, Option<String>), &'static str> {
+    let asked = Some(mode.to_string()).filter(|m| !m.is_empty());
+    if !reopening {
+        return Ok((mode == "build", asked));
+    }
+    let Some(r) = record else {
+        if mode == "build" {
+            return Err("build mode for a chat coool has no record of (start a new chat in build mode)");
+        }
+        return Ok((false, Some("plan".into())));
+    };
+    if mode == "build" && !r.build {
+        return Err("build mode in a chat started read-only (start a new chat in build mode)");
+    }
+    let last = Some(r.mode.clone()).filter(|m| m == "plan" || (m == "build" && r.build));
+    Ok((r.build, asked.or(last)))
+}
+
+impl Chat {
     #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn spawn(id: usize, provider: Provider, cwd: &str, program: &str, args: &[String], env: &[(String, String)], mcp_file: Option<std::path::PathBuf>, backend: Box<dyn Backend>) -> Result<Self> {
@@ -1288,6 +1370,10 @@ impl Chat {
         let stdout = child.stdout.take().context("stdout")?;
         let stderr = child.stderr.take().context("stderr")?;
 
+        let mut backend = backend;
+        // An ACP chat: coool's own record of it, and (reopened) its earlier events from that record.
+        let seed = backend.take_seed();
+        let mut recorder = backend.take_recorder();
         let shared = match reuse {
             Some(h) => {
                 let mut sh = lock(&h.shared);
@@ -1300,6 +1386,10 @@ impl Chat {
                 }
                 sh.epoch += 1;
                 sh.backend = backend;
+                // A restart keeps the chat's events (no seed again) and its recorder, if it had one.
+                if sh.recorder.is_none() {
+                    sh.recorder = recorder.take();
+                }
                 sh.running = true;
                 sh.open_failed = false;
                 sh.stderr_tail.clear();
@@ -1329,8 +1419,16 @@ impl Chat {
             open_failed: false,
             limit: limit::LimitTrack::default(),
             judge: None,
+            recorder: None,
+            seeded: 0,
         })),
         };
+        if reuse.is_none() {
+            let mut sh = lock(&shared);
+            // The earlier events first, then the recorder (so they aren't recorded twice).
+            sh.seed(seed);
+            sh.recorder = recorder;
+        }
         let epoch = lock(&shared).epoch;
         let (writer, rx) = mpsc::channel::<WriterMsg>();
 
@@ -1765,6 +1863,7 @@ impl Chat {
             running: sh.running,
             account: self.opts.as_ref().and_then(|o| o.account.clone()),
             limit: sh.limit.current.clone(),
+            seeded: sh.seeded,
         }
     }
 
@@ -2209,7 +2308,7 @@ mod tests {
 
     /// A Shared around `backend`, with the judge on in `root` (or off).
     fn judged(backend: Box<dyn Backend>, root: &str, on: bool) -> Shared {
-        let mut sh = Shared::mirror(&ChatInfo { id: 1, provider: Provider::Claude, cwd: root.into(), session_id: None, model: String::new(), permission_mode: String::new(), state: ChatState::Working, running: true, account: None, limit: None });
+        let mut sh = Shared::mirror(&ChatInfo { id: 1, provider: Provider::Claude, cwd: root.into(), session_id: None, model: String::new(), permission_mode: String::new(), state: ChatState::Working, running: true, account: None, limit: None, seeded: 0 });
         sh.backend = backend;
         sh.judge = Some(JudgeCfg { on, root: root.into() });
         sh

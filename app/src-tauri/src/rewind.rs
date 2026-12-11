@@ -187,10 +187,14 @@ fn sources(core: &Core, t: &Target) -> Vec<Source> {
 }
 
 /// The chat's turns as its Changes see them (rewound ones left out): (time, prompt). An ACP chat (OpenCode,
-/// Antigravity): coool reads no transcript of theirs, so its turns are the prompts coool saw while it is open
+/// Antigravity): coool reads no transcript of theirs, so its turns are the prompts in coool's own record of it, every
+/// run's (`chat::acp_store`, APP_SPEC "Ladder 3.9"), else the ones coool saw while it is open
 /// ([`coool_core::chat::acp_turns`]); only its files can go back.
 fn turns(core: &Core, t: &Target) -> Res<Vec<(u64, String)>> {
     if matches!(t.provider, Provider::OpenCode | Provider::Antigravity) {
+        if let Some(list) = recorded_turns(coool_core::chat::acp_store::root(), t.provider, &t.session_id) {
+            return Ok(list);
+        }
         let id = t.chat.ok_or("This chat isn't open in coool: its turns are known only while it is open.")?;
         let handle = {
             let hub = core.hub.lock().unwrap();
@@ -210,6 +214,13 @@ fn turns(core: &Core, t: &Target) -> Res<Vec<(u64, String)>> {
     let cwd = t.folder()?;
     let w = core.changes.load_wire(&Request { key: &key, cwd: &cwd, sources: &src, scope: Scope::Chat, external: false }, 0, true);
     Ok(w.set.and_then(|s| s.turns).unwrap_or_default().into_iter().map(|t| (t.ts, t.prompt)).collect())
+}
+
+/// An ACP chat's turns from coool's own record of it (None: no record, or no store).
+fn recorded_turns(root: Option<&Path>, provider: Provider, sid: &str) -> Option<Vec<(u64, String)>> {
+    let root = root?;
+    coool_core::chat::acp_store::lookup(root, provider, sid)?;
+    Some(coool_core::chat::acp_store::turns(root, provider, sid))
 }
 
 #[derive(Serialize)]
@@ -850,6 +861,29 @@ mod tests {
         assert_eq!(undo_left_words(&[r("b.txt", c)]), "; b.txt was changed after the rewind, so it was left as it is");
         assert_eq!(undo_left_words(&[r("a", c), r("b", c), r("c", c)]), "; 3 files were changed after the rewind and left as they are (a, b, c)");
         assert_eq!(undo_left_words(&[r("l", "a link or a submodule: coool leaves it to git")]), "; l: a link or a submodule: coool leaves it to git");
+    }
+
+    /// A reopened OpenCode chat's turns come from coool's own record of it, every run's (APP_SPEC "Ladder 3.9"); with
+    /// no record (or no store) the live chat's events are used instead.
+    #[test]
+    fn an_acp_chats_turns_come_from_coools_record() {
+        use coool_core::chat::{ChatEvent, ChatEventKind, acp_store};
+        let root = std::env::temp_dir().join(format!("coool-rewind-acp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let user = |seq: u64, id: &str, text: &str| ChatEvent { seq, ts: seq * 1000, kind: ChatEventKind::UserMessage { id: id.into(), text: text.into(), steer: false, note_id: None, attachments: Vec::new() } };
+        let ready = |seq: u64| ChatEvent { seq, ts: seq * 1000, kind: serde_json::from_value(serde_json::json!({"type": "ready", "session_id": "ses_r", "model": "m", "cwd": "/p", "permission_mode": "build", "slash_commands": [], "models": [], "agents": [], "context_window": null})).unwrap() };
+        // Two runs of the chat (closed and reopened in between).
+        for (run, (id, text)) in [("u1", "first"), ("u2", "second")].into_iter().enumerate() {
+            let mut r = acp_store::Recorder::new(&root, Provider::OpenCode, "/p", true);
+            let base = run as u64 * 10;
+            r.on_event(&ready(base + 1));
+            r.on_event(&user(base + 2, id, text));
+        }
+        assert_eq!(recorded_turns(Some(&root), Provider::OpenCode, "ses_r"), Some(vec![(2000, "first".to_string()), (12000, "second".to_string())]));
+        assert_eq!(recorded_turns(Some(&root), Provider::OpenCode, "ses_other"), None);
+        assert_eq!(recorded_turns(None, Provider::OpenCode, "ses_r"), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A Codex rewind cuts at the prompt's turn id, and is refused (only the files can go back) for a legacy thread or

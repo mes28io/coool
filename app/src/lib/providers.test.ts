@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { canRewind, chatModels, chatProviders, cliFound, cliPath, isLegacyProvider, planUsage, PROVIDER_CAPS, PROVIDER_NAME, PROVIDER_SHORT, PROVIDERS } from "./providers.ts";
+import { canRewind, chatModels, chatProviders, cliFound, cliPath, isLegacyProvider, planUsage, PROVIDER_CAPS, PROVIDER_NAME, PROVIDER_SHORT, PROVIDERS, reopensFromOwnRecord } from "./providers.ts";
 import { START_MODES } from "./startModes.ts";
 
 const ALL = ["claude", "codex", "opencode", "antigravity"];
@@ -36,6 +36,13 @@ test("capabilities mirror crates/core/src/model.rs", () => {
     assert.equal(PROVIDER_CAPS[p].rewindFiles, true, p);
     assert.equal(canRewind(p), true, p);
   }
+});
+
+test("a reopened ACP chat shows its earlier turns from coool's own record; Claude and Codex from their transcripts", () => {
+  assert.equal(reopensFromOwnRecord("opencode"), true);
+  assert.equal(reopensFromOwnRecord("antigravity"), true);
+  assert.equal(reopensFromOwnRecord("claude"), false);
+  assert.equal(reopensFromOwnRecord("codex"), false);
 });
 
 test("chatProviders: Claude and Codex unless the backend says more, always in picker order", () => {

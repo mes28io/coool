@@ -96,7 +96,7 @@ struct ChatStream {
     /// Its latest permission request or question (request id, the needs-you words): what a lid stop names.
     ask: Option<(String, String)>,
     /// A hosted chat taken in after a relaunch: events up to this seq happened while coool was closed (shown in the
-    /// timeline, not notified again).
+    /// timeline, not notified again). A reopened OpenCode chat: its earlier turns from coool's own record.
     quiet_until: u64,
 }
 
@@ -1051,7 +1051,10 @@ fn start_chat_with(app: &AppHandle, core: &Core, opts: ChatOptions) -> Res<usize
     let id = {
         let hub = core.hub.lock().unwrap();
         let handle = hub.chat(id).ok_or("the chat ended as it started")?.handle();
-        core.chats.lock().unwrap().insert(id, ChatStream { handle, seq: 0, exit_sent: false, title: chat_title(provider, &cwd), key: None, ask: None, quiet_until: 0 });
+        // A reopened OpenCode chat's earlier turns (coool's own record) reach the page through `chat_replay`; they are
+        // not notified or checkpointed again.
+        let quiet_until = handle.seeded();
+        core.chats.lock().unwrap().insert(id, ChatStream { handle, seq: 0, exit_sent: false, title: chat_title(provider, &cwd), key: None, ask: None, quiet_until });
         core.pump_waker.kick();
         id
     };
@@ -2484,6 +2487,16 @@ pub fn run() {
         hub.set_client_name(coool_core::origin::TEST_CLIENT_NAME);
         // Ladder's plugin folder (APP_SPEC "Ladder") goes in the run's own folder too.
         hub.set_ladder_root(Some(t.dir().join(".coool-ladder")));
+    }
+    // coool's own record of its OpenCode chats (APP_SPEC "Ladder 3.9"): what lists them and reopens them. The chat
+    // host is handed the same folder with each start. A self-test keeps its own.
+    match &selftest {
+        Some(t) => coool_core::chat::acp_store::set_root(t.acp_store_path()),
+        None => {
+            if let Some(d) = dirs::data_dir() {
+                coool_core::chat::acp_store::set_root(d.join("coool").join("acp-chats"));
+            }
+        }
     }
     let usage = UsageMonitor::new();
     // Self-test runs stay off the person's accounts: free file reads only.

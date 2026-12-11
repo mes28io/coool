@@ -124,6 +124,12 @@ impl SelfTest {
         p.starts_with(&self.dir) || p.starts_with(&self.canonical) || p.canonicalize().is_ok_and(|c| c.starts_with(&self.canonical))
     }
 
+    /// coool's records of its OpenCode chats (`chat::acp_store`): `COOOL_SELFTEST_ACP_STORE` (an absolute folder outside
+    /// the project, so rewinding the project's files never touches them), else inside the throwaway folder.
+    pub fn acp_store_path(&self) -> PathBuf {
+        std::env::var_os("COOOL_SELFTEST_ACP_STORE").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| self.dir.join(".coool-acp-chats"))
+    }
+
     pub fn settings_path(&self) -> PathBuf {
         self.dir.join(".coool-selftest-settings.json")
     }

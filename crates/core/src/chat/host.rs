@@ -114,6 +114,10 @@ pub struct StartReq {
     pub ladder_root: Option<PathBuf>,
     #[serde(default)]
     pub meta: Value,
+    /// Where coool keeps its ACP chats' records (`chat::acp_store`): the app's choice, so a chat the host runs is
+    /// recorded where the app lists it (a self-test's own folder in a run). The host takes the first it is given.
+    #[serde(default)]
+    pub acp_store: Option<PathBuf>,
 }
 
 /// A chat the host runs, as `start` and `list` describe it.
@@ -722,7 +726,7 @@ impl Server {
             let mut opts = hc.chat.restart_options(Some(&hc.opts))?;
             crate::chat::renew_ladder(&mut opts, ladder);
             hc.chat.stop();
-            let req = StartReq { opts, client_name: hc.client_name.clone(), mcp: hc.mcp.clone(), ladder_root: hc.ladder_root.clone(), meta: hc.meta.clone() };
+            let req = StartReq { opts, client_name: hc.client_name.clone(), mcp: hc.mcp.clone(), ladder_root: hc.ladder_root.clone(), meta: hc.meta.clone(), acp_store: None };
             (hc.chat.handle(), req, hc.chat.id)
         };
         wait_exit(&handle, || {
@@ -804,6 +808,9 @@ pub fn run(dir: &Path, version: &str) -> i32 {
     let spawn: Spawner = Arc::new(move |id, r: &StartReq, reuse: Option<&ChatHandle>| {
         if let Some(d) = stall {
             thread::sleep(d);
+        }
+        if let Some(s) = &r.acp_store {
+            crate::chat::acp_store::set_root(s.clone());
         }
         Chat::start_into(id, r.opts.clone(), &r.client_name, &r.mcp, r.ladder_root.as_deref(), reuse)
     });
@@ -1106,7 +1113,7 @@ mod tests {
     }
 
     fn req() -> StartReq {
-        StartReq { opts: ChatOptions { provider: Provider::Claude, cwd: "/tmp".into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: None, fork: None, safe_commands: None }, client_name: "test".into(), mcp: vec![], ladder_root: None, meta: json!({"helper": {"parent": "x"}}) }
+        StartReq { opts: ChatOptions { provider: Provider::Claude, cwd: "/tmp".into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: None, fork: None, safe_commands: None }, client_name: "test".into(), mcp: vec![], ladder_root: None, meta: json!({"helper": {"parent": "x"}}), acp_store: None }
     }
 
     fn client(s: &Server) -> Arc<Client> {

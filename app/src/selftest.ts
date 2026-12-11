@@ -80,6 +80,7 @@ import { flow2Scenarios } from "./selftestFlow2";
 import { shipScenarios } from "./selftestFlow2Ship";
 import { laneHelperScenarios } from "./selftestLaneHelper";
 import { helperAskScenarios } from "./selftestHelperAsk";
+import { openCodeChatScenarios } from "./selftestOpenCodeChat";
 import { typingScenarios } from "./selftestTyping";
 import { restartScenarios } from "./selftestRestart";
 import { relaunchScenarios } from "./selftestRelaunch";
@@ -7879,6 +7880,10 @@ scenarios["lane-helper"] = (c: Ctx) => laneHelperScenarios({ dir: c.cfg.dir, log
 // the lead's wait answers it, and coool's judge allows its harmless copy, with the stand-in CLI
 // (app/scripts/helperask-e2e.sh). No model calls. Not in `all`.
 scenarios["helper-ask"] = (c: Ctx) => helperAskScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s) })["helper-ask"]();
+// `opencode-chat` (selftestOpenCodeChat.ts, APP_SPEC "Ladder 3.9"): plan and build OpenCode chats inside coool's wall,
+// closed and reopened from coool's own record, then rewound (files only), with the stand-in `opencode`
+// (app/scripts/opencodechat-e2e.sh; debug build, COOOL_ACP_CHATS=1). No model calls. Not in `all`.
+scenarios["opencode-chat"] = (c: Ctx) => openCodeChatScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s) })["opencode-chat"]();
 for (const n of ["projectfile", "ship"]) {
   scenarios[n] = (c: Ctx) => shipScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s), invoke: (cmd, a) => invoke(cmd, a) })[n]();
 }
