@@ -670,21 +670,21 @@ fn apply_runs_only_the_confirmed_plan() {
     let got = apply(&repo, &r.dir, &s.commit, &fresh, &later, &[], Some(&confirmed), "ctx", &mut |_| {
         recorded += 1;
         Ok(())
-    }, &mut |_, _| Ok(()), &tr)
+    }, &mut |_, _| Ok(()), &tr, None)
     .unwrap();
     let Applying::Changed(new) = got else { panic!("applied a plan that wasn't confirmed: {got:?}") };
     assert_eq!(recorded, 0, "nothing recorded, nothing touched");
     assert_eq!((r.read("a.rs").as_deref(), r.read("b.rs").as_deref()), (Some("a2\n"), Some("b saved\n")));
     assert_eq!(new.iter().find(|f| f.rel == "b.rs").map(|f| f.action), Some("restore"));
     // No token (an older caller): the same, never a blind apply.
-    assert!(matches!(apply(&repo, &r.dir, &s.commit, &fresh, &later, &[], None, "ctx", &mut |_| Ok(()), &mut |_, _| Ok(()), &tr).unwrap(), Applying::Changed(_)));
+    assert!(matches!(apply(&repo, &r.dir, &s.commit, &fresh, &later, &[], None, "ctx", &mut |_| Ok(()), &mut |_, _| Ok(()), &tr, None).unwrap(), Applying::Changed(_)));
     // The new plan confirmed; then a.rs is saved after the fresh snapshot, before its write: left, and said.
     let token = plan_token(&s.commit, &new, "ctx");
     r.put("a.rs", "a saved late\n");
     let got = apply(&repo, &r.dir, &s.commit, &fresh, &later, &[], Some(&token), "ctx", &mut |files| {
         recorded += files.len();
         Ok(())
-    }, &mut |_, _| Ok(()), &tr)
+    }, &mut |_, _| Ok(()), &tr, None)
     .unwrap();
     let Applying::Done(done) = got else { panic!("{got:?}") };
     assert!(recorded > 0, "the operation is recorded before the files");
@@ -695,7 +695,7 @@ fn apply_runs_only_the_confirmed_plan() {
     r.put("b.rs", "b again\n");
     let fresh = snapshot(&r.dir, key, Kind::Rewind, 5000, &Limits::default(), false).unwrap().0;
     let token = plan_token(&s.commit, &plan(&repo, &s.commit, &fresh.tree, &later, &[]).unwrap(), "ctx");
-    assert!(apply(&repo, &r.dir, &s.commit, &fresh, &later, &[], Some(&token), "ctx", &mut |_| Err("no".into()), &mut |_, _| Ok(()), &tr).is_err());
+    assert!(apply(&repo, &r.dir, &s.commit, &fresh, &later, &[], Some(&token), "ctx", &mut |_| Err("no".into()), &mut |_, _| Ok(()), &tr, None).is_err());
     assert_eq!(r.read("b.rs").as_deref(), Some("b again\n"));
 }
 
@@ -944,7 +944,7 @@ fn a_start_checkpoint_belongs_to_one_turn() {
 /// outside-change mark, and is keyed (not a plain hash anyone can recompute).
 #[test]
 fn the_token_covers_what_the_confirmation_showed() {
-    let f = |outside: bool| PlanFile { rel: "a".into(), git_path: "a".into(), action: "restore", added: 1, removed: 1, binary: false, outside, why: None, now_id: Some(("100644".into(), "abc".into())), conv: String::new() };
+    let f = |outside: bool| PlanFile { rel: "a".into(), git_path: "a".into(), action: "restore", added: 1, removed: 1, binary: false, outside, held: false, why: None, now_id: Some(("100644".into(), "abc".into())), conv: String::new() };
     let t = plan_token("c1", &[f(false)], "full|leaving=2");
     assert_eq!(t.len(), 64);
     assert_eq!(t, plan_token("c1", &[f(false)], "full|leaving=2"));
@@ -1242,7 +1242,7 @@ fn already_means_the_same_bytes_on_disk() {
 /// length-prefixed); the encoding before this fix gave both the same bytes.
 #[test]
 fn names_with_tabs_and_line_breaks_never_share_a_token() {
-    let f = |p: &str| PlanFile { rel: p.into(), git_path: p.into(), action: "restore", added: 0, removed: 0, binary: false, outside: false, why: None, now_id: Some(("100644".into(), "abc".into())), conv: String::new() };
+    let f = |p: &str| PlanFile { rel: p.into(), git_path: p.into(), action: "restore", added: 0, removed: 0, binary: false, outside: false, held: false, why: None, now_id: Some(("100644".into(), "abc".into())), conv: String::new() };
     let a = [f("x\t100644 abc\t-\nrestore\ty"), f("z")];
     let b = [f("x"), f("y\t100644 abc\t-\nrestore\tz")];
     // The old encoding: one tab-separated line per path, joined by line breaks.
@@ -1370,4 +1370,112 @@ fn every_git_call_runs_without_automatic_maintenance() {
         let a: Vec<String> = c.get_args().map(|s| s.to_string_lossy().into_owned()).collect();
         assert!(crate::gitcfg::has_all(&a), "{a:?}");
     }
+}
+
+/// Whether the repository has an object holding exactly `content` (as a blob).
+fn has_blob(r: &Repo0, content: &str) -> bool {
+    let tmp = r.dir.parent().unwrap().join("probe");
+    std::fs::write(&tmp, content).unwrap();
+    let id = Command::new("git").arg("-C").arg(&r.dir).args(["hash-object", "--no-filters"]).arg(&tmp).output().unwrap();
+    let id = String::from_utf8_lossy(&id.stdout).trim().to_string();
+    Command::new("git").arg("-C").arg(&r.dir).args(["cat-file", "-e", &id]).stderr(Stdio::null()).status().unwrap().success()
+}
+
+/// Peer review (OpenCode chats phase 3) #3: an ACP chat's checkpoint never hashes a secret-named file into the
+/// repository (tracked and changed, or untracked), and lists it as left out; a Claude chat's still records it.
+#[test]
+fn an_acp_chats_checkpoints_leave_secret_files_out_of_git() {
+    let r = Repo0::new("acp-secrets");
+    r.put("a.rs", "a1\n");
+    r.put("credentials.json", "{\"old\": 1}\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "base"]);
+    r.put("a.rs", "a2\n");
+    r.put("credentials.json", "TOPSECRET-tracked\n");
+    r.put(".env", "TOPSECRET-untracked\n");
+    r.put("sub/id_ed25519", "TOPSECRET-key\n");
+    let repo = repo_of(&r.dir).unwrap();
+    let s = r.snap("opencode:sec", Kind::Start, 1000);
+    for c in ["TOPSECRET-tracked\n", "TOPSECRET-untracked\n", "TOPSECRET-key\n"] {
+        assert!(!has_blob(&r, c), "{c:?} hashed for an ACP chat");
+    }
+    assert!(has_blob(&r, "a2\n"), "ordinary changes are still recorded");
+    let tree = r.git(&["ls-tree", "-r", "--name-only", &s.tree]);
+    assert!(tree.lines().any(|l| l == "a.rs") && !tree.lines().any(|l| l == "credentials.json" || l == ".env" || l.ends_with("id_ed25519")), "{tree}");
+    let o = omitted_of(&repo, &s.commit).unwrap();
+    for p in ["credentials.json", ".env", "sub/id_ed25519"] {
+        assert_eq!(o.there_then(p), Some(true), "{p} not covered");
+    }
+    // The person's own index is untouched.
+    assert!(r.git(&["ls-files"]).lines().any(|l| l == "credentials.json"));
+    // A rewind from it leaves them: a later snapshot of the chat omits them too, so there is nothing to act on.
+    r.put("a.rs", "a3\n");
+    let now = r.snap("opencode:sec", Kind::Rewind, 2000);
+    let files = plan(&repo, &s.commit, &now.tree, &[], &[]).unwrap();
+    assert!(files.iter().all(|f| f.rel == "a.rs"), "{files:?}");
+    assert!(acp_key("opencode:x") && acp_key("antigravity:x") && !acp_key("claude:x") && !acp_key("codex:x") && !acp_key("pending"));
+    // A Claude chat's checkpoint is unchanged: the files go into it.
+    let c = r.snap("claude:sec", Kind::Start, 3000);
+    let tree = r.git(&["ls-tree", "-r", "--name-only", &c.tree]);
+    assert!(tree.lines().any(|l| l == "credentials.json") && tree.lines().any(|l| l == ".env"), "{tree}");
+    assert!(has_blob(&r, "TOPSECRET-tracked\n") && has_blob(&r, "TOPSECRET-untracked\n"));
+}
+
+/// Peer review (OpenCode chats phase 3) #9: an ACP chat's rewind holds protected paths (a protected name at any depth,
+/// the core.hooksPath folder) in its preview, its apply and its Undo; a Claude chat's rewind is unchanged.
+#[test]
+fn an_acp_chats_rewind_holds_protected_paths() {
+    let r = Repo0::new("acp-held");
+    let key = "opencode:held";
+    r.git(&["config", "core.hooksPath", "myhooks"]);
+    r.put("a.rs", "x1\n");
+    r.put("AGENTS.md", "n1\n");
+    r.put("deep/CLAUDE.md", "d1\n");
+    r.put("myhooks/post-checkout", "h1\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "base"]);
+    let s = r.snap(key, Kind::Start, 1000);
+    for (p, v) in [("a.rs", "x2\n"), ("AGENTS.md", "n2\n"), ("deep/CLAUDE.md", "d2\n"), ("myhooks/post-checkout", "h2\n")] {
+        r.put(p, v);
+    }
+    let e = r.snap(key, Kind::End, 2000);
+    let before = r.snap(key, Kind::Rewind, 3000);
+    let repo = repo_of(&r.dir).unwrap();
+    let held = Held::new(&r.dir);
+    let protected = ["AGENTS.md", "deep/CLAUDE.md", "myhooks/post-checkout"];
+    // Preview.
+    let shown = plan_held(&repo, &s.commit, &before.tree, &[e.tree.as_str()], &[], Some(&held)).unwrap();
+    for p in protected {
+        let f = shown.iter().find(|f| f.rel == p).unwrap_or_else(|| panic!("{p}: {shown:?}"));
+        assert!(f.held && f.action == "leave" && f.why.as_deref().is_some_and(|w| w.contains("held")), "{f:?}");
+    }
+    assert!(shown.iter().any(|f| f.rel == "a.rs" && f.action == "restore" && !f.held));
+    // Claude: the same delta is restored as before.
+    let unheld = plan(&repo, &s.commit, &before.tree, &[e.tree.as_str()], &[]).unwrap();
+    assert!(unheld.iter().all(|f| f.action == "restore" && !f.held), "{unheld:?}");
+    assert_ne!(plan_token(&s.commit, &shown, "c"), plan_token(&s.commit, &unheld, "c"));
+    // Apply: held even when handed a plan that says restore.
+    let tr = r.trash_fn();
+    let done = restore_held(&repo, &r.dir, &s.tree, &before.tree, &unheld, &mut |_, _| Ok(()), &tr, Some(&held));
+    assert_eq!(done.written, vec!["a.rs".to_string()], "{done:?}");
+    for p in protected {
+        assert!(done.refused.iter().any(|(x, w)| x == p && w.contains("held")), "{p}: {done:?}");
+    }
+    assert_eq!(r.read("a.rs").as_deref(), Some("x1\n"));
+    assert_eq!(r.read("AGENTS.md").as_deref(), Some("n2\n"));
+    assert_eq!(r.read("myhooks/post-checkout").as_deref(), Some("h2\n"));
+    // Undo: a record that lists the protected paths as written (a Claude-style rewind) leaves them too.
+    r.put("a.rs", "x2\n");
+    let done = rs(&repo, &r.dir, &s.tree, &before.tree, &unheld, &tr);
+    assert_eq!(r.read("AGENTS.md").as_deref(), Some("n1\n"), "Claude: restored");
+    let paths = recorded(&unheld, &done);
+    let u = undo_held(&repo, &r.dir, &before.tree, &s.tree, Some(&paths), true, &mut |_, _| Ok(()), &tr, Some(&held)).unwrap();
+    assert_eq!(u.written, vec!["a.rs".to_string()], "{u:?}");
+    assert!(!u.retry);
+    assert_eq!(r.read("a.rs").as_deref(), Some("x2\n"));
+    assert_eq!(r.read("AGENTS.md").as_deref(), Some("n1\n"), "held by the ACP Undo");
+    // Claude's Undo puts it back.
+    let u = ud(&repo, &r.dir, &before.tree, &s.tree, Some(&paths.into_iter().filter(|p| p.path == "AGENTS.md").collect::<Vec<_>>()), &tr);
+    assert_eq!(u.written, vec!["AGENTS.md".to_string()], "{u:?}");
+    assert_eq!(r.read("AGENTS.md").as_deref(), Some("n2\n"));
 }

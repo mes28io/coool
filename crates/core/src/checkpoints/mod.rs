@@ -574,7 +574,12 @@ impl Sandbox {
 /// ignored names, untracked files over the size limit, folders git doesn't go into). Every git call runs in coool's own
 /// git folder ([`Sandbox`]: no filter program but Git LFS's), and the folder is listed once (`git status`, untracked and
 /// ignored together), so a name is classed once: in the tree or in the list. Writes blobs and trees, nothing else.
-pub fn write_tree(folder: &Path, repo: &Repo, lim: &Limits, deadline: Instant) -> Result<(String, Omitted), Skip> {
+///
+/// `acp` (an OpenCode or Antigravity chat, whose commands can read the repository's objects): no secret-named file
+/// (the walls' list, [`crate::chat::acp::policy::secret`]) within `folder` is hashed into the repository. Before either
+/// `git add`, tracked ones are taken out of the temporary index (so `add -u` doesn't see them) and untracked ones are
+/// left out of the list; all of them go into [`Omitted`] (a rewind leaves them, as files the checkpoint doesn't cover).
+pub fn write_tree(folder: &Path, repo: &Repo, lim: &Limits, deadline: Instant, acp: bool) -> Result<(String, Omitted), Skip> {
     let fail = |e: GitErr| match e {
         GitErr::Timeout => Skip::TooSlow,
         GitErr::Failed(m) => Skip::Failed(m),
@@ -589,6 +594,27 @@ pub fn write_tree(folder: &Path, repo: &Repo, lim: &Limits, deadline: Instant) -
         }
         let (ip, op, tp) = (idx.to_string_lossy().into_owned(), sb.objects.to_string_lossy().into_owned(), sb.top.to_string_lossy().into_owned());
         let env = sb.work_env(&ip, &op, &tp);
+        let is_secret = |p: &[u8]| crate::chat::acp::policy::secret(Path::new(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(p)));
+        if acp {
+            // Tracked secret-named files in the folder: out of the temporary index before `add -u` (never hashed).
+            let a = sb.args(&extra, &["ls-files", "-z", "--full-name", "--", "."]);
+            let a: Vec<&str> = a.iter().map(String::as_str).collect();
+            let d = sb.dir.to_string_lossy().into_owned();
+            let mut e = vec![("GIT_DIR", d.as_str())];
+            e.extend_from_slice(&env);
+            let mut out: Vec<u8> = Vec::new();
+            git_records(folder, &a, &e, deadline, &mut |r| {
+                if !r.is_empty() && is_secret(r) {
+                    out.extend_from_slice(r);
+                    out.push(0);
+                }
+                true
+            })
+            .map_err(fail)?;
+            if !out.is_empty() {
+                sb.run(&repo.top, &extra, &["update-index", "--force-remove", "-z", "--stdin"], &env, Some(out), deadline).map_err(fail)?;
+            }
+        }
         match sb.run(folder, &extra, &["add", "-u", "--", "."], &env, None, deadline) {
             // Nothing tracked here yet.
             Err(GitErr::Failed(m)) if m.contains("did not match any file") => {}
@@ -618,8 +644,8 @@ pub fn write_tree(folder: &Path, repo: &Repo, lim: &Limits, deadline: Instant) -
             if let Some(p) = r.strip_prefix(b"!! ") {
                 omitted.push(p.to_vec());
             } else if let Some(p) = r.strip_prefix(b"?? ") {
-                if p.ends_with(b"/") {
-                    // A folder git doesn't go into (another repository).
+                if p.ends_with(b"/") || (acp && is_secret(p)) {
+                    // A folder git doesn't go into (another repository); an ACP chat's secret-named file.
                     omitted.push(p.to_vec());
                 } else {
                     count += 1;
@@ -670,6 +696,19 @@ pub fn snapshot(folder: &Path, key: &str, kind: Kind, ts: u64, lim: &Limits, rec
 
 /// [`snapshot`] of a turn's start, recording its prompt's identity ([`prompt_key`]) in the commit's subject.
 pub fn snapshot_for(folder: &Path, key: &str, kind: Kind, ts: u64, lim: &Limits, record: bool, prompt: Option<&str>) -> Result<(Snap, bool), Skip> {
+    snapshot_as(folder, key, kind, ts, lim, record, prompt, acp_key(key))
+}
+
+/// A checkpoint key of an ACP chat (OpenCode, Antigravity: `opencode:<session>`), whose snapshots leave secret-named
+/// files out ([`write_tree`]).
+pub fn acp_key(key: &str) -> bool {
+    key.split_once(':').is_some_and(|(p, _)| matches!(p, "opencode" | "antigravity"))
+}
+
+/// [`snapshot_for`], told whether the chat is an ACP chat (`acp`: its key may not be known yet, "pending").
+#[allow(clippy::too_many_arguments)]
+pub fn snapshot_as(folder: &Path, key: &str, kind: Kind, ts: u64, lim: &Limits, record: bool, prompt: Option<&str>, acp: bool) -> Result<(Snap, bool), Skip> {
+    let acp = acp || acp_key(key);
     let prompt = prompt.map(prompt_key);
     let deadline = Instant::now() + lim.deadline;
     if dirs::home_dir().is_some_and(|h| crate::changes::canonical_root(&h) == crate::changes::canonical_root(folder)) || folder == Path::new("/") {
@@ -679,7 +718,7 @@ pub fn snapshot_for(folder: &Path, key: &str, kind: Kind, ts: u64, lim: &Limits,
         return Err(Skip::EngineData);
     }
     let Some(repo) = repo_of(folder) else { return Err(Skip::NotRepo) };
-    let (tree, omitted) = write_tree(folder, &repo, lim, deadline)?;
+    let (tree, omitted) = write_tree(folder, &repo, lim, deadline, acp)?;
     let omitted = Some(omitted);
     let head = git(folder, &["rev-parse", "-q", "--verify", "HEAD^{commit}"], &[], None, deadline).map(text).unwrap_or_else(|_| "-".into());
     let head = if head.is_empty() { "-".to_string() } else { head };

@@ -70,6 +70,11 @@ function Body({ ask }: { ask: NonNullable<ReturnType<typeof useRewind.getState>[
                 {l.outside}
               </div>
             )}
+            {l.held && (
+              <div className="rounded-[10px] bg-[color-mix(in_oklab,var(--dim)_8%,transparent)] px-2.5 py-1.5 text-small text-dim" data-rewind-held>
+                {l.held}
+              </div>
+            )}
             {l.kept && <Kept files={kept} line={l.kept} />}
             {p!.conversation_blocked && (
               <div className="rounded-[10px] bg-[color-mix(in_oklab,var(--dim)_8%,transparent)] px-2.5 py-1.5 text-small text-dim" data-rewind-blocked>

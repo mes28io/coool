@@ -12,6 +12,8 @@ export interface RewindFile {
   removed: number;
   binary: boolean;
   outside: boolean;
+  /** An OpenCode/Antigravity chat's protected path (agents' files, hooks): left as it is, never restored or trashed. */
+  held?: boolean;
   why?: string;
 }
 
@@ -74,16 +76,18 @@ export interface RewindApplied {
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 /** The plan in words: the confirmation's lines. */
-export function planLines(p: RewindPlan): { leave: string; files: string; outside: string | null; kept: string | null } {
+export function planLines(p: RewindPlan): { leave: string; files: string; outside: string | null; held: string | null; kept: string | null } {
   const moving = p.files.filter((f) => f.action !== "leave");
   const left = p.files.filter((f) => f.action === "leave");
   const outside = moving.filter((f) => f.outside).length;
+  const held = left.filter((f) => f.held).length;
   const later = p.leaving - 1;
   return {
     // A blocked conversation part (the first turn, an old thread): nothing leaves, so don't say it does.
     leave: p.conversation_blocked ? "The conversation stays as it is." : later > 0 ? `Turn ${p.turn} and the ${plural(later, "turn")} after it leave the conversation.` : `Turn ${p.turn} leaves the conversation.`,
     files: p.files_blocked ? p.files_blocked : moving.length ? `${plural(moving.length, "file")} go${moving.length === 1 ? "es" : ""} back to how ${moving.length === 1 ? "it was" : "they were"} before it.` : "No files changed since then.",
     outside: outside ? `${plural(outside, "file")} changed outside the chat since then (by you, another tool or a branch switch): ${outside === 1 ? "it goes" : "they go"} back too.` : null,
+    held: held ? `${plural(held, "protected file")} (the agents' instructions, hooks) ${held === 1 ? "is" : "are"} held: coool's walls keep this chat from changing ${held === 1 ? "it" : "them"}, so the rewind doesn't either.` : null,
     kept: left.length ? `${plural(left.length, "file")} ${left.length === 1 ? "is" : "are"} left as ${left.length === 1 ? "it is" : "they are"}.` : null,
   };
 }
