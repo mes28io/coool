@@ -925,7 +925,7 @@ struct Inner {
 #[derive(Clone)]
 pub struct UsageMonitor {
     inner: Arc<Mutex<Inner>>,
-    probes: bool,
+    probes: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Default for UsageMonitor {
@@ -937,13 +937,13 @@ impl Default for UsageMonitor {
 impl UsageMonitor {
     /// Probes on, app treated as in use until [`set_active`](Self::set_active) says otherwise.
     pub fn new() -> Self {
-        Self { inner: Arc::new(Mutex::new(Inner { focused: true, ..Default::default() })), probes: true }
+        Self { inner: Arc::new(Mutex::new(Inner { focused: true, ..Default::default() })), probes: Arc::new(std::sync::atomic::AtomicBool::new(true)) }
     }
 
     /// Off: only the free file sources are read (probes never spawn, even on
     /// [`refresh_now`](Self::refresh_now)).
-    pub fn set_probes(&mut self, on: bool) {
-        self.probes = on;
+    pub fn set_probes(&self, on: bool) {
+        self.probes.store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Whether the app is in use (window focused). Probes keep running for ten
@@ -1009,12 +1009,12 @@ impl UsageMonitor {
             let due = s.forced || (active && old && now >= s.next_probe_ms);
             // Let the first file read land before deciding a probe is needed.
             let files_seen = s.file_sig.is_some() || s.last_file_ms + 1000 < now || s.forced;
-            if self.probes && due && files_seen && !s.probe_busy {
+            if self.probes.load(std::sync::atomic::Ordering::Relaxed) && due && files_seen && !s.probe_busy {
                 s.probe_busy = true;
                 s.forced = false;
                 let me = self.clone();
                 thread::spawn(move || me.probe(p));
-            } else if !self.probes {
+            } else if !self.probes.load(std::sync::atomic::Ordering::Relaxed) {
                 s.forced = false;
             }
         }
@@ -1026,7 +1026,7 @@ impl UsageMonitor {
     /// only on the person's explicit confirmation.
     pub fn redeem_codex_reset(&self, idempotency_key: &str) -> Result<ResetOutcome> {
         let r = redeem_codex_reset(idempotency_key);
-        if self.probes {
+        if self.probes.load(std::sync::atomic::Ordering::Relaxed) {
             self.refresh_now(Provider::Codex);
         }
         r

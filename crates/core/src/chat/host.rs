@@ -141,6 +141,19 @@ pub struct Hello {
     pub draining: bool,
 }
 
+/// `watch`: the app asks its host to watch it (APP_SPEC "When coool closes unexpectedly"). When this connection
+/// ends and the app's process is gone while its "running" marker in `dir` is still there (no clean quit), the host
+/// relaunches the app once, within the loop guard ([`crate::lifecycle::relaunch_decision`]). What it relaunches is
+/// always the host's own executable (or its bundle), never a path the app names.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Watch {
+    pub pid: u32,
+    /// The app's lifecycle folder (its marker, breadcrumbs, relaunch record).
+    pub dir: PathBuf,
+    /// A release build outside a self-test (or a test that asked for it).
+    pub allowed: bool,
+}
+
 /// `host-<name>.json`: how an app finds a host.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HostFile {
@@ -343,6 +356,8 @@ struct Conn {
     /// coool's own requests this connection asked: (chat key, request id).
     asks: Mutex<Vec<(String, String)>>,
     alive: AtomicBool,
+    /// The app asked to be watched ([`Watch`]).
+    watch: Mutex<Option<Watch>>,
 }
 
 impl Server {
@@ -485,7 +500,7 @@ impl Server {
             let v: Value = serde_json::from_str(hello.trim()).unwrap_or_default();
             v["op"] == "hello" && v["token"].as_str().is_some_and(|t| same(t, &self.token)) && v["protocol"].as_u64() == Some(PROTOCOL as u64)
         };
-        let conn = Arc::new(Conn { out: Mutex::new(out), attached: Mutex::new(HashMap::new()), asks: Mutex::new(Vec::new()), alive: AtomicBool::new(true) });
+        let conn = Arc::new(Conn { out: Mutex::new(out), attached: Mutex::new(HashMap::new()), asks: Mutex::new(Vec::new()), alive: AtomicBool::new(true), watch: Mutex::new(None) });
         if !ok {
             write_line(&conn.out, &json!({"id": 0, "ok": false, "error": "refused: not a coool app of this user (bad token or protocol)"}));
             return;
@@ -539,6 +554,9 @@ impl Server {
         }
         *self.last_client.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
         self.clients.fetch_sub(1, Ordering::SeqCst);
+        if let Some(w) = conn.watch.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = thread::Builder::new().name("chat-host watch".into()).spawn(move || app_gone(&w));
+        }
     }
 
     /// Sends each attached chat's new events, in order, to one connection. A slow reader slows only this.
@@ -614,6 +632,14 @@ impl Server {
             }
             "drain" => {
                 self.draining.store(true, Ordering::SeqCst);
+                Ok(Value::Null)
+            }
+            "watch" => {
+                let w: Watch = serde_json::from_value(req["watch"].clone()).context("bad watch request")?;
+                if !w.dir.is_absolute() {
+                    bail!("the lifecycle folder must be absolute");
+                }
+                *conn.watch.lock().unwrap_or_else(|e| e.into_inner()) = Some(w);
                 Ok(Value::Null)
             }
             "call" => {
@@ -705,6 +731,59 @@ impl Server {
         hc.idle_since = None;
         Ok(serde_json::to_value(hc.entry(key))?)
     }
+}
+
+/// The watched app's connection ended: once its process is gone, an unclean end (its marker still there) is
+/// relaunched, within the loop guard. A clean quit removed its marker before its process ended.
+fn app_gone(w: &Watch) {
+    let t = Instant::now();
+    while pid_alive(w.pid) && t.elapsed() < Duration::from_secs(10) {
+        thread::sleep(Duration::from_millis(100));
+    }
+    if pid_alive(w.pid) {
+        // The app closed its connection but lives on (another host took over, or it is ending slowly): not ours.
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else { return };
+    if let Some(mut cmd) = relaunch_after(w, &exe, crate::lifecycle::now_ms()) {
+        cmd.stdin(Stdio::null());
+        // SAFETY: setsid only detaches the child into a session of its own (a bare executable: the self-test's).
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        match cmd.spawn() {
+            Ok(mut child) => {
+                eprintln!("coool chat host: coool {} ended without quitting; relaunched it", w.pid);
+                thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+            Err(e) => eprintln!("coool chat host: couldn't relaunch coool: {e}"),
+        }
+    }
+}
+
+/// The decision of [`app_gone`] (with the app's process already gone): the command to relaunch it with, if any.
+/// Leaves a breadcrumb under the app's pid either way, so its next launch knows when it ended.
+pub fn relaunch_after(w: &Watch, exe: &Path, now: u64) -> Option<Command> {
+    use crate::lifecycle::{Dir, Relaunch, relaunch_decision, relaunch_command};
+    let dir = Dir::new(&w.dir);
+    let m = dir.read_marker().filter(|m| m.pid == w.pid)?;
+    let decision = relaunch_decision(now, &dir.read_relaunches(), w.allowed);
+    let what = match decision {
+        Relaunch::Go => "relaunching it",
+        Relaunch::NotAllowed => "not relaunched (debug build or self-test)",
+        Relaunch::TooMany => "not relaunched (two relaunches in the last 10 minutes already)",
+    };
+    dir.crumb(w.pid, "ended", &format!("seen by the chat host {}; {what}", std::process::id()));
+    if decision != Relaunch::Go {
+        return None;
+    }
+    dir.note_relaunch(now);
+    Some(relaunch_command(exe, m.front))
 }
 
 /// `coool --coool-chat-host <dir>`: runs a host until it is idle or drained. `version`: coool's version.
@@ -929,6 +1008,11 @@ impl Client {
 
     pub fn drain(&self) -> Result<()> {
         self.request(json!({"op": "drain"})).map(|_| ())
+    }
+
+    /// Asks the host to watch this app ([`Watch`]) for as long as this connection lasts.
+    pub fn watch(&self, w: &Watch) -> Result<()> {
+        self.request(json!({"op": "watch", "watch": w})).map(|_| ())
     }
 
     pub fn set_meta(&self, key: &str, meta: Value) -> Result<()> {
@@ -1384,5 +1468,29 @@ mod tests {
         assert_eq!(back.kind, e.kind);
         let call = Call::RespondPermission { request_id: "r".into(), allow: true, always: false };
         assert_eq!(serde_json::from_value::<Call>(serde_json::to_value(&call).unwrap()).unwrap(), call);
+    }
+
+    #[test]
+    fn the_host_relaunches_an_unclean_end_within_the_loop_guard_only() {
+        use crate::lifecycle::{Dir, Marker};
+        let d = std::env::temp_dir().join(format!("coool-host-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let dir = Dir::new(&d);
+        dir.ensure().unwrap();
+        let exe = Path::new("/Applications/coool.app/Contents/MacOS/coool");
+        let w = Watch { pid: 4242, dir: d.clone(), allowed: true };
+        assert!(relaunch_after(&w, exe, 1_000_000).is_none(), "no marker: a clean quit");
+        dir.write_marker(&Marker { pid: 4242, started_ms: 1, version: "x".into(), front: false, safe: false }).unwrap();
+        assert!(relaunch_after(&Watch { pid: 1, ..w.clone() }, exe, 1_000_000).is_none(), "another app's marker");
+        assert!(relaunch_after(&Watch { allowed: false, ..w.clone() }, exe, 1_000_000).is_none(), "a debug build");
+        let cmd = relaunch_after(&w, exe, 1_000_000).expect("first relaunch");
+        assert!(cmd.get_args().any(|a| a == "-g"), "not frontmost: in the background");
+        assert!(relaunch_after(&w, exe, 1_060_000).is_some(), "second relaunch");
+        assert!(relaunch_after(&w, exe, 1_120_000).is_none(), "the third within 10 minutes is not");
+        assert_eq!(dir.read_relaunches(), vec![1_000_000, 1_060_000]);
+        let ended: Vec<_> = dir.read_crumbs().into_iter().filter(|c| c.kind == "ended" && c.pid == 4242).collect();
+        assert_eq!(ended.len(), 4);
+        assert!(ended.last().unwrap().detail.contains("not relaunched (two relaunches"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
