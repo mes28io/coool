@@ -11,9 +11,9 @@
 # Accessibility for whatever runs this script); at the other markers it reads or changes the disk (flow2/ship-fixture.sh
 # for projectfile and ship). Run it in the sandbox Mac, never on the person's own: it takes the keyboard and the front.
 # `ship` never reaches a network: the remote is a local bare repository, `gh` is flow2/fake-gh.sh, and every git coool
-# runs gets GIT_ALLOW_PROTOCOL=file:ssh and GIT_SSH_COMMAND=$ROOT/bin/fake-ssh through the $ROOT/bin/git wrapper
-# (ship-fixture.sh; coool drops inherited GIT_* variables) and core.sshCommand (flow2/fake-ssh.sh: it serves only the
-# local bare repository, so the github.com URL coool sees never leaves the machine; with no fake-ssh, ssh just fails).
+# runs allows only the file and ssh protocols and uses $ROOT/bin/fake-ssh, through the throwaway HOME's .gitconfig and
+# the repository's core.sshCommand (ship-fixture.sh; coool drops inherited GIT_* variables). flow2/fake-ssh.sh serves
+# only the local bare repository, so the github.com URL coool sees never leaves the machine; with no fake-ssh, ssh just fails).
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 REPO=$(cd "$HERE/../.." && pwd -P)
@@ -88,7 +88,7 @@ check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got [$2] 
 
 for SC in $(echo "${FLOW2_SCENARIOS:-triage-keys,flow-keys,compare-run,carry-on,limit,ladder-restart,usage-refresh,projectfile,ship}" | tr ',' ' '); do
   fresh
-  rm -f "$ROOT/bin/opencode" "$ROOT/bin/agy" "$ROOT/bin/gh" "$ROOT/bin/fake-ssh" "$ROOT/bin/git"
+  rm -f "$ROOT/bin/opencode" "$ROOT/bin/agy" "$ROOT/bin/gh" "$ROOT/bin/fake-ssh"
   unfakes
   case "$SC" in
     carry-on|limit) touch "$H/.standin-signed-in" "$H/.standin-echo" ;;
