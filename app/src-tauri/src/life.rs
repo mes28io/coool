@@ -445,7 +445,7 @@ fn install_quit_signals(life: Arc<Life>) {
     if spawned.is_err() {
         return;
     }
-    for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+    for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP].into_iter().filter(|s| signal_is_clean_quit(*s)) {
         // SAFETY: installs a handler that only writes to the pipe.
         unsafe {
             let mut sa: libc::sigaction = std::mem::zeroed();
