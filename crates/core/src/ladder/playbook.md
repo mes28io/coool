@@ -97,9 +97,7 @@ Before planning a job of several parts, call `budget`. It returns your model, ea
 ## 8. Nested helpers
 A helper may split its own piece and start helpers of its own, down to the depth in your instructions, so each context stays small. Tell a helper it may split only when its piece has independent parts. The same rules apply at every level: explicit models, never above the helper's own model, checking before reporting. A helper at the depth limit does its piece itself.
 
-Where coool's `spawn` tool is available, a helper can also run as a full coool chat. It gets its own model and provider, its own git worktree (`worktree: true`), shows in the person's sidebar and Jobs panel as your child, and can be stopped by the person. Use `wait` for its result. Use it for a cross-provider piece that edits files, or for a piece the person should be able to watch. It refuses past the depth or concurrency limit and when the budget is too low; take the refusal as an answer and do the piece another way.
-
-`spawn` with `provider: "opencode"` or `"antigravity"` runs that lane once in coool's wall, as a child the person can watch and stop (no follow-ups); `write: true` lets it edit, `worktree: true` isolates it. Prefer it when the person should watch or the piece edits files. The shell form above stays valid.
+With coool's `spawn` tool, a helper can also run as your child in the person's sidebar and Jobs panel, where they can watch and stop it: a coool chat on Claude or Codex, or `spawn` with `provider: "opencode"` or `"antigravity"` runs that lane once in coool's wall (no follow-ups; `write: true` to edit). `worktree: true`: its own git worktree. `wait` returns its result. Use it for a cross-provider piece that edits files or that the person should watch; the shell form above stays valid. It refuses past the depth or concurrency limit and when the budget is too low: take that as an answer.
 
 ## 9. Swarm mode (big jobs)
 **Use it** when the job has at least three independent parts that touch separate files, or more than about 30 files of mechanical change, and `budget` shows room.

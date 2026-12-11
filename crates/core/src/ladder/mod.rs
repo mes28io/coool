@@ -995,7 +995,7 @@ mod tests {
         }
         // `spawn` on OpenCode / Antigravity: preferred when the person should watch or the piece edits files.
         assert!(pb.contains("`spawn` with `provider: \"opencode\"` or `\"antigravity\"`"), "spawn lanes in the playbook");
-        assert!(pb.contains("The shell form above stays valid"));
+        assert!(pb.contains("the shell form above stays valid"));
         assert!(!pb.contains("--auto ") && !pb.contains("--dangerously") && !pb.contains("gemini -m") && !pb.contains("Gemini CLI"));
     }
 
