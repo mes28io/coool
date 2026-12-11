@@ -1,0 +1,26 @@
+#!/bin/sh
+# Stand-in `agy` (Antigravity) for the lane-helper self-test (app/src/selftestLaneHelper.ts,
+# app/scripts/lanehelper-e2e.sh). No model, no network. Signed in with one model; `-p BRIEF` prints "tick N" lines a
+# second apart while the brief says "slowly" (until stopped: then "error: interrupted", as the real one does), else
+# `LANE-ANSWER` or the brief back after a moment. Install it where coool's lane wall looks for it (~/.local/bin/agy).
+case "$1" in
+  --version) echo "1.5.0"; exit 0 ;;
+  models) echo "gemini-3.5-pro"; exit 0 ;;
+  usage) echo '{}'; exit 0 ;;
+  auth|status) echo "signed in"; exit 0 ;;
+esac
+brief=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -p|--print|--prompt) brief=$2; shift 2 ;;
+    --model|--mode|--output-format|--print-timeout) shift 2 ;;
+    *) shift ;;
+  esac
+done
+[ -n "$brief" ] || exit 1
+trap 'echo "error: interrupted"; exit 1' TERM INT
+case "$brief" in
+  *slowly*) n=1; while :; do echo "tick $n"; n=$((n + 1)); sleep 1 & wait $!; done ;;
+  *LANE-ANSWER*) sleep 2; echo "LANE-ANSWER" ;;
+  *) sleep 2; echo "$brief" ;;
+esac
