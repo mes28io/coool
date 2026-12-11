@@ -2,7 +2,7 @@
 // helpers work (same-tier helpers, cross-provider lanes, images, nesting, swarm, coool's tools, the reserve), and the
 // budget picture the lead plans with.
 
-import { DEPTHS, LADDER, LADDER_LINE, MAX_PARALLEL, RESERVES, defaultLead, setLadderCap, setLadderPick, setLadderPrefs, useLadderPrefs, useLadderPreview, useLadderStatus } from "../../lib/ladder";
+import { DEPTHS, LADDER, MAX_PARALLEL, RESERVES, defaultLead, setLadderCap, setLadderPick, setLadderPrefs, useLadderPrefs, useLadderPreview, useLadderStatus } from "../../lib/ladder";
 import { antigravityTable, candidates, EXTRA_NAME, modelRank, opencodeTable, ROLE_LINE, ROLE_WORK, ROLES, roleWord, rolesWord, tierRows, tierTable, type ExtraCli, type LadderCap, type LadderRole } from "../../lib/ladderTiers";
 import { useSeenModels } from "../../lib/prefs";
 import { LadderBudget } from "../LadderBudget";
@@ -207,7 +207,7 @@ export function LadderSettings() {
         <Row
           attr="ladder-on"
           label="On for new chats"
-          desc={LADDER_LINE}
+          desc="New chats start with the Ladder on. You can switch it per chat."
           k={`${LADDER} delegate cheaper models subagents`}
           control={<Switch label={`${LADDER} on for new chats`} on={prefs.on} onChange={(v) => setLadderPrefs({ on: v })} />}
         />

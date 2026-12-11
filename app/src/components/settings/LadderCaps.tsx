@@ -90,7 +90,9 @@ function srcClass(f: Fact<unknown>): string {
 
 /** A fact's value shown by its source; a default or set one is a button when it can change. */
 function Chip({ fact, cli, children, onClick, off, label, reset }: { fact: Fact<unknown>; cli: CapCli; children: ReactNode; onClick?: () => void; off?: boolean; label: string; reset?: () => void }) {
-  const tip = sourceTip(fact, cli);
+  // A probed fact was tested: "yes" has a green check, "no" a small neutral cross; a default says it wasn't tested.
+  const tested = fact.src === "probed";
+  const tip = tested && off ? "Tested: can't" : fact.src === "default" ? "Not tested yet (default)" : sourceTip(fact, cli);
   const cls = cx("inline-flex items-center gap-1 rounded-[5px] text-small", srcClass(fact), off && "line-through decoration-1 opacity-70", onClick && "cursor-pointer hover:text-fg");
   return (
     <span className="inline-flex items-center gap-0.5" data-cap-src={fact.src} data-cap-on={!off}>
@@ -101,7 +103,12 @@ function Chip({ fact, cli, children, onClick, off, label, reset }: { fact: Fact<
       ) : (
         <span className={cls} title={tip} aria-label={`${label}, ${tip}`}>
           {children}
-          {fact.src === "probed" && <ICheck size={10} className="text-accent-text" />}
+          {tested && !off && <ICheck size={10} className="text-accent-text" />}
+        </span>
+      )}
+      {tested && off && !onClick && (
+        <span aria-hidden title={tip} className="text-micro leading-none text-faint">
+          ✕
         </span>
       )}
       {fact.src === "set" && (

@@ -301,13 +301,13 @@ pub fn grade(p: Probe, reply: &str, ran: bool, e: &Expect) -> (Option<bool>, Str
     }
     let what = match p {
         Probe::Image => "the circle and OTTER",
-        Probe::Shell => "the hash",
-        Probe::ListFiles => "the unnamed file",
+        Probe::Shell => "the file's hash",
+        Probe::ListFiles => "the file's name",
         Probe::Pdf => "LANTERN",
         Probe::Video => "MAPLE and ORBIT",
         Probe::VideoLimit => "",
     };
-    (Some(false), if says_cannot(reply) { format!("refused or said it can't (no {what})") } else { format!("answered without {what}") }, None)
+    (Some(false), if says_cannot(reply) { format!("refused or said it can't (its answer didn't have {what})") } else { format!("answered without {what}") }, None)
 }
 
 // ---------- defaults ----------
@@ -670,7 +670,7 @@ mod tests {
     fn grading_needs_the_unguessable_part() {
         let e = Expect { hash12: "1a2b3c4d5e6f".into(), listed: "aardvark-7731.txt".into() };
         assert_eq!(grade(Probe::Image, "A red circle with the word OTTER.", true, &e).0, Some(true));
-        assert_eq!(grade(Probe::Image, "CANNOT: I have no image tool", true, &e), (Some(false), "refused or said it can't (no the circle and OTTER)".into(), None));
+        assert_eq!(grade(Probe::Image, "CANNOT: I have no image tool", true, &e), (Some(false), "refused or said it can't (its answer didn't have the circle and OTTER)".into(), None));
         assert_eq!(grade(Probe::Shell, "1A2B3C4D5E6F", true, &e).0, Some(true));
         let (ok, note, _) = grade(Probe::Shell, "The command requires approval, so I can't run it.", true, &e);
         assert_eq!(ok, Some(false));

@@ -560,6 +560,24 @@ fn plural(n: usize, w: &str) -> String {
     if n == 1 { format!("1 {w}") } else { format!("{n} {w}s") }
 }
 
+/// What Undo says about the files it left, once: "; b.txt was changed after the rewind, so it was left as it is",
+/// "; 3 files were changed after the rewind and left as they are (a, b, c)"; another reason is named once.
+fn undo_left_words(refused: &[(String, String)]) -> String {
+    let n = refused.len();
+    if refused.iter().all(|(_, why)| why == rw::CHANGED_AFTER) {
+        return if n == 1 {
+            format!("; {} was changed after the rewind, so it was left as it is", refused[0].0)
+        } else {
+            format!("; {} were changed after the rewind and left as they are ({})", plural(n, "file"), names(refused))
+        };
+    }
+    if n == 1 {
+        format!("; {}: {}", refused[0].0, refused[0].1)
+    } else {
+        format!("; {} left as they are ({}: {})", plural(n, "file"), names(refused), refused[0].1)
+    }
+}
+
 /// "a.rs, b.rs and 3 more".
 fn names(v: &[(String, String)]) -> String {
     let shown: Vec<&str> = v.iter().take(3).map(|(p, _)| p.as_str()).collect();
@@ -786,7 +804,7 @@ pub fn rewind_undo(core: tauri::State<'_, Arc<Core>>, target: Target, to: Option
     let n = done.written.len() + done.trashed.len();
     let mut message = format!("{} back as before the rewind", plural(n, "file"));
     if !done.refused.is_empty() {
-        message.push_str(&format!("; {} left as {} ({}: {})", plural(done.refused.len(), "file"), if done.refused.len() == 1 { "it is" } else { "they are" }, names(&done.refused), done.refused[0].1));
+        message.push_str(&undo_left_words(&done.refused));
     }
     if !done.failed.is_empty() {
         message.push_str(&format!("; {} couldn't be put back ({}: {})", plural(done.failed.len(), "file"), names(&done.failed), done.failed[0].1));
@@ -802,6 +820,15 @@ pub fn rewind_undo(core: tauri::State<'_, Arc<Core>>, target: Target, to: Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undo_says_why_a_file_was_left_once() {
+        let r = |p: &str, w: &str| (p.to_string(), w.to_string());
+        let c = rw::CHANGED_AFTER;
+        assert_eq!(undo_left_words(&[r("b.txt", c)]), "; b.txt was changed after the rewind, so it was left as it is");
+        assert_eq!(undo_left_words(&[r("a", c), r("b", c), r("c", c)]), "; 3 files were changed after the rewind and left as they are (a, b, c)");
+        assert_eq!(undo_left_words(&[r("l", "a link or a submodule: coool leaves it to git")]), "; l: a link or a submodule: coool leaves it to git");
+    }
 
     /// A Codex rewind cuts at the prompt's turn id, and is refused (only the files can go back) for a legacy thread or
     /// a rollout without turn ids.

@@ -180,7 +180,7 @@ export function flowScenarios(k: FlowKit): Record<string, () => Promise<void>> {
         await shot("rewind-undo-left-edited", 300);
         await log("REWIND-UNDONE");
         await sleep(4_000);
-        if (!said || !/1 file left as it is \(b\.txt: it was changed after the rewind/.test(said)) throw new Error(`the message: ${said ?? "not seen"}`);
+        if (!said || !/b\.txt was changed after the rewind, so it was left as it is/.test(said)) throw new Error(`the message: ${said ?? "not seen"}`);
         return `${how}; said "${said}"`;
       });
     },

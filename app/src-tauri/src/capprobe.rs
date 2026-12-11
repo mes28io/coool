@@ -83,6 +83,8 @@ pub fn cheapest(cli: LaneCli, listed: &[(String, Option<f64>)]) -> Option<String
             .filter(|(m, p)| !m.contains("contributor") && !m.contains("free") && p.is_some_and(|p| p > 0.0))
             .min_by(|a, b| a.1.unwrap_or(f64::MAX).total_cmp(&b.1.unwrap_or(f64::MAX)))
             .or_else(|| listed.iter().find(|(m, _)| m.contains("flash") && !m.contains("contributor")))
+            // Listed without a price (OpenCode doesn't always print one): any model that isn't a free or contributor one.
+            .or_else(|| listed.iter().find(|(m, _)| !m.contains("contributor") && !m.contains("free")))
             .map(|m| m.0.clone()),
         LaneCli::Antigravity => {
             let ids: Vec<&String> = listed.iter().map(|m| &m.0).collect();
@@ -222,6 +224,8 @@ mod tests {
         assert_eq!(cheapest(LaneCli::Antigravity, &l(&["gemini-4-neon-high", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-low"])).as_deref(), Some("gemini-4-hydrogen-low"));
         let oc = vec![("opencode-go/beam-contributor".to_string(), Some(0.0)), ("opencode-go/muse-ember-1.1-free".to_string(), Some(0.0)), ("opencode-go/hy4-flash".to_string(), Some(0.35)), ("opencode-go/glm-5.3".to_string(), Some(5.8))];
         assert_eq!(cheapest(LaneCli::Opencode, &oc).as_deref(), Some("opencode-go/hy4-flash"));
+        // Listed without prices and without "flash": still a model to probe, never "no model listed".
+        assert_eq!(cheapest(LaneCli::Opencode, &l(&["opencode/beam-contributor", "opencode-go/kimi-k3"])).as_deref(), Some("opencode-go/kimi-k3"));
     }
 
     #[test]
