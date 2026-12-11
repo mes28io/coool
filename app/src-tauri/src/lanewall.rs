@@ -1219,15 +1219,6 @@ x() { l=$1; shift; if "$@" >/dev/null 2>&1; then echo "$l ok"; else echo "$l den
         assert_eq!(env.iter().filter(|(k, _)| k == "HOME").map(|(_, v)| v.clone()).collect::<Vec<_>>(), vec![OsString::from("/Users/dev")]);
     }
 
-    /// TEMP: dumps a profile for LWD_HOME / LWD_DIR / LWD_TMP / LWD_TOOL / LWD_WRITE into LWD_OUT.
-    #[test]
-    #[ignore]
-    fn dump_profile() {
-        let g = |k: &str| std::env::var(k).unwrap();
-        let s = Spec { tool: if g("LWD_TOOL") == "agy" { Tool::Antigravity } else { Tool::Opencode }, write: g("LWD_WRITE") == "1", dir: g("LWD_DIR"), home: g("LWD_HOME"), tmp: g("LWD_TMP"), private: private_root(), git: Vec::new(), path_tools: Vec::new(), hidden: Vec::new(), state: true };
-        std::fs::write(g("LWD_OUT"), profile(&s)).unwrap();
-    }
-
     #[test]
     #[ignore]
     fn home_probe() {
