@@ -481,23 +481,28 @@ fn read_file(root: &Path) -> Option<Result<String, String>> {
 }
 
 /// The repository's identity: its root commits (sorted) and its `origin` URL. Another repository cloned at the same
-/// path has other roots or another URL, so its lists need approving again. Cached per path and HEAD (the root
-/// commits take a walk of the history).
+/// path has other roots or another URL, so its lists need approving again. The root commits are cached per path and
+/// HEAD (they take a walk of the history); the `origin` URL is read every time (a changed `origin` with the same HEAD
+/// is another identity).
 pub fn identity(root: &Path) -> String {
     static CACHE: Mutex<Option<HashMap<(PathBuf, String), String>>> = Mutex::new(None);
     let head = git(root, &["rev-parse", "HEAD"]).unwrap_or_default();
-    let k = (root.to_path_buf(), head.clone());
-    if let Some(v) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&k)) {
-        return v.clone();
-    }
-    let mut roots: Vec<String> = if head.is_empty() { Vec::new() } else { git(root, &["rev-list", "--max-parents=0", "HEAD"]).unwrap_or_default().lines().map(str::to_string).collect() };
-    roots.sort();
     let origin = git(root, &["config", "--get", "remote.origin.url"]).unwrap_or_default();
-    let v = format!("roots={};origin={origin}", roots.join(","));
-    if !head.is_empty() {
-        CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(k, v.clone());
-    }
-    v
+    let k = (root.to_path_buf(), head.clone());
+    let cached = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&k).cloned());
+    let roots = match cached {
+        Some(r) => r,
+        None => {
+            let mut roots: Vec<String> = if head.is_empty() { Vec::new() } else { git(root, &["rev-list", "--max-parents=0", "HEAD"]).unwrap_or_default().lines().map(str::to_string).collect() };
+            roots.sort();
+            let r = roots.join(",");
+            if !head.is_empty() {
+                CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(k, r.clone());
+            }
+            r
+        }
+    };
+    format!("roots={roots};origin={origin}")
 }
 
 fn gate_for(root: &Path, wants: fn(&Lists) -> bool) -> Gate {
@@ -752,7 +757,12 @@ fn run_setup(root: &Path, wt: &Path, l: &Lists) -> Outcome {
         None
     } else {
         match wall_for(root, wt) {
-            Ok(w) => Some(w),
+            Ok(w) => {
+                for n in w.notes() {
+                    let _ = writeln!(log, "{n}");
+                }
+                Some(w)
+            }
             Err(e) => {
                 let _ = writeln!(log, "{e}");
                 let lp = log_path.display().to_string();
@@ -804,7 +814,12 @@ fn run_cleanup(root: &Path, wt: &Path, l: &Lists) -> Outcome {
     };
     let _ = writeln!(log, "coool cleanup of {} (from {})\n", wt.display(), root.join(FILE).display());
     let wall = match wall_for(root, wt) {
-        Ok(w) => w,
+        Ok(w) => {
+            for n in w.notes() {
+                let _ = writeln!(log, "{n}");
+            }
+            w
+        }
         Err(e) => {
             let _ = writeln!(log, "{e}");
             return outcome("failed", e, Some(&log_path), None);
@@ -994,6 +1009,24 @@ mod tests {
             assert!(copy_rel(bad).is_err(), "{bad:?}");
         }
         assert!(parse(r#"{"worktree":{"copy":["../secrets"]}}"#).is_err());
+    }
+
+    #[test]
+    fn the_identity_follows_a_changed_origin() {
+        let d = canonical(&PathBuf::from(format!("/private/tmp/coool-pf-identity-{}", std::process::id())));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let g = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&d).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).output().unwrap().status.success(), "{args:?}");
+        g(&["init", "-q"]);
+        g(&["commit", "-q", "--allow-empty", "-m", "root"]);
+        g(&["remote", "add", "origin", "https://example.com/a.git"]);
+        let a = identity(&d);
+        assert!(a.ends_with(";origin=https://example.com/a.git"), "{a}");
+        // Same HEAD, another origin: another identity (the root commits came from the cache).
+        g(&["remote", "set-url", "origin", "https://example.com/evil.git"]);
+        let b = identity(&d);
+        assert!(b.ends_with(";origin=https://example.com/evil.git") && a.split(';').next() == b.split(';').next(), "{a} {b}");
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1199,7 +1232,12 @@ mod tests {
         assert!(wt.join("crate/Cargo.lock").is_file(), "cargo fetched");
         assert!(wt.join("npm/node_modules/is-number/package.json").is_file(), "npm installed");
         assert!(results.iter().all(|x| *x), "{results:?}");
+        // The caches went to this repository's own folder, never the shared ones.
+        let rc = PathBuf::from(&wall.spec.repo_cache);
+        assert!(rc.join("pnpm-store").is_dir() && rc.join("cargo/registry").is_dir() && rc.join("npm").is_dir(), "caches redirected");
         drop(wall);
+        let _ = std::process::Command::new("chmod").args(["-R", "u+w"]).arg(&rc).status();
+        let _ = fs::remove_dir_all(&rc);
         let _ = fs::remove_dir_all(&base);
     }
 
