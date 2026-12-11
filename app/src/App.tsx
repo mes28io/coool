@@ -26,7 +26,6 @@ import { Onboarding } from "./components/onboarding/Onboarding";
 import { useOnboarding } from "./lib/onboarding";
 import { useFullscreen } from "./lib/fullscreen";
 import { Rail } from "./components/Rail";
-import { RunningPill } from "./components/RunningPill";
 import { HoverCards } from "./components/HoverCard";
 import { SettingsPage } from "./components/SettingsPage";
 import { NeedsPage } from "./components/needs/NeedsPage";
@@ -287,8 +286,6 @@ export default function App() {
             </button>
             <TabBar />
           </div>
-          {/* Outside the part that steps aside, so it shows over Settings too. */}
-          <RunningPill />
         </div>
         <div className="flex min-h-0 flex-1">
           <Rail />

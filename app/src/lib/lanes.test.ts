@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { blocksFromChat, blocksFromMarks, LANE_KEEP_MS, LANE_MAX_MARKS, LANE_WINDOW_MS, laneStale, laneX, noteLane, runningLabel, type LaneLog } from "./lanes.ts";
+import { blocksFromChat, blocksFromMarks, LANE_KEEP_MS, LANE_MAX_MARKS, LANE_WINDOW_MS, laneStale, laneX, noteLane, type LaneLog } from "./lanes.ts";
 
 const M = 60_000;
 const NOW = 1_800_000_000_000;
@@ -90,12 +90,8 @@ test("blocksFromChat: prompt to turn end, failed turns, waits, a live turn", () 
   assert.deepEqual(blocksFromChat([{ kind: "prompt", ts: NOW - 50 * M }, { kind: "turn", ts: NOW - 45 * M, failed: false }], FROM, NOW, true), []);
 });
 
-test("laneX and runningLabel", () => {
+test("laneX", () => {
   assert.equal(laneX(FROM, FROM, NOW), 0);
   assert.equal(laneX(NOW, FROM, NOW), 1);
   assert.equal(laneX(NOW + M, FROM, NOW), 1);
-  assert.equal(runningLabel(3, 1), "3 working · 1 needs you");
-  assert.equal(runningLabel(0, 2), "2 need you");
-  assert.equal(runningLabel(1, 0), "1 working");
-  assert.equal(runningLabel(0, 0), "");
 });
