@@ -237,6 +237,48 @@ pub struct Rewound {
     /// "Undo rewind" brought the files back.
     #[serde(default)]
     pub undone: bool,
+    /// The paths the rewind set out to change, recorded before it touched the first one: only these are what Undo
+    /// may put back. Empty in a record from before coool 0.8.2 (Undo then works out the paths from the two snapshots).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<RewoundPath>,
+    /// The rewind was recorded but hasn't said it finished (coool stopped in the middle): Undo still puts back what
+    /// it changed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupted: bool,
+    /// The agent was asked to drop the turns and hasn't said yet that it did (`files_only` is false meanwhile).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending: bool,
+    /// The agent refused to drop the turns (why): only the files went back (`files_only` is then true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_refused: Option<String>,
+    /// The snapshot of the files right before Undo (so what Undo replaced can be recovered too).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_before: Option<String>,
+}
+
+/// One path a rewind set out to change: "write" (back to how it was) or "trash" (made after the checkpoint).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RewoundPath {
+    /// From the repository's top.
+    pub path: String,
+    pub action: String,
+}
+
+impl Rewound {
+    /// The agent's answer to dropping the turns: Ok (they are gone) or why not (only the files went back).
+    pub fn settle_cut(&mut self, r: std::result::Result<(), String>) {
+        self.pending = false;
+        if let Err(e) = r {
+            self.files_only = true;
+            self.cut_refused = Some(e);
+        }
+    }
+}
+
+/// The rewind "Undo rewind" takes back: the latest one not undone yet, and only while it is (so after two rewinds,
+/// the second is undone first, then the first).
+pub fn undoable(list: &[Rewound]) -> Option<&Rewound> {
+    list.iter().rev().find(|w| !w.undone).filter(|w| w.before.is_some() && w.target.is_some())
 }
 
 /// The time ranges rewound out of a chat (a files-only rewind that was undone put everything back).
@@ -962,6 +1004,16 @@ impl Changes {
         let mut guard = arc.lock().unwrap_or_else(|e| e.into_inner());
         let mut r = self.review(key);
         let Some(w) = r.rewound.last_mut() else { bail!("no rewind to change") };
+        f(w);
+        self.save_review(&mut guard, key, &r)
+    }
+
+    /// Changes the rewind made at `to` (its time, which names it).
+    pub fn update_rewound(&self, key: &str, to: u64, f: impl FnOnce(&mut Rewound)) -> Result<()> {
+        let arc = self.sess(key);
+        let mut guard = arc.lock().unwrap_or_else(|e| e.into_inner());
+        let mut r = self.review(key);
+        let Some(w) = r.rewound.iter_mut().rev().find(|w| w.to == to) else { bail!("that rewind isn't recorded any more") };
         f(w);
         self.save_review(&mut guard, key, &r)
     }

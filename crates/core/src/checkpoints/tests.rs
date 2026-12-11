@@ -98,8 +98,8 @@ fn turns_find_their_snapshots() {
     assert_eq!(m[0].end.as_ref().unwrap().ts, 150);
     assert_eq!(m[1].start.as_ref().unwrap().ts, 199);
     assert_eq!(m[1].end.as_ref().unwrap().ts, 260);
-    // No start snapshot for the third: the second's end stands in; no end yet.
-    assert_eq!(m[2].start.as_ref().unwrap().ts, 260);
+    // No start snapshot for the third: unknown (the second's end is no stand-in); no end yet.
+    assert!(m[2].start.is_none() && !m[2].late);
     assert!(m[2].end.is_none());
     let (t, later) = target_for(&[100, 200, 300], &v, 2).unwrap();
     assert_eq!(t.ts, 199);
@@ -108,16 +108,21 @@ fn turns_find_their_snapshots() {
 
 #[test]
 fn the_rule_for_each_path() {
-    let later: HashSet<String> = ["made.txt".to_string()].into();
-    let modes: HashMap<String, (String, String)> = [("link".to_string(), ("120000".to_string(), "x".to_string())), ("a.txt".to_string(), ("100644".to_string(), "y".to_string()))].into();
+    let later: HashSet<String> = ["made.txt".to_string(), "sub".to_string()].into();
     let d = |s: char, p: &str| Delta { status: s, path: p.into() };
-    assert_eq!(decide(&d('M', "a.txt"), &later, &modes, true), Act::Write);
-    assert_eq!(decide(&d('D', "a.txt"), &later, &modes, false), Act::Write);
-    assert!(matches!(decide(&d('D', "a.txt"), &later, &modes, true), Act::Leave(_)), "there but ignored now");
-    assert_eq!(decide(&d('A', "made.txt"), &later, &modes, true), Act::Delete);
-    assert!(matches!(decide(&d('A', "mine.txt"), &later, &modes, true), Act::Leave(_)), "made after the last checkpoint");
-    assert!(matches!(decide(&d('M', "link"), &later, &modes, true), Act::Leave(_)));
-    assert!(matches!(decide(&d('T', "a.txt"), &later, &modes, true), Act::Leave(_)));
+    let f = Some("100644");
+    assert_eq!(decide(&d('M', "a.txt"), &later, f, f, true, None), Act::Write);
+    assert_eq!(decide(&d('D', "a.txt"), &later, f, None, false, None), Act::Write);
+    assert!(matches!(decide(&d('D', "a.txt"), &later, f, None, true, None), Act::Leave(_)), "there but ignored now");
+    assert_eq!(decide(&d('A', "made.txt"), &later, None, f, true, Some(false)), Act::Delete, "provably not there then");
+    assert!(matches!(decide(&d('A', "made.txt"), &later, None, f, true, Some(true)), Act::Leave(_)), "ignored or too large then");
+    assert!(matches!(decide(&d('A', "made.txt"), &later, None, f, true, None), Act::Leave(_)), "an older checkpoint can't tell");
+    assert!(matches!(decide(&d('A', "mine.txt"), &later, None, f, true, Some(false)), Act::Leave(_)), "made after the last checkpoint");
+    assert!(matches!(decide(&d('M', "link"), &later, Some("120000"), f, true, None), Act::Leave(_)));
+    assert!(matches!(decide(&d('A', "link"), &later, None, Some("120000"), true, Some(false)), Act::Leave(_)), "a link made since");
+    assert!(matches!(decide(&d('A', "sub"), &later, None, Some("160000"), true, Some(false)), Act::Leave(_)), "a submodule added since");
+    assert!(matches!(decide(&d('T', "a.txt"), &later, f, Some("120000"), true, None), Act::Leave(_)));
+    assert!(matches!(decide(&d('?', "made.txt"), &later, None, f, true, Some(false)), Act::Leave(_)), "a name that isn't UTF-8");
 }
 
 /// A snapshot records tracked changes and untracked files (not ignored ones, not big ones) and leaves the person's
@@ -229,7 +234,7 @@ fn rewind_restores_file_by_file_and_undo_brings_it_back() {
     let later_trees: Vec<&str> = later.iter().filter(|s| s.kind != Kind::Rewind).map(|s| s.tree.as_str()).collect();
     let pairs = outside_pairs(&[1000], &snaps, target.ts, &now.tree);
     let pairs: Vec<(&str, &str)> = pairs.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-    let files = plan(&repo, &target.tree, &now.tree, &later_trees, &pairs).unwrap();
+    let files = plan(&repo, &target.commit, &now.tree, &later_trees, &pairs).unwrap();
     let act = |rel: &str| files.iter().find(|f| f.rel == rel).map(|f| f.action).unwrap_or("absent");
     assert_eq!(act("a.txt"), "restore");
     assert_eq!(act("b.txt"), "restore");
@@ -259,16 +264,15 @@ fn rewind_restores_file_by_file_and_undo_brings_it_back() {
         assert_eq!(std::fs::metadata(r.dir.join("sub/run.sh")).unwrap().permissions().mode() & 0o111, 0o111, "its exec bit back");
     }
     assert_eq!(r.git(&["rev-parse", "HEAD"]), head, "HEAD never moves");
-    // Undo rewind: back to the snapshot taken right before it.
-    let back = r.snap(key, Kind::Start, 4000);
-    // Files the rewind recreated go again: they are in its target and not in what it replaced.
-    let undo = plan(&repo, &now.tree, &back.tree, &[&target.tree], &[]).unwrap();
-    assert_eq!(undo.iter().find(|f| f.rel == "gone.txt").map(|f| f.action), Some("delete"));
-    let d = restore(&repo, &r.dir, &now.tree, &undo, &tr);
-    assert!(d.refused.is_empty(), "{:?}", d.refused);
+    // Undo rewind: the paths it changed, back to the snapshot taken right before it; what it recreated goes again.
+    let d = undo(&repo, &r.dir, &now.tree, &target.tree, &to_record(&files), &tr);
+    assert!(d.refused.is_empty() && d.failed.is_empty(), "{d:?}");
+    assert_eq!(d.trashed, vec!["gone.txt".to_string()]);
     assert_eq!(r.read("a.txt").as_deref(), Some("a2\n"));
+    assert_eq!(r.read("b.txt").as_deref(), Some("b2 by sed\n"));
     assert_eq!(r.read("made.txt").as_deref(), Some("new\n"));
     assert_eq!(r.read("gone.txt"), None);
+    assert_eq!(r.read("later-mine.txt").as_deref(), Some("after\n"));
     let _ = e1;
 }
 
@@ -287,7 +291,7 @@ fn a_subfolder_chat_touches_only_its_folder() {
     let now = snapshot(&app, "claude:sub", Kind::Rewind, 2, &Limits::default(), true).unwrap().0;
     let repo = repo_of(&app).unwrap();
     assert_eq!(repo.rel, "app");
-    let files = plan(&repo, &s.tree, &now.tree, &[], &[]).unwrap();
+    let files = plan(&repo, &s.commit, &now.tree, &[], &[]).unwrap();
     assert_eq!(files.iter().map(|f| (f.rel.as_str(), f.action)).collect::<Vec<_>>(), vec![("x.txt", "restore")]);
     let tr = r.trash_fn();
     restore(&repo, &app, &s.tree, &files, &tr);
@@ -367,4 +371,312 @@ fn codex_cut_finds_the_prompts_turn() {
     // No turn ids recorded at all: found, but nothing to cut at.
     let bare = [meta(Some("paginated")), ev("2026-12-10T10:00:02Z", json!({"type": "user_message", "message": "hi"}))].join("\n");
     assert_eq!(codex_cut(bare.as_bytes(), ms("2026-12-10T10:00:02Z")).unwrap().turn, None);
+}
+
+// ------------------------------------------------------------------------------------------------ peer review findings
+
+impl Repo0 {
+    /// Runs git with `input` on stdin; its output.
+    fn git_in(&self, args: &[&str], input: &[u8]) -> String {
+        let mut c = Command::new("git").arg("-C").arg(&self.dir).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        c.stdin.take().unwrap().write_all(input).unwrap();
+        let o = c.wait_with_output().unwrap();
+        assert!(o.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    }
+}
+
+/// Peer review #3: a submodule added during a turn (with an uncommitted file inside it) is never moved to the Trash.
+#[test]
+fn a_submodule_added_during_a_turn_is_left() {
+    let inner = Repo0::new("sub-inner");
+    inner.put("lib.txt", "lib\n");
+    inner.git(&["add", "-A"]);
+    inner.git(&["commit", "-qm", "inner"]);
+    let r = Repo0::new("sub-outer");
+    r.put("a.txt", "a\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "base"]);
+    let key = "claude:subm";
+    let s = r.snap(key, Kind::Start, 1000);
+    r.git(&["-c", "protocol.file.allow=always", "submodule", "add", "-q", inner.dir.to_str().unwrap(), "vendor/inner"]);
+    r.put("vendor/inner/dirty.txt", "work in progress\n");
+    r.snap(key, Kind::End, 2000);
+    let now = r.snap(key, Kind::Rewind, 3000);
+    let repo = repo_of(&r.dir).unwrap();
+    let later: Vec<&str> = vec![now.tree.as_str()];
+    let files = plan(&repo, &s.commit, &now.tree, &later, &[]).unwrap();
+    let sub = files.iter().find(|f| f.rel == "vendor/inner").expect("the submodule is in the plan");
+    assert_eq!(sub.action, "leave", "{files:?}");
+    let tr = r.trash_fn();
+    restore(&repo, &r.dir, &s.tree, &files, &tr);
+    assert_eq!(r.read("vendor/inner/dirty.txt").as_deref(), Some("work in progress\n"));
+    assert_eq!(r.read("vendor/inner/lib.txt").as_deref(), Some("lib\n"));
+}
+
+/// Peer review #4: a restore goes through git's checkout filters (here a smudge filter that upper-cases), not the
+/// stored bytes.
+#[test]
+fn a_restore_goes_through_the_checkout_filters() {
+    let r = Repo0::new("filters");
+    r.git(&["config", "filter.up.smudge", "tr a-z A-Z"]);
+    r.git(&["config", "filter.up.clean", "tr A-Z a-z"]);
+    r.put(".gitattributes", "*.txt filter=up\n");
+    r.put("h.txt", "HELLO\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "base"]);
+    assert_eq!(r.git(&["show", "HEAD:h.txt"]), "hello\n", "stored clean");
+    let key = "claude:filt";
+    let s = r.snap(key, Kind::Start, 1000);
+    r.put("h.txt", "BYE\n");
+    let now = r.snap(key, Kind::Rewind, 3000);
+    let repo = repo_of(&r.dir).unwrap();
+    let files = plan(&repo, &s.commit, &now.tree, &[], &[]).unwrap();
+    let tr = r.trash_fn();
+    let done = restore(&repo, &r.dir, &s.tree, &files, &tr);
+    assert!(done.refused.is_empty() && done.failed.is_empty(), "{done:?}");
+    assert_eq!(r.read("h.txt").as_deref(), Some("HELLO\n"), "as git would check it out");
+}
+
+/// Peer review #8: a file that was there before the turn but not in its start checkpoint (ignored then, or too large)
+/// never goes to the Trash.
+#[test]
+fn a_file_missing_from_the_start_checkpoint_is_never_trashed() {
+    let r = Repo0::new("omitted");
+    r.put(".gitignore", "local.env\n");
+    r.put("a.txt", "a\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "base"]);
+    r.put("local.env", "SECRET=1\n");
+    std::fs::write(r.dir.join("big.dat"), vec![b'x'; 6 * 1024 * 1024]).unwrap();
+    let key = "claude:omit";
+    let s = r.snap(key, Kind::Start, 1000);
+    // The turn: the ignore rule goes, the big file shrinks, and a file of the agent's own.
+    r.put(".gitignore", "");
+    std::fs::write(r.dir.join("big.dat"), b"small now\n").unwrap();
+    r.put("made.txt", "new\n");
+    let e = r.snap(key, Kind::End, 2000);
+    let now = r.snap(key, Kind::Rewind, 3000);
+    let repo = repo_of(&r.dir).unwrap();
+    let later = [e.tree.as_str()];
+    let files = plan(&repo, &s.commit, &now.tree, &later, &[]).unwrap();
+    let act = |rel: &str| files.iter().find(|f| f.rel == rel).map(|f| f.action).unwrap_or("absent");
+    assert_eq!(act("local.env"), "leave", "{files:?}");
+    assert_eq!(act("big.dat"), "leave");
+    assert_eq!(act("made.txt"), "delete", "provably made during the turn");
+    let tr = r.trash_fn();
+    restore(&repo, &r.dir, &s.tree, &files, &tr);
+    assert_eq!(r.read("local.env").as_deref(), Some("SECRET=1\n"));
+    assert_eq!(r.read("big.dat").as_deref(), Some("small now\n"));
+}
+
+/// Peer review #12: a turn without its own start checkpoint has no known start state (the previous turn's end is not
+/// a stand-in: the person may have changed files between the turns).
+#[test]
+fn a_turn_without_a_start_checkpoint_has_no_start() {
+    let v = vec![snap(98, Kind::Start), snap(150, Kind::End), snap(199, Kind::Start), snap(260, Kind::End)];
+    let m = match_turns(&[100, 200, 300], &v);
+    assert!(m[2].start.is_none(), "{:?}", m[2]);
+    assert!(target_for(&[100, 200, 300], &v, 3).unwrap_err().contains("no checkpoint from the start of this turn"));
+}
+
+/// Peer review #14: a path whose name isn't UTF-8 is never confused with the file whose name reads the same once
+/// decoded with U+FFFD.
+#[test]
+fn a_non_utf8_name_never_stands_for_another_file() {
+    let r = Repo0::new("utf8");
+    r.put("bad\u{FFFD}.txt", "mine\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "base"]);
+    let key = "claude:utf8";
+    let s = r.snap(key, Kind::Start, 1000);
+    // The same tree plus a file named `bad<0xFF>.txt` (APFS can't hold the name, so it lives only in git).
+    let blob = r.git_in(&["hash-object", "-w", "--stdin"], b"agent\n");
+    let mut input = r.git(&["ls-tree", "-z", &s.tree]).into_bytes();
+    input.extend_from_slice(format!("100644 blob {blob}\t").as_bytes());
+    input.extend_from_slice(b"bad\xff.txt\0");
+    let now_tree = r.git_in(&["mktree", "-z"], &input);
+    let repo = repo_of(&r.dir).unwrap();
+    let files = plan(&repo, &s.commit, &now_tree, &[now_tree.as_str()], &[]).unwrap();
+    assert!(files.iter().all(|f| f.action == "leave"), "{files:?}");
+    let tr = r.trash_fn();
+    restore(&repo, &r.dir, &s.tree, &files, &tr);
+    assert_eq!(r.read("bad\u{FFFD}.txt").as_deref(), Some("mine\n"));
+}
+
+/// One turn: `a.rs` edited, `made.rs` made, `gone.rs` deleted; `b.rs` untouched. Returns (start, end).
+fn one_turn(r: &Repo0, key: &str) -> (Snap, Snap) {
+    r.put("a.rs", "a1\n");
+    r.put("b.rs", "b1\n");
+    r.put("gone.rs", "g1\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "base"]);
+    let s = r.snap(key, Kind::Start, 1000);
+    r.put("a.rs", "a2\n");
+    r.put("made.rs", "m\n");
+    std::fs::remove_file(r.dir.join("gone.rs")).unwrap();
+    let e = r.snap(key, Kind::End, 2000);
+    (s, e)
+}
+
+/// Peer review #1: Undo puts back only the paths the rewind changed, each only while it still holds what the rewind
+/// left there; a file edited since is left and named, a file the rewind never touched is never written.
+#[test]
+fn undo_puts_back_only_what_the_rewind_changed() {
+    let r = Repo0::new("undo-only");
+    let key = "claude:undo";
+    let (s, e) = one_turn(&r, key);
+    let repo = repo_of(&r.dir).unwrap();
+    let before = r.snap(key, Kind::Rewind, 3000);
+    let files = plan(&repo, &s.commit, &before.tree, &[e.tree.as_str()], &[]).unwrap();
+    let paths = to_record(&files);
+    let tr = r.trash_fn();
+    let done = restore(&repo, &r.dir, &s.tree, &files, &tr);
+    assert_eq!(done.not_done(), 0, "{done:?}");
+    assert_eq!((r.read("a.rs").as_deref(), r.read("made.rs"), r.read("gone.rs").as_deref()), (Some("a1\n"), None, Some("g1\n")));
+    // After the rewind the person edits b.rs (which the rewind never touched) and a.rs (which it did).
+    r.put("b.rs", "b mine\n");
+    r.put("a.rs", "a mine\n");
+    let d = undo(&repo, &r.dir, &before.tree, &s.tree, &paths, &tr);
+    assert_eq!(r.read("b.rs").as_deref(), Some("b mine\n"), "never part of the rewind");
+    assert_eq!(r.read("a.rs").as_deref(), Some("a mine\n"), "changed since the rewind: left");
+    assert_eq!(d.refused.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), vec!["a.rs"]);
+    assert!(d.refused[0].1.contains("changed after the rewind"));
+    assert_eq!(r.read("made.rs").as_deref(), Some("m\n"), "what it trashed comes back");
+    assert_eq!(r.read("gone.rs"), None, "what it recreated goes again");
+    assert!(d.failed.is_empty(), "{d:?}");
+    // A record from an older coool (no paths): the paths come from the two snapshots, with the same guard.
+    r.put("b.rs", "b mine again\n");
+    let d = undo(&repo, &r.dir, &before.tree, &s.tree, &[], &tr);
+    assert_eq!(r.read("b.rs").as_deref(), Some("b mine again\n"));
+    assert_eq!(r.read("a.rs").as_deref(), Some("a mine\n"));
+    assert_eq!(d.written.len() + d.trashed.len(), 0, "{d:?}");
+}
+
+/// Peer review #2: Apply carries out the plan the person confirmed. A file saved while the confirmation was open
+/// changes the plan: nothing is touched and the new plan comes back to be confirmed. A file saved between the fresh
+/// snapshot and its write is left.
+#[test]
+fn apply_runs_only_the_confirmed_plan() {
+    let r = Repo0::new("confirmed");
+    let key = "claude:conf";
+    let (s, e) = one_turn(&r, key);
+    let repo = repo_of(&r.dir).unwrap();
+    let later = [e.tree.as_str()];
+    let shown = snapshot(&r.dir, key, Kind::Rewind, 3000, &Limits::default(), false).unwrap().0;
+    let confirmed = plan_token(&s.commit, &plan(&repo, &s.commit, &shown.tree, &later, &[]).unwrap());
+    // While the confirmation is open: b.rs is saved (it was as the target has it, so it wasn't in the plan).
+    r.put("b.rs", "b saved\n");
+    let fresh = snapshot(&r.dir, key, Kind::Rewind, 4000, &Limits::default(), false).unwrap().0;
+    let mut recorded = 0;
+    let tr = r.trash_fn();
+    let got = apply(&repo, &r.dir, &s.commit, &fresh, &later, &[], Some(&confirmed), &mut |_| {
+        recorded += 1;
+        Ok(())
+    }, &tr)
+    .unwrap();
+    let Applying::Changed(new) = got else { panic!("applied a plan that wasn't confirmed: {got:?}") };
+    assert_eq!(recorded, 0, "nothing recorded, nothing touched");
+    assert_eq!((r.read("a.rs").as_deref(), r.read("b.rs").as_deref()), (Some("a2\n"), Some("b saved\n")));
+    assert_eq!(new.iter().find(|f| f.rel == "b.rs").map(|f| f.action), Some("restore"));
+    // No token (an older caller): the same, never a blind apply.
+    assert!(matches!(apply(&repo, &r.dir, &s.commit, &fresh, &later, &[], None, &mut |_| Ok(()), &tr).unwrap(), Applying::Changed(_)));
+    // The new plan confirmed; then a.rs is saved after the fresh snapshot, before its write: left, and said.
+    let token = plan_token(&s.commit, &new);
+    r.put("a.rs", "a saved late\n");
+    let got = apply(&repo, &r.dir, &s.commit, &fresh, &later, &[], Some(&token), &mut |files| {
+        recorded += files.len();
+        Ok(())
+    }, &tr)
+    .unwrap();
+    let Applying::Done(done) = got else { panic!("{got:?}") };
+    assert!(recorded > 0, "the operation is recorded before the files");
+    assert_eq!(r.read("b.rs").as_deref(), Some("b1\n"), "confirmed the second time");
+    assert_eq!(r.read("a.rs").as_deref(), Some("a saved late\n"));
+    assert_eq!(done.refused.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), vec!["a.rs"]);
+    // A refusal from the recorder stops before any file.
+    r.put("b.rs", "b again\n");
+    let fresh = snapshot(&r.dir, key, Kind::Rewind, 5000, &Limits::default(), false).unwrap().0;
+    let token = plan_token(&s.commit, &plan(&repo, &s.commit, &fresh.tree, &later, &[]).unwrap());
+    assert!(apply(&repo, &r.dir, &s.commit, &fresh, &later, &[], Some(&token), &mut |_| Err("no".into()), &tr).is_err());
+    assert_eq!(r.read("b.rs").as_deref(), Some("b again\n"));
+}
+
+/// Peer review #9: a rewind that stopped part way (its paths recorded first) can still be undone: what it changed
+/// goes back, what it hadn't reached is "already" as it was. An Undo that can't do a path says so as a failure.
+#[test]
+fn an_interrupted_rewind_can_still_be_undone() {
+    let r = Repo0::new("interrupted");
+    let key = "claude:intr";
+    let (s, e) = one_turn(&r, key);
+    let repo = repo_of(&r.dir).unwrap();
+    let before = r.snap(key, Kind::Rewind, 3000);
+    let files = plan(&repo, &s.commit, &before.tree, &[e.tree.as_str()], &[]).unwrap();
+    let paths = to_record(&files);
+    assert_eq!(paths.len(), 3, "{files:?}");
+    let tr = r.trash_fn();
+    // Stopped after the first file.
+    let first: Vec<PlanFile> = files.iter().filter(|f| f.rel == "a.rs").cloned().collect();
+    restore(&repo, &r.dir, &s.tree, &first, &tr);
+    assert_eq!(r.read("a.rs").as_deref(), Some("a1\n"));
+    let d = undo(&repo, &r.dir, &before.tree, &s.tree, &paths, &tr);
+    assert_eq!(d.written, vec!["a.rs".to_string()]);
+    assert_eq!(d.already.len(), 2, "{d:?}");
+    assert_eq!(d.not_done(), 0);
+    assert_eq!((r.read("a.rs").as_deref(), r.read("made.rs").as_deref(), r.read("gone.rs")), (Some("a2\n"), Some("m\n"), None));
+    // A full rewind, then an Undo whose Trash fails: a failure, reported (the caller then doesn't mark it undone).
+    let done = restore(&repo, &r.dir, &s.tree, &files, &tr);
+    assert_eq!(done.not_done(), 0, "{done:?}");
+    let no_trash = |_: &Path| -> anyhow::Result<()> { anyhow::bail!("the Trash said no") };
+    let d = undo(&repo, &r.dir, &before.tree, &s.tree, &paths, &no_trash);
+    assert_eq!(d.failed.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), vec!["gone.rs"]);
+    assert_eq!(r.read("gone.rs").as_deref(), Some("g1\n"));
+}
+
+/// Peer review #9: after two rewinds, Undo takes back the latest one not undone yet, then the one before.
+#[test]
+fn undo_goes_back_through_rewinds_in_order() {
+    use crate::changes::{Rewound, undoable};
+    let w = |to: u64| Rewound { turn: 1, from: 1, to, before: Some("b".into()), target: Some("t".into()), ..Default::default() };
+    let mut v = vec![w(10), w(20)];
+    assert_eq!(undoable(&v).map(|w| w.to), Some(20));
+    v[1].undone = true;
+    assert_eq!(undoable(&v).map(|w| w.to), Some(10));
+    v[0].undone = true;
+    assert_eq!(undoable(&v), None);
+    // The latest not undone has nothing to go back to: nothing older is offered past it.
+    let v = vec![w(10), Rewound { before: None, ..w(20) }];
+    assert_eq!(undoable(&v), None);
+}
+
+/// Peer review #12: a start snapshot that finished after the agent began a tool is late; its turn's start is unknown.
+#[test]
+fn a_late_start_checkpoint_makes_the_start_unknown() {
+    use crate::chat::{ChatEvent, ChatEventKind};
+    let tool = |ts: u64| ChatEvent { seq: 1, ts, kind: ChatEventKind::ToolStart { id: "t".into(), name: "Edit".into(), summary: String::new(), input: serde_json::Value::Null, parent_tool_id: None } };
+    let text = |ts: u64| ChatEvent { seq: 1, ts, kind: ChatEventKind::AssistantMessage { id: "m".into(), text: "hi".into(), model: String::new(), parent_tool_id: None } };
+    assert!(!late_start(&[text(100)], 200), "no tool yet");
+    assert!(!late_start(&[tool(300)], 200), "the tool began after the snapshot finished");
+    assert!(late_start(&[text(100), tool(150)], 200));
+    let v = vec![snap(98, Kind::Late), snap(150, Kind::End), snap(199, Kind::Start), snap(260, Kind::End)];
+    let m = match_turns(&[100, 200], &v);
+    assert!(m[0].start.is_none() && m[0].late);
+    assert_eq!(m[0].end.as_ref().map(|s| s.ts), Some(150));
+    assert!(target_for(&[100, 200], &v, 1).unwrap_err().contains("after the agent had begun working"));
+    assert_eq!(target_for(&[100, 200], &v, 2).unwrap().0.ts, 199);
+    assert_eq!(parse_ref(&ref_name("claude:x", 98, Kind::Late)).map(|p| p.2), Some(Kind::Late));
+}
+
+/// Peer review #13: the record says the conversation was cut only once the agent accepted; a refusal corrects it.
+#[test]
+fn a_refused_cut_corrects_the_record() {
+    use crate::changes::Rewound;
+    let asked = Rewound { turn: 2, from: 1, to: 2, files_only: false, pending: true, ..Default::default() };
+    let mut ok = asked.clone();
+    ok.settle_cut(Ok(()));
+    assert!(!ok.pending && !ok.files_only && ok.cut_refused.is_none());
+    let mut no = asked;
+    no.settle_cut(Err("thread/revert only supports paginated threads".into()));
+    assert!(!no.pending && no.files_only, "only the files went back");
+    assert_eq!(no.cut_refused.as_deref(), Some("thread/revert only supports paginated threads"));
 }
