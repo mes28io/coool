@@ -31,6 +31,7 @@ pub(crate) mod policy;
 mod tests;
 
 pub(crate) use launch::{free_port, launch, password, walled};
+pub use launch::opencode_chat_config;
 use policy::{Policy, Verdict};
 
 /// Which ACP agent a chat runs.
@@ -53,6 +54,13 @@ impl Flavor {
         match self {
             Flavor::OpenCode => &["build", "plan"],
             Flavor::Antigravity => &["default", "accept-edits", "plan"],
+        }
+    }
+
+    pub fn provider(self) -> Provider {
+        match self {
+            Flavor::OpenCode => Provider::OpenCode,
+            Flavor::Antigravity => Provider::Antigravity,
         }
     }
 
@@ -102,6 +110,8 @@ pub(crate) struct Acp {
     /// The model and mode asked for at launch, set once the session is open.
     want_model: Option<String>,
     want_mode: Option<String>,
+    /// Plan mode only (OpenCode chats, phase 1: read and answer, no edits; [`Acp::plan_only`]).
+    plan_only: bool,
     session: Option<String>,
     model: String,
     mode: String,
@@ -152,6 +162,7 @@ impl Acp {
             context: None,
             want_model: opts.model.clone().filter(|m| !m.trim().is_empty()),
             want_mode: opts.permission_mode.clone().filter(|m| flavor.modes().contains(&m.as_str())),
+            plan_only: false,
             session: None,
             model: String::new(),
             mode: String::new(),
@@ -181,6 +192,14 @@ impl Acp {
             cost_shown: 0.0,
             cost_baseline: opts.resume.is_some(),
         }
+    }
+
+    /// The chat stays in plan mode (OpenCode, phase 1): it is put there before its first prompt (a failure to do so
+    /// ends the chat before anything is sent), put back should the agent leave it, and no other mode is taken.
+    pub fn plan_only(mut self) -> Self {
+        self.plan_only = true;
+        self.want_mode = Some("plan".into());
+        self
     }
 
     fn request(&mut self, method: &str, params: Value, kind: Req, o: &mut Out) {
@@ -426,6 +445,13 @@ impl Acp {
                 if let Some(m) = u["currentModeId"].as_str() {
                     self.mode = m.to_string();
                     self.ready(o);
+                    if self.plan_only
+                        && m != "plan"
+                        && let Some(sid) = self.session.clone()
+                    {
+                        o.ev(ChatEventKind::notice(NoticeLevel::Warn, format!("{} left plan mode; coool put it back (this chat reads and answers only).", self.flavor.name())));
+                        self.request("session/set_mode", json!({"sessionId": sid, "modeId": "plan"}), Req::SetMode("plan".into()), o);
+                    }
                 }
             }
             "config_option_update" => {
@@ -498,6 +524,12 @@ impl Acp {
             let msg = error_text(err);
             match kind {
                 Req::Init | Req::Open => self.fail_open(&msg, o),
+                // A plan-only chat that can't be put in plan mode sends nothing.
+                Req::Setup(what) if self.plan_only && what == "set the mode" => self.fail_open(&format!("{} couldn't switch to plan mode: {msg}", self.flavor.name()), o),
+                Req::SetMode(_) if self.plan_only => {
+                    o.ev(ChatEventKind::notice(NoticeLevel::Error, format!("{} couldn't stay in plan mode: {msg}. coool stopped the chat.", self.flavor.name())));
+                    o.close = true;
+                }
                 Req::Setup(what) => {
                     o.ev(ChatEventKind::notice(NoticeLevel::Error, format!("{} couldn't {what}: {msg}", self.flavor.name())));
                     self.setup = self.setup.saturating_sub(1);
@@ -914,6 +946,9 @@ impl Backend for Acp {
     fn set_permission_mode(&mut self, mode: &str, o: &mut Out) -> Result<()> {
         if !self.flavor.modes().contains(&mode) {
             bail!("unknown {} mode `{mode}` ({})", self.flavor.name(), self.flavor.modes().join(", "));
+        }
+        if self.plan_only && mode != "plan" {
+            return Err(Unsupported { provider: self.flavor.provider(), what: "build mode (edits)" }.into());
         }
         match self.session.clone() {
             Some(sid) => self.request("session/set_mode", json!({"sessionId": sid, "modeId": mode}), Req::SetMode(mode.to_string()), o),

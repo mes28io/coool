@@ -115,8 +115,9 @@ impl Provider {
             },
         }
     }
-    /// Whether chats on it may be started (pickers, settings, the Ladder's spawn targets). OpenCode and Antigravity
-    /// stay off until their chats launch inside coool's wall; a debug build turns them on with `COOOL_ACP_CHATS=1`.
+    /// Whether chats on it may be started (pickers, settings, the Ladder's spawn targets). OpenCode (phase 1: read-only
+    /// chats inside coool's wall) is on only in a debug build with `COOOL_ACP_CHATS=1`; Antigravity stays off until its
+    /// chats can start inside the wall.
     pub fn enabled(self) -> bool {
         self.enabled_when(acp_chats_on())
     }
@@ -124,7 +125,8 @@ impl Provider {
     fn enabled_when(self, acp: bool) -> bool {
         match self {
             Provider::Claude | Provider::Codex => true,
-            Provider::OpenCode | Provider::Antigravity => acp,
+            Provider::OpenCode => acp,
+            Provider::Antigravity => false,
         }
     }
     /// The providers a new chat may be started on now (what pickers list: the app's `environment.chat_providers`).
@@ -554,7 +556,7 @@ mod tests {
         for p in Provider::ALL {
             let legacy = matches!(p, Provider::Claude | Provider::Codex);
             assert_eq!(p.enabled_when(false), legacy, "{p:?}");
-            assert!(p.enabled_when(true), "{p:?}");
+            assert_eq!(p.enabled_when(true), p != Provider::Antigravity, "{p:?}");
         }
         if std::env::var_os("COOOL_ACP_CHATS").is_none() {
             assert_eq!(Provider::enabled_all(), [Provider::Claude, Provider::Codex]);

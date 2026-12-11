@@ -13,6 +13,7 @@
 use super::Flavor;
 use crate::model::{Provider, Unsupported};
 use serde_json::{Value, json};
+use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Launch {
@@ -21,15 +22,17 @@ pub struct Launch {
     pub env: Vec<(String, String)>,
 }
 
-/// OpenCode's permissions for a coool chat: its own shell and anything outside the folder are refused by OpenCode
-/// itself (coool's policy refuses them too, should it ask); edits ask (coool's policy answers); fetches are allowed;
-/// the `question` tool is off (OpenCode's ACP server has no way to put it to the person, so it would hang the turn).
-/// Set on the agents as well, since an agent's own `permission` wins over the top-level one.
+/// OpenCode's permissions for a coool chat (phase 1: read-only): its own shell, anything outside the folder and edits
+/// are refused by OpenCode itself (coool's policy refuses them too, should it ask, and the wall keeps the project
+/// read-only); fetches are allowed; the `question` tool is off (OpenCode's ACP server has no way to put it to the
+/// person, so it would hang the turn). Set on the agents as well, since an agent's own `permission` wins over the
+/// top-level one (plan's own rule would allow its plan files). The wall sets it ([`opencode_chat_config`]), whatever
+/// the caller passed.
 pub fn opencode_config() -> Value {
     let perms = json!({
         "bash": "deny",
         "external_directory": "deny",
-        "edit": "ask",
+        "edit": "deny",
         "webfetch": "allow",
         "question": "deny",
         "doom_loop": "ask"
@@ -39,10 +42,14 @@ pub fn opencode_config() -> Value {
         "permission": perms,
         "agent": {
             "build": {"permission": perms},
-            // Plan keeps its own edit rule (edits denied except its plan files).
-            "plan": {"permission": {"bash": "deny", "external_directory": "deny", "question": "deny", "webfetch": "allow"}}
+            "plan": {"permission": perms}
         }
     })
+}
+
+/// [`opencode_config`] as the text of `OPENCODE_CONFIG_CONTENT` (what the lane wall gives an OpenCode chat).
+pub fn opencode_chat_config() -> String {
+    opencode_config().to_string()
 }
 
 /// A random secret for OpenCode's internal server.
@@ -71,16 +78,22 @@ pub fn launch(flavor: Flavor, cwd: &str, port: u16, password: &str) -> Launch {
 /// The command that runs `l` inside coool's wall (program, arguments), or why there is none. An ACP chat never runs
 /// its CLI bare: OpenCode has no sandbox and agy's covers only its shell commands (APP_SPEC "Ladder 3.3").
 ///
-/// None yet: the lane wall (app/src-tauri/src/lanewall.rs) runs one-shot lanes only. For an ACP chat it needs:
-/// - an `acp` argument shape per tool: `opencode acp --cwd <the wall's folder> --port <n>` and `agy acp` (no other
-///   flag; `--dangerously-skip-permissions`, `--sandbox`, `--add-dir`, `--agent` refused);
-/// - stdin from the caller (a pipe: the protocol's requests), where lanes get `/dev/null`;
-/// - `OPENCODE_SERVER_PASSWORD` and `OPENCODE_CONFIG_CONTENT` passed by name (the env allowlist drops them; the first
-///   must not ride on the command line), and agy's no-commands rule (the lane wall's `AGY_SETTINGS`)
-///   given the way `agy acp` reads settings;
-/// - the coool executable as the program (a path, not a `&'static str`), which `core` gets from the app.
-pub fn walled(provider: Provider, _launch: &Launch) -> Result<(&'static str, Vec<String>), Unsupported> {
-    Err(Unsupported { provider, what: "starting inside coool's wall" })
+/// OpenCode (phase 1): `<coool> --coool-lane-wall read-only <dir> -- opencode acp --cwd <dir> --port <n>`, `<dir>` the
+/// folder, canonical. `exe` is coool's own executable, which the app gives core (`chat::set_wall_program`); without
+/// it nothing starts. The wall (app/src-tauri/src/lanewall.rs, `opencode_acp_args`) takes exactly this form and runs it
+/// with the project read-only, stdin the caller's pipe, listening on 127.0.0.1:<n> only, the server password passed
+/// by name in the environment ([`launch`]) and the permission config set by the wall itself ([`opencode_chat_config`]).
+///
+/// Antigravity: none yet. The wall has no `agy acp` form (its no-commands rule has to reach `agy acp` first).
+pub fn walled(provider: Provider, l: &Launch, cwd: &str, exe: Option<&Path>) -> Result<(String, Vec<String>), Unsupported> {
+    let no = Err(Unsupported { provider, what: "starting inside coool's wall" });
+    let Some(exe) = exe else { return no };
+    if provider != Provider::OpenCode || l.program != "opencode" || l.args.first().map(String::as_str) != Some("acp") {
+        return no;
+    }
+    let mut args = vec![crate::lanes::WALL_FLAG.to_string(), "read-only".into(), cwd.to_string(), "--".into(), l.program.to_string()];
+    args.extend(l.args.iter().cloned());
+    Ok((exe.to_string_lossy().into_owned(), args))
 }
 
 #[cfg(test)]
@@ -89,10 +102,22 @@ mod tests {
 
     #[test]
     fn no_bare_acp_launch() {
+        let no = |p| Unsupported { provider: p, what: "starting inside coool's wall" };
+        // Without coool's executable nothing starts; Antigravity has no walled form yet.
         for (f, p) in [(Flavor::OpenCode, Provider::OpenCode), (Flavor::Antigravity, Provider::Antigravity)] {
-            let e = walled(p, &launch(f, "/tmp", 0, "pw")).unwrap_err();
-            assert_eq!(e, Unsupported { provider: p, what: "starting inside coool's wall" });
+            assert_eq!(walled(p, &launch(f, "/tmp", 0, "pw"), "/tmp", None).unwrap_err(), no(p));
         }
+        let exe = Path::new("/Applications/coool.app/Contents/MacOS/coool");
+        assert_eq!(walled(Provider::Antigravity, &launch(Flavor::Antigravity, "/tmp", 0, "pw"), "/tmp", Some(exe)).unwrap_err(), no(Provider::Antigravity));
+        // OpenCode: coool's wrapper, read-only, the exact ACP form; the password rides in the environment only.
+        let l = launch(Flavor::OpenCode, "/private/tmp/p q", 4123, "pw");
+        let (prog, args) = walled(Provider::OpenCode, &l, "/private/tmp/p q", Some(exe)).unwrap();
+        assert_eq!(prog, exe.to_string_lossy());
+        assert_eq!(args, ["--coool-lane-wall", "read-only", "/private/tmp/p q", "--", "opencode", "acp", "--cwd", "/private/tmp/p q", "--port", "4123"]);
+        assert!(!args.iter().any(|a| a.contains("pw") || a.contains("auto") || a.contains("dangerously") || a == "workspace-write"));
+        // Anything but `opencode acp` is never wrapped as a chat.
+        let odd = Launch { program: "opencode", args: vec!["run".into()], env: Vec::new() };
+        assert_eq!(walled(Provider::OpenCode, &odd, "/tmp", Some(exe)).unwrap_err(), no(Provider::OpenCode));
     }
 
     #[test]
@@ -104,11 +129,11 @@ mod tests {
         let (k, v) = &l.env[1];
         assert_eq!(k, "OPENCODE_CONFIG_CONTENT");
         let c: Value = serde_json::from_str(v).unwrap();
-        for p in [&c["permission"], &c["agent"]["build"]["permission"]] {
-            assert_eq!((p["bash"].as_str(), p["external_directory"].as_str(), p["edit"].as_str(), p["question"].as_str()), (Some("deny"), Some("deny"), Some("ask"), Some("deny")));
+        // Phase 1: read-only everywhere (plan's own rule would allow its plan files).
+        for p in [&c["permission"], &c["agent"]["build"]["permission"], &c["agent"]["plan"]["permission"]] {
+            assert_eq!((p["bash"].as_str(), p["external_directory"].as_str(), p["edit"].as_str(), p["question"].as_str(), p["webfetch"].as_str()), (Some("deny"), Some("deny"), Some("deny"), Some("deny"), Some("allow")));
         }
-        assert_eq!(c["agent"]["plan"]["permission"]["bash"], "deny");
-        assert!(c["agent"]["plan"]["permission"].get("edit").is_none(), "plan keeps its own edit rule");
+        assert_eq!(opencode_chat_config(), *v);
         // The password never rides on the command line.
         assert!(!l.args.iter().any(|a| a.contains("pw")));
     }
