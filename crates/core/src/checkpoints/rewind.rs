@@ -25,7 +25,7 @@
 //! paths the rewind wrote or moved to the Trash, each only while it still holds what the rewind left there; a path
 //! changed since is left and named.
 
-use super::{Delta, GitErr, Kind, Repo, Snap, blob, diff_trees, entries, git, list, match_turns, omitted_of, repo_of, tree_of};
+use super::{Delta, GitErr, Kind, Repo, Sandbox, Snap, blob, diff_trees, entries, list, match_turns, omitted_of, repo_of, tree_of};
 use crate::changes::{self, FileChange, HunkView, RewoundPath, Trash, diff};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -142,38 +142,6 @@ fn in_other_repo(repo: &Repo, git_path: &str) -> bool {
 
 // ------------------------------------------------------------------------------------------------ the sandbox
 
-/// Git LFS's filter, as coool runs it (never the repository's own `filter.lfs.*` settings).
-const LFS_CONFIG: &[(&str, &str)] = &[("filter.lfs.process", "git-lfs filter-process"), ("filter.lfs.smudge", "git-lfs smudge -- %f"), ("filter.lfs.clean", "git-lfs clean -- %f"), ("filter.lfs.required", "true")];
-
-/// A git folder of coool's own for a rewind's content conversions (removed when dropped): the repository's objects
-/// through `objects/info/alternates`, a copy of its `info/attributes` and of the person's attributes file taken when
-/// it is made, no hooks, and of the repository's settings only the line-ending ones (values, never commands). Every
-/// call names the tree whose `.gitattributes` apply (`--attr-source`), so what a path is converted with is fixed by
-/// that tree and the copies, and can't change between the check ([`Sandbox::filter`]) and the conversion.
-pub struct Sandbox {
-    dir: PathBuf,
-    /// `-c` settings for every call.
-    config: Vec<String>,
-    /// `git-lfs` is installed (on the PATH).
-    lfs: bool,
-}
-
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
-/// `program` is an executable file on the PATH (looked up, never run).
-fn on_path(program: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|p| {
-        std::env::split_paths(&p).any(|d| {
-            let f = d.join(program);
-            std::fs::metadata(&f).is_ok_and(|m| m.is_file() && std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0)
-        })
-    })
-}
-
 /// What a path's attributes say about converting it ([`Sandbox::filter`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Filter {
@@ -186,61 +154,12 @@ pub enum Filter {
 }
 
 impl Sandbox {
-    pub fn new(repo: &Repo) -> Result<Sandbox, String> {
-        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("coool-rewind-{}-{}-{n}.git", std::process::id(), changes::now_ms()));
-        let sb = Sandbox { dir, config: Vec::new(), lfs: on_path("git-lfs") };
-        let fail = |e: std::io::Error| format!("coool couldn't prepare its own git folder for the rewind ({e})");
-        for d in ["objects/info", "refs", "info"] {
-            std::fs::create_dir_all(sb.dir.join(d)).map_err(fail)?;
-        }
-        std::fs::write(sb.dir.join("HEAD"), "ref: refs/heads/coool\n").map_err(fail)?;
-        // Read once, as values: the object format, and the line-ending settings a checkout would use.
-        let get = |k: &str| git(&repo.top, &["config", "--get", k], &[], None, soon()).ok().map(|o| String::from_utf8_lossy(&o).trim().to_string()).filter(|v| !v.is_empty());
-        let mut cfg = String::from("[core]\n\trepositoryformatversion = 1\n\tbare = true\n");
-        if let Some(f) = get("extensions.objectformat").filter(|f| f.chars().all(|c| c.is_ascii_alphanumeric())) {
-            cfg.push_str(&format!("[extensions]\n\tobjectformat = {f}\n"));
-        }
-        std::fs::write(sb.dir.join("config"), cfg).map_err(fail)?;
-        let objects = repo.common.join("objects");
-        std::fs::write(sb.dir.join("objects/info/alternates"), format!("{}\n", objects.display())).map_err(fail)?;
-        if let Ok(a) = std::fs::read(repo.common.join("info/attributes")) {
-            std::fs::write(sb.dir.join("info/attributes"), a).map_err(fail)?;
-        }
-        let mut sb = sb;
-        let global = git(&repo.top, &["config", "--path", "--get", "core.attributesFile"], &[], None, soon())
-            .ok()
-            .map(|o| PathBuf::from(String::from_utf8_lossy(&o).trim()))
-            .filter(|p| !p.as_os_str().is_empty())
-            .or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| dirs::home_dir().map(|h| h.join(".config"))).map(|c| c.join("git/attributes")));
-        let attrs = sb.dir.join("global-attributes");
-        let _ = std::fs::write(&attrs, global.and_then(|g| std::fs::read(g).ok()).unwrap_or_default());
-        sb.config.push(format!("core.attributesFile={}", attrs.display()));
-        for k in ["core.autocrlf", "core.eol", "core.checkRoundtripEncoding"] {
-            if let Some(v) = get(k).filter(|v| v.len() < 200 && !v.contains(['\n', '\0'])) {
-                sb.config.push(format!("{k}={v}"));
-            }
-        }
-        for (k, v) in LFS_CONFIG {
-            sb.config.push(format!("{k}={v}"));
-        }
-        sb.config.push(format!("lfs.storage={}", repo.common.join("lfs").display()));
-        Ok(sb)
-    }
-
     /// git in the sandbox, attributes from `tree`.
     fn git(&self, tree: &str, args: &[&str], input: Option<Vec<u8>>) -> Result<Vec<u8>, GitErr> {
-        let mut a: Vec<String> = Vec::new();
-        for c in &self.config {
-            a.push("-c".into());
-            a.push(c.clone());
-        }
-        a.push(format!("--attr-source={tree}"));
+        let mut a = vec![format!("--attr-source={tree}")];
         a.extend(args.iter().map(|s| s.to_string()));
         let a: Vec<&str> = a.iter().map(String::as_str).collect();
-        let d = self.dir.to_string_lossy().into_owned();
-        git(&self.dir, &a, &[("GIT_DIR", d.as_str()), ("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_ATTR_NOSYSTEM", "1"), ("GIT_LITERAL_PATHSPECS", "1")], input, soon())
+        self.run(&self.dir, &[], &a, &[("GIT_LITERAL_PATHSPECS", "1")], input, soon())
     }
 
     /// The `filter` attribute of each of `paths` as `tree`'s `.gitattributes` (and the copies) give it.

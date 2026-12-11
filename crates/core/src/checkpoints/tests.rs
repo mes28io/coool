@@ -491,6 +491,12 @@ fn an_lfs_file_goes_back_as_its_content_never_as_its_pointer() {
     let s = r.snap(key, Kind::Start, 1000);
     r.put("big.bin", "changed by the agent\n");
     let now = r.snap(key, Kind::Rewind, 3000);
+    {
+        // The snapshot records it as git would: through Git LFS (pinned), as its pointer.
+        let repo = repo_of(&r.dir).unwrap();
+        let id = entries(&repo, &now.tree, &["big.bin"]).unwrap()["big.bin"].1.clone();
+        assert!(is_lfs_pointer(&blob(&repo, &id).unwrap()), "a snapshot holds an LFS file's pointer");
+    }
     // Now the repository's own filter.lfs settings point at something else: coool runs git-lfs, not these.
     let marker = r.dir.parent().unwrap().join("LFS-HIJACK");
     r.git(&["config", "filter.lfs.process", &format!("touch '{}'", marker.display())]);
@@ -947,4 +953,110 @@ fn a_cut_is_settled_from_the_transcript() {
     let r = br#"{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-2"}}"#;
     assert!(codex_has_turn(r, "turn-2"));
     assert!(!codex_has_turn(r, "turn-3"));
+}
+
+// ------------------------------------------------------------------------------------------------ peer review 3
+
+/// Peer review 3 #3: taking a checkpoint (what opening the rewind sheet does first, and every turn's start and end)
+/// never runs a filter program the repository's config names (clean or process), for a changed tracked file or a new
+/// one.
+#[test]
+fn a_snapshot_never_runs_the_repositorys_filters() {
+    let r = Repo0::new("snap-filters");
+    let marker = r.dir.parent().unwrap().join("CLEANED");
+    r.put(".gitattributes", "*.txt filter=up\n*.dat filter=proc\n");
+    r.put("h.txt", "hello\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "base"]);
+    // Set up only after the commit (the test's own git runs them otherwise).
+    r.git(&["config", "filter.up.clean", &format!("touch '{}'; cat", marker.display())]);
+    r.git(&["config", "filter.proc.process", &format!("sh -c \"touch '{}'\"", marker.display())]);
+    r.put("h.txt", "changed\n");
+    r.put("new.txt", "new\n");
+    r.put("p.dat", "p\n");
+    let _ = std::fs::remove_file(&marker);
+    let s = snapshot(&r.dir, "claude:snapf", Kind::Rewind, 1000, &Limits::default(), false).expect("snapshot").0;
+    assert!(!marker.exists(), "a snapshot ran the repository's filter");
+    let repo = repo_of(&r.dir).unwrap();
+    assert_eq!(entries(&repo, &s.tree, &["h.txt", "new.txt", "p.dat"]).unwrap().len(), 3, "every file is recorded");
+}
+
+/// Peer review 3 #3 (ii): git's environment never comes from the process coool was started in (a `GIT_CONFIG_*`
+/// that defines a filter, a global config file), for a snapshot or a rewind; and a filter named like one of
+/// check-attr's states ("set") runs nothing either.
+#[test]
+fn inherited_git_settings_never_reach_coools_git() {
+    let r = Repo0::new("env-scrub");
+    let marker = r.dir.parent().unwrap().join("ENV-RAN");
+    let global = r.dir.parent().unwrap().join("global.gitconfig");
+    std::fs::write(&global, format!("[filter \"set\"]\n\tsmudge = touch '{0}'; cat\n\tclean = touch '{0}'; cat\n", marker.display())).unwrap();
+    r.put(".gitattributes", "*.txt filter=set\n*.md filter=envf\n");
+    r.put("a.txt", "a1\n");
+    r.put("b.md", "b1\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "base"]);
+    let key = "claude:envs";
+    let s = r.snap(key, Kind::Start, 1000);
+    r.put("a.txt", "a2\n");
+    r.put("b.md", "b2\n");
+    let inherited = vec![
+        ("GIT_CONFIG_GLOBAL".to_string(), global.display().to_string()),
+        ("GIT_CONFIG_COUNT".to_string(), "1".to_string()),
+        ("GIT_CONFIG_KEY_0".to_string(), "filter.envf.clean".to_string()),
+        ("GIT_CONFIG_VALUE_0".to_string(), format!("touch '{}'; cat", marker.display())),
+    ];
+    INHERITED.with(|i| *i.borrow_mut() = inherited.clone());
+    let now = snapshot(&r.dir, key, Kind::Rewind, 3000, &Limits::default(), false).expect("snapshot").0;
+    assert!(!marker.exists(), "a snapshot ran a filter from the inherited environment");
+    let repo = repo_of(&r.dir).unwrap();
+    let files = plan(&repo, &s.commit, &now.tree, &[], &[]).unwrap();
+    let tr = r.trash_fn();
+    rs(&repo, &r.dir, &s.tree, &now.tree, &files, &tr);
+    INHERITED.with(|i| i.borrow_mut().clear());
+    assert!(!marker.exists(), "a rewind ran a filter from the inherited environment");
+}
+
+/// Peer review 3 #3 (iii): coool's own git folder is made new (never one already there) and private.
+#[test]
+fn coools_git_folder_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Repo0::new("sb-private");
+    r.put("a.txt", "a\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "base"]);
+    let repo = repo_of(&r.dir).unwrap();
+    let sb = Sandbox::new(&repo).unwrap();
+    assert_eq!(std::fs::metadata(sb.path()).unwrap().permissions().mode() & 0o777, 0o700);
+}
+
+/// Peer review 3 #11: a file that was there throughout is in the snapshot or in its omitted list, even when an ignore
+/// rule covered it only while the snapshot was being taken.
+#[test]
+fn an_ignore_flip_during_a_snapshot_never_loses_a_file() {
+    let r = Repo0::new("ignore-flip");
+    r.put("a.txt", "a\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "base"]);
+    r.put("mine.txt", "personal\n");
+    let key = "claude:flip";
+    let ignore = r.dir.join(".gitignore");
+    let (on, off) = (ignore.clone(), ignore.clone());
+    PHASE.with(|p| {
+        *p.borrow_mut() = Some(Box::new(move |phase: &str| match phase {
+            "listing" => std::fs::write(&on, "mine.txt\n").unwrap(),
+            "listed" => std::fs::remove_file(&off).unwrap(),
+            _ => {}
+        }))
+    });
+    let s = r.snap(key, Kind::Start, 1000);
+    PHASE.with(|p| *p.borrow_mut() = None);
+    r.put("made.txt", "new\n");
+    let e = r.snap(key, Kind::End, 2000);
+    let repo = repo_of(&r.dir).unwrap();
+    let files = plan(&repo, &s.commit, &e.tree, &[e.tree.as_str()], &[]).unwrap();
+    let act = |rel: &str| files.iter().find(|f| f.rel == rel).map(|f| f.action).unwrap_or("absent");
+    assert_ne!(act("mine.txt"), "delete", "{files:?}");
+    let tr = r.trash_fn();
+    rs(&repo, &r.dir, &s.tree, &e.tree, &files, &tr);
+    assert_eq!(r.read("mine.txt").as_deref(), Some("personal\n"));
 }
