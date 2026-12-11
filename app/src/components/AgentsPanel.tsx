@@ -169,8 +169,8 @@ function Card({ card, role, onOpen, onStop }: { card: AgentCardData; role?: stri
         <div className="min-w-0 flex-1">
           {/* The task is what tells agents apart, so it is the title; the model and kind sit under it. */}
           <div className="flex min-w-0 items-center gap-1.5">
-            {/* An OpenCode or Antigravity lane helper: the CLI's own mark (ladder/lanehelper.rs). */}
-            {card.cli && <ExtraMark cli={card.cli} size={13} />}
+            {/* Whose model runs it: an OpenCode or Antigravity lane helper's own mark (ladder/lanehelper.rs), else Claude's or Codex's. */}
+            {card.cli ? <ExtraMark cli={card.cli} size={13} /> : <ProviderMark provider={card.provider} size={13} />}
             <div className="min-w-0 flex-1 truncate text-base font-medium leading-[18px] text-fg" title={card.description || undefined}>
               {card.description || (card.model ? modelLabel(card.model) : "Agent")}
             </div>
