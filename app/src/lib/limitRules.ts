@@ -92,6 +92,16 @@ export function clock(ms: number): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
+/** The CLI's own words with their clock times in the app's one form: "resets 12:25am (local)" -> "resets 00:25 (local)". */
+export function text24(text: string): string {
+  return text.replace(/\b(\d{1,2})(?::(\d{2}))?\s?([ap])\.?m\.?(?![a-z])/gi, (all, h: string, m: string | undefined, ap: string) => {
+    const hour = Number(h);
+    if (hour < 1 || hour > 12 || (m !== undefined && Number(m) > 59)) return all;
+    const h24 = (hour % 12) + (ap.toLowerCase() === "p" ? 12 : 0);
+    return `${String(h24).padStart(2, "0")}:${m ?? "00"}`;
+  });
+}
+
 /** "Mon 21:19" when it is not today (by local date), else "21:19". */
 export function when(ms: number, now: number): string {
   const a = new Date(ms);
