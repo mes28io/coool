@@ -76,6 +76,8 @@ import { attachScenarios } from "./selftestAttach";
 import { mediaScenarios } from "./selftestMedia";
 import { changesScenarios } from "./selftestChanges";
 import { flowScenarios } from "./selftestFlow";
+import { flow2Scenarios } from "./selftestFlow2";
+import { shipScenarios } from "./selftestFlow2Ship";
 import { typingScenarios } from "./selftestTyping";
 import { restartScenarios } from "./selftestRestart";
 import { view3dScenarios } from "./selftestView3d";
@@ -7885,6 +7887,16 @@ for (const n of ["changes", "changes-codex"]) {
 // and a plain folder with the stand-in CLI (app/scripts/flow-e2e.sh). No model calls. Not in `all`.
 for (const n of ["rewind", "review-notes", "triage", "compare-refuse"]) {
   scenarios[n] = (c: Ctx) => flowScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s) })[n]();
+}
+
+// `triage-keys` / `flow-keys` / `compare-run` / `carry-on` / `limit` / `ladder-restart` / `usage-refresh`
+// (selftestFlow2.ts) and `projectfile` / `ship` (selftestFlow2Ship.ts): the rest of the 0.8 features, with real key
+// presses from the driver and the stand-in CLIs (app/scripts/flow2-e2e.sh). No model calls. Not in `all`.
+for (const n of ["triage-keys", "flow-keys", "compare-run", "carry-on", "limit", "ladder-restart", "usage-refresh"]) {
+  scenarios[n] = (c: Ctx) => flow2Scenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s) })[n]();
+}
+for (const n of ["projectfile", "ship"]) {
+  scenarios[n] = (c: Ctx) => shipScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s), invoke: (cmd, a) => invoke(cmd, a) })[n]();
 }
 
 // `typing-steady` (selftestTyping.ts): the message list holds still while typing in the composer, with the stand-in CLIs
