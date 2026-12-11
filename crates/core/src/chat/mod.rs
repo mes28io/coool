@@ -21,6 +21,7 @@ pub mod host;
 pub mod limit;
 
 pub use acp::run::refuse as run_refusal;
+pub use acp::live_turns as acp_turns;
 pub use acp::walls;
 pub use acp::{TOP_NOTES, WALL_NOTES, opencode_chat_config};
 pub use claude::resume_at_once;

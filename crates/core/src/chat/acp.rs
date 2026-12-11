@@ -102,6 +102,18 @@ struct Tool {
     ended: bool,
 }
 
+/// An ACP chat's turns as coool saw them (its CLI's session store isn't read): each prompt the person sent in this
+/// run of the chat (ids `u<n>`; not steering notes, not the turns `session/load` replayed), as (time, prompt). What
+/// rewinding its files goes by (app/src-tauri/src/rewind.rs): the checkpoint recorder snapshots at each of these.
+pub fn live_turns(evs: &[ChatEvent]) -> Vec<(u64, String)> {
+    evs.iter()
+        .filter_map(|e| match &e.kind {
+            ChatEventKind::UserMessage { id, text, steer: false, .. } if id.strip_prefix('u').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) => Some((e.ts, text.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
 pub(crate) struct Acp {
     flavor: Flavor,
     cwd: String,

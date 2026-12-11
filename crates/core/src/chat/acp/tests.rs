@@ -1291,3 +1291,21 @@ fn real_agy_acp_turn() {
     eprintln!("agy conversations clean --yes {sid}: {} {}", String::from_utf8_lossy(&out.stdout).trim(), String::from_utf8_lossy(&out.stderr).trim());
     let _ = std::fs::remove_dir_all(&cwd);
 }
+
+/// Rewinding an ACP chat's files goes by the prompts coool saw in this run: not replayed history, not steering notes.
+#[test]
+fn live_turns_are_the_prompts_sent_in_this_run() {
+    let um = |seq: u64, id: &str, text: &str, steer: bool| ChatEvent { seq, ts: seq * 1000, kind: ChatEventKind::UserMessage { id: id.into(), text: text.into(), steer, note_id: None, attachments: Vec::new() } };
+    let evs = vec![
+        um(1, "msg_01abc", "replayed from session/load", false),
+        um(2, "h1", "replayed without an id", false),
+        um(3, "u1", "first", false),
+        ChatEvent { seq: 4, ts: 4000, kind: ChatEventKind::TurnEnd { duration_ms: 5, ok: true } },
+        um(5, "u", "not a live id", false),
+        um(6, "u2x", "not a live id either", false),
+        um(7, "u3", "a steering note", true),
+        um(8, "u2", "second", false),
+    ];
+    assert_eq!(live_turns(&evs), vec![(3000, "first".to_string()), (8000, "second".to_string())]);
+    assert!(live_turns(&[]).is_empty());
+}

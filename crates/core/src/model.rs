@@ -38,6 +38,9 @@ pub struct ProviderCaps {
     pub fork: bool,
     /// The conversation can be rewound to an earlier message (files rewind separately, through coool's checkpoints).
     pub rewind_conversation: bool,
+    /// The project's files can be rewound to before a turn (coool's checkpoints, with the chat's turns from its
+    /// transcript, or for ACP chats from coool's own events while the chat is open).
+    pub rewind_files: bool,
     /// A chat can be carried over to another provider with its context (handoff / carry on).
     pub handoff: bool,
     /// coool reads its plan's usage and limits (the meter, `Limit` events' reset times).
@@ -95,6 +98,7 @@ impl Provider {
                 steer: true,
                 fork: true,
                 rewind_conversation: true,
+                rewind_files: true,
                 handoff: true,
                 limits: true,
                 ladder_lead: true,
@@ -109,6 +113,7 @@ impl Provider {
                 steer: false,
                 fork: false,
                 rewind_conversation: false,
+                rewind_files: true,
                 handoff: false,
                 limits: self == Provider::OpenCode,
                 ladder_lead: false,
@@ -541,7 +546,7 @@ mod tests {
         }
         for p in [Provider::OpenCode, Provider::Antigravity] {
             let c = p.caps();
-            assert!(c.chat && c.resume, "{p:?}");
+            assert!(c.chat && c.resume && c.rewind_files, "{p:?}");
             assert!(!c.terminal && !c.history && !c.steer && !c.fork && !c.rewind_conversation && !c.handoff && !c.ladder_lead, "{p:?}");
         }
         assert!(Provider::OpenCode.caps().limits && !Provider::Antigravity.caps().limits);

@@ -186,8 +186,22 @@ fn sources(core: &Core, t: &Target) -> Vec<Source> {
     out
 }
 
-/// The chat's turns as its Changes see them (rewound ones left out): (time, prompt).
+/// The chat's turns as its Changes see them (rewound ones left out): (time, prompt). An ACP chat (OpenCode,
+/// Antigravity): coool reads no transcript of theirs, so its turns are the prompts coool saw while it is open
+/// ([`coool_core::chat::acp_turns`]); only its files can go back.
 fn turns(core: &Core, t: &Target) -> Res<Vec<(u64, String)>> {
+    if matches!(t.provider, Provider::OpenCode | Provider::Antigravity) {
+        let id = t.chat.ok_or("This chat isn't open in coool: its turns are known only while it is open.")?;
+        let handle = {
+            let hub = core.hub.lock().unwrap();
+            let c = hub.chat(id).ok_or("This chat isn't running in coool any more.")?;
+            if c.session_id().as_deref() != Some(t.session_id.as_str()) {
+                return Err("This chat's conversation changed; open it again.".into());
+            }
+            c.handle()
+        };
+        return Ok(coool_core::chat::acp_turns(&handle.events_since(0).0));
+    }
     let src = sources(core, t);
     if src.is_empty() {
         return Err("this chat's transcript isn't known yet".into());
