@@ -122,7 +122,7 @@ function CliDefaults({ provider, first }: { provider: Provider; first: boolean }
   const models = modelChoices(provider, seen, d.model);
   const modes: Option<string>[] = [
     { value: DEFAULT, label: "As the CLI is set up", hint: provider === "claude" ? "Claude Code’s own settings decide" : provider === "codex" ? "~/.codex/config.toml decides" : "The CLI’s own settings decide" },
-    ...START_MODES[provider].map((m) => ({ value: m.id, label: m.label, hint: provider === "claude" ? `--permission-mode ${m.cli}` : `approval policy: ${m.cli}` })),
+    ...START_MODES[provider].map((m) => ({ value: m.id, label: m.label, hint: provider === "claude" ? `--permission-mode ${m.cli}` : provider === "codex" ? `approval policy: ${m.cli}` : `--agent ${m.cli}` })),
   ];
   // A riskier mode chosen in Settings shows as it is (it is not offered here).
   if (d.mode && !modes.some((m) => m.value === d.mode)) {
@@ -146,7 +146,7 @@ function CliDefaults({ provider, first }: { provider: Provider; first: boolean }
       {/* The CLI's own name for the mode, on a line of its own: beside the long mode names it had no room. */}
       {d.mode && (
         <div className="-mt-1 truncate pb-1 pl-[42px] pr-3.5 text-right font-mono text-mono-small text-faint" title="The CLI’s own name for it" data-onb-mode-cli>
-          {provider === "claude" ? `--permission-mode ${d.mode}` : `approval: ${d.mode}`}
+          {provider === "claude" ? `--permission-mode ${d.mode}` : provider === "codex" ? `approval: ${d.mode}` : `--agent ${d.mode}`}
         </div>
       )}
     </div>
