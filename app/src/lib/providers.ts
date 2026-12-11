@@ -29,7 +29,8 @@ export interface ProviderCaps {
   steer: boolean;
   fork: boolean;
   rewindConversation: boolean;
-  /** The project's files can go back to before a turn (coool's checkpoints); ACP chats: while the chat is open. */
+  /** The project's files can go back to before a turn (coool's checkpoints); ACP chats: the turns in coool's own record
+   *  of the chat, a reopened one's earlier turns included. */
   rewindFiles: boolean;
   handoff: boolean;
   limits: boolean;
@@ -45,6 +46,15 @@ export const PROVIDER_CAPS: Record<Provider, ProviderCaps> = {
   opencode: { ...ACP, limits: true },
   antigravity: ACP,
 };
+
+/**
+ * Whether a reopened chat on `p` shows its earlier turns from coool's own record of it (APP_SPEC "Ladder 3.9"): the
+ * ACP chats, whose CLI's session store coool never reads. The backend puts those turns first in the chat's own
+ * events, so a resume adds no "Earlier" timeline of its own (it would show every turn twice).
+ */
+export function reopensFromOwnRecord(p: Provider): boolean {
+  return PROVIDER_CAPS[p].resume && !PROVIDER_CAPS[p].history;
+}
 
 /** Whether a chat on `p` offers "Rewind to here": its conversation and files, or (ACP chats) its files only. */
 export function canRewind(p: Provider): boolean {

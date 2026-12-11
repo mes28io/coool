@@ -174,6 +174,12 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146097 + doe - 719468
 }
 
+/// Epoch milliseconds as local "HH:MM:SS" (an [`crate::model::Activity`]'s `ts`).
+pub fn short_time_ms(ms: u64) -> String {
+    let secs = (ms / 1000) as i64;
+    hms(secs + local_offset_secs(secs))
+}
+
 fn hms(secs: i64) -> String {
     let t = secs.rem_euclid(86400);
     format!("{:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60)

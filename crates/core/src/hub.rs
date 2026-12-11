@@ -71,6 +71,10 @@ pub struct Hub {
     /// Usage limits (chat id, limit seq) the "Resume at reset automatically" setting was already offered, so a refused or
     /// failed arm isn't tried every second.
     limit_offered: std::collections::HashSet<(usize, u64)>,
+    /// ACP chats (OpenCode) from coool's own records (`chat::acp_store`), never their CLI's session store; listed
+    /// within `acp_window`, only for providers that may start chats now.
+    acp: crate::chat::acp_store::Lister,
+    acp_window: Duration,
 }
 
 impl Hub {
@@ -82,7 +86,9 @@ impl Hub {
 
     /// Like [`Hub::new`], with the parse cache rooted at `cache_root` (None: no cache).
     pub fn with_cache(recent_window: Duration, cache_root: Option<PathBuf>) -> Self {
-        Self::with_sources(ClaudeSource::new(recent_window), CodexSource::new(recent_window), cache_root.map(Cache::at), Pool::default_threads())
+        let mut h = Self::with_sources(ClaudeSource::new(recent_window), CodexSource::new(recent_window), cache_root.map(Cache::at), Pool::default_threads());
+        h.acp_window = recent_window;
+        h
     }
 
     /// A hub over `home`'s CLI folders only (tests elsewhere in the crate), its own-sessions file there too.
@@ -118,6 +124,17 @@ impl Hub {
             reserved: Default::default(),
             restarting: Default::default(),
             limit_offered: Default::default(),
+            acp: Default::default(),
+            acp_window: Duration::from_secs(24 * 3600),
+        }
+    }
+
+    /// The ACP chats coool has records of under `root` (OpenCode; only while such chats may start), as ended session
+    /// rows the chat linking below then marks live.
+    fn acp_sessions(&mut self, root: Option<&Path>) -> Vec<Session> {
+        match root {
+            Some(r) => self.acp.sessions(r, self.acp_window, Provider::enabled),
+            None => Vec::new(),
         }
     }
 
@@ -247,6 +264,8 @@ impl Hub {
         }
         let mut all = self.claude.sessions();
         all.extend(self.codex.sessions());
+        let acp = self.acp_sessions(crate::chat::acp_store::root());
+        all.extend(acp);
         if self.loading && self.codex.walked() && self.claude.complete() && self.codex.complete() {
             self.loading = false;
             if let Some(c) = self.pool.cache().cloned() {
@@ -619,7 +638,7 @@ impl Hub {
         let c = match host {
             None => local(opts),
             Some(host) => {
-                let req = crate::chat::host::StartReq { opts: opts.clone(), client_name: client_name.clone(), mcp: mcp.clone(), ladder_root: ladder_root.clone(), meta: serde_json::json!({ "app_id": id }) };
+                let req = crate::chat::host::StartReq { opts: opts.clone(), client_name: client_name.clone(), mcp: mcp.clone(), ladder_root: ladder_root.clone(), meta: serde_json::json!({ "app_id": id }), acp_store: crate::chat::acp_store::root().map(std::path::Path::to_path_buf) };
                 match host.start(&req).map(|e| Chat::hosted(id, host.clone(), &e)) {
                     Ok(c) => Ok(c),
                     // The host can't take it (or didn't answer in time): the chat still starts, inside this process.
@@ -804,7 +823,7 @@ impl Hub {
         let (opts, mcp) = self.chat_setup(id, opts);
         let c = match self.host.clone().filter(|h| h.is_alive()) {
             Some(h) => {
-                let req = crate::chat::host::StartReq { opts: opts.clone(), client_name: self.client_name.clone(), mcp: mcp.clone(), ladder_root: self.ladder_root.clone(), meta: serde_json::json!({ "app_id": id }) };
+                let req = crate::chat::host::StartReq { opts: opts.clone(), client_name: self.client_name.clone(), mcp: mcp.clone(), ladder_root: self.ladder_root.clone(), meta: serde_json::json!({ "app_id": id }), acp_store: crate::chat::acp_store::root().map(std::path::Path::to_path_buf) };
                 match h.start(&req) {
                     Ok(e) => Chat::hosted(id, h, &e),
                     // The host can't take it: the chat still starts, inside this process.

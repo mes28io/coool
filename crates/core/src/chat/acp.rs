@@ -28,6 +28,7 @@ use std::collections::HashMap;
 mod launch;
 pub(crate) mod policy;
 pub(crate) mod run;
+pub mod store;
 pub mod walls;
 #[cfg(test)]
 mod tests;
@@ -102,9 +103,11 @@ struct Tool {
     ended: bool,
 }
 
-/// An ACP chat's turns as coool saw them (its CLI's session store isn't read): each prompt the person sent in this
-/// run of the chat (ids `u<n>`; not steering notes, not the turns `session/load` replayed), as (time, prompt). What
-/// rewinding its files goes by (app/src-tauri/src/rewind.rs): the checkpoint recorder snapshots at each of these.
+/// An ACP chat's turns as coool saw them (its CLI's session store isn't read): each prompt the person sent (ids
+/// `u<n>`, not steering notes), as (time, prompt); a reopened chat's earlier turns are among its events too (shown
+/// again from coool's own record, [`store::seed`]). What rewinding its files goes by when there is no record
+/// (app/src-tauri/src/rewind.rs prefers the record itself, [`store::turns`]): the checkpoint recorder snapshots at
+/// each of these.
 pub fn live_turns(evs: &[ChatEvent]) -> Vec<(u64, String)> {
     evs.iter()
         .filter_map(|e| match &e.kind {
@@ -154,15 +157,13 @@ pub(crate) struct Acp {
     /// Prompts waiting for the session (or for the running turn): (`user_message` id, text, prompt blocks).
     queue: Vec<(String, String, Value)>,
     open_failed: bool,
-    /// `session/load` is replaying the conversation: its updates are history.
+    /// A reopen (`session/resume` or `session/load`) is under way: what the agent replays meanwhile is dropped.
     loading: bool,
     in_turn: bool,
     turn_started: Option<Instant>,
     turns: u64,
     /// Text of the assistant message streaming now: (id, text).
     text: Option<(String, String)>,
-    /// A replayed user message being gathered: (id, text).
-    hist_user: Option<(String, String)>,
     segment: u64,
     tools: HashMap<String, Tool>,
     asks: HashMap<String, Ask>,
@@ -175,6 +176,16 @@ pub(crate) struct Acp {
     cost_shown: f64,
     /// A loaded session's first cost reading is its earlier turns' total: a baseline, not this turn's cost.
     cost_baseline: bool,
+    /// What the agent said it can do at `initialize`: reopen a session without replaying it (`session/resume`, which
+    /// coool prefers) or with a replay (`session/load`).
+    can_resume: bool,
+    can_load: bool,
+    /// Updates `session/load` replayed (dropped: coool's own record shows the conversation).
+    replayed: u64,
+    /// coool's own record of this chat ([`store::Recorder`]), handed to the chat's event log when it starts.
+    recorder: Option<store::Recorder>,
+    /// A reopened chat's earlier events from that record, shown first ([`store::seed`]).
+    seed: Vec<(u64, ChatEventKind)>,
 }
 
 impl Acp {
@@ -212,7 +223,6 @@ impl Acp {
             turn_started: None,
             turns: 0,
             text: None,
-            hist_user: None,
             segment: 0,
             tools: HashMap::new(),
             asks: HashMap::new(),
@@ -222,7 +232,25 @@ impl Acp {
             cost_now: 0.0,
             cost_shown: 0.0,
             cost_baseline: opts.resume.is_some(),
+            can_resume: false,
+            can_load: false,
+            replayed: 0,
+            recorder: None,
+            seed: Vec::new(),
         }
+    }
+
+    /// coool's own record of the chat (APP_SPEC "Ladder 3.9"): `record`, the store's record of a reopened session
+    /// (its prompt numbers go on from there, so no id repeats); `seed`, its logged events, shown first; `recorder`
+    /// keeps recording.
+    pub fn recorded(mut self, record: Option<&store::Record>, seed: Vec<(u64, ChatEventKind)>, recorder: Option<store::Recorder>) -> Self {
+        if let Some(r) = record {
+            self.user_n = self.user_n.max(r.users);
+            self.turns = self.turns.max(r.users);
+        }
+        self.seed = seed;
+        self.recorder = recorder;
+        self
     }
 
     /// The chat stays in plan mode (OpenCode, phase 1): it is put there before its first prompt (a failure to do so
@@ -315,10 +343,20 @@ impl Acp {
             p["_meta"] = json!({"antigravity": {"systemPrompt": {"append": text}}});
         }
         match self.resume.clone() {
+            // Reopening never falls back to a new session: without a way to reopen it, the chat says so and ends.
             Some(id) => {
                 p["sessionId"] = json!(id);
+                // Whatever the agent replays (`session/load` does) is dropped: the conversation shown is coool's own
+                // record of it, so no turn appears twice.
                 self.loading = true;
-                self.request("session/load", p, Req::Open, o);
+                if self.can_resume {
+                    self.request("session/resume", p, Req::Open, o);
+                } else if self.can_load {
+                    self.request("session/load", p, Req::Open, o);
+                } else {
+                    let name = self.flavor.name();
+                    self.fail_open(&format!("this version of {name} can't reopen a saved session (it offers neither session/resume nor session/load)"), o);
+                }
             }
             None => self.request("session/new", p, Req::Open, o),
         }
@@ -413,24 +451,19 @@ impl Acp {
         }
     }
 
-    fn flush_user(&mut self, o: &mut Out) {
-        if let Some((id, text)) = self.hist_user.take() {
-            let (t, attachments) = crate::attach::split_markers(&text);
-            o.ev(ChatEventKind::UserMessage { id, text: t, steer: false, note_id: None, attachments });
-        }
-    }
-
     fn message_id(&mut self, u: &Value) -> String {
         match u["messageId"].as_str() {
             Some(m) => m.to_string(),
-            None => format!("{}-t{}-m{}", if self.loading { "h" } else { "a" }, self.turns, self.segment),
+            None => format!("a-t{}-m{}", self.turns, self.segment),
         }
     }
 
     fn on_update(&mut self, u: &Value, o: &mut Out) {
         let kind = u["sessionUpdate"].as_str().unwrap_or("");
-        if kind != "user_message_chunk" {
-            self.flush_user(o);
+        // A reopened session's replay: coool shows its own record instead (settings and usage still count).
+        if self.loading && matches!(kind, "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk" | "tool_call" | "tool_call_update" | "plan") {
+            self.replayed += 1;
+            return;
         }
         match kind {
             "agent_message_chunk" => {
@@ -443,35 +476,18 @@ impl Acp {
                     self.flush_text(o);
                 }
                 self.text.get_or_insert_with(|| (id.clone(), String::new())).1.push_str(&text);
-                if !self.loading {
-                    o.ev(ChatEventKind::TextDelta { message_id: id, text, parent_tool_id: None });
-                }
+                o.ev(ChatEventKind::TextDelta { message_id: id, text, parent_tool_id: None });
             }
             "agent_thought_chunk" => {
                 let text = chunk_text(&u["content"]);
-                if text.is_empty() || self.loading {
+                if text.is_empty() {
                     return;
                 }
                 let id = format!("{}-thinking", self.message_id(u));
                 o.ev(ChatEventKind::ThinkingDelta { message_id: id, text, parent_tool_id: None });
             }
-            "user_message_chunk" => {
-                // Live, the prompt was echoed when it was sent; replayed, it is the conversation's.
-                if !self.loading {
-                    return;
-                }
-                let text = chunk_text(&u["content"]);
-                let id = u["messageId"].as_str().map(str::to_string);
-                match &mut self.hist_user {
-                    Some((hid, t)) if id.as_ref().is_none_or(|i| i == hid) => t.push_str(&text),
-                    _ => {
-                        self.flush_text(o);
-                        self.flush_user(o);
-                        self.user_n += 1;
-                        self.hist_user = Some((id.unwrap_or_else(|| format!("h{}", self.user_n)), text));
-                    }
-                }
-            }
+            // The prompt was shown when it was sent (and a replay's are dropped above).
+            "user_message_chunk" => {}
             "tool_call" | "tool_call_update" => self.on_tool(u, o),
             "plan" => {
                 self.flush_text(o);
@@ -551,7 +567,7 @@ impl Acp {
         let status = t.call["status"].as_str().unwrap_or("pending").to_string();
         let done = matches!(status.as_str(), "completed" | "failed");
         // OpenCode announces a call `pending` before its input is known: it is shown once it runs (or is asked about).
-        if !t.started && (status != "pending" || done || self.loading) {
+        if !t.started && (status != "pending" || done) {
             self.start_tool(&id, o);
         }
         if done {
@@ -585,6 +601,11 @@ impl Acp {
         if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
             let msg = error_text(err);
             match kind {
+                // A reopen that failed says so plainly; nothing new is started in its place.
+                Req::Open if self.resume.is_some() => {
+                    let name = self.flavor.name();
+                    self.fail_open(&format!("{name} couldn't reopen this chat's session ({msg}). coool started nothing in its place: start a new chat in this folder to go on."), o)
+                }
                 Req::Init | Req::Open => self.fail_open(&msg, o),
                 // A plan-only chat that can't be put in plan mode sends nothing.
                 Req::Setup(what) if self.plan_only && what == "set the mode" => self.fail_open(&format!("{} couldn't switch to plan mode: {msg}", self.flavor.name()), o),
@@ -612,11 +633,14 @@ impl Acp {
         match kind {
             Req::Init => {
                 self.cli_version = r["agentInfo"]["version"].as_str().map(str::to_string);
+                let caps = &r["agentCapabilities"];
+                self.can_resume = caps["sessionCapabilities"]["resume"].is_object();
+                self.can_load = caps["loadSession"].as_bool() == Some(true);
                 self.open(o);
             }
             Req::Open => {
-                self.flush_user(o);
-                self.flush_text(o);
+                self.text = None;
+                self.tools.clear();
                 self.loading = false;
                 self.session = r["sessionId"].as_str().map(str::to_string).or(self.resume.clone());
                 if let Some((port, pw)) = self.verify.clone() {
@@ -1063,6 +1087,14 @@ fn answer_value(s: &Value, picked: &[String]) -> Option<Value> {
 }
 
 impl Backend for Acp {
+    fn take_seed(&mut self) -> Vec<(u64, ChatEventKind)> {
+        std::mem::take(&mut self.seed)
+    }
+
+    fn take_recorder(&mut self) -> Option<store::Recorder> {
+        self.recorder.take()
+    }
+
     fn start(&mut self, o: &mut Out) {
         let caps = json!({"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false, "elicitation": {"form": {}}});
         let info = json!({"name": crate::origin::CLIENT_NAME, "title": "coool", "version": env!("CARGO_PKG_VERSION")});

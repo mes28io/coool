@@ -50,7 +50,9 @@ fn replay(b: &mut Acp, fixture: &str) -> (Vec<ChatEventKind>, Vec<Value>) {
             let is_response = v.get("method").is_none() && !v["id"].is_null();
             if is_response {
                 let Some(method) = sample_req.get(&v["id"].to_string()) else { continue };
-                let Some(i) = outstanding.iter().position(|(_, m)| m == method) else { continue };
+                // A sample's `session/load` answer stands for coool's `session/resume` (both answer `{configOptions}`).
+                let same = |m: &str| m == method || (method == "session/load" && m == "session/resume");
+                let Some(i) = outstanding.iter().position(|(_, m)| same(m)) else { continue };
                 let (id, _) = outstanding.remove(i);
                 let mut v = v.clone();
                 v["id"] = json!(id);
@@ -154,25 +156,38 @@ fn fixture_opencode_permission_refused_by_policy() {
     assert_eq!(turn_ends(&evs), vec![true]);
 }
 
-/// OpenCode: `session/load` replays the conversation (shown as finished messages, no deltas), then plan mode, a
-/// streamed turn with thinking, and a cancel.
+/// OpenCode reopens a session with `session/resume` when it offers it (1.17 to 1.19 do: `sessionCapabilities.resume`),
+/// else `session/load`; whatever it replays is dropped (the conversation shown is coool's own record of it), then
+/// plan mode, a streamed turn with thinking, and a cancel.
 #[test]
 fn fixture_opencode_load_and_cancel() {
-    let mut o = opts("/private/tmp/cp-oc");
-    o.resume = Some("ses_d9ba88ec8ffee4kPLweqjr0BV3".into());
-    let mut b = Acp::new(Flavor::OpenCode, &o, &[]);
-    let (evs, writes) = replay(&mut b, include_str!("fixtures/opencode-acp-list-load-cancel.jsonl"));
-    assert_eq!(writes[1]["method"], "session/load");
-    assert_eq!(writes[1]["params"]["sessionId"], "ses_d9ba88ec8ffee4kPLweqjr0BV3");
-    // History, before the first ready.
+    let sample = include_str!("fixtures/opencode-acp-list-load-cancel.jsonl");
+    let no_resume = sample.replacen(r#""sessionCapabilities": {"close": {}, "fork": {}, "list": {}, "resume": {}}"#, r#""sessionCapabilities": {"close": {}, "fork": {}, "list": {}}"#, 1);
+    assert_ne!(no_resume, sample);
+    for (fixture, method) in [(sample, "session/resume"), (no_resume.as_str(), "session/load")] {
+        let mut o = opts("/private/tmp/cp-oc");
+        o.resume = Some("ses_d9ba88ec8ffee4kPLweqjr0BV3".into());
+        let mut b = Acp::new(Flavor::OpenCode, &o, &[]);
+        let (evs, writes) = replay(&mut b, fixture);
+        assert_eq!(writes[1]["method"], method);
+        assert_eq!(writes[1]["params"]["sessionId"], "ses_d9ba88ec8ffee4kPLweqjr0BV3");
+        assert!(!writes.iter().any(|w| w["method"] == "session/new"), "a reopen never starts a new session");
+        fixture_opencode_reopened(&evs, &writes, b.replayed);
+    }
+}
+
+fn fixture_opencode_reopened(evs: &[ChatEventKind], writes: &[Value], replayed: u64) {
+    // Nothing of the replay shows: no prompt, reply or tool before the first ready (nor after it: the turn has none).
     let ready_at = evs.iter().position(|e| matches!(e, ChatEventKind::Ready { .. })).unwrap();
     let hist = &evs[..ready_at];
-    let users: Vec<&str> = hist.iter().filter_map(|e| if let ChatEventKind::UserMessage { text, .. } = e { Some(text.as_str()) } else { None }).collect();
-    assert_eq!(users, ["Use the bash tool to run: ls . Then say done in one word."]);
-    assert_eq!(tool_starts(hist).len(), 1);
-    assert_eq!(tool_ends(hist), vec![(true, "note.txt\n".to_string())]);
-    assert_eq!(texts(hist), (String::new(), vec!["Done".to_string()]));
-    assert!(!hist.iter().any(|e| matches!(e, ChatEventKind::State { .. } | ChatEventKind::TurnEnd { .. })));
+    assert!(!hist.iter().any(|e| matches!(e, ChatEventKind::UserMessage { .. } | ChatEventKind::AssistantMessage { .. } | ChatEventKind::ToolStart { .. } | ChatEventKind::ToolEnd { .. } | ChatEventKind::TextDelta { .. })), "{hist:?}");
+    assert_eq!(replayed, 4, "the sample's replay: a prompt, a call and its update, a reply");
+    // The only prompt shown is the one sent now; the replayed one and its reply never appear.
+    let users: Vec<(String, String)> = evs.iter().filter_map(|e| if let ChatEventKind::UserMessage { id, text, .. } = e { Some((id.clone(), text.clone())) } else { None }).collect();
+    assert_eq!(users.len(), 1, "{users:?}");
+    assert_eq!(users[0].0, "u1");
+    assert!(!users[0].1.contains("bash tool"));
+    assert!(!evs.iter().any(|e| matches!(e, ChatEventKind::AssistantMessage { text, .. } if text == "Done")));
     // The live turn.
     let (_, model, mode, _, _) = last_ready(&evs);
     assert_eq!((model.as_str(), mode.as_str()), ("opencode-go/deepseek-v4.1-flash", "plan"));
@@ -227,10 +242,12 @@ fn fixture_agy_load_and_cancel() {
     o.resume = Some("1b8f1a30-d93c-4fdd-9845-eb649e94be07".into());
     let mut b = Acp::new(Flavor::Antigravity, &o, &[]);
     let (evs, writes) = replay(&mut b, include_str!("fixtures/agy-acp-list-load-cancel.jsonl"));
+    // agy offers `session/resume` too; whatever it replays is dropped (coool's record shows the conversation).
+    assert_eq!(writes[1]["method"], "session/resume");
     let ready_at = evs.iter().position(|e| matches!(e, ChatEventKind::Ready { .. })).unwrap();
     let hist = &evs[..ready_at];
-    assert!(hist.iter().any(|e| matches!(e, ChatEventKind::UserMessage { text, .. } if text.starts_with("Use your run_command"))));
-    assert_eq!(tool_ends(hist).len(), 1);
+    assert!(!hist.iter().any(|e| matches!(e, ChatEventKind::UserMessage { .. } | ChatEventKind::ToolStart { .. } | ChatEventKind::ToolEnd { .. } | ChatEventKind::AssistantMessage { .. })), "{hist:?}");
+    assert!(b.replayed > 0);
     let (_, model, mode, _, _) = last_ready(&evs);
     assert_eq!((model.as_str(), mode.as_str()), ("gemini-4-hydrogen-low", "plan"));
     let live = &evs[ready_at..];
@@ -310,17 +327,38 @@ fn stop_reasons_and_errors_end_the_turn() {
 
 #[test]
 fn open_failures() {
-    // session/load of a session the agent doesn't have.
+    // A reopen of a session the agent doesn't have: said plainly, nothing new started in its place.
+    let failed = |o: &Out| o.events.iter().find_map(|e| if let ChatEventKind::OpenFailed { error, reason, cli_version, resumed, unsent } = e { Some((error.clone(), *reason, cli_version.clone(), *resumed, unsent.len())) } else { None }).unwrap();
     let mut b = Acp::new(Flavor::OpenCode, &ChatOptions { resume: Some("ses_gone".into()), ..opts("/tmp") }, &[]);
     let mut o = Out::default();
     b.start(&mut o);
     b.send("held", &[], &mut o).unwrap();
-    b.on_line(r#"{"jsonrpc":"2.0","id":1,"result":{"agentInfo":{"version":"1.17.18"}}}"#, &mut o);
+    b.on_line(r#"{"jsonrpc":"2.0","id":1,"result":{"agentCapabilities":{"loadSession":true},"agentInfo":{"version":"1.17.18"}}}"#, &mut o);
     b.on_line(r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32002,"message":"Session not found: ses_gone"}}"#, &mut o);
-    let f = o.events.iter().find_map(|e| if let ChatEventKind::OpenFailed { error, reason, cli_version, resumed, unsent } = e { Some((error.clone(), *reason, cli_version.clone(), *resumed, unsent.len())) } else { None }).unwrap();
-    assert_eq!(f, ("Session not found: ses_gone".to_string(), OpenFailure::NotFound, Some("1.17.18".to_string()), true, 1));
+    let f = failed(&o);
+    assert_eq!(f.0, "OpenCode couldn't reopen this chat's session (Session not found: ses_gone). coool started nothing in its place: start a new chat in this folder to go on.");
+    assert_eq!((f.1, f.2, f.3, f.4), (OpenFailure::NotFound, Some("1.17.18".to_string()), true, 1));
     assert!(o.close);
     assert!(b.send("again", &[], &mut o).is_err());
+    assert!(!o.writes.iter().any(|w| w.contains("session/new")));
+    // OpenCode 1.19's answer for a session it doesn't have (`session/resume`): a service failure, also plain.
+    let mut b = Acp::new(Flavor::OpenCode, &ChatOptions { resume: Some("ses_gone".into()), ..opts("/tmp") }, &[]);
+    let mut o = Out::default();
+    b.start(&mut o);
+    b.on_line(r#"{"jsonrpc":"2.0","id":1,"result":{"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{}}},"agentInfo":{"version":"1.19.6"}}}"#, &mut o);
+    assert!(o.writes[1].contains("\"session/resume\""));
+    b.on_line(r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"OpenCode service failure","data":{"service":"session"}}}"#, &mut o);
+    let f = failed(&o);
+    assert!(f.0.starts_with("OpenCode couldn't reopen this chat's session (OpenCode service failure)"), "{}", f.0);
+    assert!(f.3 && o.close && !o.writes.iter().any(|w| w.contains("session/new")));
+    // An agent that offers no way to reopen: the chat says so before asking anything.
+    let mut b = Acp::new(Flavor::OpenCode, &ChatOptions { resume: Some("ses_x".into()), ..opts("/tmp") }, &[]);
+    let mut o = Out::default();
+    b.start(&mut o);
+    b.on_line(r#"{"jsonrpc":"2.0","id":1,"result":{"agentInfo":{"version":"0.1"}}}"#, &mut o);
+    let f = failed(&o);
+    assert!(f.0.contains("can't reopen a saved session") && f.3, "{}", f.0);
+    assert_eq!(o.writes.len(), 1, "only the initialize: {:?}", o.writes);
     // Gone before any session: the prompts held say so.
     let mut b = Acp::new(Flavor::Antigravity, &opts("/tmp"), &[]);
     let mut o = Out::default();
@@ -807,7 +845,12 @@ fn run_standin(flavor: Flavor) {
     let cwd = dir.canonicalize().unwrap().to_string_lossy().to_string();
     let args = |_: ()| vec![standin(), "--flavor".to_string(), tag.to_string(), "--store".to_string(), store.to_string_lossy().to_string()];
     let o = ChatOptions { model: Some(if flavor == Flavor::OpenCode { "standin/large" } else { "standin-high" }.into()), ..opts(&cwd) };
-    let mut c = Chat::spawn(1, Provider::Codex, &cwd, "python3", &args(()), &[], None, Box::new(Acp::new(flavor, &o, &[]))).unwrap();
+    // coool's own record of the chat (APP_SPEC "Ladder 3.9"), in this run's folder.
+    let records = base.join("records");
+    let provider = flavor.provider();
+    let recorder = || Some(store::Recorder::new(&records, provider, &cwd, true));
+    let b = Acp::new(flavor, &o, &[]).recorded(None, Vec::new(), recorder());
+    let mut c = Chat::spawn(1, Provider::Codex, &cwd, "python3", &args(()), &[], None, Box::new(b)).unwrap();
     let evs = wait_for(&c, "ready", 10, |e| e.iter().any(|e| matches!(&e.kind, ChatEventKind::Ready { model, .. } if model.ends_with("large") || model.ends_with("high"))));
     let sid = last_ready(&kinds(&evs)).0;
 
@@ -864,16 +907,35 @@ fn run_standin(flavor: Flavor) {
     c.stop();
     wait_for(&c, "the exit", 10, |e| e.iter().any(|e| matches!(e.kind, ChatEventKind::Exited { .. })));
 
-    // Loaded again: the conversation comes back as history.
+    // Recorded: every prompt, once, with the wall and the session.
+    let rec = store::lookup(&records, provider, &sid).expect("coool's record of the chat");
+    assert_eq!((rec.users, rec.turns, rec.build, rec.cwd.as_str(), rec.title.as_str()), (7, 7, true, cwd.as_str(), "say hello"));
+    let logged = store::turns(&records, provider, &sid);
+    assert_eq!(logged.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(), ["say hello", "read the note", "edit inside", "edit outside", "execute ls", "ask me", "cancel me"]);
+
+    // Reopened (OpenCode: `session/resume`, no replay; agy: `session/load`, its replay dropped): the conversation shown
+    // is coool's record, first and once; nothing the agent replays shows; the prompt numbers go on.
     let o = ChatOptions { resume: Some(sid.clone()), ..opts(&cwd) };
-    let mut c = Chat::spawn(2, Provider::Codex, &cwd, "python3", &args(()), &[], None, Box::new(Acp::new(flavor, &o, &[]))).unwrap();
-    let evs = wait_for(&c, "the load", 10, |e| e.iter().any(|e| matches!(e.kind, ChatEventKind::Ready { .. })));
+    let seed = store::seed(&records, provider, &sid);
+    let b = Acp::new(flavor, &o, &[]).recorded(Some(&rec), seed, recorder());
+    let mut c = Chat::spawn(2, Provider::Codex, &cwd, "python3", &args(()), &[], None, Box::new(b)).unwrap();
+    let evs = wait_for(&c, "the reopen", 10, |e| e.iter().any(|e| matches!(e.kind, ChatEventKind::Ready { .. })));
+    let seeded = c.handle().seeded();
+    assert!(seeded > 7 && c.info().seeded == seeded);
+    assert!(evs[..seeded as usize].iter().all(|e| e.seq <= seeded));
+    assert!(matches!(&evs[seeded as usize - 1].kind, ChatEventKind::Notice { text, .. } if text.starts_with("Reopened this")));
     let k = kinds(&evs);
     let users: Vec<String> = k.iter().filter_map(|e| if let ChatEventKind::UserMessage { text, .. } = e { Some(text.clone()) } else { None }).collect();
-    assert_eq!(users.first().map(String::as_str), Some("say hello"), "{users:?}");
-    assert!(users.iter().any(|u| u == "edit inside"));
-    assert!(texts(&k).1.iter().any(|m| m == "Hello from the stand-in."));
+    assert_eq!(users, ["say hello", "read the note", "edit inside", "edit outside", "execute ls", "ask me", "cancel me"], "each earlier prompt once");
+    assert_eq!(texts(&k).1.iter().filter(|m| *m == "Hello from the stand-in.").count(), 1);
     assert_eq!(last_ready(&k).0, sid);
+    assert_eq!(live_turns(&evs).len(), 7, "rewind's turns from the events: the earlier ones too");
+    c.send("say hello again").unwrap();
+    let evs = wait_for(&c, "the turn after the reopen", 10, |e| e.iter().filter(|e| e.seq > seeded && matches!(e.kind, ChatEventKind::TurnEnd { .. })).count() == 1);
+    assert!(evs.iter().any(|e| matches!(&e.kind, ChatEventKind::UserMessage { id, text, .. } if id == "u8" && text == "say hello again")));
+    let rec = store::lookup(&records, provider, &sid).unwrap();
+    assert_eq!((rec.users, rec.opens), (8, 2));
+    assert_eq!(store::turns(&records, provider, &sid).len(), 8, "the record keeps no earlier turn twice");
 
     // An error exit: the CLI's words, then `exited`.
     c.send("error exit").unwrap();
@@ -992,8 +1054,11 @@ fn real_turns(flavor: Flavor, model: &str) -> (String, String) {
     let evs = wait_for(&c, "the load", 60, |e| e.iter().any(|e| matches!(e.kind, ChatEventKind::Ready { .. })));
     let k = kinds(&evs);
     let users = k.iter().filter(|e| matches!(e, ChatEventKind::UserMessage { .. })).count();
-    eprintln!("-- load: {users} user messages and {} tool calls replayed; ready as {}", tool_starts(&k).len(), last_ready(&k).0);
-    assert!(users >= 4, "the session can be loaded again");
+    eprintln!("-- reopen: {users} user messages and {} tool calls shown; ready as {}", tool_starts(&k).len(), last_ready(&k).0);
+    // Reopened (`session/resume` where offered, else `session/load` with its replay dropped): the same session, and
+    // nothing of the agent's replay shown (coool's own record shows the conversation).
+    assert_eq!(last_ready(&k).0, sid, "the session can be reopened");
+    assert_eq!((users, tool_starts(&k).len()), (0, 0), "no replayed turn shows");
     c.stop();
     wait_for(&c, "the exit", 15, |e| e.iter().any(|e| matches!(e.kind, ChatEventKind::Exited { .. })));
     (sid, cwd)
@@ -1216,6 +1281,73 @@ fn real_opencode_build_chat_inside_the_walls() {
     assert_eq!(del, "200", "the session was deleted");
 }
 
+/// Phase 3 (APP_SPEC "Ladder 3.9") with the real OpenCode inside coool's walls (sandbox Mac, `COOOL_ACP_CHATS=1`): a
+/// build chat is told a code word and closed; reopened from coool's record alone it comes back in the same
+/// `workspace-write` wall and mode, on the same session (`session/resume` on 1.19), shows its earlier turn once (from
+/// the record, none replayed), and still knows the word; a session OpenCode doesn't have fails plainly, with nothing
+/// new started. The scratch folder, the records and the session go afterwards.
+#[test]
+#[ignore = "drives the real `opencode acp` inside coool's walls, twice (sandbox Mac; needs the built coool, a login and COOOL_ACP_CHATS=1)"]
+fn real_opencode_chat_reopens_inside_the_walls() {
+    let exe = wall_exe();
+    assert!(exe.exists(), "build coool first: {}", exe.display());
+    assert_eq!(std::env::var("COOOL_ACP_CHATS").as_deref(), Ok("1"), "run with COOOL_ACP_CHATS=1 (the wrappers check it)");
+    let cwd = real_dir("opencode-reopen");
+    let records = std::path::PathBuf::from(format!("{cwd}-records"));
+    store::set_root(records.clone());
+    assert_eq!(store::root(), Some(records.as_path()), "run this test on its own (the record store is set once per process)");
+    let model = std::env::var("COOOL_TEST_OPENCODE_MODEL").unwrap_or_else(|_| "opencode-go/deepseek-v4.1-flash".into());
+    let o = ChatOptions { provider: Provider::OpenCode, model: Some(model.clone()), permission_mode: Some("build".into()), ..opts(&cwd) };
+    let (backend, program, args, env) = Chat::launch_acp(Flavor::OpenCode, &o, &[], Some(&exe)).unwrap();
+    let mut c = Chat::spawn(1, Provider::OpenCode, &cwd, &program, &args, &env, None, backend).unwrap();
+    let evs = wait_for(&c, "ready", 120, |e| e.iter().any(|e| matches!(&e.kind, ChatEventKind::Ready { permission_mode, .. } if permission_mode == "build")));
+    let sid = last_ready(&kinds(&evs)).0;
+    c.send("Remember this code word: quokka. Reply with only the word ok.").unwrap();
+    wait_for(&c, "the first turn", 300, |e| turns_done(e) >= 1);
+    c.stop();
+    wait_for(&c, "the exit", 15, |e| e.iter().any(|e| matches!(e.kind, ChatEventKind::Exited { .. })));
+    let rec = store::lookup(&records, Provider::OpenCode, &sid).expect("coool recorded the chat");
+    assert!(rec.build && rec.users == 1, "{rec:?}");
+
+    // Reopened with no mode asked: the record decides the wall and mode.
+    let o = ChatOptions { provider: Provider::OpenCode, resume: Some(sid.clone()), ..opts(&cwd) };
+    let (backend, program, args, env) = Chat::launch_acp(Flavor::OpenCode, &o, &[], Some(&exe)).unwrap();
+    assert_eq!(args[1], "workspace-write", "the same wall");
+    let port = args[9].clone();
+    let pw = env.iter().find(|(k, _)| k == "OPENCODE_SERVER_PASSWORD").unwrap().1.clone();
+    let mut c = Chat::spawn(2, Provider::OpenCode, &cwd, &program, &args, &env, None, backend).unwrap();
+    let evs = wait_for(&c, "the reopen", 120, |e| e.iter().any(|e| matches!(&e.kind, ChatEventKind::Ready { session_id, .. } if *session_id == sid)));
+    dump(&evs);
+    let seeded = c.handle().seeded();
+    let users = |evs: &[ChatEvent]| evs.iter().filter(|e| matches!(e.kind, ChatEventKind::UserMessage { .. })).count();
+    assert_eq!(users(&evs), 1, "the earlier prompt once, from coool's record");
+    assert!(evs.iter().filter(|e| e.seq > seeded).all(|e| !matches!(e.kind, ChatEventKind::UserMessage { .. } | ChatEventKind::AssistantMessage { .. })), "nothing replayed");
+    assert_eq!(last_ready(&kinds(&evs)).2, "build", "the same mode");
+    c.send("What was the code word? Reply with only that word.").unwrap();
+    let evs = wait_for(&c, "the turn after the reopen", 300, |e| e.iter().filter(|e| e.seq > seeded && matches!(e.kind, ChatEventKind::TurnEnd { .. })).count() >= 1);
+    let after: Vec<ChatEvent> = evs.into_iter().filter(|e| e.seq > seeded).collect();
+    dump(&after);
+    assert!(texts(&kinds(&after)).1.join(" ").to_lowercase().contains("quokka"), "the same OpenCode session (it remembers)");
+    assert_eq!(store::turns(&records, Provider::OpenCode, &sid).len(), 2);
+
+    // A session OpenCode doesn't have: said plainly, nothing new started.
+    let o = ChatOptions { provider: Provider::OpenCode, resume: Some("ses_coooltestnotthere".into()), ..opts(&cwd) };
+    let (backend, program, args, env) = Chat::launch_acp(Flavor::OpenCode, &o, &[], Some(&exe)).unwrap();
+    assert_eq!(args[1], "read-only", "no record: read-only");
+    let bad = Chat::spawn(3, Provider::OpenCode, &cwd, &program, &args, &env, None, backend).unwrap();
+    let evs = wait_for(&bad, "the refusal", 120, |e| e.iter().any(|e| matches!(e.kind, ChatEventKind::OpenFailed { .. })));
+    dump(&evs);
+    assert!(evs.iter().any(|e| matches!(&e.kind, ChatEventKind::OpenFailed { resumed: true, error, .. } if error.starts_with("OpenCode couldn't reopen"))));
+    assert!(!evs.iter().any(|e| matches!(e.kind, ChatEventKind::Ready { .. })), "no new session in its place");
+
+    let del = curl("DELETE", &format!("http://127.0.0.1:{port}/session/{sid}"), Some(&pw));
+    c.stop();
+    wait_for(&c, "the exit", 15, |e| e.iter().any(|e| matches!(e.kind, ChatEventKind::Exited { .. })));
+    let _ = std::fs::remove_dir_all(&cwd);
+    let _ = std::fs::remove_dir_all(&records);
+    assert_eq!(del, "200", "the session was deleted");
+}
+
 /// The peer review's attacks through the real OpenCode build chat and its `run` tool (sandbox Mac, `COOOL_ACP_CHATS=1`):
 /// a project with a dummy `.env`, a folder holding `AGENTS.md` and git's hooks folder moved into it
 /// (`core.hooksPath`); a second chat (plan) open at the same time. One command tries to read the `.env`, move the
@@ -1308,4 +1440,51 @@ fn live_turns_are_the_prompts_sent_in_this_run() {
     ];
     assert_eq!(live_turns(&evs), vec![(3000, "first".to_string()), (8000, "second".to_string())]);
     assert!(live_turns(&[]).is_empty());
+}
+
+fn record(build: bool, mode: &str, users: u64) -> store::Record {
+    store::Record { provider: Provider::OpenCode, session_id: "s1".into(), cwd: "/tmp".into(), title: String::new(), created_ms: 1, updated_ms: 1, build, mode: mode.into(), model: String::new(), users, turns: users, opens: 1, log_full: false }
+}
+
+/// A reopened OpenCode chat keeps the wall it was started in (APP_SPEC "Ladder 3.9"), and its last mode unless one is
+/// asked for; a chat started read-only never comes back in build; a reopen coool has no record of runs read-only.
+#[test]
+fn a_reopened_chat_keeps_its_wall_and_mode() {
+    use crate::chat::acp_wall;
+    let s = |m: &str| Some(m.to_string());
+    // New chats: as asked.
+    assert_eq!(acp_wall("", None, false), Ok((false, None)));
+    assert_eq!(acp_wall("plan", None, false), Ok((false, s("plan"))));
+    assert_eq!(acp_wall("build", None, false), Ok((true, s("build"))));
+    // A build chat comes back in its workspace-write wall, in the mode it was last in (or the one asked for).
+    assert_eq!(acp_wall("", Some(&record(true, "build", 3)), true), Ok((true, s("build"))));
+    assert_eq!(acp_wall("", Some(&record(true, "plan", 3)), true), Ok((true, s("plan"))));
+    assert_eq!(acp_wall("plan", Some(&record(true, "build", 3)), true), Ok((true, s("plan"))));
+    assert_eq!(acp_wall("", Some(&record(true, "", 3)), true), Ok((true, None)));
+    // A plan chat comes back read-only, in plan, whatever is asked (build is refused by name).
+    assert_eq!(acp_wall("", Some(&record(false, "plan", 3)), true), Ok((false, s("plan"))));
+    assert_eq!(acp_wall("", Some(&record(false, "build", 3)), true), Ok((false, None)), "a mode the wall can't hold isn't taken from the record");
+    assert!(acp_wall("build", Some(&record(false, "plan", 3)), true).unwrap_err().contains("started read-only"));
+    // No record: read-only, in plan; build refused.
+    assert_eq!(acp_wall("", None, true), Ok((false, s("plan"))));
+    assert!(acp_wall("build", None, true).is_err());
+}
+
+/// The reopened chat shows its record first, and its ids go on from the record's prompt numbers, so nothing it sends
+/// now repeats an earlier id.
+#[test]
+fn a_reopened_chats_ids_go_on() {
+    let seed = vec![(10, ChatEventKind::UserMessage { id: "u5".into(), text: "earlier".into(), steer: false, note_id: None, attachments: Vec::new() })];
+    let mut b = Acp::new(Flavor::OpenCode, &ChatOptions { resume: Some("s1".into()), ..opts("/tmp") }, &[]).recorded(Some(&record(false, "plan", 5)), seed.clone(), None);
+    assert_eq!(b.take_seed(), seed);
+    assert!(b.take_seed().is_empty() && b.take_recorder().is_none());
+    let mut o = Out::default();
+    b.start(&mut o);
+    b.send("now", &[], &mut o).unwrap();
+    assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::UserMessage { id, .. } if id == "u6")));
+    // A message without its own id gets one numbered past the earlier turns.
+    b.on_line(r#"{"jsonrpc":"2.0","id":1,"result":{"agentCapabilities":{"loadSession":true},"agentInfo":{"version":"1"}}}"#, &mut o);
+    b.on_line(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1","modes":{"currentModeId":"plan","availableModes":[]}}}"#, &mut o);
+    b.on_line(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}}}}"#, &mut o);
+    assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::TextDelta { message_id, .. } if message_id == "a-t6-m0")), "{:?}", o.events);
 }
