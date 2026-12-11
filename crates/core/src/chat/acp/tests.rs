@@ -1488,3 +1488,50 @@ fn a_reopened_chats_ids_go_on() {
     b.on_line(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}}}}"#, &mut o);
     assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::TextDelta { message_id, .. } if message_id == "a-t6-m0")), "{:?}", o.events);
 }
+
+/// A reopened chat's recorded mode counts only once OpenCode has said yes (APP_SPEC "Ladder 3.9"): until then the held
+/// prompt waits, the mode isn't shown, and any permission request is refused; a no ends the reopen plainly.
+#[test]
+fn a_reopened_chats_mode_waits_for_the_agents_yes() {
+    let modes = |o: &Out| o.events.iter().filter_map(|e| if let ChatEventKind::Ready { permission_mode, .. } = e { Some(permission_mode.clone()) } else { None }).collect::<Vec<_>>();
+    let reopen = || {
+        let mut b = Acp::new(Flavor::OpenCode, &ChatOptions { resume: Some("ses_1".into()), permission_mode: Some("plan".into()), ..opts("/tmp") }, &[]);
+        let mut o = Out::default();
+        b.start(&mut o);
+        b.send("held", &[], &mut o).unwrap();
+        b.on_line(r#"{"jsonrpc":"2.0","id":1,"result":{"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{}}},"agentInfo":{"version":"1.19.6"}}}"#, &mut o);
+        b.on_line(r#"{"jsonrpc":"2.0","id":2,"result":{"modes":{"currentModeId":"build","availableModes":[{"id":"build","name":"build"},{"id":"plan","name":"plan"}]}}}"#, &mut o);
+        (b, o)
+    };
+    let set_id = |o: &Out| serde_json::from_str::<Value>(o.writes.iter().find(|w| w.contains("session/set_mode")).expect("set_mode sent")).unwrap()["id"].clone();
+    let (mut b, mut o) = reopen();
+    assert!(o.writes.iter().any(|w| w.contains("\"session/set_mode\"") && w.contains("\"plan\"")), "{:?}", o.writes);
+    assert!(!modes(&o).contains(&"plan".to_string()), "plan shown before OpenCode said yes: {:?}", modes(&o));
+    assert!(!o.writes.iter().any(|w| w.contains("session/prompt")));
+    // A permission request before the yes: refused.
+    b.on_line(r#"{"jsonrpc":"2.0","id":9,"method":"session/request_permission","params":{"sessionId":"ses_1","toolCall":{"toolCallId":"t1","kind":"edit","title":"a.txt","rawInput":{"filepath":"/tmp/a.txt"}},"options":[{"optionId":"once","kind":"allow_once","name":"Allow"},{"optionId":"reject","kind":"reject_once","name":"Reject"}]}}"#, &mut o);
+    assert!(o.writes.last().unwrap().contains("\"cancelled\""), "{:?}", o.writes.last());
+    // No: the reopen fails plainly and nothing is sent.
+    let id = set_id(&o);
+    b.on_line(&json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": "no such mode"}}).to_string(), &mut o);
+    let failed = o.events.iter().find_map(|e| if let ChatEventKind::OpenFailed { error, .. } = e { Some(error.clone()) } else { None }).expect("open failed");
+    assert!(failed.contains("couldn't reopen this chat in plan mode (no such mode)"), "{failed}");
+    assert!(!o.writes.iter().any(|w| w.contains("session/prompt")));
+    // Yes: the mode is shown, then the held prompt goes.
+    let (mut b, mut o) = reopen();
+    let id = set_id(&o);
+    b.on_line(&json!({"jsonrpc": "2.0", "id": id, "result": {}}).to_string(), &mut o);
+    assert_eq!(modes(&o).last().map(String::as_str), Some("plan"));
+    assert!(o.writes.last().unwrap().contains("session/prompt"));
+}
+
+/// A reopen in another folder than the chat was recorded in is refused.
+#[test]
+fn a_reopen_keeps_its_folder() {
+    use crate::chat::acp_same_folder;
+    let mut r = record(true, "build", 1);
+    r.cwd = "/private/tmp".into();
+    assert!(acp_same_folder(&r, "/tmp"), "the same folder, spelled through a link");
+    assert!(acp_same_folder(&r, "/private/tmp/"));
+    assert!(!acp_same_folder(&r, "/private/var"));
+}

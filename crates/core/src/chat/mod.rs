@@ -1281,7 +1281,13 @@ impl Chat {
         let store = acp::store::root();
         let record = store.zip(opts.resume.as_deref()).and_then(|(root, sid)| acp::store::lookup(root, opts.provider, sid));
         let (build, want) = if flavor == acp::Flavor::OpenCode {
-            acp_wall(mode, record.as_ref(), opts.resume.is_some() && store.is_some()).map_err(|what| Unsupported { provider: opts.provider, what })?
+            // A reopened chat with no record (none written, or no store) is plan only, whether a store is set or not.
+            if let Some(r) = &record
+                && !acp_same_folder(r, &cwd)
+            {
+                return Err(Unsupported { provider: opts.provider, what: "reopening this chat in a folder other than the one it was started in" });
+            }
+            acp_wall(mode, record.as_ref(), opts.resume.is_some()).map_err(|what| Unsupported { provider: opts.provider, what })?
         } else {
             (false, Some(mode.to_string()).filter(|m| !m.is_empty()))
         };
@@ -1319,9 +1325,14 @@ impl Chat {
 
 }
 
+/// Whether a reopen's folder (canonical) is the one coool recorded the chat in.
+pub(crate) fn acp_same_folder(record: &acp::store::Record, cwd: &str) -> bool {
+    let canon = |p: &str| std::fs::canonicalize(p).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| p.trim_end_matches('/').to_string());
+    canon(&record.cwd) == canon(cwd)
+}
+
 /// The wall (`build`: `workspace-write`, else `read-only`) and the mode an OpenCode chat opens with (APP_SPEC "Ladder
-/// 3.9"). A new chat: build only when `mode` is `build`. A reopened one (`reopening`: a resume with coool's record
-/// store on) keeps the wall its `record` says it was started in, whatever is asked now (a chat started read-only can't
+/// 3.9"). A new chat: build only when `mode` is `build`. A reopened one (`reopening`: a resume) keeps the wall its `record` says it was started in, whatever is asked now (a chat started read-only can't
 /// come back in build; one started in build keeps its wall), and its last mode unless one is asked for. A reopen coool
 /// has no record of runs read-only, in plan.
 pub(crate) fn acp_wall(mode: &str, record: Option<&acp::store::Record>, reopening: bool) -> std::result::Result<(bool, Option<String>), &'static str> {

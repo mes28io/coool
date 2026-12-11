@@ -80,8 +80,11 @@ enum Req {
     Init,
     /// `session/new` or `session/load`.
     Open,
-    /// A model or mode set while opening, before queued prompts go.
+    /// A model set while opening, before queued prompts go.
     Setup(&'static str),
+    /// The mode set while opening (a new chat's, or a reopened chat's recorded one): the mode counts, is shown and is
+    /// recorded only once the agent has said yes; held prompts wait, and a no ends the chat (APP_SPEC "Ladder 3.9").
+    SetupMode(String),
     Prompt,
     SetModel(String),
     SetMode(String),
@@ -402,9 +405,7 @@ impl Acp {
         }
         if let Some(m) = self.want_mode.take().filter(|m| *m != self.mode) {
             self.setup += 1;
-            self.request("session/set_mode", json!({"sessionId": sid, "modeId": m}), Req::Setup("set the mode"), o);
-            self.mode = m;
-            self.ready(o);
+            self.request("session/set_mode", json!({"sessionId": sid, "modeId": m.clone()}), Req::SetupMode(m), o);
         }
         self.next_prompt(o);
         o.ev(ChatEventKind::State { state: self.state() });
@@ -607,8 +608,11 @@ impl Acp {
                     self.fail_open(&format!("{name} couldn't reopen this chat's session ({msg}). coool started nothing in its place: start a new chat in this folder to go on."), o)
                 }
                 Req::Init | Req::Open => self.fail_open(&msg, o),
-                // A plan-only chat that can't be put in plan mode sends nothing.
-                Req::Setup(what) if self.plan_only && what == "set the mode" => self.fail_open(&format!("{} couldn't switch to plan mode: {msg}", self.flavor.name()), o),
+                // A chat that can't be put in the mode it was opened for (a reopened chat's recorded one) sends nothing.
+                Req::SetupMode(m) => {
+                    let how = if self.resume.is_some() { "reopen this chat in" } else { "switch to" };
+                    self.fail_open(&format!("{} couldn't {how} {m} mode ({msg}). coool sent nothing.", self.flavor.name()), o)
+                }
                 Req::SetMode(_) if self.plan_only => {
                     o.ev(ChatEventKind::notice(NoticeLevel::Error, format!("{} couldn't stay in plan mode: {msg}. coool stopped the chat.", self.flavor.name())));
                     o.close = true;
@@ -656,6 +660,12 @@ impl Acp {
             }
             Req::Setup(_) => {
                 self.setup = self.setup.saturating_sub(1);
+                self.next_prompt(o);
+            }
+            Req::SetupMode(m) => {
+                self.mode = m;
+                self.setup = self.setup.saturating_sub(1);
+                self.ready(o);
                 self.next_prompt(o);
             }
             Req::Prompt => {
@@ -729,6 +739,11 @@ impl Acp {
         let id = v["id"].clone();
         let p = &v["params"];
         match v["method"].as_str().unwrap_or("") {
+            // Nothing is allowed before the chat's mode is confirmed (no prompt has gone yet either).
+            "session/request_permission" if self.setup > 0 || self.session.is_none() => {
+                o.write(&json!({"jsonrpc": "2.0", "id": id, "result": {"outcome": {"outcome": "cancelled"}}}));
+                o.ev(ChatEventKind::notice(NoticeLevel::Warn, format!("coool refused a request {} made before its mode was confirmed.", self.flavor.name())));
+            }
             "session/request_permission" => {
                 // The call it is about is shown first (OpenCode asks while the call is still `pending`).
                 if let Some(tid) = p["toolCall"]["toolCallId"].as_str() {
