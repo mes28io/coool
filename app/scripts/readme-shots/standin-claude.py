@@ -580,7 +580,10 @@ def edit_file(rel, old=None, new=None, content=None):
 
 def changes_turn(prompt, start):
     """Edits two files (one in two far-apart places) and creates a third: the Changes view's self-test."""
-    time.sleep(0.5)
+    # coool's start checkpoint (a dozen git calls, ~1 s in the sandbox Mac while the app is busy) must finish before
+    # the first edit, or the turn's start is recorded as late and the rewind self-test has nothing to rewind to. The
+    # real CLI takes at least one model round trip before its first tool.
+    time.sleep(2.0)
     edit_file("a.txt", "line 2\n", "line two\n")
     edit_file("a.txt", "line 30\n", "line thirty\n")
     text("Renamed lines 2 and 30 in a.txt.")
