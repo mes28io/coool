@@ -98,10 +98,10 @@ export function helperAskScenarios(k: HelperAskKit): Record<string, () => Promis
         allow.click();
         await waitFor("the helper's request answered", () => (chat(kid)?.items ?? []).some((i) => i.kind === "permission" && i.answer === "allow"), 15_000);
         const done = await waitFor("the helper's result", () => said(kid, "RENDERS-DONE"), 30_000);
-        const ran = JSON.parse(done.match(/copy=(\S+)/)?.[1] ?? "null") as [string, number] | null;
+        const ran = JSON.parse(done.match(/copy=(.+?) remove=/)?.[1] ?? "null") as [string, number] | null;
         // The copy ran through coool's file helper (it checks and copies itself), not /bin/cp.
         if (!ran || !/^builtin cd -- .+ && .+ --coool-safe-fs [0-9a-f]{32}$/.test(ran[0]) || ran[1] !== 0) throw new Error(`the copy ran as: ${JSON.stringify(ran)}`);
-        const files = JSON.parse(done.match(/files=(\S+)/)?.[1] ?? "[]") as string[];
+        const files = JSON.parse(done.match(/files=(\[.*\])/)?.[1] ?? "[]") as string[];
         if (!files.includes("hero.png") || files.includes("old")) throw new Error(`renders/: ${files.join(", ")}`);
         const back = await waitFor("the lead's wait returns", () => said(lead, "HELPER-DONE"), 30_000);
         if (!/RENDERS-DONE/.test(back)) throw new Error(back.slice(0, 400));
