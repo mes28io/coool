@@ -75,6 +75,7 @@ import { remoteScenarios } from "./selftestRemote";
 import { attachScenarios } from "./selftestAttach";
 import { mediaScenarios } from "./selftestMedia";
 import { changesScenarios } from "./selftestChanges";
+import { flowScenarios } from "./selftestFlow";
 import { typingScenarios } from "./selftestTyping";
 import { restartScenarios } from "./selftestRestart";
 import { view3dScenarios } from "./selftestView3d";
@@ -7871,6 +7872,12 @@ for (const n of ["film", "film-measure", "film-probe"]) {
 // (app/scripts/changes-e2e.sh). No model calls. Not in `all`.
 for (const n of ["changes", "changes-codex"]) {
   scenarios[n] = (c: Ctx) => changesScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s) })[n]();
+}
+
+// `rewind` / `review-notes` / `triage` / `compare-refuse` (selftestFlow.ts): the flow features on a scratch git repository
+// and a plain folder with the stand-in CLI (app/scripts/flow-e2e.sh). No model calls. Not in `all`.
+for (const n of ["rewind", "review-notes", "triage", "compare-refuse"]) {
+  scenarios[n] = (c: Ctx) => flowScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s) })[n]();
 }
 
 // `typing-steady` (selftestTyping.ts): the message list holds still while typing in the composer, with the stand-in CLIs
