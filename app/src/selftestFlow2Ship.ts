@@ -13,8 +13,10 @@
 //   pf-approved (kept; Clean once), pf-removed (removed from Settings: cleanup runs), pf-late (made approved, removed
 //   after the file changed: cleanup skipped), pf-changed (made after the change, kept).
 // `ship` (crates/core/src/pr, app/src-tauri/src/pr.rs, PrShip.tsx): a chat on branch feature/x with one commit the
-//   remote doesn't have; the remote is a local bare repository that git reaches through a github.com-looking URL
-//   (pushInsteadOf), `gh` is a fake script. Push (Changes panel), then Create pull request (the sheet with the PR text
+//   remote doesn't have; the remote is git@github.com:coool-test/repo.git, which git reaches through a fake ssh that serves
+//   a local bare repository, `gh` is a fake script. Switching the branch while the PR sheet is open sends nothing (markers
+//   SHIP-SWITCH-AWAY / SHIP-SWITCH-BACK, the driver checks the branch out); a remote with two push URLs is refused
+//   (SHIP-URLS-TWO / SHIP-URLS-ONE). Push (Changes panel), then Create pull request (the sheet with the PR text
 //   template, the edited title), then a second chat on the default branch (main, a worktree at ../repo-main): its
 //   Push asks for a second confirmation; Cancel pushes nothing (marker SHIP-MAIN-CANCELLED, the driver reads the
 //   bare repository), then the confirmed push goes through.
@@ -22,6 +24,8 @@
 import { newChat } from "./lib/actions";
 import { useChats } from "./lib/chat";
 import { worktreeStart } from "./lib/compare";
+import { refreshShip } from "./lib/pr";
+import { seenOf, type RepoState } from "./lib/prRules";
 import { useStore } from "./store";
 
 export interface ShipKit {
@@ -59,7 +63,7 @@ interface PfStatus {
   runs: PfRun[];
 }
 interface ShipState {
-  repo: { branch: string | null; github: boolean; gh: string; default_branch: string | null; ahead: number; upstream_branch: string | null; upstream_known: boolean; remote: string | null; remote_url: string | null; pr: { number: number; url: string; state: string; title: string; head: string; base: string } | null };
+  repo: RepoState & { branch: string | null; github: boolean; gh: string; default_branch: string | null; ahead: number; upstream_branch: string | null; upstream_known: boolean; remote: string | null; remote_url: string | null; pr: { number: number; url: string; state: string; title: string; head: string; base: string } | null };
   offers: { kind: string; label: string; why: string | null; confirm_default: boolean }[];
   pr_error: string | null;
 }
@@ -332,7 +336,7 @@ export function shipScenarios(k: ShipKit): Record<string, () => Promise<void>> {
         if (title.value !== SHIP_SUBJECT) throw new Error(`title ${JSON.stringify(title.value)}`);
         if (body.value !== SHIP_BODY) throw new Error(`body ${JSON.stringify(body.value)}`);
         const steps = text($("[data-pr-steps]", sheet));
-        if (!/Open a pull request into main on GitHub/.test(steps)) throw new Error(`steps ${steps}`);
+        if (!/Open a pull request:? (feature\/x )?into main on (GitHub|coool-test\/repo)/.test(steps)) throw new Error(`steps ${steps}`);
         const head = text(sheet).slice(0, 260);
         if (!/feature\/x into main on coool-test\/repo/.test(head)) throw new Error(`sheet head ${head}`);
         await shot("ship-pr-sheet", 600);
@@ -342,8 +346,31 @@ export function shipScenarios(k: ShipKit): Record<string, () => Promise<void>> {
         return `title ${JSON.stringify(SHIP_SUBJECT)} -> edited; body ${JSON.stringify(body.value)}; steps "${steps}"; head "${head.slice(0, 120)}"; Create button "${text($("[data-pr-create]", sheet))}"`;
       });
 
+      await step("ship: the branch switched after the sheet opened: Create sends nothing and says why; the sheet stays", async () => {
+        await log("SHIP-SWITCH-AWAY");
+        await untilState("the driver to check out side/switched", (v) => v.repo.branch === "side/switched", dir, 30_000);
+        const create = $("[data-pr-create]") as HTMLButtonElement;
+        if (!create || create.disabled) throw new Error("no usable Create button in the open sheet");
+        create.click();
+        const said = await waitFor("the refusal", () => {
+          const t = text(document.body);
+          const i = t.indexOf("Nothing was sent");
+          return i >= 0 ? t.slice(i, i + 200) : null;
+        }, 20_000);
+        if (!/the branch changed since you looked/.test(said)) throw new Error(`refusal: ${said}`);
+        if (!$("[data-pr-sheet]")) throw new Error("the sheet closed after the refusal");
+        await shot("ship-branch-switched-refused", 600);
+        const s = await state(dir);
+        if (s.repo.pr) throw new Error(`a PR exists: ${JSON.stringify(s.repo.pr)}`);
+        await log("SHIP-SWITCH-BACK");
+        await untilState("the driver to check feature/x out again", (v) => v.repo.branch === "feature/x", dir, 30_000);
+        await sleep(2_000);
+        return `said "${said}"; sheet still open; no PR (the driver checks: no gh pr create, nothing pushed from side/switched)`;
+      });
+
       await step("ship: Create pull request closes the sheet, the PR shows as a chip, nothing more is offered", async () => {
         const create = $("[data-pr-create]") as HTMLButtonElement;
+        if ((($("[data-pr-title]") as HTMLInputElement | null)?.value ?? "") !== SHIP_TITLE) throw new Error("the sheet lost the edited title");
         if (create.disabled) throw new Error("Create is disabled");
         create.click();
         await waitFor("the sheet to close", () => !$("[data-pr-sheet]"), 30_000);
@@ -370,10 +397,23 @@ export function shipScenarios(k: ShipKit): Record<string, () => Promise<void>> {
       });
 
       await step("ship: the backend itself refuses a push to main without the confirmation (what the page sends when unconfirmed)", async () => {
-        const err = await invoke("pr_push", { cwd: mainDir, confirmDefault: false }).then(() => null, (e) => String(e));
+        const err = await invoke("pr_push", { cwd: mainDir, confirmDefault: false, seen: seenOf((await state(mainDir)).repo) }).then(() => null, (e) => String(e));
         if (!err) throw new Error("pr_push to main went through without confirm_default");
         if (!/default branch/.test(err)) throw new Error(`error ${err}`);
         return `refused: ${err}`;
+      });
+
+      await step("ship: a remote with two push URLs is refused (the offer says why; the backend sends nothing even when asked)", async () => {
+        await log("SHIP-URLS-TWO");
+        const s = await untilState("the offer to say several push URLs", (v) => (v.offers[0]?.why ?? "").includes("several push URLs"), mainDir, 30_000);
+        const why = s.offers[0].why!;
+        const err = await invoke("pr_push", { cwd: mainDir, confirmDefault: true, seen: seenOf(s.repo) }).then(() => null, (e) => String(e));
+        if (!err) throw new Error("pr_push went through with two push URLs");
+        await log("SHIP-URLS-ONE");
+        await untilState("one push URL again", (v) => !v.offers[0]?.why && v.repo.push_urls === 1, mainDir, 30_000);
+        await refreshShip(mainDir, true);
+        await sleep(1_500);
+        return `push_urls ${s.repo.push_urls}; why "${why}"; pr_push refused: ${err}`;
       });
 
       await step("ship: Push on main asks a second question; Cancel pushes nothing", async () => {

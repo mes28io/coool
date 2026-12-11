@@ -24,7 +24,7 @@ case "$1" in
       list)
         head=""
         for a in "$@"; do case "$a" in --head=*) head=${a#--head=} ;; esac; done
-        if [ -f "$STATE" ] && [ "$(sed -n 1p "$STATE")" = "$head" ]; then echo '[{"number":1}]'; else echo '[]'; fi
+        if [ -f "$STATE" ] && [ "$(sed -n 1p "$STATE")" = "$head" ]; then printf '[{"number":1,"headRefName":"%s","headRepositoryOwner":{"login":"coool-test"}}]\n' "$head"; else echo '[]'; fi
         exit 0 ;;
       view)
         [ -f "$STATE" ] || { echo "no pull requests found" >&2; exit 1; }

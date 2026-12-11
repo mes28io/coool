@@ -11,7 +11,8 @@
 # Accessibility for whatever runs this script); at the other markers it reads or changes the disk (flow2/ship-fixture.sh
 # for projectfile and ship). Run it in the sandbox Mac, never on the person's own: it takes the keyboard and the front.
 # `ship` never reaches a network: the remote is a local bare repository, `gh` is flow2/fake-gh.sh, and every git coool
-# runs gets GIT_ALLOW_PROTOCOL=file.
+# runs gets GIT_ALLOW_PROTOCOL=file:ssh and GIT_SSH_COMMAND=$ROOT/bin/fake-ssh (flow2/fake-ssh.sh: it serves only the
+# local bare repository, so the github.com URL coool sees never leaves the machine; with no fake-ssh, ssh just fails).
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 REPO=$(cd "$HERE/../.." && pwd -P)
@@ -75,7 +76,7 @@ check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got [$2] 
 
 for SC in $(echo "${FLOW2_SCENARIOS:-triage-keys,flow-keys,compare-run,carry-on,limit,ladder-restart,usage-refresh,projectfile,ship}" | tr ',' ' '); do
   fresh
-  rm -f "$ROOT/bin/opencode" "$ROOT/bin/agy" "$ROOT/bin/gh" "$ROOT"/*.count "$ROOT"/*.calls
+  rm -f "$ROOT/bin/opencode" "$ROOT/bin/agy" "$ROOT/bin/gh" "$ROOT/bin/fake-ssh" "$ROOT"/*.count "$ROOT"/*.calls
   case "$SC" in
     carry-on|limit) touch "$H/.standin-signed-in" "$H/.standin-echo" ;;
     ladder-restart) touch "$H/.standin-args" ;;
@@ -88,7 +89,7 @@ for SC in $(echo "${FLOW2_SCENARIOS:-triage-keys,flow-keys,compare-run,carry-on,
   env -i HOME="$H" USER="${USER:-demo}" LOGNAME="${LOGNAME:-demo}" TMPDIR="${TMPDIR:-/tmp/}" LANG=en_US.UTF-8 SHELL=/bin/zsh \
     PATH="$ROOT/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin" \
     COOOL_SELFTEST="$SC" COOOL_SELFTEST_DIR="$W" COOOL_SELFTEST_SHOTS="$ROOT/shots/$SC" COOOL_SELFTEST_LOG="$LOG" \
-    COOOL_SELFTEST_SIZE=1280x760 GIT_ALLOW_PROTOCOL=file GIT_TRACE="$ROOT/git-trace.log" \
+    COOOL_SELFTEST_SIZE=1280x760 GIT_ALLOW_PROTOCOL=file:ssh GIT_SSH_COMMAND="$ROOT/bin/fake-ssh" GIT_TRACE="$ROOT/git-trace.log" \
     "$ROOT/app/$NAME" >> "$ROOT/logs/app.out" 2>&1 &
   APP=$!
   done_presses=0; seen_marks=""
@@ -105,7 +106,7 @@ for SC in $(echo "${FLOW2_SCENARIOS:-triage-keys,flow-keys,compare-run,carry-on,
       r=$("$ROOT/tools/keypost" $APP $spec 2>&1 || true)
       echo "$(date +%s) key [$spec]: $r" >> "$ROOT/logs/$SC.keys"
     done
-    for mk in PF-CHANGE-JSON SHIP-PUSHED SHIP-MAIN-CANCELLED; do
+    for mk in PF-CHANGE-JSON SHIP-PUSHED SHIP-SWITCH-AWAY SHIP-SWITCH-BACK SHIP-URLS-TWO SHIP-URLS-ONE SHIP-MAIN-CANCELLED; do
       case " $seen_marks " in *" $mk "*) continue ;; esac
       if grep -q " $mk" "$LOG" 2>/dev/null; then
         seen_marks="$seen_marks $mk"

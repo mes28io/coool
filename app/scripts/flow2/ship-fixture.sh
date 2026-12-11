@@ -20,27 +20,30 @@
 #
 # Launch environment the driver must add (the same `env -i` style launch as flow-e2e.sh), for `ship` (harmless for the
 # other):
-#   GIT_ALLOW_PROTOCOL=file     SAFETY NET: git may only use local paths. The remote's URL is https://github.com/... (so
-#                               coool offers pull requests); git rewrites it to the local bare repository for pushes with
-#                               url.<bare>.pushInsteadOf in the repo's own config. If that rewrite failed, git would try
-#                               https, and this variable makes it refuse ("transport 'https' not allowed"): no network.
+#   GIT_ALLOW_PROTOCOL=file:ssh  SAFETY NET: git may only use local paths and ssh. The remote's URL is
+#                               git@github.com:coool-test/repo.git (so coool sees github.com, offers pull requests and
+#                               names the repository to gh); "ssh" there is flow2/fake-ssh.sh ($ROOT/bin/fake-ssh), named
+#                               by GIT_SSH_COMMAND (the launch) and core.sshCommand (the repository), which serves only
+#                               the local bare repository. https is refused outright, and a real ssh is never run.
+#                               (A url.insteadOf / pushInsteadOf rewrite can't be used: `git remote get-url --push`, what
+#                               coool reads, shows the rewritten local path, and coool then offers no pull request.)
 #                               coool's run.rs exec() only ADDS variables to the child's environment (Command::env), it
-#                               never clears it, so the variable reaches every git coool starts; the fixture's own git
-#                               calls carry it too.
+#                               never clears it, so the variables reach every git coool starts.
+#   GIT_SSH_COMMAND=$ROOT/bin/fake-ssh
 #   GIT_TRACE=$ROOT/git-trace.log   every git command coool runs is traced here; ship_check reads the exact push argv from it.
 # Both are only read from the environment, nothing else is needed. The sandbox rule: the fixture refuses (returns 1) unless
 # a login shell with the launch's PATH resolves `gh` to $ROOT/bin/gh, because coool adopts the login shell's PATH
 # (app/src-tauri/src/env.rs) and a real gh earlier on it would be called.
 #
 # Files used under $ROOT: remote/repo.git (the bare remote), seed-main (the commit main had when pushed first),
-# bin/gh (fake-gh.sh), gh-calls.log, gh-pr-state, gh-pr-1-body.md, git-trace.log. Under $HOME: code/repo-main (a git worktree
+# bin/gh (fake-gh.sh), bin/fake-ssh (fake-ssh.sh), ssh-calls.log, gh-calls.log, gh-pr-state, gh-pr-1-body.md, git-trace.log. Under $HOME: code/repo-main (a git worktree
 # of the repository on main, for the default-branch half of `ship`), cleanup-ran (`projectfile`).
 
 FLOW2_HERE=${FLOW2_HERE:-$(cd "$(dirname "$0")/flow2" 2>/dev/null && pwd -P)}
 
 _g() { # _g <HOME> <dir> git-args...
   _h=$1; _d=$2; shift 2
-  env -i HOME="$_h" PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file \
+  env -i HOME="$_h" PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file:ssh GIT_SSH_COMMAND="${ROOT:-/nonexistent}/bin/fake-ssh" \
     git -C "$_d" -c user.name="coool test" -c user.email="test@coool.invalid" -c commit.gpgsign=false "$@"
 }
 _bare() { # _bare <HOME> <git-dir> git-args...
@@ -70,10 +73,13 @@ ship_fixture() {
       mkdir -p "$ROOT/remote" "$ROOT/bin"
       env -i HOME="$H" PATH=/usr/bin:/bin git init -q --bare -b main "$BARE" || return 1
       rm -f "$ROOT/gh-calls.log" "$ROOT/gh-pr-state" "$ROOT/gh-pr-1-body.md" "$ROOT/git-trace.log"
-      _g "$H" "$R" remote add origin https://github.com/coool-test/repo.git || return 1
-      # A push goes to the local bare repository; `git remote get-url origin` (what coool reads to see github.com) keeps the
-      # github URL, because pushInsteadOf, unlike insteadOf, is not applied to it.
-      _g "$H" "$R" config url."$BARE".pushInsteadOf https://github.com/coool-test/repo.git || return 1
+      # The fake ssh first: the push below already goes through it.
+      sed "s|@ROOT@|$ROOT|g" "$FLOW2_HERE/fake-ssh.sh" > "$ROOT/bin/fake-ssh"
+      chmod +x "$ROOT/bin/fake-ssh"
+      rm -f "$ROOT/ssh-calls.log"
+      _g "$H" "$R" remote add origin git@github.com:coool-test/repo.git || return 1
+      _g "$H" "$R" config core.sshCommand "$ROOT/bin/fake-ssh" || return 1
+      _g "$H" "$R" config ssh.variant simple || return 1
       _g "$H" "$R" push -q origin main || return 1
       _g "$H" "$R" remote set-head origin main || return 1
       _g "$H" "$R" rev-parse main > "$ROOT/seed-main"
@@ -132,6 +138,20 @@ ship_mid() {
       _chk "ship: the bare remote has feature/x at the local commit" "$(_bare "$H" "$BARE" rev-parse refs/heads/feature/x)" "$(_g "$H" "$R" rev-parse refs/heads/feature/x)"
       _chk "ship: the bare remote's main is still the seed commit" "$(_bare "$H" "$BARE" rev-parse refs/heads/main)" "$(cat "$ROOT/seed-main")"
       _chk "ship: no tag reached the bare remote (--no-follow-tags)" "$(_bare "$H" "$BARE" tag -l | tr '\n' ' ')" "" ;;
+    ship:SHIP-SWITCH-AWAY)
+      # The PR sheet is open on feature/x: another branch at the same commit is checked out behind its back.
+      _g "$H" "$R" checkout -q -b side/switched && echo "ok   checked out side/switched (the sheet still shows feature/x)" || { echo "FAIL checkout side/switched"; _bad=1; } ;;
+    ship:SHIP-SWITCH-BACK)
+      _g "$H" "$R" checkout -q feature/x && _g "$H" "$R" branch -q -D side/switched && echo "ok   back on feature/x" || { echo "FAIL back to feature/x"; _bad=1; }
+      _chk "ship: nothing reached the bare remote from the switched branch" "$(_bare "$H" "$BARE" for-each-ref --format='%(refname:short)' refs/heads | sort | tr '\n' ' ')" "feature/x main "
+      _chk "ship: no gh pr create was run while the branch was switched" "$(awk -F'\t' '$1=="CALL" && $3=="pr" && $4=="create"' "$ROOT/gh-calls.log" 2>/dev/null | wc -l | tr -d ' ')" "0" ;;
+    ship:SHIP-URLS-TWO)
+      # A second place for every push of origin (two push URLs).
+      _g "$H" "$R" remote set-url --add --push origin git@github.com:coool-test/repo.git && _g "$H" "$R" remote set-url --add --push origin git@github.com:coool-test/mirror.git \
+        && echo "ok   origin has two push URLs" || { echo "FAIL adding push URLs"; _bad=1; } ;;
+    ship:SHIP-URLS-ONE)
+      _g "$H" "$R" config --unset-all remote.origin.pushurl && echo "ok   origin's extra push URLs removed" || { echo "FAIL removing push URLs"; _bad=1; }
+      _chk "ship: the two-URL offer pushed nothing (main still the seed)" "$(_bare "$H" "$BARE" rev-parse refs/heads/main)" "$(cat "$ROOT/seed-main")" ;;
     ship:SHIP-MAIN-CANCELLED)
       _chk "ship: after Cancel the bare remote's main is still the seed commit (nothing pushed)" "$(_bare "$H" "$BARE" rev-parse refs/heads/main)" "$(cat "$ROOT/seed-main")" ;;
     *) return 0 ;;
@@ -169,10 +189,15 @@ ship_check() {
       _chk "ship: exactly one gh pr create" "$(awk -F'\t' '$1=="CALL" && $3=="pr" && $4=="create"' "$L" 2>/dev/null | wc -l | tr -d ' ')" "1"
       C=$(awk -F'\t' '$1=="CALL" && $3=="pr" && $4=="create"' "$L" 2>/dev/null | head -1)
       _chk "ship: gh pr create ran in the repository" "$(printf '%s' "$C" | awk -F'\t' '{print $2}')" "$(cd -P "$R" && pwd -P)"
-      _chk "ship: gh pr create --base is main" "$(printf '%s' "$C" | awk -F'\t' '{print $5}')" "--base=main"
-      _chk "ship: gh pr create --head is feature/x" "$(printf '%s' "$C" | awk -F'\t' '{print $6}')" "--head=feature/x"
-      _chk "ship: gh pr create --title is the edited title (one argument)" "$(printf '%s' "$C" | awk -F'\t' '{print $7}')" "--title=Feature x: ship the note"
-      _chk "ship: gh pr create passes the body as a file, and no --draft" "$(printf '%s' "$C" | awk -F'\t' '{b=($8 ~ /^--body-file=.*\/body\.md$/)?"body-file":"other:"$8; print b "|" $9 "|" NF}')" "body-file||8"
+      _arg() { printf '%s' "$C" | tr '\t' '\n' | grep -E -e "^$1" | head -1; }
+      _chk "ship: gh pr create names the repository (--repo=github.com/owner/name)" "$(_arg '--repo=')" "--repo=github.com/coool-test/repo"
+      _chk "ship: gh pr create --base is main" "$(_arg '--base=')" "--base=main"
+      _chk "ship: gh pr create --head is feature/x" "$(_arg '--head=')" "--head=feature/x"
+      _chk "ship: gh pr create --title is the edited title (one argument)" "$(_arg '--title=')" "--title=Feature x: ship the note"
+      _chk "ship: gh pr create passes the body as a file" "$(_arg '--body-file=' | grep -cE '/body\.md$')" "1"
+      _chk "ship: gh pr create has exactly repo, base, head, title, body-file (no --draft, nothing else)" "$(printf '%s' "$C" | awk -F'\t' '{print NF}')" "9"
+      _chk "ship: every gh pr list / pr view named the repository" "$(awk -F'\t' '$1=="CALL" && $3=="pr" && ($4=="list"||$4=="view")' "$L" | grep -vc -F -e '--repo=github.com/coool-test/repo' | tr -d ' ')" "0"
+      _chk "ship: the fake ssh served only the bare repository (nothing refused)" "$(grep -c refused "$ROOT/ssh-calls.log" 2>/dev/null; true)" "0"
       _chk "ship: the PR body is the template (commit subject and file)" "$(cat "$ROOT/gh-pr-1-body.md" 2>/dev/null)" "$(printf '## Changes\n\n- Add the feature x note\n\n## Files (1)\n\n- `feature.txt`\n')"
       # The exact git push argv (git's own trace of coool's git calls).
       T="$ROOT/git-trace.log"
