@@ -137,34 +137,26 @@ pub const SECRET_SUFFIXES: &[&str] = &[".env", ".pem", ".key", ".p12", ".pfx", "
 /// Any name starting with `.env` is a secret but these.
 pub const ENV_EXAMPLES: &[&str] = &[".env.example", ".env.sample", ".env.template"];
 
-/// Public certificate bundles, by name: never secrets, so readable though named like one (`*.pem`). Only reading is
-/// exempt: they still can't be renamed, linked or cloned (nothing can be moved in under their names to be read).
-pub const PUBLIC_CERT_FILES: &[&str] = &["cacert.pem", "ca-bundle.crt", "ca-bundle.pem", "ca-certificates.crt", "cert.pem"];
-/// Folders whose `*.pem` / `*.crt` files are packages' public certificates (pip's and requests' `certifi`, node
-/// packages' test and CA files), at any depth below them: readable.
-pub const PUBLIC_CERT_DIRS: &[&str] = &["site-packages", "dist-packages", "node_modules", "certifi"];
-/// The endings [`PUBLIC_CERT_DIRS`] exempt.
-pub const PUBLIC_CERT_SUFFIXES: &[&str] = &[".pem", ".crt"];
+/// The one public certificate bundle readable though secret-named (`*.pem`): `cacert.pem` in a folder named `certifi`
+/// (Python's `certifi` package, which pip and requests read for HTTPS), at any depth. Nothing else: a name or folder
+/// says nothing about a file's contents. Only reading is exempt: it still can't be renamed, linked or cloned.
+pub const PUBLIC_CERT_FILE: &str = "cacert.pem";
+/// The folder [`PUBLIC_CERT_FILE`] must be directly in.
+pub const PUBLIC_CERT_DIR: &str = "certifi";
 
-/// Whether `rel` (a path in a project, relative to it) is a public certificate bundle ([`PUBLIC_CERT_FILES`], or a
-/// `*.pem` / `*.crt` below one of [`PUBLIC_CERT_DIRS`]): readable though secret-named. The walls' read rule is built
-/// from the same tables ([`public_cert_regexes`]).
+/// Whether `rel` (a path in a project, relative to it) is the public certificate bundle ([`PUBLIC_CERT_FILE`] directly
+/// in a [`PUBLIC_CERT_DIR`] folder): readable though secret-named. The walls' read rule is built from the same names
+/// ([`public_cert_regexes`]).
 pub fn public_cert(rel: &Path) -> bool {
-    let Some(name) = rel.file_name().map(|n| fold(&n.to_string_lossy())) else { return false };
-    if PUBLIC_CERT_FILES.contains(&name.as_str()) {
-        return true;
-    }
-    PUBLIC_CERT_SUFFIXES.iter().any(|s| name.ends_with(s))
-        && rel.parent().is_some_and(|p| p.components().any(|c| PUBLIC_CERT_DIRS.contains(&fold(&c.as_os_str().to_string_lossy()).as_str())))
+    let name = rel.file_name().map(|n| fold(&n.to_string_lossy()));
+    let dir = rel.parent().and_then(Path::file_name).map(|n| fold(&n.to_string_lossy()));
+    name.as_deref() == Some(PUBLIC_CERT_FILE) && dir.as_deref() == Some(PUBLIC_CERT_DIR)
 }
 
 /// [`public_cert`] as SBPL regexes over a path below a folder `levels` deep (`levels` the regex of its components,
 /// e.g. `/Users/me/code/app` as `/[^/]+/[^/]+/[^/]+/[^/]+`): each one short (`sandbox-exec` reads no long string).
 pub fn public_cert_regexes(levels: &str) -> Vec<String> {
-    let names: Vec<String> = PUBLIC_CERT_FILES.iter().map(|n| name_regex(n)).collect();
-    let dirs: Vec<String> = PUBLIC_CERT_DIRS.iter().map(|n| name_regex(n)).collect();
-    let ends: Vec<String> = PUBLIC_CERT_SUFFIXES.iter().map(|n| name_regex(n)).collect();
-    vec![format!("^{levels}(/[^/]+)*/({})$", names.join("|")), format!("^{levels}(/[^/]+)*/({})(/[^/]+)*/[^/]*({})$", dirs.join("|"), ends.join("|"))]
+    vec![format!("^{levels}(/[^/]+)*/{}/{}$", name_regex(PUBLIC_CERT_DIR), name_regex(PUBLIC_CERT_FILE))]
 }
 
 /// The one folding spec for protected and secret names: the letters outside ASCII that the Mac's file system
@@ -410,6 +402,21 @@ pub const WALK_SKIP: &[&str] = &["node_modules", "target", WORK_TMP];
 
 /// The folder in a project holding the command wall's temp folders (app/src-tauri/src/lanewall.rs `prepare_work`).
 pub const WORK_TMP: &str = ".coool-tmp";
+
+/// The first line of the `.gitignore` coool writes in [`WORK_TMP`] (then `*`): how coool knows the folder is its own.
+pub const WORK_TMP_MARKER: &str = "# coool: the command wall's temp folders (made and removed by coool)";
+
+/// The `.gitignore` coool writes in [`WORK_TMP`]: git ignores the folder by itself, nothing in the repository changes.
+pub fn work_tmp_gitignore() -> String {
+    format!("{WORK_TMP_MARKER}\n*\n")
+}
+
+/// Whether a `git status` line (porcelain v1 or v2) or a path names something in a [`WORK_TMP`] folder: coool's
+/// checkpoints and its git counts skip them, whatever git says.
+pub fn in_work_tmp(line: &str) -> bool {
+    let w = format!("{WORK_TMP}/");
+    line.starts_with(&w) || line.contains(&format!(" {w}")) || line.contains(&format!("/{w}")) || line == WORK_TMP || line.ends_with(&format!("/{WORK_TMP}")) || line.ends_with(&format!(" {WORK_TMP}"))
+}
 /// The most entries a walk looks at, and how deep.
 pub const WALK_MAX: usize = 200_000;
 pub const WALK_DEPTH: usize = 40;
@@ -445,6 +452,53 @@ pub fn protected_paths(dir: &Path, extra: &[PathBuf]) -> (Vec<PathBuf>, bool) {
         }
     }
     (found, true)
+}
+
+/// The most nested repositories a wall asks git about; past them, each one's `.git` is sealed.
+pub const MAX_NESTED_REPOS: usize = 64;
+
+/// What the project's repositories keep in the project ([`repo_keeps`]).
+#[derive(Debug, Default)]
+pub struct RepoKeeps {
+    /// What each repository's hooks setting depends on in the project ([`Repo::keep`]), the project's own and every
+    /// nested repository's or worktree's the walk finds.
+    pub keep: Vec<PathBuf>,
+    /// Nested `.git` entries git couldn't answer for (or past [`MAX_NESTED_REPOS`]).
+    pub sealed: Vec<PathBuf>,
+    /// Every repository's git folders found.
+    pub git_dirs: Vec<PathBuf>,
+    /// Every protected and secret-named path the walk found ([`protected_paths`]), and the kept ones.
+    pub found: Vec<PathBuf>,
+    /// The walk saw everything.
+    pub complete: bool,
+}
+
+/// The project `d` (canonical)'s repositories, by one bounded walk: the project's own ([`repo`]) and each nested one
+/// the walk finds, with what their hooks settings keep. The walls ([`crate`]'s app `lanewall::project_guards`) and an
+/// ACP chat's rewind (`checkpoints::rewind::Held`) both use this one enumeration.
+pub fn repo_keeps(d: &Path) -> RepoKeeps {
+    let mut k = RepoKeeps::default();
+    if let Some(r) = repo(d, d, false) {
+        k.keep.extend(r.keep);
+        k.git_dirs.extend(r.git_dirs);
+    }
+    let (mut found, complete) = protected_paths(d, &k.keep);
+    let nested: Vec<PathBuf> = found.iter().filter(|f| fold(&f.file_name().unwrap_or_default().to_string_lossy()) == ".git" && f.parent() != Some(d)).cloned().collect();
+    for (i, n) in nested.iter().enumerate() {
+        let r = if i < MAX_NESTED_REPOS { n.parent().and_then(|p| repo(p, d, true)) } else { None };
+        match r {
+            Some(r) => {
+                found.extend(r.keep.iter().cloned());
+                k.keep.extend(r.keep);
+                k.git_dirs.extend(r.git_dirs);
+            }
+            None => k.sealed.push(n.clone()),
+        }
+    }
+    k.keep.sort();
+    k.keep.dedup();
+    (k.found, k.complete) = (found, complete);
+    k
 }
 
 /// The folders between `dir` and each of `found` (not `dir`, not the protected paths themselves), once each.

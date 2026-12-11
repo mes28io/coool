@@ -674,6 +674,7 @@ impl Core {
         // The updater's launch step goes first (bounded), and a CLI is never started while it is being updated.
         update::hold(app, provider);
         let dir = expand_tilde(cwd);
+        terminal_launch_ok(provider)?;
         check_launch(provider, &dir)?;
         let id = {
             let mut hub = self.hub.lock().unwrap();
@@ -875,6 +876,16 @@ impl view3d::judge::Host for JudgeHost {
             Some(t) => Some(t.dir().join(".coool-judge")),
             None => self.app.path().app_local_data_dir().ok(),
         }
+    }
+}
+
+/// A terminal session (`spawn_session`) only of a provider that has them: never OpenCode or Antigravity, which run
+/// only as chats inside coool's walls (`Managed::spawn_env` refuses them too).
+fn terminal_launch_ok(provider: Provider) -> Res<()> {
+    if provider.caps().terminal {
+        Ok(())
+    } else {
+        Err(format!("{} has no terminal sessions in coool: start it as a chat", provider.name()))
     }
 }
 
@@ -3119,6 +3130,15 @@ pub fn run() {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    /// `spawn_session` (the public terminal command) never starts OpenCode or Antigravity, whatever the arguments.
+    #[test]
+    fn no_terminal_session_of_an_acp_provider_through_the_command() {
+        for p in [Provider::OpenCode, Provider::Antigravity] {
+            assert!(terminal_launch_ok(p).is_err());
+        }
+        assert!(terminal_launch_ok(Provider::Claude).is_ok() && terminal_launch_ok(Provider::Codex).is_ok());
+    }
 
     fn rest(pending: &[usize]) -> String {
         serde_json::to_string(&Rest { pending: pending.to_vec(), ..Rest::default() }).unwrap()

@@ -567,10 +567,10 @@ mod tests {
     /// credential files are secrets like `.env`. Build scripts, package scripts and CI workflows stay ordinary source.
     #[test]
     fn public_certificate_bundles_are_not_secrets() {
-        for yes in ["node_modules/x/server.pem", ".venv/lib/python3.9/site-packages/certifi/cacert.pem", "cacert.pem"] {
+        for yes in [".venv/lib/python3.9/site-packages/certifi/cacert.pem", "certifi/cacert.pem", "x/Certifi/CACERT.pem"] {
             assert!(!secret(Path::new(yes)), "{yes}");
         }
-        for no in ["keys/server.pem", "node_modules/x/.env", "site-packages/id_rsa", ".env"] {
+        for no in ["keys/server.pem", "node_modules/x/server.pem", "cacert.pem", "cert.pem", "a/ca-bundle.crt.pem", "certifi/x/cacert.pem", "certifi/server.pem", "node_modules/x/.env", "site-packages/id_rsa", ".env"] {
             assert!(secret(Path::new(no)), "{no}");
         }
         // The SBPL regexes come from the same tables, and say the same.

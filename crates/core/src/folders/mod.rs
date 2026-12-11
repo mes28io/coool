@@ -627,7 +627,7 @@ pub fn parse_status(out: &str) -> (Option<String>, bool, u32) {
             branch = Some(h.trim().to_string()).filter(|b| !b.is_empty() && b != "(detached)");
         } else if let Some(o) = l.strip_prefix("# branch.oid ") {
             head = o.trim() != "(initial)";
-        } else if !l.starts_with('#') && l.len() > 2 {
+        } else if !l.starts_with('#') && l.len() > 2 && !crate::chat::walls::in_work_tmp(l) {
             n += 1;
         }
     }

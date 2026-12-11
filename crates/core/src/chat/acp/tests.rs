@@ -1583,7 +1583,7 @@ fn real_opencode_run_installs_packages() {
     } else {
         eprintln!("-- npm isn't on PATH here: skipped");
     }
-    let left: Vec<_> = std::fs::read_dir(format!("{cwd}/.coool-tmp")).map(|d| d.flatten().map(|e| e.file_name()).collect()).unwrap_or_default();
+    let left: Vec<_> = std::fs::read_dir(format!("{cwd}/.coool-tmp")).map(|d| d.flatten().map(|e| e.file_name()).filter(|n| n != ".gitignore").collect()).unwrap_or_default();
     assert!(left.is_empty(), "the commands' temp folders were removed: {left:?}");
     let st = std::process::Command::new("/usr/bin/git").args(["status", "--porcelain", "--untracked-files=all"]).current_dir(&cwd).output().unwrap();
     assert!(!String::from_utf8_lossy(&st.stdout).contains(".coool-tmp"), "git doesn't see .coool-tmp");

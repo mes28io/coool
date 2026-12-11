@@ -319,7 +319,7 @@ impl Hub {
                 // A known link (a chat handed to the terminal), else the pid registry.
                 Provider::Claude if linked.is_some() => (linked, true),
                 Provider::Claude => (all.iter().position(|s| free(s) && s.pid.is_some() && s.pid == m.pid), false),
-                // No terminal sessions of these (ProviderCaps::terminal; `Managed::spawn` refuses them).
+                // No terminal sessions of these (ProviderCaps::terminal): `Managed::spawn_env` refuses them before a pty opens.
                 Provider::OpenCode | Provider::Antigravity => (None, false),
                 // Codex has no pid registry: a link made earlier, else the session
                 // being resumed, else the first session started in that folder after
