@@ -102,7 +102,7 @@ function BindingTag() {
       title="The limit that will stop you first"
       className="inline-flex h-[15px] shrink-0 items-center rounded-[4px] border border-hairline px-1 font-mono text-micro uppercase tracking-[0.06em] text-faint"
     >
-      binding
+      ends first
     </span>
   );
 }
