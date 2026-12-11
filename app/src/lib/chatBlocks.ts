@@ -6,6 +6,7 @@ import type { ArtifactInfo } from "./types";
 import type { ChatItem } from "./chat";
 import { isPlanTool, isSyntheticPlan, isTaskNoise } from "./plan.ts";
 import { isShowTool } from "./mediaRules.ts";
+import { loneEmoji } from "./reaction.ts";
 
 export type Tool = Extract<ChatItem, { kind: "tool" }>;
 
@@ -13,7 +14,7 @@ export type Tool = Extract<ChatItem, { kind: "tool" }>;
 const QUESTION_TOOLS = /^(AskUserQuestion|request_user_input|ExitPlanMode)$/;
 export type Block =
   /** `span`: for a turn's end, the items of its turn (what "where the time went" reads). */
-  | { type: "item"; key: string; item: ChatItem; span?: ChatItem[] }
+  | { type: "item"; key: string; item: ChatItem; span?: ChatItem[]; /** A prompt: the emoji the agent reacted with (lib/reaction.ts). */ reaction?: string }
   | { type: "steps"; key: string; tools: Tool[] }
   /** An artifact's newest publish; earlier publishes of the same page fold into it. */
   | { type: "artifact"; key: string; info: ArtifactInfo; versions: number }
@@ -33,6 +34,23 @@ export interface Built {
   marks: Mark[];
   /** Each artifact page's first publish (item index). */
   urlFirst: Map<string, number>;
+}
+
+/** A turn answered with one emoji and nothing else (no steps): the emoji and the reply's key. From the prompt at `i`. */
+function reactionAt(items: ChatItem[], i: number): { emoji: string; key: string } | null {
+  let found: { emoji: string; key: string } | null = null;
+  for (let j = i + 1; j < items.length; j++) {
+    const x = items[j];
+    if (x.kind === "prompt") break;
+    if ("parent" in x && x.parent) continue;
+    if (x.kind === "tool" || x.kind === "permission" || x.kind === "question" || x.kind === "limit") return null;
+    if (x.kind === "text") {
+      const e: string | null = !x.streaming && !found ? loneEmoji(x.text) : null;
+      if (!e) return null;
+      found = { emoji: e, key: x.key };
+    }
+  }
+  return found;
 }
 
 const pageOf = (it: ChatItem) => (it.kind === "tool" && !it.parent ? it.artifact : undefined);
@@ -78,6 +96,7 @@ export function buildBlocks(items: ChatItem[], prev?: Built | null): Built {
   const urlFirst = new Map<string, number>();
   if (mark) for (const [u, i] of prev!.urlFirst) if (i < from) urlFirst.set(u, i);
   let prompt = "";
+  let react: { emoji: string; key: string } | null = null;
   let plan: Extract<Block, { type: "plan" }> | null = null;
   // Turns whose task list comes from the driver's synthetic TodoWrite: their raw Task* steps are hidden.
   const synthetic = new Set<number>();
@@ -116,6 +135,13 @@ export function buildBlocks(items: ChatItem[], prev?: Built | null): Built {
       turnNo++;
       prompt = it.text;
       plan = null;
+      react = reactionAt(items, idx);
+    }
+    // A lone-emoji reply is the badge on its prompt, and its turn's end row is not shown.
+    if (react && it.kind === "text" && it.key === react.key) continue;
+    if (react && it.kind === "turn") {
+      turnFrom = idx + 1;
+      continue;
     }
     if (it.kind === "turn" && plan) plan.end = { ts: it.ts, ok: it.ok };
     if (it.kind === "tool" && isPlanTool(it.name)) {
@@ -137,7 +163,7 @@ export function buildBlocks(items: ChatItem[], prev?: Built | null): Built {
       // Empty, finished reasoning (provider hides it): nothing to show.
     } else if (it.kind === "turn") {
       blocks.push({ type: "item", key: it.key, item: it, span: items.slice(turnFrom, idx + 1) });
-    } else blocks.push({ type: "item", key: it.key, item: it });
+    } else blocks.push(it.kind === "prompt" && react ? { type: "item", key: it.key, item: it, reaction: react.emoji } : { type: "item", key: it.key, item: it });
     if (it.kind === "turn") turnFrom = idx + 1;
   }
   flush();
@@ -160,7 +186,7 @@ export function sameBlock(a: Block, b: Block): boolean {
   if (a.key !== b.key) return false;
   switch (a.type) {
     case "item":
-      return b.type === "item" && a.item === b.item && sameList(a.span ?? NO_KIDS, b.span ?? NO_KIDS);
+      return b.type === "item" && a.item === b.item && a.reaction === b.reaction && sameList(a.span ?? NO_KIDS, b.span ?? NO_KIDS);
     case "steps":
       return b.type === "steps" && sameList(a.tools, b.tools);
     case "artifact":

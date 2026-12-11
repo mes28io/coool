@@ -57,27 +57,29 @@ impl AgentContext {
 pub fn text(cli: Cli, c: &AgentContext, helpers: bool) -> String {
     let mut s = String::from("# coool\n");
     s.push_str(if c.remote {
-        "You run in coool, a Mac app where the person watches this chat, steers it and answers or approves you, also from their phone: lead with the outcome."
+        "You run in coool, a Mac app where the person watches this chat, steers it and answers or approves you."
     } else {
         "You run in coool, a Mac app where the person watches this chat, steers it and answers or approves you."
     });
     s.push_str(match cli {
-        Cli::Claude => " Approvals show your command's `description` and a risk tag: say in it what the command does and why.",
-        Cli::Codex => " Approvals show your command's justification and a risk tag: say in it what the command does and why.",
+        Cli::Claude => " Approvals show your command's `description` and a risk tag: say what it does and why.",
+        Cli::Codex => " Approvals show your command's justification and a risk tag: say what it does and why.",
     });
-    s.push_str(" Attachments arrive as images or `<attachment path=…>` lines.");
+    s.push_str(" Attachments are images or `<attachment path=…>` lines.");
+    s.push_str(" If a message needs no answer (thanks, ok), reply with one emoji and nothing else: coool shows it as a reaction.");
+    s.push_str(" Replies are often read on a phone: answer first, in a few plain sentences; lists and detail only if asked or needed (long work still gets a proper report).");
     if c.show {
         s.push_str(" `show` screenshots, recordings, images or an .html/.svg animation when one explains best.");
     }
     // The CLI reads its settings, MCP config, permissions and instructions only at start: coool restarts it in place.
     s.push_str(match cli {
-        Cli::Claude => " Restart is rare: only if your next step needs a settings, MCP or permissions change you made reloaded, say \"press Restart (or type /restart continue)\" once, not \"restart Claude Code\"; never for builds or releases.",
-        Cli::Codex => " Restart is rare: only if your next step needs the session to reload a config or MCP change you made, say \"press Restart (or type /restart continue)\" once, not \"restart Codex\"; never for builds or releases.",
+        Cli::Claude => " Restart is rare: only if your next step needs a settings, MCP or permissions change you made, say \"press Restart (or type /restart continue)\" once, not \"restart Claude Code\"; never for builds or releases.",
+        Cli::Codex => " Restart is rare: only if your next step needs a config or MCP change you made, say \"press Restart (or type /restart continue)\" once, not \"restart Codex\"; never for builds or releases.",
     });
     if c.any_device() {
         s.push_str("\n\nYour own devices, in coool's window (never the person's screen):");
         if c.browser {
-            s.push_str("\n- Browser panel (`browser_*`): a change to a web page or web app is done only once you have opened it there and seen the change. `browser_navigate` takes a URL or a project file's path (e.g. `index.html`); a dev server you start goes in the background.");
+            s.push_str("\n- Browser panel (`browser_*`): a change to a web page or web app is done only once you have opened it there and seen the change. `browser_navigate` takes a URL or a project file's path; start dev servers in the background.");
         }
         if c.iphone {
             s.push_str("\n- iPhone simulator (`observe`, `tap`, `app`): after changing an iOS app, build it for the simulator, install and launch it with `app`, check it.");
@@ -125,11 +127,11 @@ mod tests {
         assert!(!bare.contains("`show`"));
         assert!(bare.contains("press Restart (or type /restart continue)") && bare.contains("not \"restart Claude Code\""));
         assert!(text(Cli::Codex, &AgentContext::default(), false).contains("not \"restart Codex\""));
-        for absent in ["Browser panel", "iPhone", "Sandboxed Mac", "pilot_run", "Jobs panel", "phone", "3D panel", "davids"] {
+        for absent in ["Browser panel", "iPhone", "Sandboxed Mac", "pilot_run", "Jobs panel", "3D panel", "davids"] {
             assert!(!bare.contains(absent), "{absent} in {bare}");
         }
         let full = text(Cli::Claude, &all(), true);
-        for present in ["`show` screenshots", "Browser panel", "is done only once you have opened it there", "a project file's path", "iPhone simulator", "Sandboxed Mac", "never to the person's desktop", "pilot_run", "`success`", "Jobs panel", "git worktree", "from their phone", "outcome", "3D (`davids` tools)", "any 3D request", "use them directly", "opens the 3D panel by itself", "`get_view_context`", "PROJECT.md, HISTORY.md, skills/", "done once seen there"] {
+        for present in ["`show` screenshots", "Browser panel", "is done only once you have opened it there", "a project file's path", "iPhone simulator", "Sandboxed Mac", "never to the person's desktop", "pilot_run", "`success`", "Jobs panel", "git worktree", "one emoji", "answer first", "3D (`davids` tools)", "any 3D request", "use them directly", "opens the 3D panel by itself", "`get_view_context`", "PROJECT.md, HISTORY.md, skills/", "done once seen there"] {
             assert!(full.contains(present), "{present} missing");
         }
         // Only the browser: no iPhone or Mac line, the pilot still (it drives the browser too).
@@ -149,9 +151,9 @@ mod tests {
         let bare = text(Cli::Claude, &AgentContext::default(), false);
         // 340 until the `show` sentence (about 15 tokens, only with the device server); the 3D paragraph about 70 more
         // (only while Davids is installed).
-        assert!(approx_tokens(&full) < 435, "{} tokens", approx_tokens(&full));
-        assert!(approx_tokens(&text(Cli::Claude, &all().without_view3d(), true)) < 355);
-        assert!(approx_tokens(&bare) < 125, "{} tokens", approx_tokens(&bare));
+        assert!(approx_tokens(&full) < 480, "{} tokens", approx_tokens(&full));
+        assert!(approx_tokens(&text(Cli::Claude, &all().without_view3d(), true)) < 400);
+        assert!(approx_tokens(&bare) < 190, "{} tokens", approx_tokens(&bare));
     }
 
     #[test]

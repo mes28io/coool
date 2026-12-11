@@ -682,6 +682,19 @@ html.page-hidden *::after {
     transform: translateY(10px);
   }
 }
+/* An agent's emoji reaction landing on a message (lib/reaction.ts): a small pop. */
+.reaction-pop {
+  animation: reaction-pop 360ms cubic-bezier(0.34, 1.56, 0.64, 1) 120ms both;
+}
+.reduce-motion .reaction-pop {
+  animation-name: row-in-fade;
+}
+@keyframes reaction-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+}
 @keyframes row-in-fade {
   from {
     opacity: 0;

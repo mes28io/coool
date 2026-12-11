@@ -733,6 +733,11 @@ export class MockChat {
     const f = this.files();
     const cwd = this.cwd.replace(/^\/Users\/[^/]+/, "~");
 
+    // No answer needed: the agent reacts with one emoji (lib/reaction.ts) instead of replying.
+    if (/^(thanks|thank you|thx|ok|okay|great|perfect|cool)\b[\s.!]*$/.test(p)) {
+      await this.say("👍", gen);
+      return;
+    }
     if (/^(hi|hey|hello)\b|quick|\?$/.test(p) && !/^\//.test(p)) {
       await this.say(
         `Short answer: the outbox drains in order because each mutation carries a monotonically increasing \`seq\`, and the engine only acks a batch once the server confirms the highest one. If you want, I can add a test that kills the app mid-drain to prove it.`,

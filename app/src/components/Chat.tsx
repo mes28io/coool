@@ -138,7 +138,7 @@ const ChatBlock = memo(function ChatBlock({ b, chat, nested, fresh, cv, latest, 
       ) : b.type === "media" ? (
         <ShownMedia input={b.tool.input} ok={b.tool.ok} output={b.tool.output} />
       ) : (
-        <ItemView item={b.item} chat={chat} onOpenTerminal={onOpenTerminal} onResume={onResume} />
+        <ItemView item={b.item} chat={chat} reaction={b.reaction} onOpenTerminal={onOpenTerminal} onResume={onResume} />
       )}
     </div>
   );
@@ -670,7 +670,7 @@ export function PlanApproval({ item, chat }: { item: Perm; chat: Chat }) {
   );
 }
 
-function ItemView({ item, chat, onOpenTerminal, onResume }: { item: ChatItem; chat: Chat; onOpenTerminal: () => void; onResume?: () => void }) {
+function ItemView({ item, chat, reaction, onOpenTerminal, onResume }: { item: ChatItem; chat: Chat; reaction?: string; onOpenTerminal: () => void; onResume?: () => void }) {
   countRender("Chat.ItemView");
   switch (item.kind) {
     case "prompt":
@@ -679,6 +679,7 @@ function ItemView({ item, chat, onOpenTerminal, onResume }: { item: ChatItem; ch
           text={item.text}
           stamp={item.unsent ? `${clockTime(item.ts)} · not sent` : item.byCoool ? `${clockTime(item.ts)} · sent by coool` : clockTime(item.ts)}
           unsent={item.unsent}
+          reaction={reaction}
           attachments={item.attachments}
           scope={item.key}
           onRewind={chat.sessionId && !item.unsent ? () => void openRewind(chat.id, item.ts, item.text) : undefined}
