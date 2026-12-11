@@ -417,6 +417,9 @@ pub struct WireSet {
     pub busy: bool,
     /// Files the agent edited again after the person undid them, not told yet: (path, rel).
     pub reedited: Vec<(String, String)>,
+    /// Parts of the session's history that couldn't be read (Codex: an earlier file of the thread missing or short).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub history_notes: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -478,17 +481,27 @@ impl Sess {
         key.push((PathBuf::new(), rw.len(), rw.last().map(|r| format!("{r:?}")), 0));
         let mut busy = HashSet::new();
         for s in req.sources {
-            let len = std::fs::metadata(&s.path).map(|m| m.len()).unwrap_or(0);
+            // A Codex rollout is read as its thread's whole history (the files a revert or fork continues first).
+            let codex = s.kind == record::Kind::Codex;
+            let len = if codex { crate::rollout::len(&s.path) } else { std::fs::metadata(&s.path).map(|m| m.len()).unwrap_or(0) };
             let r = self.readers.entry(s.path.clone()).or_insert_with(|| Reader::new(s.kind, s.agent.clone(), req.cwd));
             if len < r.offset {
                 *r = Reader::new(s.kind, s.agent.clone(), req.cwd);
             }
-            if len > r.offset
-                && let Ok(mut f) = std::fs::File::open(&s.path)
-            {
+            if len > r.offset {
                 use std::io::{Read, Seek, SeekFrom};
-                let mut buf = Vec::new();
-                if f.seek(SeekFrom::Start(r.offset)).is_ok() && f.take(len - r.offset).read_to_end(&mut buf).is_ok() {
+                let buf = if codex {
+                    crate::rollout::read_from(&s.path, r.offset).ok().map(|mut b| {
+                        b.truncate((len - r.offset) as usize);
+                        b
+                    })
+                } else {
+                    std::fs::File::open(&s.path).ok().and_then(|mut f| {
+                        let mut buf = Vec::new();
+                        (f.seek(SeekFrom::Start(r.offset)).is_ok() && f.take(len - r.offset).read_to_end(&mut buf).is_ok()).then_some(buf)
+                    })
+                };
+                if let Some(buf) = buf {
                     r.feed(&buf);
                 }
             }
@@ -754,7 +767,9 @@ impl Changes {
         }
         let turns_rev = turns_rev.1;
         let is_busy = !busy.is_empty();
-        let sk = hash_of((&root, &gi, pending, total, is_busy, req.external, turns_rev, &reedited, &list));
+        // What of a Codex thread's history couldn't be read (an earlier file missing or short: `crate::rollout`).
+        let history_notes: Vec<String> = req.sources.iter().filter(|s| s.kind == Kind::Codex && s.agent.is_none()).flat_map(|s| crate::rollout::notes(&s.path)).collect();
+        let sk = hash_of((&root, &gi, pending, total, is_busy, req.external, turns_rev, &reedited, &list, &history_notes));
         let e = sets.entry((req.scope, summary)).or_insert((sk.wrapping_add(1), 0));
         if e.0 != sk {
             *e = (sk, self.next_rev());
@@ -775,6 +790,7 @@ impl Changes {
             external: req.external,
             busy: is_busy,
             reedited,
+            history_notes,
         };
         Wire { rev, set: Some(set) }
     }

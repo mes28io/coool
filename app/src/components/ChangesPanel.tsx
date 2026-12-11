@@ -168,6 +168,7 @@ export function ChangesPanel({
       </div>
 
       {/* banners */}
+      {data?.history_notes?.map((n) => <Banner key={n} tone="info">{n}</Banner>)}
       {data?.external && <Banner tone="info">This session runs outside coool. Its changes come from its transcript; undo works through git, on the working tree.</Banner>}
       {readOnly && <Banner tone="warn">The repository is in the middle of a {data!.git!.busy}. Changes are read-only until it's finished or aborted.</Banner>}
       {turn && (

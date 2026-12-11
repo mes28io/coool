@@ -28,6 +28,7 @@ pub mod model;
 pub mod origin;
 pub mod platform;
 pub mod polish;
+pub mod rollout;
 pub mod pr;
 pub mod project;
 pub mod pty;

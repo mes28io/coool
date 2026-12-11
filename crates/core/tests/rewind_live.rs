@@ -157,12 +157,73 @@ fn transcript(provider: Provider, sid: &str) -> PathBuf {
     }
 }
 
-/// The chat's turns as the Changes reader sees them (what the app's rewind matches `at` against).
+/// The chat's turns as the Changes reader sees them (what the app's rewind matches `at` against). A Codex rollout is
+/// read as its thread's whole history (`coool_core::rollout`).
 fn turns(provider: Provider, path: &Path, cwd: &Path) -> Vec<record::Turn> {
     let kind = if provider == Provider::Claude { record::Kind::Claude } else { record::Kind::Codex };
     let mut r = record::Reader::new(kind, None, cwd);
-    r.feed(&std::fs::read(path).unwrap());
+    r.feed(&history(provider, path));
     r.turns
+}
+
+fn history(provider: Provider, path: &Path) -> Vec<u8> {
+    match provider {
+        Provider::Claude => std::fs::read(path).unwrap(),
+        Provider::Codex => coool_core::rollout::read(path).unwrap(),
+    }
+}
+
+/// The Codex thread `sid` as the hub lists it: (its rows in the session list, the transcript it gives for it), once
+/// the hub has seen `files` rollouts of the thread.
+fn listed(sid: &str, files: usize) -> (usize, PathBuf) {
+    let mut h = Hub::new(Duration::from_secs(3600));
+    h.set_own_sessions_file(None);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let all = h.refresh(false);
+        let on_disk = codex_files(sid).len();
+        if !h.loading() && on_disk >= files {
+            let rows = all.iter().filter(|s| s.provider == Provider::Codex && s.id == sid).count();
+            if let Some(p) = h.transcript_path(Provider::Codex, sid, None) {
+                return (rows, p);
+            }
+        }
+        assert!(Instant::now() < deadline, "the hub doesn't list {sid} ({on_disk} files)");
+        thread::sleep(Duration::from_millis(300));
+    }
+}
+
+/// Every rollout file of Codex thread `sid` (its first and its segments).
+fn codex_files(sid: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let root = dirs::home_dir().unwrap().join(".codex/sessions");
+    let sub = |p: &Path| -> Vec<PathBuf> { std::fs::read_dir(p).map(|r| r.flatten().map(|e| e.path()).collect()).unwrap_or_default() };
+    for y in sub(&root) {
+        for m in sub(&y) {
+            for d in sub(&m) {
+                out.extend(sub(&d).into_iter().filter(|p| coool_core::rollout::thread_of(p).as_deref() == Some(sid)));
+            }
+        }
+    }
+    out
+}
+
+/// Rewinds chat `id` (thread `sid`) to before the turn whose prompt is at `ts`, as the app does, and waits for Codex.
+fn codex_rewind(hub: &Mutex<Hub>, id: usize, sid: &str, path: &Path, ts: u64) {
+    let cut = rw::codex_cut(&history(Provider::Codex, path), ts).expect("cut");
+    println!("codex_cut = {cut:?}");
+    assert!(cut.paginated);
+    Hub::rewind_chat_in(hub, id, cut.turn.as_deref().expect("turn id")).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let outcome = loop {
+        if let Some(r) = coool_core::chat::take_revert_outcome(sid) {
+            break r;
+        }
+        assert!(Instant::now() < deadline, "no thread/revert answer");
+        thread::sleep(Duration::from_millis(100));
+    };
+    println!("thread/revert outcome: {outcome:?}");
+    assert_eq!(outcome, Ok(()));
 }
 
 fn knows(said: &str, w: &str) -> bool {
@@ -196,24 +257,33 @@ fn live_codex_rewind() {
     let first = rw::codex_cut(&bytes, ts[0].ts).unwrap();
     assert_eq!(first.turn, fp1);
 
-    Hub::rewind_chat_in(&hub, id, cut.turn.as_deref().unwrap()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let outcome = loop {
-        if let Some(r) = coool_core::chat::take_revert_outcome(&sid) {
-            break r;
-        }
-        assert!(Instant::now() < deadline, "no thread/revert answer");
-        thread::sleep(Duration::from_millis(100));
-    };
-    println!("thread/revert outcome: {outcome:?}");
-    assert_eq!(outcome, Ok(()));
+    codex_rewind(&hub, id, &sid, &path, ts[1].ts);
     assert_eq!(session(&hub, id), sid, "same thread");
     w.ready(&hub);
+    w.turn(&hub, "Remember the secret word GAMMA. Reply with just OK.");
+    // Codex wrote a second file for the thread: the hub lists it once, and its Changes are ALPHA, GAMMA.
+    let (rows, seg) = listed(&sid, 2);
+    println!("after the first rewind: files {:?}, listed {rows}x, transcript {}", codex_files(&sid), seg.display());
+    assert_eq!(rows, 1, "one row for the thread");
+    assert_ne!(seg, path, "the newest file");
+    let after = turns(Provider::Codex, &seg, &d);
+    println!("Changes after the first rewind: {:?}", after.iter().map(|t| t.prompt.clone()).collect::<Vec<_>>());
+    assert_eq!(after.len(), 2);
+    assert!(after[0].prompt.contains("ALPHA") && after[1].prompt.contains("GAMMA"));
+
+    // A second rewind on the same chat: before GAMMA (a turn in the new file; the cut needs the whole history).
+    codex_rewind(&hub, id, &sid, &seg, after[1].ts);
+    w.ready(&hub);
     let (_, said) = w.turn(&hub, ASK);
-    assert!(knows(&said, "ALPHA") && !knows(&said, "BETA"), "after the rewind: {said}");
-    // The Changes reader's view of the rollout after the revert.
-    let after = turns(Provider::Codex, &path, &d);
-    println!("turns after the revert: {:?}", after.iter().map(|t| (t.ts, t.prompt.clone())).collect::<Vec<_>>());
+    assert!(knows(&said, "ALPHA") && !knows(&said, "BETA") && !knows(&said, "GAMMA"), "after the second rewind: {said}");
+    let (rows, seg2) = listed(&sid, 3);
+    println!("after the second rewind: files {:?}, listed {rows}x, transcript {}", codex_files(&sid), seg2.display());
+    assert_eq!(rows, 1);
+    let after = turns(Provider::Codex, &seg2, &d);
+    println!("Changes after the second rewind: {:?}", after.iter().map(|t| t.prompt.clone()).collect::<Vec<_>>());
+    assert_eq!(after.len(), 2);
+    assert!(after[0].prompt.contains("ALPHA") && after[1].prompt.contains("List every secret word"));
+    println!("thread to delete: {sid}");
     hub.lock().unwrap().kill_all();
 }
 

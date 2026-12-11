@@ -1134,7 +1134,9 @@ impl Scan {
             Provider::Claude => (b"\"subtype\":\"compact_boundary\"", vec![&b"\"type\":\"api-request-shape\""[..], &b"\"type\":\"prompt_snapshot\""[..]]),
             Provider::Codex => (b"\"type\":\"compacted\"", vec![]),
         };
-        let (hits, shape) = scan_markers(path, needle, &extra).unwrap_or_default();
+        // A Codex rollout that continues earlier files is read whole, its history first (see `crate::rollout`).
+        let continues = provider == Provider::Codex && crate::rollout::head(path).is_some();
+        let (hits, shape) = if continues { Default::default() } else { scan_markers(path, needle, &extra).unwrap_or_default() };
         // From the second-to-last boundary, so the latest compaction has its "before".
         let start = if hits.len() >= 2 { hits[hits.len() - 2] } else { 0 };
         let mut b = Builder::new(provider);
@@ -1158,7 +1160,9 @@ impl Scan {
                 b.codex_line(&l);
             }
         }
-        Self { provider, tail: crate::tail::Tail::resume(path, start, None), b, used: Instant::now() }
+        let tail = crate::tail::Tail::resume(path, start, None);
+        let tail = if provider == Provider::Codex { tail.rollout() } else { tail };
+        Self { provider, tail, b, used: Instant::now() }
     }
 
     fn update(&mut self) {
@@ -1220,7 +1224,8 @@ impl ContextMaps {
 /// The context size the session list shows for this transcript (the adapters'
 /// own full parse), to check a map against.
 pub fn reported_context(path: &Path, provider: Provider) -> u64 {
-    let mut tail = crate::tail::Tail::new(path);
+    let tail = crate::tail::Tail::new(path);
+    let mut tail = if provider == Provider::Codex { tail.rollout() } else { tail };
     match provider {
         Provider::Claude => {
             let mut p = crate::claude::Parsed::default();

@@ -171,6 +171,14 @@ impl Parsed {
     }
 }
 
+/// A transcript's reader: a Codex rollout is read as its thread's whole history ([`crate::rollout`]).
+pub(crate) fn tail_for(path: &Path, kind: Kind) -> Tail {
+    match kind {
+        Kind::Claude => Tail::new(path),
+        Kind::Codex => Tail::new(path).rollout(),
+    }
+}
+
 pub(crate) struct FileState {
     pub(crate) path: PathBuf,
     pub(crate) tail: Tail,
@@ -186,7 +194,7 @@ pub(crate) struct FileState {
 
 impl FileState {
     fn reset(&mut self) {
-        self.tail = Tail::new(&self.path);
+        self.tail = tail_for(&self.path, self.parsed.kind());
         self.parsed = Parsed::new(self.parsed.kind());
         self.complete = false;
         self.previewed = false;
@@ -209,7 +217,7 @@ impl Slot {
         Arc::new(Self {
             state: Mutex::new(FileState {
                 path: path.to_path_buf(),
-                tail: Tail::new(path),
+                tail: tail_for(path, kind),
                 parsed: Parsed::new(kind),
                 complete: false,
                 previewed: false,
@@ -621,7 +629,10 @@ fn preview(path: &Path, kind: Kind, len: u64) -> Option<Parsed> {
 /// Every timeline entry of a transcript, parsed as a session's is but uncapped (see [`crate::model::uncapped`]).
 pub(crate) fn full_activity(path: &Path, kind: Kind) -> std::io::Result<Vec<crate::model::Activity>> {
     use std::io::BufRead;
-    let f = File::open(path)?;
+    let f: Box<dyn Read> = match kind {
+        Kind::Claude => Box::new(File::open(path)?),
+        Kind::Codex => crate::rollout::open(path)?,
+    };
     let mut p = Parsed::new(kind);
     crate::model::uncapped(|| -> std::io::Result<()> {
         for line in std::io::BufReader::with_capacity(1 << 20, f).split(b'\n') {

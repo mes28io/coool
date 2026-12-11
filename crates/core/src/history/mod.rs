@@ -71,6 +71,9 @@ impl Options {
 }
 
 const CATALOG: &str = "catalog.json";
+/// v2: a Codex rollout that continues earlier files (a revert's or a fork's) is read with their history first, its
+/// offsets in that whole history (`crate::rollout`).
+const CATALOG_V: u32 = 2;
 const LOG: &str = "text.log";
 const MAGIC: &[u8; 8] = b"cooolhx1";
 const HEAD: u64 = 512;
@@ -324,7 +327,7 @@ impl History {
             opts,
         };
         if let Some(dir) = h.opts.dir.clone() {
-            let cat: Option<Catalog> = fs::read(dir.join(CATALOG)).ok().and_then(|b| serde_json::from_slice(&b).ok()).filter(|c: &Catalog| c.v == 1);
+            let cat: Option<Catalog> = fs::read(dir.join(CATALOG)).ok().and_then(|b| serde_json::from_slice(&b).ok()).filter(|c: &Catalog| c.v == CATALOG_V);
             let header = log_header(&dir.join(LOG));
             let log = match (&cat, header) {
                 // The log agrees with the catalog: keep what the catalog knows of (cut back anything newer).
@@ -472,6 +475,10 @@ impl History {
             }
         }
         out.extend(files(&self.opts.codex_root.join("archived_sessions")).into_iter().map(|p| (p, Provider::Codex, true)));
+        // One thread, one row: a revert or fork's new file goes on from the earlier ones (`crate::rollout`).
+        let codex: Vec<PathBuf> = out.iter().filter(|(_, p, _)| *p == Provider::Codex).map(|(p, _, _)| p.clone()).collect();
+        let old = crate::rollout::superseded(&codex);
+        out.retain(|(p, _, _)| !old.contains(p));
         out
     }
 
@@ -571,7 +578,10 @@ impl History {
             self.docs[i].caught = true;
             return false;
         };
-        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        let file_len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        // A Codex rollout is read as its thread's whole history (`crate::rollout`): offsets are in that.
+        let codex = self.docs[i].provider == Provider::Codex;
+        let len = if codex { crate::rollout::len(&path) } else { file_len };
         // Replaced or truncated: read it again from the start.
         {
             let d = &self.docs[i];
@@ -582,22 +592,33 @@ impl History {
             }
         }
         let d = &mut self.docs[i];
-        d.len = len;
+        d.len = file_len;
         if d.offset == 0 && d.head.1 == 0 {
-            let n = HEAD.min(len);
+            let n = HEAD.min(file_len);
             let mut head = vec![0u8; n as usize];
             if f.seek(SeekFrom::Start(0)).is_ok() && f.read_exact(&mut head).is_ok() {
                 d.head = (hash(&head), n);
             }
         }
-        if f.seek(SeekFrom::Start(d.offset)).is_err() {
-            d.caught = true;
-            return false;
-        }
+        let src: Box<dyn Read> = if codex {
+            match crate::rollout::open_from(&path, d.offset) {
+                Ok(r) => r,
+                Err(_) => {
+                    d.caught = true;
+                    return false;
+                }
+            }
+        } else {
+            if f.seek(SeekFrom::Start(d.offset)).is_err() {
+                d.caught = true;
+                return false;
+            }
+            Box::new(f)
+        };
         let from = d.offset;
         let (pl, rl) = if d.dropped { (0, 0) } else { (self.opts.caps.prompt.saturating_sub(d.used_prompt), self.opts.caps.reply.saturating_sub(d.used_reply)) };
         let mut sink = Sink::new(pl, rl);
-        let mut r = BufReader::with_capacity(256 << 10, f);
+        let mut r = BufReader::with_capacity(256 << 10, src);
         let mut line = Vec::new();
         let mut n = 0usize;
         let mut end = false;
@@ -714,7 +735,7 @@ impl History {
         if let Log::Disk { file, .. } = &mut self.log {
             let _ = file.sync_data();
         }
-        let cat = Catalog { v: 1, log_id: self.log_id, log_len: self.log.len(), docs: self.docs.iter().filter(|d| !d.gone).cloned().collect() };
+        let cat = Catalog { v: CATALOG_V, log_id: self.log_id, log_len: self.log.len(), docs: self.docs.iter().filter(|d| !d.gone).cloned().collect() };
         if let Ok(b) = serde_json::to_vec(&cat)
             && crate::origin::write_private(&dir.join(CATALOG), &b).is_ok()
         {
@@ -937,13 +958,9 @@ fn listed(d: &Doc) -> bool {
     !d.gone && d.meta.parent.is_none() && (d.meta.prompts > 0 || !d.meta.title.is_empty() || d.meta.custom.is_some())
 }
 
-/// `rollout-2026-11-14T15-32-21-<uuid>.jsonl` -> `<uuid>`.
+/// `rollout-2026-11-14T15-32-21-<uuid>.jsonl` -> `<uuid>` (a segment's `…-<uuid>_<segment>.jsonl` too).
 fn codex_id_from_name(p: &Path) -> Option<String> {
-    let stem = p.file_stem()?.to_str()?;
-    let id = stem.get(stem.len().checked_sub(36)?..)?;
-    let b = id.as_bytes();
-    let ok = b.iter().enumerate().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { *c == b'-' } else { c.is_ascii_hexdigit() });
-    ok.then(|| id.to_string())
+    crate::rollout::thread_of(p)
 }
 
 #[cfg(test)]

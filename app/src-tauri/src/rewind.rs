@@ -310,7 +310,12 @@ fn prepare(core: &Core, t: &Target, at: u64) -> Res<Ctx> {
             return Err("This is the first turn: start a new chat to start over.");
         }
         let path = core.hub.lock().unwrap().transcript_path(t.provider, &t.session_id, None).ok_or("This chat's transcript isn't there.")?;
-        let bytes = std::fs::read(path).map_err(|_| "This chat's transcript can't be read.")?;
+        // Codex: the thread's whole history, across the files earlier reverts left (`coool_core::rollout`).
+        let bytes = match t.provider {
+            Provider::Claude => std::fs::read(path),
+            Provider::Codex => coool_core::rollout::read(&path),
+        }
+        .map_err(|_| "This chat's transcript can't be read.")?;
         keep_at = Some(conversation_cut(t.provider, &bytes, plan.ts)?);
         Ok(())
     })()

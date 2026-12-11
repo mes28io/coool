@@ -477,7 +477,9 @@ pub struct TranscriptScan {
 
 impl TranscriptScan {
     pub fn new(path: &Path, provider: Provider) -> Self {
-        Self { provider, tail: crate::tail::Tail::new(path), facts: Facts::default() }
+        let tail = crate::tail::Tail::new(path);
+        let tail = if provider == Provider::Codex { tail.rollout() } else { tail };
+        Self { provider, tail, facts: Facts::default() }
     }
 
     pub fn update(&mut self) -> &Facts {
