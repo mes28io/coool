@@ -81,6 +81,7 @@ import { shipScenarios } from "./selftestFlow2Ship";
 import { laneHelperScenarios } from "./selftestLaneHelper";
 import { typingScenarios } from "./selftestTyping";
 import { restartScenarios } from "./selftestRestart";
+import { relaunchScenarios } from "./selftestRelaunch";
 import { view3dScenarios } from "./selftestView3d";
 import { steerScenarios } from "./selftestSteer";
 import { platformScenarios } from "./selftestPlatform";
@@ -7884,6 +7885,10 @@ scenarios["typing-steady"] = (c: Ctx) => typingScenarios({ dir: c.cfg.dir, log, 
 // `restart` (selftestRestart.ts): a chat's Restart (the offer under a reply asking for it, `/restart` mid-turn), with
 // the stand-in CLIs, in the chat host and inside coool (app/scripts/restart-e2e.sh). No model calls. Not in `all`.
 scenarios.restart = (c: Ctx) => restartScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s), invoke: (cmd, a) => invoke(cmd, a) }).restart();
+
+// `relaunch` (selftestRelaunch.ts): killed with SIGKILL, coool comes back by itself (the chat host reopens it) with
+// the notice; a second kill opens it in safe start; a third isn't reopened (app/scripts/relaunch-e2e.sh). Not in `all`.
+scenarios.relaunch = (c: Ctx) => relaunchScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s), invoke: (cmd, a) => invoke(cmd, a) }).relaunch();
 
 // `view3d` (selftestView3d.ts): the 3D panel with the stand-in engine and CLI (app/scripts/view3d-e2e.sh): the davids
 // server, the engine's start and stop, the page over the panel, chips, error states. No model, no Blender. Not in `all`.
