@@ -220,7 +220,7 @@ fn account(i: &Inputs, c: LaneCli) -> Value {
 }
 
 fn models(i: &Inputs) -> Value {
-    let own = |t: &super::Tier, p: Provider| json!({ "role": t.role.word(), "model": t.model, "label": t.label, "provider": p.label(), "relative_cost": cost(p, &t.model), "caps": i.caps.compact(LaneCli::of(p), &t.model) });
+    let own = |t: &super::Tier, p: Provider| json!({ "role": t.role.word(), "model": t.model, "label": t.label, "provider": p.label(), "relative_cost": cost(p, &t.model), "caps": i.caps.compact(LaneCli::of(p), &t.model, p == i.provider) });
     let other = match i.provider {
         Provider::Claude => Provider::Codex,
         Provider::Codex => Provider::Claude,
@@ -229,7 +229,7 @@ fn models(i: &Inputs) -> Value {
     v.extend(i.ladder.cross.iter().map(|t| own(t, other)));
     // Helper-only CLIs: no cost scale of their own (each plan has its own allowance).
     for e in i.ladder.offered() {
-        v.extend(e.tiers.iter().map(|t| json!({ "role": t.role.word(), "model": t.model, "label": t.label, "provider": e.cli.word(), "relative_cost": Value::Null, "caps": i.caps.compact(e.cli, &t.model) })));
+        v.extend(e.tiers.iter().map(|t| json!({ "role": t.role.word(), "model": t.model, "label": t.label, "provider": e.cli.word(), "relative_cost": Value::Null, "caps": i.caps.compact(e.cli, &t.model, false) })));
     }
     Value::Array(v)
 }
@@ -737,7 +737,7 @@ pub fn route_for(i: &Inputs, role: Option<&str>, needs: &[Need]) -> Value {
         let mut missing = Vec::new();
         let mut untested = Vec::new();
         for n in needs {
-            let f = i.caps.can(c, &t.model, *n);
+            let f = i.caps.can(c, &t.model, *n, c == own);
             if !f.v {
                 missing.push(format!("no {} ({})", n.word(), if f.src.known() { f.src.word() } else { "default, not tested" }));
             } else if !f.src.known() {
@@ -1521,14 +1521,23 @@ mod tests {
     fn route_with_needs_never_puts_a_lane_that_cannot_first() {
         let mut i = with_caps();
         i.usage_codex = Some(PlanUsage { windows: vec![win_len("5-hour", 30.0, 60, 300)], ..usage(Provider::Codex, "Plus", 0.0) });
-        // A piece that must run tests: Antigravity (probed: no shell) and Claude -p (probed: no shell) are out.
+        // A piece that must run tests: Antigravity (probed: no shell) is out; the Claude lead's own Haiku runs as its
+        // sub-agent, with the chat's own tools, so it can.
         let r = route_for(&i, Some("exec"), &[Need::Shell]);
         println!("ROUTE_NEEDS exec+shell {}", serde_json::to_string_pretty(&r).unwrap());
         assert_eq!(provs(&r).first().map(String::as_str), Some("codex"), "{r}");
         let all: Vec<String> = provs(&r);
-        assert!(!all.contains(&"antigravity".to_string()) && !all.contains(&"claude".to_string()), "{r}");
-        assert!(r["cannot"].as_array().unwrap().iter().any(|x| x.as_str().unwrap().starts_with("claude `haiku`: no shell (probed)")), "{r}");
+        assert!(!all.contains(&"antigravity".to_string()) && all.contains(&"claude".to_string()), "{r}");
         assert_eq!(r["use"][0]["untested"].as_array().unwrap().len(), 0, "codex's shell was probed");
+        // From a Codex lead, Claude is a `claude -p` lane, probed without a shell: never listed.
+        let mut x = with_caps();
+        x.provider = Provider::Codex;
+        x.model = "gpt-6.2-sol".into();
+        x.ladder.tiers = vec![Tier { role: Role::Small, model: "gpt-6-luna".into(), label: String::new() }];
+        x.ladder.cross = vec![Tier { role: Role::Small, model: "haiku".into(), label: String::new() }];
+        let r = route_for(&x, Some("small"), &[Need::Shell]);
+        assert!(!provs(&r).contains(&"claude".to_string()) && provs(&r).contains(&"codex".to_string()), "{r}");
+        assert!(r["cannot"].as_array().unwrap().iter().any(|x| x.as_str().unwrap().starts_with("claude `haiku`: no shell (probed)")), "{r}");
         // A UI screenshot check: image input. OpenCode's peer (kimi, listed with images) can; deepseek can't.
         let r = route_for(&i, None, &[Need::ImageInput]);
         let models: Vec<&str> = r["use"].as_array().unwrap().iter().map(|x| x["model"].as_str().unwrap()).collect();
@@ -1557,7 +1566,7 @@ mod tests {
         assert_eq!(Lane::parse("shell"), Some(Lane::Need(Need::Shell)));
         assert_eq!(Lane::parse("tests"), Some(Lane::Need(Need::Shell)));
         let v = preflight(&i, Lane::Need(Need::Shell));
-        assert!(v.ok && v.reason.starts_with("shell can: codex `gpt-6.2-astra`"), "{v:?}");
+        assert!(v.ok && v.reason.starts_with("shell can: codex `gpt-6.2-astra`") && v.reason.contains("claude `haiku`,"), "{v:?}");
         let v = preflight(&i, Lane::Need(Need::AudioInput));
         assert!(v.ok && v.reason.contains("antigravity") && v.reason.contains("(default, not tested)"), "{v:?}");
         let mut none = with_caps();

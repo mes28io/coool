@@ -1170,7 +1170,7 @@ pub fn call(core: &Arc<Core>, chat: usize, name: &str, a: &Value) -> Result<Valu
             if a["detail"].as_bool() == Some(true) {
                 let d: Vec<Value> = r["use"].as_array().cloned().unwrap_or_default().iter().filter_map(|x| {
                     let c = LaneCli::ALL.into_iter().find(|c| Some(c.word()) == x["provider"].as_str())?;
-                    Some(i.caps.detail(c, x["model"].as_str()?))
+                    Some(i.caps.detail(c, x["model"].as_str()?, c == LaneCli::of(i.provider)))
                 }).collect();
                 r["detail"] = Value::Array(d);
             }
@@ -1682,6 +1682,119 @@ mod tests {
         assert!(!says_signed_out("network unreachable"));
     }
 
+    /// The large-video path for real, as a lead would follow it: `can video <path>` on a >100 MB file
+    /// (COOOL_VIDEO, made with ffmpeg in /private/tmp, a coloured band that changes every 30 s), its split command run,
+    /// `video_parts` for the parts, each part watched by the cheapest Gemini inside the installed app's wall (in
+    /// parallel), and the answers joined with shifted timestamps. Also asks for the whole file once, to record the
+    /// reader's refusal. `COOOL_VIDEO=/private/tmp/coool-video-run/talk.mp4 cargo test -p coool-app --lib
+    /// real_split_video -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_split_video() {
+        use coool_core::ladder::video;
+        crate::env::adopt_login_path();
+        let path = std::env::var("COOOL_VIDEO").unwrap_or_else(|_| "/private/tmp/coool-video-run/talk.mp4".into());
+        let wall_exe = "/Applications/coool.app/Contents/MacOS/coool";
+        let wall = format!("'{wall_exe}' --coool-lane-wall");
+        let model = "gemini-4-hydrogen-low";
+        let st = read_status_now();
+        let runs: Vec<ProbeRun> = std::fs::read("/private/tmp/coool-cap-probe/result.json").ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let ladder = Ladder { extra: vec![coool_core::ladder::ExtraLanes { cli: LaneCli::Antigravity, tiers: vec![Tier { role: Role::Bulk, model: model.into(), label: String::new() }] }], wall: wall.clone(), tools: true, ..Default::default() };
+        let i = Inputs {
+            now_ms: now_ms(),
+            provider: Provider::Claude,
+            model: "claude-opus-5-5".into(),
+            ladder,
+            claude: st.claude.clone(),
+            codex: st.codex.clone(),
+            opencode: st.opencode.clone(),
+            antigravity: st.antigravity.clone(),
+            usage_claude: None,
+            usage_codex: None,
+            usage_antigravity: Vec::new(),
+            opencode_spend: None,
+            usage_opencode: Vec::new(),
+            opencode_usage_error: None,
+            image: ImageCap::default(),
+            ffmpeg: st.ffmpeg,
+            load: load(),
+            running: 0,
+            reserve: 10.0,
+            caps: Book::build(&offered(&st), &runs, &versions(&st), None, &Default::default()),
+        };
+        let file = std::fs::canonicalize(&path).unwrap();
+        let meta = video_meta(&file).expect("ffprobe reads it");
+        println!("META {meta:?}");
+        let f = file.to_string_lossy().into_owned();
+        let v = budget::video_plan(&i, &f, Some(&meta));
+        println!("CAN_VIDEO {}", serde_json::to_string_pretty(&v).unwrap());
+        assert!(v.ok && v.reason.contains("split it into"), "{v:?}");
+        let sh = |cmd: &str| {
+            let t0 = Instant::now();
+            let o = Command::new("/bin/sh").args(["-c", cmd]).stdin(Stdio::null()).output().unwrap();
+            (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned(), t0.elapsed().as_secs_f64())
+        };
+        // The whole file, once: the reader's refusal.
+        let folder = file.parent().unwrap().to_string_lossy().into_owned();
+        let whole = format!("{wall} read-only {} -- agy -p {} --model {model} --output-format text --print-timeout 240s < /dev/null", video::q(&folder), video::q(&format!("Watch the video file {f} and say how long it is. If the file can't be read, quote the exact error message.")));
+        let (_, out, err, secs) = sh(&whole);
+        println!("WHOLE ({secs:.1}s) {}", format!("{out}\n{err}").trim());
+        // The plan's own commands: the split (as `can` gives it), then video_parts.
+        let lim = i.caps.video_limit_mb().v as u64 * 1_000_000;
+        let video::Plan::Split { part_s, .. } = video::plan(&meta, lim) else { panic!("not a split") };
+        let stem = file.file_stem().unwrap().to_string_lossy().into_owned();
+        let scratch = format!("{folder}/coool-video-{stem}");
+        let split = format!("mkdir -p {} && {}", video::q(&scratch), video::split_command(&f, &scratch, part_s));
+        assert!(v.reason.contains(&split), "the plan names this exact command");
+        let (ok, _, err, secs) = sh(&split);
+        println!("SPLIT ({secs:.1}s) ok={ok} {err}");
+        let list = std::fs::read_to_string(format!("{scratch}/parts.csv")).unwrap();
+        println!("PARTS.CSV\n{list}");
+        let parts = video::parse_list(&list);
+        let sizes: Vec<Option<u64>> = parts.iter().map(|p| std::fs::metadata(format!("{scratch}/{}", p.file)).ok().map(|m| m.len())).collect();
+        let q = "List every time the wide coloured band across the top of the frame changes colour: the timestamp and the new colour, one per line as `m:ss colour`. Start with the colour at 0:00.";
+        let plan = video::parts_plan(&parts, &sizes, lim, &wall, &scratch, model, q, i.cap());
+        println!("VIDEO_PARTS {}", serde_json::to_string_pretty(&plan).unwrap());
+        assert!(plan["parts"].as_array().unwrap().iter().all(|p| p.get("over_limit").is_none()), "every part under the limit");
+        // Each part's lane, in parallel.
+        let hs: Vec<_> = plan["parts"].as_array().unwrap().iter().map(|p| {
+            let cmd = p["run"].as_str().unwrap().to_string();
+            std::thread::spawn(move || {
+                let t0 = Instant::now();
+                let o = Command::new("/bin/sh").args(["-c", &cmd]).stdin(Stdio::null()).output().unwrap();
+                (o.status.success(), String::from_utf8_lossy(&o.stderr).into_owned(), t0.elapsed().as_secs_f64())
+            })
+        }).collect();
+        for (k, h) in hs.into_iter().enumerate() {
+            let (ok, err, secs) = h.join().unwrap();
+            println!("PART {} ({secs:.1}s) ok={ok} {}", k + 1, err.trim());
+        }
+        let answers: Vec<Option<String>> = parts.iter().map(|p| std::fs::read_to_string(format!("{scratch}/answer-{:03}.txt", p.index)).ok()).collect();
+        for (k, a) in answers.iter().enumerate() {
+            println!("ANSWER {} (as the lane wrote it)\n{}", k + 1, a.as_deref().unwrap_or("(none)").trim());
+        }
+        let joined = video::join(&parts, &answers);
+        println!("JOINED\n{joined}");
+        // Against the truth: each colour starts at a multiple of 30 s.
+        let truth = [("red", 0), ("green", 30), ("blue", 60), ("yellow", 90), ("magenta", 120), ("cyan", 150), ("white", 180)];
+        // The first m:ss (or h:mm:ss) on a line, in seconds.
+        let first_time = |l: &str| -> Option<i64> {
+            l.split(|c: char| !(c.is_ascii_digit() || c == ':')).find_map(|w| {
+                let n: Vec<i64> = w.split(':').map(|x| x.parse().ok()).collect::<Option<_>>()?;
+                match n[..] {
+                    [m, s] if s < 60 => Some(m * 60 + s),
+                    [h, m, s] if s < 60 && m < 60 => Some(h * 3600 + m * 60 + s),
+                    _ => None,
+                }
+            })
+        };
+        for (colour, at) in truth {
+            let said: Vec<i64> = joined.lines().filter(|l| l.to_lowercase().contains(colour)).filter_map(first_time).collect();
+            println!("TRUTH {colour:<8} at {:>4}  said {:?}", video::clock(at as f64), said.iter().map(|s| video::clock(*s as f64)).collect::<Vec<_>>());
+        }
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
     /// The real capability book on this Mac: the CLIs' lists, the probe runs in /private/tmp/coool-cap-probe/result.json
     /// (from `capprobe::tests::real_capability_probes`), written to /private/tmp/coool-cap-probe/book.json (the browser
     /// preview's mock) with the compact form budget gives per model.
@@ -1695,7 +1808,7 @@ mod tests {
         let image = st.image.available;
         let book = Book::build(&offered(&st), &runs, &versions(&st), image, &Default::default());
         for m in &book.models {
-            println!("CAPS {:<11} {:<32} {}", m.cli.word(), m.model, book.compact(m.cli, &m.model));
+            println!("CAPS {:<11} {:<32} {}", m.cli.word(), m.model, book.compact(m.cli, &m.model, false));
         }
         let out = json!({ "book": book, "runs": runs, "versions": versions(&st) });
         std::fs::write("/private/tmp/coool-cap-probe/book.json", serde_json::to_vec_pretty(&out).unwrap()).unwrap();

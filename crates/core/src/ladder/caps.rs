@@ -554,9 +554,20 @@ impl Book {
         self.lanes.iter().find(|l| l.cli == c).cloned().unwrap_or_else(|| base_lane(c))
     }
 
-    /// Whether a model on its lane can do a need: the fact, or None when the lane form can never do it.
-    pub fn can(&self, c: LaneCli, model: &str, n: Need) -> Fact<bool> {
-        let l = self.lane(c);
+    /// The lane a helper on `c` runs in: the lead's own provider (`own`) runs helpers as its sub-agents (Claude Code's
+    /// Agent tool, Codex's `spawn_agent`), which have the chat's own tools under its permission rules; any other runs
+    /// as its lane form (`claude -p`, `codex exec`, `opencode run`, `agy -p`).
+    pub fn lane_for(&self, c: LaneCli, own: bool) -> LaneProfile {
+        if !own {
+            return self.lane(c);
+        }
+        let f = || Fact { v: true, src: Source::Listed, how: "a sub-agent of this chat: its own tools, under its permission rules".into() };
+        LaneProfile { cli: c, form: "sub-agent".into(), shell: f(), file_search: f(), edit: f(), network: f(), names_files_only: Fact { v: false, ..f() }, video_max_mb: None }
+    }
+
+    /// Whether a model on its lane can do a need (`own`: a sub-agent of the lead's own provider, [`Book::lane_for`]).
+    pub fn can(&self, c: LaneCli, model: &str, n: Need, own: bool) -> Fact<bool> {
+        let l = self.lane_for(c, own);
         let m = self.model(c, model).cloned().unwrap_or_else(|| base_model(c, model, "", None));
         match n {
             Need::ImageInput => m.image_in,
@@ -578,9 +589,9 @@ impl Book {
 
     /// The compact form `budget` gives per model: "in image pdf; lane shell files edit; ctx 272k; fast; best
     /// bulk-mechanical", with `?` after each fact that is a default (not tested).
-    pub fn compact(&self, c: LaneCli, model: &str) -> String {
+    pub fn compact(&self, c: LaneCli, model: &str, own: bool) -> String {
         let m = self.model(c, model).cloned().unwrap_or_else(|| base_model(c, model, "", None));
-        let l = self.lane(c);
+        let l = self.lane_for(c, own);
         let q = |s: Source| if s.known() { "" } else { "?" };
         let mut ins: Vec<String> = Vec::new();
         for (w, f) in [("image", &m.image_in), ("video", &m.video_in), ("audio", &m.audio_in), ("pdf", &m.pdf_in)] {
@@ -604,7 +615,11 @@ impl Book {
         if m.image_out.v {
             s.push_str(&format!("; out image{}", q(m.image_out.src)));
         }
-        s.push_str(&format!("; lane {}", if lane.is_empty() { "-".into() } else { lane.join(" ") }));
+        if own {
+            s.push_str("; lane sub-agent (your tools)");
+        } else {
+            s.push_str(&format!("; lane {}", if lane.is_empty() { "-".into() } else { lane.join(" ") }));
+        }
         let ctx = if m.context_k.v >= 1000 { format!("{}M", m.context_k.v / 1000) } else { format!("{}k", m.context_k.v) };
         s.push_str(&format!("; ctx {ctx}{}", q(m.context_k.src)));
         s.push_str(&format!("; {}{}", serde_json::to_value(m.speed.v).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default(), q(m.speed.src)));
@@ -615,8 +630,8 @@ impl Book {
     }
 
     /// The whole profile of one model with its lane (the long form, on request).
-    pub fn detail(&self, c: LaneCli, model: &str) -> Value {
-        json!({ "model": self.model(c, model), "lane": self.lane(c) })
+    pub fn detail(&self, c: LaneCli, model: &str, own: bool) -> Value {
+        json!({ "model": self.model(c, model), "lane": self.lane_for(c, own) })
     }
 }
 
@@ -696,8 +711,10 @@ mod tests {
         assert_eq!((agy.names_files_only.v, agy.names_files_only.src), (true, Source::Probed));
         assert_eq!(b.video_limit_mb(), Fact { v: 100, src: Source::Probed, how: "probed with agy 1.5.29 (gemini-4-hydrogen-low): n".into() });
         assert_eq!(b.lane(LaneCli::Claude).shell.src, Source::Probed);
-        assert!(!b.can(LaneCli::Claude, "haiku", Need::Shell).v);
-        assert!(b.can(LaneCli::Antigravity, "gemini-4-hydrogen-low", Need::VideoInput).v);
+        assert!(!b.can(LaneCli::Claude, "haiku", Need::Shell, false).v, "claude -p: no shell");
+        assert!(b.can(LaneCli::Claude, "haiku", Need::Shell, true).v, "a Claude lead's own sub-agent has the chat's tools");
+        assert!(b.can(LaneCli::Antigravity, "gemini-4-hydrogen-low", Need::VideoInput, false).v);
+        assert!(b.compact(LaneCli::Claude, "haiku", true).contains("; lane sub-agent (your tools);"));
         // A probe on another version no longer counts.
         let mut v2 = versions();
         v2.insert(LaneCli::Antigravity, "1.6.0".into());
@@ -720,12 +737,12 @@ mod tests {
     #[test]
     fn compact_marks_defaults() {
         let b = Book::build(&offered(), &[], &versions(), Some(true), &BTreeMap::new());
-        assert_eq!(b.compact(LaneCli::Codex, "gpt-6-luna"), "in image; out image; lane shell? files? edit?; ctx 272k; fast?; best bulk-mechanical image-generation?");
-        assert_eq!(b.compact(LaneCli::Opencode, "opencode-go/deepseek-v4-pro"), "in text only; lane shell? files? edit? net?; ctx 1M; slow?; best small-self-contained-code second-opinion-other-family?");
-        let agy = b.compact(LaneCli::Antigravity, "gemini-4-hydrogen-low");
+        assert_eq!(b.compact(LaneCli::Codex, "gpt-6-luna", false), "in image; out image; lane shell? files? edit?; ctx 272k; fast?; best bulk-mechanical image-generation?");
+        assert_eq!(b.compact(LaneCli::Opencode, "opencode-go/deepseek-v4-pro", false), "in text only; lane shell? files? edit? net?; ctx 1M; slow?; best small-self-contained-code second-opinion-other-family?");
+        let agy = b.compact(LaneCli::Antigravity, "gemini-4-hydrogen-low", false);
         assert!(agy.starts_with("in image? video? audio? pdf? video≤100MB?; lane edit? names-files-only?"), "{agy}");
         for m in &b.models {
-            let c = b.compact(m.cli, &m.model);
+            let c = b.compact(m.cli, &m.model, false);
             assert!(c.len() < 160, "{c}");
         }
     }
