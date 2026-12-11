@@ -215,6 +215,9 @@ pub(crate) struct Codex {
     file_changes: HashMap<String, Vec<Value>>,
     user_n: u64,
     notes: Notes,
+    /// Steers Codex accepted that the last main turn ended without taking in (shown `unused`). Should the agent take
+    /// one in after all (its `userMessage` with our `clientId`), it is shown delivered. Until the next turn ends.
+    late: Vec<Note>,
     /// The newest main-thread step of the running turn.
     last_tool: Option<String>,
     /// A `turn/interrupt` went out for `now` notes; they start the next turn.
@@ -277,6 +280,7 @@ impl Codex {
             file_changes: HashMap::new(),
             user_n: 0,
             notes: Notes::default(),
+            late: Vec::new(),
             last_tool: None,
             cutting: false,
             stopping: false,
@@ -503,7 +507,15 @@ impl Codex {
     /// them), which start the next turn.
     fn notes_at_turn_end(&mut self, interrupted: bool, o: &mut Out) {
         self.last_tool = None;
-        // A steer Codex accepted but never took in (it normally extends the turn).
+        // A steer Codex accepted but never took in (it normally extends the turn). Remembered until the next turn
+        // ends, in case the agent takes it in after all.
+        self.late = self
+            .notes
+            .list
+            .iter()
+            .filter(|n| n.sent)
+            .map(|n| Note { id: n.id.clone(), text: n.text.clone(), now: false, sent: true, own_turn: true, cut: None, cancelling: false, atts: n.atts.clone(), payload: None })
+            .collect();
         self.notes.unused(|n| n.sent, o);
         if self.stopping {
             self.stopping = false;
@@ -732,6 +744,12 @@ impl Codex {
             // A steering note reaching the agent (its clientUserMessageId comes back as clientId).
             "userMessage" if started && parent.is_none() => {
                 let Some(cid) = item["clientId"].as_str() else { return };
+                if let Some(i) = self.late.iter().position(|n| n.id == cid).filter(|_| self.notes.get(cid).is_none()) {
+                    // Shown unused when its turn ended, yet the agent has it: delivered after all.
+                    self.notes.list.push(self.late.remove(i));
+                    self.notes.settle(cid, SteerState::PickedUp, None, &mut self.user_n, o);
+                    return;
+                }
                 let Some(n) = self.notes.get(cid) else { return };
                 let (state, tool) = if !n.own_turn {
                     (SteerState::PickedUp, self.last_tool.clone())
@@ -2155,6 +2173,30 @@ mod tests {
         c.on_line(&json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32600, "message": "no active turn"}}).to_string(), &mut o);
         assert_eq!(steers(&o.events), [(SteerState::Unused, None)]);
         assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::Notice { .. })));
+    }
+
+    /// An accepted steer the turn ended without taking in shows unused; should the agent take it in afterwards (its
+    /// `userMessage` with our id), it shows delivered, once. Only until the next turn ends.
+    #[test]
+    fn an_unused_steer_the_agent_takes_in_later_is_delivered() {
+        let mut c = Codex::new(&opts());
+        c.thread_id = Some("t1".into());
+        let mut o = Out::default();
+        c.on_line(r#"{"method":"turn/started","params":{"threadId":"t1","turn":{"id":"turn1"}}}"#, &mut o);
+        c.steer("n1", "also this", false, &[], &mut o).unwrap();
+        let id = serde_json::from_str::<Value>(o.writes.last().unwrap()).unwrap()["id"].as_u64().unwrap();
+        let mut o = Out::default();
+        c.on_line(&json!({"id": id, "result": {"turnId": "turn1"}}).to_string(), &mut o);
+        c.on_line(r#"{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"turn1","status":"completed"}}}"#, &mut o);
+        assert_eq!(steers(&o.events), [(SteerState::Unused, None)]);
+        let mut o = Out::default();
+        let taken = r#"{"method":"item/started","params":{"threadId":"t1","item":{"type":"userMessage","id":"u1","clientId":"n1","content":[]}}}"#;
+        c.on_line(r#"{"method":"turn/started","params":{"threadId":"t1","turn":{"id":"turn2"}}}"#, &mut o);
+        c.on_line(taken, &mut o);
+        c.on_line(taken, &mut o);
+        assert_eq!(steers(&o.events), [(SteerState::PickedUp, None)]);
+        assert_eq!(o.events.iter().filter(|e| matches!(e, ChatEventKind::UserMessage { steer: true, .. })).count(), 1);
+        assert!(c.notes.list.is_empty() && c.late.is_empty());
     }
 
     /// Real run: `turn/plan/updated` (no plan item in the turn) becomes one

@@ -944,17 +944,34 @@ impl Claude {
                 // Its own turn, maybe after the chat looked idle (a turn the CLI ran first ended meanwhile).
                 o.ev(ChatEventKind::State { state: self.working_or_idle() });
             }
-            "queued" => {}
-            terminal => {
+            "completed" => {
+                self.cmds.retain(|c| c != uuid);
+                // It ran. Normally `started` settled it already; one still pending here (its `started` never seen)
+                // reached the agent all the same: delivered, never "unused" (the person would send it twice).
+                if let Some(n) = self.notes.get(uuid) {
+                    let (state, tool) = if self.turn_live && !n.own_turn {
+                        (SteerState::PickedUp, self.last_tool_end.clone())
+                    } else if n.now {
+                        (SteerState::Interrupted, n.cut.clone())
+                    } else {
+                        (SteerState::PickedUp, None)
+                    };
+                    self.notes.settle(uuid, state, tool, &mut self.user_n, o);
+                }
+                o.ev(ChatEventKind::State { state: self.working_or_idle() });
+            }
+            terminal @ ("cancelled" | "discarded" | "refused") => {
                 self.cmds.retain(|c| c != uuid);
                 if let Some(n) = self.notes.get(uuid) {
                     // Withdrawn, swept by an interrupt, or dropped with the session.
                     let state = if n.cancelling && terminal == "cancelled" { SteerState::Cancelled } else { SteerState::Unused };
-                    let _ = n;
                     self.notes.settle(uuid, state, None, &mut self.user_n, o);
                 }
                 o.ev(ChatEventKind::State { state: self.working_or_idle() });
             }
+            // A state this build doesn't know says nothing about the note's fate: it stays pending until a
+            // `started`, a `result` listing it, or one of the states above.
+            _ => {}
         }
     }
 
@@ -2398,6 +2415,83 @@ mod tests {
         assert_eq!((w["uuid"].as_str(), w["message"]["content"].as_str()), (Some("idle"), Some("hello")));
         c.on_line(&started("idle"), &mut o);
         assert_eq!(steers(&o.events).last().unwrap().1, SteerState::PickedUp);
+    }
+
+    fn echoes(evs: &[ChatEventKind]) -> usize {
+        evs.iter().filter(|e| matches!(e, ChatEventKind::UserMessage { steer: true, .. })).count()
+    }
+
+    /// A note written while the last step ran misses that step's boundary: the old turn's `result` doesn't list it,
+    /// and the CLI runs it as the next prompt on its own. Delivered once, echoed once, never "unused".
+    #[test]
+    fn a_note_that_misses_the_last_step_runs_next_and_is_not_unused() {
+        let mut c = Claude::new(&opts());
+        let mut o = Out::default();
+        c.send("go", &[], &mut o).unwrap();
+        let a = c.cmds[0].clone();
+        for l in [lc(&a, "queued"), lc(&a, "started"), init(), tool_use("t1")] {
+            c.on_line(&l, &mut o);
+        }
+        let mut o = Out::default();
+        c.steer("n1", "also this", false, &[], &mut o).unwrap();
+        for l in [lc("n1", "queued"), tool_done("t1"), reply("done"), result(true, &[&a]), lc(&a, "completed")] {
+            c.on_line(&l, &mut o);
+        }
+        assert!(!steers(&o.events).iter().any(|s| s.1 == SteerState::Unused), "the CLI still has it");
+        assert_eq!(c.working_or_idle(), ChatState::Working);
+        for l in [lc("n1", "started"), init(), reply("ok"), result(true, &["n1"]), lc("n1", "completed")] {
+            c.on_line(&l, &mut o);
+        }
+        let settled: Vec<_> = steers(&o.events).into_iter().filter(|s| s.1 != SteerState::Queued).collect();
+        assert_eq!(settled, [("also this".to_string(), SteerState::PickedUp, None)]);
+        assert_eq!(echoes(&o.events), 1);
+        assert_eq!(o.writes.iter().filter(|w| w.contains("also this")).count(), 1, "written once");
+        assert_eq!(c.working_or_idle(), ChatState::Idle);
+        assert!(c.cmds.is_empty() && c.notes.list.is_empty());
+    }
+
+    /// A note whose `started` frame never shows up: its `completed` frame still means the agent had it (it once
+    /// marked the note "unused", and the person's "Send now" sent it twice). Unknown states leave a note pending;
+    /// `discarded` / `refused` still end it unused.
+    #[test]
+    fn completed_without_started_is_delivered() {
+        let mut c = Claude::new(&opts());
+        let mut o = Out::default();
+        c.send("go", &[], &mut o).unwrap();
+        let a = c.cmds[0].clone();
+        for l in [lc(&a, "queued"), lc(&a, "started"), init(), tool_use("t1")] {
+            c.on_line(&l, &mut o);
+        }
+        let mut o = Out::default();
+        c.steer("n1", "use the other file", false, &[], &mut o).unwrap();
+        for l in [lc("n1", "queued"), lc("n1", "absorbing"), tool_done("t1")] {
+            c.on_line(&l, &mut o);
+        }
+        assert!(c.notes.get("n1").is_some(), "an unknown state says nothing");
+        for l in [tool_use("t2"), lc("n1", "completed"), tool_done("t2"), reply("ok"), result(true, &[&a, "n1"]), lc(&a, "completed")] {
+            c.on_line(&l, &mut o);
+        }
+        let settled: Vec<_> = steers(&o.events).into_iter().filter(|s| s.1 != SteerState::Queued).collect();
+        assert_eq!(settled, [("use the other file".to_string(), SteerState::PickedUp, Some("t1".to_string()))]);
+        assert_eq!(echoes(&o.events), 1);
+        assert_eq!(c.working_or_idle(), ChatState::Idle);
+
+        // Genuine ends stay unused.
+        for (state, id) in [("discarded", "n2"), ("refused", "n3")] {
+            let mut o = Out::default();
+            c.send("again", &[], &mut o).unwrap();
+            let b = c.cmds[0].clone();
+            for l in [lc(&b, "started"), init(), tool_use("t3")] {
+                c.on_line(&l, &mut o);
+            }
+            c.steer(id, "x", false, &[], &mut o).unwrap();
+            c.on_line(&lc(id, state), &mut o);
+            assert_eq!(steers(&o.events).last().unwrap().1, SteerState::Unused, "{state}");
+            assert_eq!(echoes(&o.events), 0);
+            for l in [tool_done("t3"), result(true, &[&b]), lc(&b, "completed")] {
+                c.on_line(&l, &mut o);
+            }
+        }
     }
 
     fn writes(o: &Out) -> Vec<Value> {
