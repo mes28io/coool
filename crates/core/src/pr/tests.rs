@@ -17,6 +17,7 @@ fn st() -> RepoState {
         pr_base: Some("main".into()),
         default_branch: Some("main".into()),
         gh: Gh::Ready,
+        head: Some("c".repeat(40)),
         ..Default::default()
     }
 }
@@ -98,9 +99,11 @@ fn blockers_say_the_fix() {
 #[test]
 fn push_and_create_arguments() {
     let p = push_plan(&RepoState { ahead: 2, ..st() }, false).unwrap();
-    assert_eq!(push_args(&p), ["push", "--no-follow-tags", "--recurse-submodules=check", "-u", "origin", "refs/heads/fix-march:refs/heads/fix-march"]);
+    let sha = "c".repeat(40);
+    assert!(p.set_upstream);
+    assert_eq!(push_args(&p), ["push".to_string(), "--no-follow-tags".into(), "--recurse-submodules=check".into(), "origin".into(), format!("{sha}:refs/heads/fix-march")]);
     let p = push_plan(&RepoState { ahead: 2, upstream_branch: Some("fix-march".into()), ..st() }, false).unwrap();
-    assert_eq!(push_args(&p), ["push", "--no-follow-tags", "--recurse-submodules=check", "origin", "refs/heads/fix-march:refs/heads/fix-march"]);
+    assert_eq!(push_args(&p), ["push".to_string(), "--no-follow-tags".into(), "--recurse-submodules=check".into(), "origin".into(), format!("{sha}:refs/heads/fix-march")]);
     assert!(push_args(&p).iter().all(|a| !a.contains("force") && !a.starts_with('+') && a != "--tags" && a != "--mirror"));
     // Odd names are refused rather than passed on.
     assert!(push_plan(&RepoState { branch: Some("-f".into()), ahead: 1, ..st() }, true).is_err());
@@ -473,13 +476,18 @@ fn a_click_on_an_offer_that_changed_sends_nothing() {
     assert_eq!((plan.branch.as_str(), plan.commits), ("feature-a", 2));
     assert_eq!(g(&bare, &["rev-parse", "refs/heads/feature-a"]), g(&work, &["rev-parse", "HEAD"]));
     // Commit & push: the click's own commit on top of the commit shown goes; one more in between doesn't.
+    std::fs::write(work.join("a4.txt"), "4").unwrap();
+    g(&work, &["add", "a4.txt"]);
     let seen = Seen::of(&run::read_state(&work).unwrap());
-    commit(&work, "a4.txt", "4");
+    assert!(seen.index_tree.is_some(), "what is staged is part of the offer");
+    g(&work, &["commit", "-q", "-m", "Change a4.txt"]);
     let made = g(&work, &["rev-parse", "--short", "HEAD"]);
     run::push_seen(&work, &Seen { commit: Some(made), ..seen.clone() }, false).unwrap();
     assert_eq!(g(&bare, &["rev-parse", "refs/heads/feature-a"]), g(&work, &["rev-parse", "HEAD"]));
+    std::fs::write(work.join("a5.txt"), "5").unwrap();
+    g(&work, &["add", "a5.txt"]);
     let seen = Seen::of(&run::read_state(&work).unwrap());
-    commit(&work, "a5.txt", "5");
+    g(&work, &["commit", "-q", "-m", "Change a5.txt"]);
     commit(&work, "a6.txt", "6");
     let made = g(&work, &["rev-parse", "HEAD"]);
     let e = run::push_seen(&work, &Seen { commit: Some(made), ..seen.clone() }, false).unwrap_err();
@@ -490,7 +498,127 @@ fn a_click_on_an_offer_that_changed_sends_nothing() {
     // Another remote branch or push URL than shown: refused.
     let now = Seen::of(&run::read_state(&work).unwrap());
     assert!(run::push_seen(&work, &Seen { dst: "main".into(), ..now.clone() }, true).unwrap_err().contains("the remote branch changed"));
-    assert!(run::push_seen(&work, &Seen { url: Some("/elsewhere.git".into()), ..now }, false).unwrap_err().contains("where the remote pushes"));
+    assert!(run::push_seen(&work, &Seen { url: Some("/elsewhere.git".into()), ..now.clone() }, false).unwrap_err().contains("where the remote pushes"));
+    assert!(run::push_seen(&work, &Seen { url_id: Some("0".repeat(64)), ..now }, false).unwrap_err().contains("where the remote pushes"));
+}
+
+/// Peer review 2 #5: what goes is the commit shown, by its id: a commit that lands on the branch after the check
+/// stays here; a commit-and-push whose staging changed after the offer was shown sends nothing.
+#[test]
+fn the_push_sends_the_commit_shown_and_nothing_else() {
+    let t = tmp("exact");
+    let (work, bare) = two_branches(&t);
+    let s = run::read_state(&work).unwrap();
+    let shown = s.head.clone().unwrap();
+    let plan = push_plan(&s, false).unwrap();
+    assert_eq!(plan.sha, shown);
+    // A commit lands on feature-a between the check and the push.
+    commit(&work, "late.txt", "late");
+    run::push(&work, &plan).unwrap();
+    assert_eq!(g(&bare, &["rev-parse", "refs/heads/feature-a"]), shown, "the late commit didn't go");
+    // Staged a.txt as shown; then changed and staged again before the click's commit: nothing is pushed.
+    std::fs::write(work.join("x.txt"), "shown").unwrap();
+    g(&work, &["add", "x.txt"]);
+    let seen = Seen::of(&run::read_state(&work).unwrap());
+    std::fs::write(work.join("x.txt"), "swapped in").unwrap();
+    g(&work, &["add", "x.txt"]);
+    g(&work, &["commit", "-q", "-m", "x"]);
+    let made = g(&work, &["rev-parse", "HEAD"]);
+    let before = g(&bare, &["rev-parse", "refs/heads/feature-a"]);
+    let e = run::push_seen(&work, &Seen { commit: Some(made), ..seen }, false).unwrap_err();
+    assert!(e.contains("what was staged changed"), "{e}");
+    assert_eq!(g(&bare, &["rev-parse", "refs/heads/feature-a"]), before);
+    // A new branch pushed by commit id still gets its upstream.
+    g(&work, &["checkout", "-q", "-b", "fresh"]);
+    let s = run::read_state(&work).unwrap();
+    run::push_seen(&work, &Seen::of(&s), false).unwrap();
+    assert_eq!(g(&work, &["rev-parse", "--abbrev-ref", "fresh@{upstream}"]), "origin/fresh");
+    // Behind its upstream: a PR would carry commits not seen here.
+    g(&work, &["reset", "-q", "--hard", "HEAD~1"]);
+    let s = run::read_state(&work).unwrap();
+    assert_eq!((s.ahead, s.behind), (0, 1));
+}
+
+/// Peer review 2 #6: remote URLs are parsed strictly; the `@` of a credential belongs to the authority only, so no
+/// path can pass for github.com; an explicit ssh port works.
+#[test]
+fn remote_urls_are_parsed_strictly() {
+    let ok = [
+        ("https://github.com/o/r.git", "o/r"),
+        ("https://github.com/o/r/", "o/r"),
+        ("https://x-access-token:abc@github.com/o/r", "o/r"),
+        ("https://GitHub.com/o/r", "o/r"),
+        ("https://github.com:443/o/r", "o/r"),
+        ("ssh://git@github.com/o/r.git", "o/r"),
+        ("ssh://git@github.com:22/o/r.git", "o/r"),
+        ("ssh://git@github.com:2222/o/r", "o/r"),
+        ("git@github.com:o/r.git", "o/r"),
+        ("github.com:o/r", "o/r"),
+        ("git://github.com/o/r.git", "o/r"),
+    ];
+    for (u, want) in ok {
+        assert_eq!(github_repo(u).as_deref(), Some(want), "{u}");
+        assert!(is_github_url(u), "{u}");
+    }
+    let hostile = [
+        "https://ghe.corp.example/team/@github.com/owner/project",
+        "https://ghe.corp.example/x@github.com/owner/project",
+        "https://user@ghe.corp.example/path@github.com/o/r",
+        "https://github.com@evil.example/o/r",
+        "https://a@b@github.com/o/r",
+        "https://github.com.evil.example/o/r",
+        "https://evil.example/github.com/o/r",
+        "file:///github.com/o/r",
+        "git@evil.example:github.com/o/r",
+        "-oProxyCommand=x@github.com:o/r",
+        "git@github.com:/o/r",
+        "git@github.com:o/r/extra",
+        "https://github.com/o/r?x=1",
+        "https://github.com/o/r#frag",
+        "https://github.com/o%2Fr/x",
+        "https://github.com:8443/o/r",
+        "https://github.com/-o/r",
+        "https://github.com/o/r extra",
+        "ssh://git@github.com:o/r",
+        "ext::sh -c touch% /tmp/x",
+        "/tmp/github.com/o/r",
+        "",
+    ];
+    for u in hostile {
+        assert_eq!(github_repo(u), None, "{u}");
+        // On github.com but not owner/name (a PR then says it can't tell the repository); anything else isn't GitHub.
+        let host_is_github = matches!(u, "git@github.com:o/r/extra" | "https://github.com/o/r?x=1" | "https://github.com/o/r#frag" | "https://github.com/o%2Fr/x" | "https://github.com/-o/r");
+        assert_eq!(is_github_url(u), host_is_github, "{u}");
+    }
+    assert_eq!(parse_remote("ssh://git@ghe.example:7999/team/r.git").map(|r| (r.host, r.port)), Some(("ghe.example".to_string(), Some(7999))));
+}
+
+/// Peer review 2 #13: a URL's credential is never shown: not in the state the page gets, not in a mismatch sentence,
+/// not in git's or gh's errors.
+#[test]
+fn a_remote_credential_is_never_shown() {
+    assert_eq!(redact_url("https://x-access-token:ghp_SECRET@github.com/o/r"), "https://***@github.com/o/r");
+    assert_eq!(redact_url("https://ghp_SECRET@github.com/o/r"), "https://***@github.com/o/r");
+    assert_eq!(redact_url("git@github.com:o/r.git"), "git@github.com:o/r.git");
+    let e = push_error("fatal: unable to access 'https://me:hunter2@github.com/o/r/': The requested URL returned error: 403");
+    assert!(!e.contains("hunter2") && e.contains("***@github.com"), "{e}");
+    assert!(!gh_error("error: https://me:hunter2@github.com/x failed").contains("hunter2"));
+    let t = tmp("redact");
+    let (work, _bare) = two_branches(&t);
+    g(&work, &["remote", "set-url", "--push", "origin", "https://me:hunter2@github.com/o/r.git"]);
+    let s = run::read_state(&work).unwrap();
+    assert_eq!(s.remote_url.as_deref(), Some("https://***@github.com/o/r.git"));
+    assert_eq!(s.repo.as_deref(), Some("o/r"));
+    let json = serde_json::to_string(&s).unwrap();
+    assert!(!json.contains("hunter2"), "{json}");
+    let seen = Seen::of(&s);
+    // The credential changes (same host and path): refused, and neither one is in the sentence.
+    g(&work, &["remote", "set-url", "--push", "origin", "https://me:other-secret@github.com/o/r.git"]);
+    let e = run::check_seen(&run::read_state(&work).unwrap(), &seen, false).unwrap_err();
+    assert!(e.contains("where the remote pushes") && !e.contains("hunter2") && !e.contains("other-secret"), "{e}");
+    g(&work, &["remote", "set-url", "--push", "origin", "https://me:x@ghe.example/o/r.git"]);
+    let e = run::check_seen(&run::read_state(&work).unwrap(), &seen, false).unwrap_err();
+    assert!(e.contains("***@ghe.example") && !e.contains("me:x"), "{e}");
 }
 
 /// A fake gh: logs each call's arguments (one per line, `--` after each call) and answers `pr list` / `pr create` /

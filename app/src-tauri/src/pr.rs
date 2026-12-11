@@ -156,6 +156,10 @@ pub fn pr_create(app: AppHandle, cwd: String, chat: Option<usize>, session: Opti
     if s.upstream_branch.is_none() || s.ahead > 0 {
         return Err("Push the branch first".into());
     }
+    // The PR's head on GitHub is the commit reviewed here: the upstream has nothing this branch doesn't.
+    if s.behind > 0 {
+        return Err(format!("Nothing was sent: {}/{} has {} this branch doesn't, so a pull request would carry changes you haven't seen here. Pull (or rebase) first, then look again.", s.remote.as_deref().unwrap_or("the remote"), s.push_branch().unwrap_or("?"), if s.behind == 1 { "1 commit".to_string() } else { format!("{} commits", s.behind) }));
+    }
     if let Some(p) = &s.pr {
         return Err(format!("This branch already has pull request #{}", p.number));
     }

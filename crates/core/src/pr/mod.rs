@@ -40,8 +40,11 @@ pub struct RepoState {
     /// Where a push goes: the upstream's remote, else `origin`, else the only remote.
     pub remote: Option<String>,
     /// The URL a push to `remote` really goes to (`git remote get-url --push`: its pushurl, with `insteadOf` and
-    /// `pushInsteadOf` applied).
+    /// `pushInsteadOf` applied), with any credential in it as `***` ([`redact_url`]): never shown, never sent.
     pub remote_url: Option<String>,
+    /// That URL in full, keyed with this launch's secret ([`crate::util::keyed_hash`]): what an offer is checked
+    /// against, so a change of credential or of anything else counts, while the URL itself stays here.
+    pub remote_url_id: Option<String>,
     /// How many URLs a push to `remote` goes to (several `pushurl` / `url` entries: git pushes to each; coool doesn't).
     pub push_urls: u32,
     /// The push URL is on github.com.
@@ -65,6 +68,10 @@ pub struct RepoState {
     pub upstream_known: bool,
     /// Commits a push would send.
     pub ahead: u32,
+    /// Commits the upstream has that the branch doesn't (a PR from it would carry commits nobody reviewed here).
+    pub behind: u32,
+    /// The tree of what is staged (`git write-tree` of a copy of the index): what a commit from here would hold.
+    pub index_tree: Option<String>,
     /// Commits on the branch that the remote's default branch doesn't have (what a PR would contain).
     pub over_default: u32,
     /// The remote's default branch (`refs/remotes/<remote>/HEAD`, else `main` / `master` when the remote has one).
@@ -102,11 +109,102 @@ pub fn pick_remote(remotes: &[String]) -> Option<String> {
     (remotes.len() == 1).then(|| remotes[0].clone())
 }
 
-/// A github.com remote URL (https, ssh or scp-like).
+/// A remote URL's parts, read strictly: `scheme://[user[:password]@]host[:port]/path` (https, http, ssh, git,
+/// git+ssh, ssh+git) or scp-style `[user@]host:path`. The `@` that ends the userinfo belongs to the authority (before
+/// the first `/` after the scheme) and there is at most one; anything else is None.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteUrl {
+    pub scheme: Option<String>,
+    pub user: Option<String>,
+    pub host: String,
+    pub port: Option<u16>,
+    pub path: String,
+}
+
+fn host_ok(h: &str) -> bool {
+    !h.is_empty() && h.len() <= 253 && !h.starts_with(['-', '.']) && h.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'))
+}
+
+fn user_ok(u: &str) -> bool {
+    !u.is_empty() && !u.starts_with('-') && !u.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '@' | '/' | '\\'))
+}
+
+pub fn parse_remote(u: &str) -> Option<RemoteUrl> {
+    let u = u.trim();
+    if u.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    if let Some((scheme, rest)) = u.split_once("://") {
+        let scheme = scheme.to_ascii_lowercase();
+        if !matches!(scheme.as_str(), "https" | "http" | "ssh" | "git" | "git+ssh" | "ssh+git") {
+            return None;
+        }
+        let (authority, path) = rest.split_once('/')?;
+        let (user, hostport) = match authority.split_once('@') {
+            Some((ui, hp)) => {
+                if hp.contains('@') {
+                    return None;
+                }
+                let name = ui.split(':').next().unwrap_or("");
+                if !user_ok(name) {
+                    return None;
+                }
+                (Some(ui.to_string()), hp)
+            }
+            None => (None, authority),
+        };
+        let (host, port) = match hostport.rsplit_once(':') {
+            Some((h, p)) => (h, Some(p.parse::<u16>().ok().filter(|&p| p > 0)?)),
+            None => (hostport, None),
+        };
+        if !host_ok(host) {
+            return None;
+        }
+        return Some(RemoteUrl { scheme: Some(scheme), user, host: host.to_ascii_lowercase(), port, path: path.to_string() });
+    }
+    // scp-style: no "//" scheme, a ':' before any '/'.
+    let (authority, path) = u.split_once(':')?;
+    if authority.contains('/') || path.starts_with('/') {
+        return None;
+    }
+    let (user, host) = match authority.split_once('@') {
+        Some((us, h)) => {
+            if h.contains('@') || !user_ok(us) || us.contains(':') {
+                return None;
+            }
+            (Some(us.to_string()), h)
+        }
+        None => (None, authority),
+    };
+    if !host_ok(host) {
+        return None;
+    }
+    Some(RemoteUrl { scheme: None, user, host: host.to_ascii_lowercase(), port: None, path: path.to_string() })
+}
+
+/// "owner/name" of a remote path ("owner/name", optionally `.git` and one trailing `/`), None for anything else.
+fn owner_name(path: &str) -> Option<String> {
+    let p = path.strip_suffix('/').unwrap_or(path);
+    let p = p.strip_suffix(".git").unwrap_or(p);
+    let (owner, name) = p.split_once('/')?;
+    (gh_name_ok(owner) && gh_name_ok(name) && name != ".git").then(|| format!("{owner}/{name}"))
+}
+
+/// The remote on github.com: https (port 443 only) or http, ssh (any port), git, or scp-style.
+fn github_parts(u: &str) -> Option<RemoteUrl> {
+    let r = parse_remote(u)?;
+    if r.host != "github.com" {
+        return None;
+    }
+    match (r.scheme.as_deref(), r.port) {
+        (Some("https"), None | Some(443)) | (Some("http"), None | Some(80)) | (Some("ssh" | "git+ssh" | "ssh+git"), _) | (Some("git"), None | Some(9418)) | (None, None) => Some(r),
+        _ => None,
+    }
+}
+
+/// A github.com remote URL (https, ssh or scp-like), parsed strictly ([`parse_remote`]).
 pub fn is_github_url(u: &str) -> bool {
-    let u = u.trim().to_ascii_lowercase();
-    ["https://github.com/", "http://github.com/", "ssh://git@github.com/", "ssh://git@github.com:", "git@github.com:", "git://github.com/"].iter().any(|p| u.starts_with(p))
-        || u.strip_prefix("https://").and_then(|r| r.split_once('@')).is_some_and(|(_, h)| h.starts_with("github.com/"))
+    github_parts(u).is_some()
 }
 
 /// A GitHub owner or repository name as coool passes it to gh.
@@ -114,21 +212,39 @@ fn gh_name_ok(s: &str) -> bool {
     !s.is_empty() && s.len() <= 100 && !s.starts_with(['-', '.']) && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-/// "owner/name" for a github.com remote URL (https, ssh or scp-like; `.git` and a trailing `/` dropped), None for
-/// anything else (another host, a path, a URL with more or fewer parts).
+/// "owner/name" for a github.com remote URL (`.git` and a trailing `/` dropped), None for anything else (another
+/// host, a path, a URL with more or fewer parts, a query or fragment).
 pub fn github_repo(u: &str) -> Option<String> {
-    let t = u.trim();
-    if !is_github_url(t) {
-        return None;
+    owner_name(&github_parts(u)?.path)
+}
+
+/// `u` with its userinfo (`user:password@`, `token@`) replaced by `***@`, so a credential in a remote URL is never
+/// shown; scp-style `git@host:` (a user name, no secret) stays.
+pub fn redact_url(u: &str) -> String {
+    redact_text(u)
+}
+
+/// Every `scheme://userinfo@` in `s` (a URL inside a message, git's or gh's output) with the userinfo as `***`.
+pub fn redact_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find("://") {
+        let (head, tail) = rest.split_at(i + 3);
+        out.push_str(head);
+        // The authority: up to the first '/', whitespace or quote.
+        let end = tail.find(|c: char| c == '/' || c.is_whitespace() || matches!(c, '\'' | '"' | '<' | '>' | '`')).unwrap_or(tail.len());
+        let auth = &tail[..end];
+        match auth.rfind('@') {
+            Some(at) => {
+                out.push_str("***");
+                out.push_str(&auth[at..]);
+            }
+            None => out.push_str(auth),
+        }
+        rest = &tail[end..];
     }
-    let lower = t.to_ascii_lowercase();
-    let at = lower.find("github.com").map(|i| i + "github.com".len())?;
-    let rest = t[at..].trim_start_matches([':', '/']);
-    let rest = rest.split(['?', '#']).next().unwrap_or("").trim_end_matches('/');
-    let rest = rest.strip_suffix(".git").unwrap_or(rest);
-    let mut p = rest.split('/');
-    let (owner, name) = (p.next()?, p.next()?);
-    (p.next().is_none() && gh_name_ok(owner) && gh_name_ok(name)).then(|| format!("{owner}/{name}"))
+    out.push_str(rest);
+    out
 }
 
 /// A `gh-resolved` value or a typed "owner/name": Some when it is one.
@@ -163,8 +279,11 @@ pub struct Seen {
     /// The commit this click made first (Commit & push): on top of `head`, it is what goes.
     pub commit: Option<String>,
     pub remote: String,
-    /// The push URL shown.
+    /// The push URL shown (credential as `***`), and its id ([`RepoState::remote_url_id`]).
     pub url: Option<String>,
+    pub url_id: Option<String>,
+    /// For a commit-and-push: what was staged when the offer was shown (its tree). The commit must hold exactly it.
+    pub index_tree: Option<String>,
     /// The remote branch the push goes to.
     pub dst: String,
     /// For a PR: the repository it opens in, its head and its base, as the sheet showed them.
@@ -183,6 +302,8 @@ impl Seen {
             commit: None,
             remote: s.remote.clone().unwrap_or_default(),
             url: s.remote_url.clone(),
+            url_id: s.remote_url_id.clone(),
+            index_tree: s.index_tree.clone(),
             dst: s.push_branch().unwrap_or_default().to_string(),
             pr_repo: s.pr_repo.clone(),
             pr_head: s.pr_head.clone(),
@@ -211,8 +332,10 @@ pub fn seen_mismatch(s: &RepoState, seen: &Seen, pr: bool) -> Option<String> {
     if s.remote.as_deref() != Some(seen.remote.as_str()) {
         return Some(changed("the remote", &seen.remote, &opt(s.remote.as_deref())));
     }
-    if s.remote_url != seen.url {
-        return Some(changed("where the remote pushes", &opt(seen.url.as_deref()), &opt(s.remote_url.as_deref())));
+    if s.remote_url_id != seen.url_id || s.remote_url != seen.url {
+        // Both sides redacted: a credential is never in the sentence.
+        let (was, now) = (opt(seen.url.as_deref().map(redact_url).as_deref()), opt(s.remote_url.as_deref().map(redact_url).as_deref()));
+        return Some(if was == now { format!("Nothing was sent: where the remote pushes ({now}) changed since you looked (its credentials or settings). Look at the offer again.") } else { changed("where the remote pushes", &was, &now) });
     }
     if s.push_branch() != Some(seen.dst.as_str()) {
         return Some(changed("the remote branch", &seen.dst, &opt(s.push_branch())));
@@ -343,6 +466,9 @@ pub struct PushPlan {
     pub set_upstream: bool,
     pub to_default: bool,
     pub commits: u32,
+    /// The commit that goes (the one shown, or the one this click made): pushed by its id, never by the branch's name,
+    /// so a commit that lands on the branch after the check doesn't go with it.
+    pub sha: String,
 }
 
 /// What a push would do now, or why it can't happen. `confirmed_default`: the person took the second step for a push
@@ -363,21 +489,18 @@ pub fn push_plan(s: &RepoState, confirmed_default: bool) -> Result<PushPlan, Str
     if to_default && !confirmed_default {
         return Err(format!("{dst} is the repository's default branch: confirm the push to {remote}/{dst} first"));
     }
-    Ok(PushPlan { remote, branch, dst, set_upstream: s.upstream_branch.is_none(), to_default, commits: s.ahead })
+    let sha = s.head.clone().filter(|h| h.len() >= 40 && h.chars().all(|c| c.is_ascii_hexdigit())).ok_or("This branch has no commit to push yet")?;
+    Ok(PushPlan { remote, branch, dst, set_upstream: s.upstream_branch.is_none(), to_default, commits: s.ahead, sha })
 }
 
-/// `git push` arguments for a plan: never `--force`, never a `+` refspec, never tags, never a submodule's commits
-/// (`--recurse-submodules=check` beats `push.recurseSubmodules=on-demand`: a branch whose submodule commits aren't
-/// on the submodule's remote is refused, and nothing is pushed). The explicit refspec also makes `push.default` and
-/// `remote.<name>.push` irrelevant; `remote.<name>.mirror` makes git refuse a refspec.
+/// `git push` arguments for a plan: the exact commit shown, by its id (`<sha>:refs/heads/<dst>`), never `--force`,
+/// never a `+` refspec, never tags, never a submodule's commits (`--recurse-submodules=check` beats
+/// `push.recurseSubmodules=on-demand`: a branch whose submodule commits aren't on the submodule's remote is refused,
+/// and nothing is pushed). The explicit refspec also makes `push.default` and `remote.<name>.push` irrelevant;
+/// `remote.<name>.mirror` makes git refuse a refspec. A branch with no upstream gets it set afterwards
+/// ([`run::push`]: `-u` takes a branch, not a commit id).
 pub fn push_args(p: &PushPlan) -> Vec<String> {
-    let mut a = vec!["push".to_string(), "--no-follow-tags".into(), "--recurse-submodules=check".into()];
-    if p.set_upstream {
-        a.push("-u".into());
-    }
-    a.push(p.remote.clone());
-    a.push(format!("refs/heads/{}:refs/heads/{}", p.branch, p.dst));
-    a
+    vec!["push".to_string(), "--no-follow-tags".into(), "--recurse-submodules=check".into(), p.remote.clone(), format!("{}:refs/heads/{}", p.sha, p.dst)]
 }
 
 /// gh's `--repo` for "owner/name": github.com named, so neither `gh repo set-default`, the remotes' order, `GH_REPO`
@@ -395,8 +518,9 @@ pub fn create_args(repo: &str, base: &str, head: &str, title: &str, body_file: &
     a
 }
 
-/// A push's error in plain words, with the fix.
+/// A push's error in plain words, with the fix (a URL's credential as `***`).
 pub fn push_error(stderr: &str) -> String {
+    let stderr = &redact_text(stderr);
     let e = stderr.to_ascii_lowercase();
     let first = stderr.lines().map(str::trim).find(|l| l.starts_with("error:") || l.starts_with("fatal:") || l.starts_with("! [")).unwrap_or(stderr.lines().last().unwrap_or("git push failed")).to_string();
     if e.contains("non-fast-forward") || e.contains("[rejected]") || e.contains("fetch first") {
@@ -417,8 +541,9 @@ pub fn push_error(stderr: &str) -> String {
     format!("git push: {first}")
 }
 
-/// A gh error in plain words, with the fix.
+/// A gh error in plain words, with the fix (a URL's credential as `***`).
 pub fn gh_error(stderr: &str) -> String {
+    let stderr = &redact_text(stderr);
     let e = stderr.to_ascii_lowercase();
     if e.contains("gh auth login") || e.contains("not logged") || e.contains("authentication") {
         return "The GitHub CLI isn't signed in: run gh auth login in a terminal.".into();

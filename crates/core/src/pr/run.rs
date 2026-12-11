@@ -124,6 +124,9 @@ pub fn read_state(dir: &Path) -> Result<RepoState> {
     st.branch = git_ok(r, &["symbolic-ref", "--short", "-q", "HEAD"]).filter(|b| !b.is_empty());
     st.head = git_ok(r, &["rev-parse", "--verify", "-q", "HEAD^{commit}"]).filter(|h| !h.is_empty());
     st.staged = git_ok(r, &["diff", "--cached", "--name-only", "-z"]).map(|o| o.split('\0').filter(|p| !p.is_empty()).count() as u32).unwrap_or(0);
+    if st.staged > 0 {
+        st.index_tree = index_tree(&gd);
+    }
     let remotes: Vec<String> = git_ok(r, &["remote"]).map(|o| o.lines().map(str::to_string).filter(|x| !x.is_empty() && !x.starts_with('-')).collect()).unwrap_or_default();
     if let Some(b) = &st.branch {
         let head = format!("refs/heads/{b}");
@@ -146,9 +149,12 @@ pub fn read_state(dir: &Path) -> Result<RepoState> {
         // Where a push really goes: every push URL (pushurl, else url; insteadOf / pushInsteadOf applied).
         let urls: Vec<String> = git_ok(r, &["remote", "get-url", "--push", "--all", "--", &rm]).map(|o| o.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()).unwrap_or_default();
         st.push_urls = urls.len() as u32;
-        st.remote_url = urls.first().cloned();
-        st.github = st.remote_url.as_deref().is_some_and(super::is_github_url);
-        st.repo = st.remote_url.as_deref().and_then(super::github_repo);
+        let full = urls.first().cloned();
+        // The URL itself stays here: the page gets it with any credential as `***`, and a keyed id to check against.
+        st.remote_url = full.as_deref().map(super::redact_url);
+        st.remote_url_id = full.as_deref().map(|u| crate::util::keyed_hash(format!("coool remote url\0{u}").as_bytes()));
+        st.github = full.as_deref().is_some_and(super::is_github_url);
+        st.repo = full.as_deref().and_then(super::github_repo);
         st.default_branch = default_branch_of(r, &rm);
         // Where a PR opens: the repository `gh repo set-default` chose (`remote.<r>.gh-resolved`: "base" on that remote,
         // or an "owner/name"), else the one pushed to. Several choices: none (refused, not guessed).
@@ -185,6 +191,7 @@ pub fn read_state(dir: &Path) -> Result<RepoState> {
             }
             .and_then(|n| n.parse().ok())
             .unwrap_or(0);
+            st.behind = tracked.as_ref().and_then(|t| git_ok(r, &["rev-list", "--count", &format!("HEAD..{t}")])).and_then(|n| n.parse().ok()).unwrap_or(0);
             st.over_default = match &st.default_branch {
                 Some(d) => git_ok(r, &["rev-list", "--count", &format!("refs/remotes/{rm}/{d}..HEAD")]).and_then(|n| n.parse().ok()).unwrap_or(st.ahead),
                 None => st.ahead,
@@ -192,6 +199,22 @@ pub fn read_state(dir: &Path) -> Result<RepoState> {
         }
     }
     Ok(st)
+}
+
+/// The tree of what is staged in the repository whose git folder is `gd`: `git write-tree` on a copy of its index
+/// (never the person's index itself, whose cached trees write-tree would update).
+fn index_tree(gd: &Path) -> Option<String> {
+    let idx = gd.join("index");
+    if !idx.is_file() {
+        return None;
+    }
+    let copy = std::env::temp_dir().join(format!("coool-pr-index-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
+    std::fs::copy(&idx, &copy).ok()?;
+    let c = copy.to_string_lossy().into_owned();
+    let gds = gd.to_string_lossy().into_owned();
+    let o = exec("git", gd, &s(&["-c", "core.fsmonitor=false", "write-tree"]), &[("GIT_DIR", gds.as_str()), ("GIT_INDEX_FILE", c.as_str()), ("GIT_TERMINAL_PROMPT", "0"), ("LC_ALL", "C")], READ_LIMIT);
+    let _ = std::fs::remove_file(&copy);
+    o.ok().filter(|o| o.ok).map(|o| o.stdout.trim().to_string()).filter(|t| !t.is_empty())
 }
 
 /// A remote's default branch: `refs/remotes/<rm>/HEAD`, else `main` / `master` when the remote has one.
@@ -239,7 +262,13 @@ pub fn check_seen(st: &RepoState, seen: &super::Seen, pr: bool) -> std::result::
             if parent != saw {
                 return Err(format!("Nothing was sent: the commit just made sits on {}, not on {} as when you looked (a commit came in between). Look at the offer again.", short(parent.as_deref()), short(saw.as_deref())));
             }
-            Ok(())
+            // It holds exactly what was staged when the offer was shown.
+            let tree = made.as_deref().and_then(|m| git_ok(r, &["rev-parse", "--verify", "-q", &format!("{m}^{{tree}}")]));
+            match (&seen.index_tree, tree) {
+                (Some(want), Some(got)) if *want == got => Ok(()),
+                (None, _) => Err("Nothing was sent: coool didn't see what was staged when you looked, so it can't tell the commit holds it. Look at the offer again.".into()),
+                _ => Err("Nothing was sent: what was staged changed after you looked, so the commit just made isn't what you saw (it stays here, unpushed). Look at it, then push.".into()),
+            }
         }
     }
 }
@@ -277,7 +306,13 @@ pub fn push(root: &Path, plan: &PushPlan) -> Result<String> {
     if !o.ok {
         bail!("{}", super::push_error(&o.stderr));
     }
-    Ok(o.stderr)
+    if plan.set_upstream {
+        // What `-u` does, for a push by commit id: the branch now tracks the remote branch.
+        let b = format!("branch.{}", plan.branch);
+        let _ = git(root, &["config", &format!("{b}.remote"), &plan.remote], READ_LIMIT);
+        let _ = git(root, &["config", &format!("{b}.merge"), &format!("refs/heads/{}", plan.dst)], READ_LIMIT);
+    }
+    Ok(super::redact_text(&o.stderr))
 }
 
 /// The push behind a click (`pr_push`): the repository read again, refused unless it is still what the person saw

@@ -44,6 +44,9 @@ export function ShipActions({ cwd, chat, staged, msg, readOnly, commit, onDone }
     try {
       for (const s of plan) {
         if (s === "commit") {
+          // What is staged must still be what the offer showed: else nothing is committed or sent.
+          const now = await prApi.state(cwd, false);
+          if (!("repo" in now) || now.repo.index_tree !== shown.index_tree) throw new Error("Nothing was sent: what's staged changed since you looked. Look at the offer again.");
           setBusy("Committing…");
           const c = await commit();
           if (!c.ok) throw new Error(c.message || "The commit didn't go through");
