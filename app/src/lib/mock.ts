@@ -1899,6 +1899,8 @@ export function mockBackend(): Backend {
         antigravity: { installed: true, version: "1.6.3", logged_in: false },
         antigravity_models: [],
         antigravity_usage: null,
+        // OpenCode Go's limits as opencode.ai answers them (`?opencode=refused` shows a failed reading instead).
+        ...mockGoLimits(location.search),
         checked_ms: Date.now(),
         // Read a few minutes ago, so the usage views say "Updated 3 min ago" until their refresh button is pressed.
         opencode_checked_ms: Date.now() - 3 * 60_000,
@@ -2165,5 +2167,33 @@ export function mockBackend(): Backend {
       } catch {}
       emitSessions();
     },
+  };
+}
+
+/** OpenCode Go's limits in the mock: three windows read a minute ago, or with `?opencode=refused` the failed reading. */
+function mockGoLimits(search: string) {
+  if (/[?&]opencode=refused\b/.test(search)) {
+    return { opencode_usage: null, opencode_usage_error: "opencode.ai refused the OpenCode Go key; run `opencode auth login` and sign in to OpenCode Go again", opencode_limits: true };
+  }
+  // Settings > Usage switched off: nothing read.
+  try {
+    if (JSON.parse(localStorage.getItem("coool.mock.prefs") || "null")?.opencode_limits === false) return { opencode_usage: null, opencode_usage_error: null, opencode_limits: false };
+  } catch {
+    /* no saved prefs */
+  }
+  const now = Date.now();
+  const at = now - 60_000;
+  const w = (id: string, label: string, kind: string, used: number, resets: number, minutes: number) => ({ id: `opencode-go:${id}`, label, kind, used_percent: used, resets_ms: resets, window_minutes: minutes, model: null, severity: "normal", binding: null, as_of_ms: at, detail: null });
+  const monday = new Date(now);
+  monday.setUTCHours(0, 0, 0, 0);
+  monday.setUTCDate(monday.getUTCDate() + ((8 - monday.getUTCDay()) % 7 || 7));
+  return {
+    opencode_usage: [
+      w("rolling", "5-hour", "session", 38, now + (3 * 60 + 47) * 60_000, 300),
+      w("weekly", "Weekly", "weekly", 21, monday.getTime(), 7 * 24 * 60),
+      w("monthly", "Monthly", "monthly", 9, now + 19 * 86_400_000, 30 * 24 * 60),
+    ],
+    opencode_usage_error: null,
+    opencode_limits: true,
   };
 }

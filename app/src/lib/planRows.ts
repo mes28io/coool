@@ -10,7 +10,7 @@ import type { CliStatus, LadderStatus, LocalSpend } from "./ladder";
 import { EXTRA_NAME, type ExtraCli } from "./ladderTiers.ts";
 import type { UsageWindow } from "./types";
 
-/** Where OpenCode Go's plan usage is shown (its limits need its API key, which coool never reads). */
+/** OpenCode Go's console (its plan, billing and limits on the web). */
 export const OPENCODE_CONSOLE = "https://opencode.ai/console/go";
 
 /** What the person runs to install a CLI and sign in (the same words `can` gives the lead). */
@@ -59,6 +59,15 @@ export interface PlanRow {
   use: PlanUse;
   /** When this CLI was last read (its own time, else the whole status's); null: not known. */
   checkedMs: number | null;
+  /** Under the windows: OpenCode's local spend line and its console (OpenCode only, when its limits were read). */
+  note?: { text: string; link?: string };
+  /** "Couldn't read the limits: …" (OpenCode Go's reading failed; never the key). */
+  limitsError?: string;
+}
+
+/** A window whose reset time has passed since it was read has no number any more (the backend's `opencode_go::current`). */
+export function currentWindows(ws: UsageWindow[], now: number): UsageWindow[] {
+  return ws.map((w) => (w.resets_ms !== null && w.resets_ms <= now ? { ...w, used_percent: null, severity: null, detail: null } : w));
 }
 
 /** When a helper-only CLI was last read: its own reading's time (a refresh reads one), else the whole status's. */
@@ -76,11 +85,12 @@ export function refreshAllowed(lastPress: number | null, now: number, busy: bool
 }
 
 /**
- * The extra plans' usage rows, OpenCode then Antigravity, only for a CLI that is installed. OpenCode: its local spend
- * (from `opencode stats`; no percentage is made up) and a link to its console, where the plan's limits are.
- * Antigravity: its windows when `agy usage` gave a shape coool recognises, else "Usage can't be read from here".
+ * The extra plans' usage rows, OpenCode then Antigravity, only for a CLI that is installed. OpenCode: OpenCode Go's
+ * 5-hour, weekly and monthly limits when opencode.ai gave them, with its local spend (from `opencode stats`) and its
+ * console under them; else the local spend line as before, and why the limits couldn't be read. No percentage is made
+ * up. Antigravity: its windows when `agy usage` gave a shape coool recognises, else "Usage can't be read from here".
  */
-export function extraPlanRows(st: LadderStatus | null): PlanRow[] {
+export function extraPlanRows(st: LadderStatus | null, now: number = Date.now()): PlanRow[] {
   const out: PlanRow[] = [];
   for (const cli of ["opencode", "antigravity"] as ExtraCli[]) {
     const state = cliState(st, cli);
@@ -88,14 +98,23 @@ export function extraPlanRows(st: LadderStatus | null): PlanRow[] {
     const c = st?.[cli];
     const plan = c?.plan || PLAN_NAME[cli];
     let use: PlanUse;
+    let note: PlanRow["note"];
+    let limitsError: string | undefined;
     if (cli === "opencode") {
       const s = st?.opencode_spend;
-      use = s ? { kind: "line", text: spendLine(s), link: OPENCODE_CONSOLE } : { kind: "line", text: "Usage can't be read from here", link: OPENCODE_CONSOLE };
+      const ws = currentWindows(st?.opencode_usage ?? [], now);
+      if (ws.length) {
+        use = { kind: "windows", windows: ws };
+        note = { text: s ? spendLine(s) : "", link: OPENCODE_CONSOLE };
+      } else {
+        use = s ? { kind: "line", text: spendLine(s), link: OPENCODE_CONSOLE } : { kind: "line", text: "Usage can't be read from here", link: OPENCODE_CONSOLE };
+        if (st?.opencode_usage_error) limitsError = `Couldn't read the limits: ${st.opencode_usage_error}`;
+      }
     } else {
       const ws = (st?.antigravity_usage ?? []).filter((w) => w.used_percent !== null);
       use = ws.length ? { kind: "windows", windows: ws } : { kind: "line", text: "Usage can't be read from here. agy usage in a terminal shows it." };
     }
-    out.push({ cli, name: EXTRA_NAME[cli], plan, state, use, checkedMs: extraCheckedMs(st, cli) });
+    out.push({ cli, name: EXTRA_NAME[cli], plan, state, use, checkedMs: extraCheckedMs(st, cli), ...(note ? { note } : {}), ...(limitsError ? { limitsError } : {}) });
   }
   return out;
 }
@@ -105,8 +124,9 @@ export function budgetExtraLine(r: PlanRow): string {
   if (r.state === "signed-out") return "not signed in";
   if (r.state === "unknown") return "sign-in unknown";
   if (r.use.kind === "windows") {
-    const top = [...r.use.windows].sort((a, b) => (b.used_percent ?? 0) - (a.used_percent ?? 0))[0];
-    return `${r.plan} · ${top.label} ${Math.round(top.used_percent ?? 0)}%`;
+    const top = r.use.windows.filter((w) => w.used_percent !== null).sort((a, b) => (b.used_percent ?? 0) - (a.used_percent ?? 0))[0];
+    if (top) return `${r.plan} · ${top.label} ${Math.round(top.used_percent ?? 0)}%`;
+    return `${r.plan} · usage unknown`;
   }
   return `${r.plan} · usage unknown${r.cli === "opencode" && r.use.text.startsWith("$") ? ` (${r.use.text.replace(" through this Mac", " here")})` : ""}`;
 }

@@ -41,6 +41,8 @@ export interface AppPrefs {
   keep_chats?: boolean | null;
   /** "When a chat hits its usage limit" (CHAT_SPEC "Usage limits"): ask (default) or resume at reset automatically. Older backends: absent. */
   limit_resume?: "ask" | "auto" | null;
+  /** Settings > Usage: read OpenCode Go's limits with its key from OpenCode's own file (on by default). Older backends: absent. */
+  opencode_limits?: boolean | null;
 }
 
 /** What the menu bar item shows beside its glyph (menubar/model.rs `Mode`). */

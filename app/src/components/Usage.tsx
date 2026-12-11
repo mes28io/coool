@@ -360,8 +360,8 @@ export function useUsageProviders(only?: Provider): Provider[] {
 
 /**
  * The helper-only plans (OpenCode Go, Antigravity) under Claude's and Codex's, one block each and only when the CLI is
- * installed (lib/planRows.ts). Their limits show only when the CLI reports them; otherwise one honest line, and for
- * OpenCode a button to its console, where its plan's limits are.
+ * installed (lib/planRows.ts). Their limits show when they can be read (OpenCode Go's from opencode.ai, Antigravity's
+ * from `agy usage`); otherwise one honest line. OpenCode keeps its local spend and console button under its limits.
  */
 export function ExtraPlanBlocks({ bare, framed }: { bare?: boolean; framed?: boolean }) {
   const st = useLadderStatus();
@@ -383,7 +383,7 @@ const extraPressed = new Map<string, number>();
 
 /**
  * One helper-only plan, with the same refresh control as Claude's and Codex's: it reads that CLI again now
- * (`ladder_refresh`: OpenCode's sign-in and `opencode stats`, Antigravity's `agy usage` and sign-in), spins while it
+ * (`ladder_refresh`: OpenCode's sign-in, `opencode stats` and OpenCode Go's limits, Antigravity's `agy usage` and sign-in), spins while it
  * reads, and says when it was last read.
  */
 function ExtraPlanBlock({ r, bare, framed }: { r: PlanRow; bare?: boolean; framed?: boolean }) {
@@ -405,6 +405,8 @@ function ExtraPlanBlock({ r, bare, framed }: { r: PlanRow; bare?: boolean; frame
       .finally(() => extraBusy.delete(r.cli));
   };
   const note = st.state === "checking" ? "Checking…" : st.state === "error" ? st.text : r.checkedMs ? `Updated ${ago(r.checkedMs, now)}` : null;
+  // OpenCode Go's limits get the same "binding" tag as Claude's and Codex's (the one that will stop it first).
+  const binding = r.cli === "opencode" && r.use.kind === "windows" ? bindingWindowId({ windows: r.use.windows } as PlanUsage) : null;
   const card = (
     <section data-usage-provider={r.cli} className={cx(!bare && "px-3 py-2.5")}>
       <div className="flex h-[28px] items-center gap-2">
@@ -420,23 +422,40 @@ function ExtraPlanBlock({ r, bare, framed }: { r: PlanRow; bare?: boolean; frame
           </IconButton>
         </span>
       </div>
-      {r.use.kind === "windows" ? (
-        r.use.windows.map((w) => <UsageRow key={w.id} w={w} now={now} />)
-      ) : (
-        <div className="flex items-center gap-2 py-1.5 text-small text-dim" data-usage-extra-line>
-          <span className="min-w-0 flex-1">{r.use.text}</span>
-          {r.use.link && (
-            <Button variant="ghost" className="h-[24px] shrink-0 px-2 text-small" onClick={() => void api().openPlanPage(r.use.kind === "line" ? (r.use.link ?? "") : "")} title={r.use.link}>
-              Open console <IExternal size={12} />
-            </Button>
-          )}
+      {r.limitsError && (
+        <div className="pb-0.5 pt-1 text-small text-dim" data-usage-extra-error>
+          {r.limitsError}
         </div>
+      )}
+      {r.use.kind === "windows" ? (
+        <>
+          {r.use.windows.map((w) => (
+            <UsageRow key={w.id} w={w} now={now} binding={w.id === binding} />
+          ))}
+          {r.note && <ExtraLine text={r.note.text} link={r.note.link} />}
+        </>
+      ) : (
+        <ExtraLine text={r.use.text} link={r.use.link} />
       )}
       {note && <div className="pt-2 text-small text-faint">{note}</div>}
     </section>
   );
   // Framed (Settings): the same frame and inset as the Claude and Codex cards (settings/Other.tsx).
   return framed ? <div className="rounded-[12px] border border-line bg-raised px-1.5 py-0.5">{card}</div> : card;
+}
+
+/** One line under a helper-only plan (its local spend, or why its usage can't be read) with the console button. */
+function ExtraLine({ text, link }: { text: string; link?: string }) {
+  return (
+    <div className="flex items-center gap-2 py-1.5 text-small text-dim" data-usage-extra-line>
+      <span className="min-w-0 flex-1">{text}</span>
+      {link && (
+        <Button variant="ghost" className="h-[24px] shrink-0 px-2 text-small" onClick={() => void api().openPlanPage(link)} title={link}>
+          Open console <IExternal size={12} />
+        </Button>
+      )}
+    </div>
+  );
 }
 
 /** Both providers, Claude first, with hairline dividers; then the helper-only plans that are installed. */

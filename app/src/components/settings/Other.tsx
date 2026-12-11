@@ -11,6 +11,8 @@ import type { QuitCounts } from "../../lib/backend";
 import { IAlert, ICheck } from "../icons";
 import { Button, cx } from "../primitives";
 import { ExtraPlanBlocks, UsageBlock, useUsageProviders } from "../Usage";
+import { setLadderStatus, useLadderStatus } from "../../lib/ladder";
+import { useAppPrefs } from "../../lib/prefs";
 import { UpdatesGroup } from "./Updates";
 import { Group, Note, Row, Switch } from "./ui";
 
@@ -127,11 +129,45 @@ export function UsageSection() {
       ))}
       {/* OpenCode Go and Antigravity, only when installed (Ladder's helper-only lanes). */}
       <ExtraPlanBlocks framed />
-      {providers.length === 0 && <div className="rounded-[12px] border border-dashed border-line px-4 py-5 text-center text-base text-dim">No supported CLI found.</div>}
+      <OpencodeLimitsRow />
+      {providers.length === 0 &&<div className="rounded-[12px] border border-dashed border-line px-4 py-5 text-center text-base text-dim">No supported CLI found.</div>}
       {providers.length > 0 && (
         <p className="px-1 pt-1 text-small text-faint">Use on other devices and on claude.ai or chatgpt.com counts against the same limits; it shows here after the next reading.</p>
       )}
     </div>
+  );
+}
+
+/**
+ * "Read OpenCode Go's limits" (on by default, the owner's call): the one place coool reads a CLI's key, so it says
+ * exactly what it does. Shown only when OpenCode is installed. Off: the backend forgets the limits it read.
+ */
+function OpencodeLimitsRow() {
+  const [prefs, save, off] = useAppPrefs();
+  const st = useLadderStatus();
+  if (!st?.opencode?.installed || !prefs || off) return null;
+  const on = prefs.opencode_limits !== false;
+  return (
+    <Group attr="opencode-limits">
+      <Row
+        attr="opencode-limits"
+        label="Read OpenCode Go's limits"
+        desc="coool reads your OpenCode Go key from OpenCode's own file to ask opencode.ai for your limits. It is sent nowhere else and not stored."
+        k="opencode go key limits usage 5-hour weekly monthly"
+        control={
+          <Switch
+            label="Read OpenCode Go's limits"
+            on={on}
+            onChange={(v) => {
+              void save({ opencode_limits: v })
+                .then(() => api().ladderRefresh("opencode"))
+                .then((s) => s && setLadderStatus(s))
+                .catch(() => {});
+            }}
+          />
+        }
+      />
+    </Group>
   );
 }
 
