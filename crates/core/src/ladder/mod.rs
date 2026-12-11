@@ -556,7 +556,7 @@ fn budget_lines(l: &Ladder) -> String {
             "\n- Before planning a job of several parts, call `budget` ({SERVER}: plans, usage, resets, load, route) and adapt to it. Before any image or cross-provider request, call `can`. If it says no, don't send the request: tell the person why and offer the alternative it names."
         ));
         if l.depth > l.helper.map(|h| h.depth).unwrap_or(0) + 1 {
-            s.push_str(" `spawn` starts a helper as a visible coool chat (its own worktree), and `wait` returns its result.");
+            s.push_str(" `spawn` starts a helper the person can watch: a coool chat on Claude or Codex (its own worktree), or a one-shot OpenCode or Antigravity lane coool runs in its wall (prefer it to the shell form when the piece edits files); `wait` returns its result.");
         }
     }
     if has_lanes(l) || l.image.is_some() || l.tools {
@@ -777,6 +777,8 @@ mod tests {
         assert!(p.contains("call `budget` (coool-ladder"));
         assert!(p.contains("call `can`. If it says no, don't send the request"));
         assert!(p.contains("`spawn` starts a helper"));
+        // OpenCode and Antigravity go through `spawn` too: preferred when the piece edits files; the shell form stays.
+        assert!(p.contains("a one-shot OpenCode or Antigravity lane coool runs in its wall (prefer it to the shell form when the piece edits files)"), "{p}");
         assert!(p.contains("run a usage limit out mid-way"));
         assert!(p.contains("coool-ladder:playbook"));
         assert!(p.contains("Ask the person before anything destructive"));
@@ -991,6 +993,9 @@ mod tests {
         for form in ["opencode run -m <model> --dir", "--agent <plan|build>", "agy -p \"<brief>\" --model <model> [--mode accept-edits] --output-format text", "`agy models`", "codex exec -m <model>", "claude -p --model <alias>", "usage unknown", "This is a rule, not a hint"] {
             assert!(pb.contains(form), "{form}");
         }
+        // `spawn` on OpenCode / Antigravity: preferred when the person should watch or the piece edits files.
+        assert!(pb.contains("`spawn` with `provider: \"opencode\"` or `\"antigravity\"`"), "spawn lanes in the playbook");
+        assert!(pb.contains("The shell form above stays valid"));
         assert!(!pb.contains("--auto ") && !pb.contains("--dangerously") && !pb.contains("gemini -m") && !pb.contains("Gemini CLI"));
     }
 

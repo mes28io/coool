@@ -97,6 +97,8 @@ A helper may split its own piece and start helpers of its own, down to the depth
 
 Where coool's `spawn` tool is available, a helper can also run as a full coool chat. It gets its own model and provider, its own git worktree (`worktree: true`), shows in the person's sidebar and Jobs panel as your child, and can be stopped by the person. Use `wait` for its result. Use it for a cross-provider piece that edits files, or for a piece the person should be able to watch. It refuses past the depth or concurrency limit and when the budget is too low; take the refusal as an answer and do the piece another way.
 
+`spawn` with `provider: "opencode"` or `"antigravity"` runs that lane once in coool's wall, as a child the person can watch and stop (no follow-ups); `write: true` lets it edit, `worktree: true` isolates it. Prefer it when the person should watch or the piece edits files. The shell form above stays valid.
+
 ## 9. Swarm mode (big jobs)
 **Use it** when the job has at least three independent parts that touch separate files, or more than about 30 files of mechanical change, and `budget` shows room.
 
