@@ -4,10 +4,14 @@
 //! exactly as before. Codex requests are never judged (its shell runs the string it sent; nothing binds an approval
 //! to what runs).
 //!
-//! It is the first gate, not the last: a command that writes (`cp`, `mv`, `mkdir`, `touch`) is rewritten into a call
-//! of coool's own file helper ([`crate::safefs`], `coool --coool-safe-fs ...`), which checks everything again at run
-//! time through open folder descriptors and does the operation itself. Read-only commands run as the system's own
-//! program (`/bin/cat`, ...) and are allowed only where they add nothing the chat can't already read without asking.
+//! It is the first gate, not the last: a command that writes (`cp`, `mv`, `mkdir`, `touch`) or reads file contents
+//! (`cat`, `head`, `tail`, `wc`, `cmp`) is turned into a single-use grant (the exact operation and paths, written by
+//! coool, see [`crate::safefs`]) and the command becomes `coool --coool-safe-fs <grant id>`: coool's own file helper
+//! checks everything again at run time through open folder descriptors and does the operation itself. `ls`, `stat`,
+//! `echo`, `basename`, `dirname`, `pwd` and `true` read no file contents and run as the system's own programs.
+//!
+//! The threat model and the guarantee (a name policy: never files with protected or secret names, never outside the
+//! project) are in [`crate::safefs`].
 //!
 //! A command passes only when ALL of these hold (otherwise `Err(why not)`):
 //!
@@ -20,10 +24,10 @@
 //!   changed.
 //! - The program is on [`SPECS`] and every option is a known short option of it, before its operands.
 //! - Paths are resolved on disk now. Writes land inside the project on no name [`crate::safefs::write_bar`] refuses;
-//!   copies read from the project, this chat's own Claude tool-results folder (its exact path: this project's key and
-//!   this session) or a temp folder. Reads that print or summarise (`cat`, `head`, `tail`, `wc`, `file`, `diff`,
-//!   `cmp`) take only existing regular files of the project, with one link and no secret name; `ls` and `stat` look
-//!   at project paths only, never recursively.
+//!   copies read from the project, this chat's own Claude tool-results folder (the folder of this chat's own session
+//!   record, whose `cwd` is this project) or a temp folder. Reads of contents take only existing regular files of the
+//!   project, with one link and no secret name; `ls` and `stat` look at project paths only, never recursively.
+//! - No word names coool's executable, its helper switch or the grants' folder.
 
 use crate::safefs::{self, secret_name, write_bar};
 use std::ffi::OsString;
@@ -46,6 +50,24 @@ pub fn set_executor(p: PathBuf) {
     let _ = EXECUTOR.set(p);
 }
 
+/// The grants' folder of [`Ctx::new`]; in tests a scratch folder under /private/tmp, never the app's own.
+fn grants_dir(sys: &safefs::Sys) -> PathBuf {
+    if cfg!(test) {
+        return test_grants();
+    }
+    sys.grants.clone()
+}
+
+#[cfg(test)]
+pub(crate) fn test_grants() -> PathBuf {
+    PathBuf::from(format!("/private/tmp/coool-test-grants-{}", std::process::id()))
+}
+
+#[cfg(not(test))]
+fn test_grants() -> PathBuf {
+    unreachable!()
+}
+
 /// What the judge decides against.
 #[derive(Clone, Debug)]
 pub struct Ctx {
@@ -59,6 +81,8 @@ pub struct Ctx {
     pub temps: Vec<PathBuf>,
     /// coool's executable, for the file helper; None (or inside the project): commands that write go to the person.
     pub exe: Option<PathBuf>,
+    /// Where grants are written ([`safefs::issue`]).
+    pub grants: PathBuf,
 }
 
 impl Ctx {
@@ -67,13 +91,12 @@ impl Ctx {
     pub fn new(root: &str, session: Option<&str>) -> Result<Self, String> {
         let sys = safefs::Sys::real()?;
         let canon = Path::new(root).canonicalize().map_err(|_| "the chat's folder can't be read".to_string())?;
-        let tool_results = session.filter(|s| safefs::session_ok(s)).and_then(|s| {
-            safefs::project_keys(&canon).into_iter().map(|k| sys.home.join(".claude/projects").join(k).join(s).join("tool-results")).find(|p| p.canonicalize().ok().as_deref() == Some(p.as_path()))
-        });
-        Self::with(root, sys.home, tool_results, sys.temps, EXECUTOR.get().cloned())
+        let tool_results = session.and_then(|s| session_tool_results(&sys.home, root, &canon, s));
+        let grants = grants_dir(&sys);
+        Self::with(root, sys.home, tool_results, sys.temps, EXECUTOR.get().cloned(), grants)
     }
 
-    pub fn with(root: &str, home: PathBuf, tool_results: Option<PathBuf>, temps: Vec<PathBuf>, exe: Option<PathBuf>) -> Result<Self, String> {
+    pub fn with(root: &str, home: PathBuf, tool_results: Option<PathBuf>, temps: Vec<PathBuf>, exe: Option<PathBuf>, grants: PathBuf) -> Result<Self, String> {
         let root = Path::new(root).canonicalize().map_err(|_| "the chat's folder can't be read".to_string())?;
         if root.components().count() < 3 || home.starts_with(&root) {
             return Err("the chat's folder is too wide (the home folder or above)".into());
@@ -83,7 +106,7 @@ impl Ctx {
         }
         // An executable the chat could replace is no helper.
         let exe = exe.filter(|e| e.is_absolute() && !e.starts_with(&root));
-        Ok(Ctx { root, home, tool_results, temps, exe })
+        Ok(Ctx { root, home, tool_results, temps, exe, grants })
     }
 
     fn area(&self, p: &Path) -> Area {
@@ -115,6 +138,47 @@ impl Ctx {
     }
 }
 
+/// The tool-results folder of this chat's own Claude session record: the one project folder of `~/.claude/projects`
+/// that holds `<session>.jsonl` (two: none), whose recorded `cwd` is the chat's folder; that folder's
+/// `<session>/tool-results`, canonical as it is. Never a key derived from the path.
+pub fn session_tool_results(home: &Path, root_raw: &str, root: &Path, session: &str) -> Option<PathBuf> {
+    if !safefs::session_ok(session) {
+        return None;
+    }
+    let file = format!("{session}.jsonl");
+    let mut found = None;
+    for e in std::fs::read_dir(home.join(".claude/projects")).ok()?.filter_map(Result::ok) {
+        let t = e.path().join(&file);
+        if std::fs::symlink_metadata(&t).is_ok_and(|m| m.is_file()) {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(e.path());
+        }
+    }
+    let bucket = found?;
+    let cwd = record_cwd(&bucket.join(&file))?;
+    let c = Path::new(&cwd);
+    if c != Path::new(root_raw) && c.canonicalize().ok().as_deref() != Some(root) {
+        return None;
+    }
+    let tr = bucket.join(session).join("tool-results");
+    (tr.canonicalize().ok().as_deref() == Some(tr.as_path())).then_some(tr)
+}
+
+/// The first `cwd` a Claude transcript records.
+fn record_cwd(p: &Path) -> Option<String> {
+    let f = std::fs::File::open(p).ok()?;
+    let r = std::io::BufReader::new(std::io::Read::take(f, 1 << 20));
+    for line in std::io::BufRead::lines(r).take(200) {
+        let v: serde_json::Value = serde_json::from_str(&line.ok()?).unwrap_or_default();
+        if let Some(c) = v["cwd"].as_str() {
+            return Some(c.to_string());
+        }
+    }
+    None
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Area {
     Project(PathBuf),
@@ -123,13 +187,37 @@ enum Area {
     Outside,
 }
 
+/// What runs in place of the agent's command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Plan {
+    /// The system's program, re-quoted (`ls`, `stat`, `echo`, ...).
+    Shell(String),
+    /// coool's file helper, with this grant.
+    Helper(safefs::Grant),
+}
+
 /// An allowed command.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verdict {
     /// One plain line: "copies a file from this chat's tool results to renders/x.png".
     pub reason: String,
-    /// The command to run instead: the file helper's call for a write, the system program re-quoted for a read.
-    pub rewritten: String,
+    /// `builtin cd -- <folder> && ` when the command had a leading `cd`.
+    pub prefix: String,
+    pub plan: Plan,
+}
+
+impl Verdict {
+    /// The command to run instead; for the helper, the grant is written now and the command names only its id.
+    pub fn command(&self, ctx: &Ctx) -> Result<String, String> {
+        match &self.plan {
+            Plan::Shell(s) => Ok(format!("{}{s}", self.prefix)),
+            Plan::Helper(g) => {
+                let exe = ctx.exe.as_ref().ok_or("coool's file helper isn't available here")?;
+                let id = safefs::issue(&ctx.grants, g)?;
+                Ok(format!("{}{} {} {id}", self.prefix, quote(&exe.to_string_lossy()), safefs::FLAG))
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------- tokenizer
@@ -281,7 +369,8 @@ struct Spec {
 }
 
 /// The programs the judge knows, with every option it lets through. No `du`, no `ls -R`, no `stat -f`: nothing
-/// recursive and nothing that formats.
+/// recursive and nothing that formats. Content reads only where coool's helper does them itself (no `diff`, no
+/// `file`).
 const SPECS: &[Spec] = &[
     Spec { name: "cp", flags: "Rpnvf", valued: "", numeric: false, ops: Ops::Copy, min: 2, max: 32 },
     Spec { name: "mv", flags: "fnv", valued: "", numeric: false, ops: Ops::Move, min: 2, max: 32 },
@@ -289,13 +378,11 @@ const SPECS: &[Spec] = &[
     Spec { name: "touch", flags: "cam", valued: "", numeric: false, ops: Ops::Write, min: 1, max: 32 },
     Spec { name: "ls", flags: "1aAlhrtSdFGi", valued: "", numeric: false, ops: Ops::Look, min: 0, max: 32 },
     Spec { name: "stat", flags: "lsx", valued: "", numeric: false, ops: Ops::Look, min: 1, max: 32 },
-    Spec { name: "cat", flags: "nbs", valued: "", numeric: false, ops: Ops::Print, min: 1, max: 16 },
+    Spec { name: "cat", flags: "n", valued: "", numeric: false, ops: Ops::Print, min: 1, max: 16 },
     Spec { name: "head", flags: "", valued: "nc", numeric: true, ops: Ops::Print, min: 1, max: 16 },
-    Spec { name: "tail", flags: "r", valued: "nc", numeric: true, ops: Ops::Print, min: 1, max: 16 },
-    Spec { name: "wc", flags: "lwcm", valued: "", numeric: false, ops: Ops::Print, min: 1, max: 32 },
-    Spec { name: "file", flags: "b", valued: "", numeric: false, ops: Ops::Print, min: 1, max: 32 },
-    Spec { name: "diff", flags: "uqbwi", valued: "", numeric: false, ops: Ops::Compare, min: 2, max: 2 },
-    Spec { name: "cmp", flags: "sl", valued: "", numeric: false, ops: Ops::Compare, min: 2, max: 2 },
+    Spec { name: "tail", flags: "", valued: "nc", numeric: true, ops: Ops::Print, min: 1, max: 16 },
+    Spec { name: "wc", flags: "lwc", valued: "", numeric: false, ops: Ops::Print, min: 1, max: 32 },
+    Spec { name: "cmp", flags: "s", valued: "", numeric: false, ops: Ops::Compare, min: 2, max: 2 },
     Spec { name: "basename", flags: "", valued: "", numeric: false, ops: Ops::Text, min: 1, max: 2 },
     Spec { name: "dirname", flags: "", valued: "", numeric: false, ops: Ops::Text, min: 1, max: 8 },
     Spec { name: "pwd", flags: "LP", valued: "", numeric: false, ops: Ops::None, min: 0, max: 0 },
@@ -325,11 +412,14 @@ fn spec_of(word: &str) -> Option<&'static Spec> {
 struct Parsed<'a> {
     spec: &'static Spec,
     flags: String,
+    /// head/tail: the value of `-n`/`-c` (or `-N`).
+    count: Option<String>,
     operands: Vec<&'a Word>,
 }
 
 fn parse_args<'a>(spec: &'static Spec, args: &'a [Word]) -> Result<Parsed<'a>, String> {
     let mut flags = String::new();
+    let mut count = None;
     let mut operands = Vec::new();
     let mut done = false;
     let mut i = 0;
@@ -351,6 +441,9 @@ fn parse_args<'a>(spec: &'static Spec, args: &'a [Word]) -> Result<Parsed<'a>, S
             }
             let body = &t[1..];
             if spec.numeric && body.chars().all(|c| c.is_ascii_digit()) {
+                // `-5` as `-n 5`, bounded as `-n` is.
+                check_value(spec.name, 'n', body)?;
+                count = Some(body.to_string());
                 flags.push('n');
             } else {
                 let cs: Vec<char> = body.chars().collect();
@@ -368,6 +461,7 @@ fn parse_args<'a>(spec: &'static Spec, args: &'a [Word]) -> Result<Parsed<'a>, S
                             rest
                         };
                         check_value(spec.name, ch, &value)?;
+                        count = Some(value.to_string());
                         flags.push(ch);
                         break;
                     } else {
@@ -387,7 +481,10 @@ fn parse_args<'a>(spec: &'static Spec, args: &'a [Word]) -> Result<Parsed<'a>, S
     if operands.len() < spec.min || operands.len() > spec.max {
         return Err(format!("{} with {} operands", spec.name, operands.len()));
     }
-    Ok(Parsed { spec, flags, operands })
+    if flags.contains('n') && flags.contains('c') {
+        return Err(format!("{} with both -n and -c", spec.name));
+    }
+    Ok(Parsed { spec, flags, count, operands })
 }
 
 fn check_value(prog: &str, flag: char, v: &str) -> Result<(), String> {
@@ -582,6 +679,15 @@ fn entry_bar(rel: &Path, m: &std::fs::Metadata, to: &Path, from: Option<&Path>) 
 /// leading `cd`).
 pub fn judge(cmd: &str, ctx: &Ctx) -> Result<Verdict, String> {
     let cmds = tokenize(cmd)?;
+    // Never a command that names coool, its helper or the grants (a grant is coool's to write and to name).
+    let exe = ctx.exe.as_ref().map(|e| e.to_string_lossy().into_owned());
+    let grants = ctx.grants.to_string_lossy().into_owned();
+    for w in cmds.iter().flat_map(|c| c.0.iter()) {
+        let t = w.text.as_str();
+        if t.contains(safefs::FLAG) || t.contains("safe-fs-grants") || exe.as_deref().is_some_and(|e| t.contains(e)) || (!grants.is_empty() && t.contains(&grants)) {
+            return Err("it names coool's own file helper".into());
+        }
+    }
     let (cd, main): (Option<&Vec<Word>>, &Vec<Word>) = match cmds.as_slice() {
         [one] => (None, &one.0),
         [first, second] if first.0[0].text == "cd" && !first.0[0].tilde => (Some(&first.0), &second.0),
@@ -617,15 +723,15 @@ pub fn judge(cmd: &str, ctx: &Ctx) -> Result<Verdict, String> {
             return Err("two `cd`s".into());
         }
         let p = cd_to(main)?;
-        return Ok(Verdict { reason: "changes folder".into(), rewritten: format!("builtin cd -- {}", quote(&p.to_string_lossy())) });
+        return Ok(Verdict { reason: "changes folder".into(), prefix: String::new(), plan: Plan::Shell(format!("builtin cd -- {}", quote(&p.to_string_lossy()))) });
     }
     let spec = spec_of(&prog.text).ok_or_else(|| format!("`{}` isn't a file command coool knows", prog.text))?;
     let p = parse_args(spec, &main[1..])?;
-    let (mut reason, line) = check(&p, ctx, cwd.as_deref(), &main[1..])?;
+    let (mut reason, plan) = check(&p, ctx, cwd.as_deref(), &main[1..])?;
     if reason.chars().count() > 160 {
         reason = format!("{}…", reason.chars().take(159).collect::<String>());
     }
-    Ok(Verdict { reason, rewritten: format!("{prefix}{line}") })
+    Ok(Verdict { reason, prefix, plan })
 }
 
 /// A word for the shell: as it is when plain, else in single quotes.
@@ -645,24 +751,12 @@ fn system_line(ctx: &Ctx, name: &str, args: &[Word]) -> Result<String, String> {
     Ok(line)
 }
 
-/// The file helper's call: `<coool> --coool-safe-fs <op> --root <project> [--from <folder>]... [-X]... -- <paths>`.
-fn helper_line(ctx: &Ctx, op: &str, from: &[PathBuf], flags: &str, paths: &[String]) -> Result<String, String> {
-    let exe = ctx.exe.as_ref().ok_or("coool's file helper isn't available here")?;
-    let mut w = vec![quote(&exe.to_string_lossy()), safefs::FLAG.into(), op.into(), "--root".into(), quote(&ctx.root.to_string_lossy())];
-    for f in from {
-        w.push("--from".into());
-        w.push(quote(&f.to_string_lossy()));
+/// The file helper's grant for `op` (refused when the helper isn't available: the person decides).
+fn helper(ctx: &Ctx, op: safefs::Op, from: Vec<PathBuf>, flags: &str, count: Option<String>, paths: Vec<String>) -> Result<Plan, String> {
+    if ctx.exe.is_none() {
+        return Err("coool's file helper isn't available here".into());
     }
-    let mut seen = String::new();
-    for c in flags.chars().filter(|c| *c != 'v') {
-        if !seen.contains(c) {
-            seen.push(c);
-            w.push(format!("-{c}"));
-        }
-    }
-    w.push("--".into());
-    w.extend(paths.iter().map(|p| quote(p)));
-    Ok(w.join(" "))
+    Ok(Plan::Helper(safefs::Grant::new(op, flags, count, &ctx.root, from, paths)))
 }
 
 /// A resolved path for the helper (absolute, canonical up to the last component), keeping a trailing `/`.
@@ -671,26 +765,31 @@ fn helper_path(p: &Path, w: &Word) -> String {
     if w.text.ends_with('/') && !s.ends_with('/') { format!("{s}/") } else { s }
 }
 
-/// The checks of one command: Ok((its reason line, the command to run)).
-fn check(p: &Parsed, ctx: &Ctx, cwd: Option<&Path>, args: &[Word]) -> Result<(String, String), String> {
+/// The checks of one command: Ok((its reason line, what runs)).
+fn check(p: &Parsed, ctx: &Ctx, cwd: Option<&Path>, args: &[Word]) -> Result<(String, Plan), String> {
     let name = p.spec.name;
+    let op = |n: &str| safefs::Op::parse(n).ok_or_else(|| format!("no helper operation {n}"));
     match p.spec.ops {
-        Ops::None | Ops::Text => Ok((if name == "true" { "does nothing".into() } else { "prints text".into() }, system_line(ctx, name, args)?)),
+        Ops::None | Ops::Text => Ok((if name == "true" { "does nothing".into() } else { "prints text".into() }, Plan::Shell(system_line(ctx, name, args)?))),
         Ops::Look | Ops::Print | Ops::Compare => {
             let file = !matches!(p.spec.ops, Ops::Look);
             let here = Word { text: ".".into(), tilde: false };
             let ops: Vec<&Word> = if p.operands.is_empty() { vec![&here] } else { p.operands.clone() };
             let mut shown = Vec::new();
+            let mut paths = Vec::new();
             for w in ops {
                 let r = ctx.read_ok(w, cwd, file)?;
                 shown.push(ctx.show(&r));
+                paths.push(r.to_string_lossy().into_owned());
             }
             let verb = match p.spec.ops {
                 Ops::Look => "looks at",
                 Ops::Print => "reads",
                 _ => "compares",
             };
-            Ok((format!("{verb} {}", list(&shown, " and ")), system_line(ctx, name, args)?))
+            // Contents are read by the helper itself, through the project's open folder; `ls`/`stat` read none.
+            let plan = if file { helper(ctx, op(name)?, Vec::new(), &p.flags, p.count.clone(), paths)? } else { Plan::Shell(system_line(ctx, name, args)?) };
+            Ok((format!("{verb} {}", list(&shown, " and ")), plan))
         }
         Ops::Write => {
             let mut shown = Vec::new();
@@ -704,7 +803,7 @@ fn check(p: &Parsed, ctx: &Ctx, cwd: Option<&Path>, args: &[Word]) -> Result<(St
                 paths.push(helper_path(&r.path, w));
             }
             let reason = if name == "mkdir" { format!("makes the folder{} {}", if shown.len() > 1 { "s" } else { "" }, list(&shown, ", ")) } else { format!("creates or touches {}", list(&shown, ", ")) };
-            Ok((reason, helper_line(ctx, name, &[], &p.flags, &paths)?))
+            Ok((reason, helper(ctx, op(name)?, Vec::new(), &p.flags, None, paths)?))
         }
         Ops::Copy => check_copy(p, ctx, cwd),
         Ops::Move => check_move(p, ctx, cwd),
@@ -738,7 +837,7 @@ fn destination(p: &Parsed, ctx: &Ctx, cwd: Option<&Path>, srcs: usize) -> Result
     Ok((Res { path: d.path, exists: into_dir }, rel))
 }
 
-fn check_copy(p: &Parsed, ctx: &Ctx, cwd: Option<&Path>) -> Result<(String, String), String> {
+fn check_copy(p: &Parsed, ctx: &Ctx, cwd: Option<&Path>) -> Result<(String, Plan), String> {
     let recursive = p.flags.contains('R');
     let (srcs, dest) = p.operands.split_at(p.operands.len() - 1);
     let (d, _) = destination(p, ctx, cwd, srcs.len())?;
@@ -806,7 +905,7 @@ fn check_copy(p: &Parsed, ctx: &Ctx, cwd: Option<&Path>) -> Result<(String, Stri
     let what = if folders > 0 { if srcs.len() == 1 { "a folder".to_string() } else { format!("{} items", srcs.len()) } } else if srcs.len() == 1 { "a file".to_string() } else { format!("{} files", srcs.len()) };
     let src_from = if origins.len() == 1 { origins[0] } else { "several places" };
     let to = if into_dir { format!("into {}", dir_show(ctx, &d.path)) } else { format!("to {}", ctx.show(&d.path)) };
-    Ok((format!("copies {what} from {src_from} {to}"), helper_line(ctx, "cp", &from, &p.flags, &paths)?))
+    Ok((format!("copies {what} from {src_from} {to}"), helper(ctx, safefs::Op::Cp, from, &p.flags, None, paths)?))
 }
 
 fn dir_show(ctx: &Ctx, p: &Path) -> String {
@@ -814,7 +913,7 @@ fn dir_show(ctx: &Ctx, p: &Path) -> String {
     if s == "the project folder" { s } else { format!("{s}/") }
 }
 
-fn check_move(p: &Parsed, ctx: &Ctx, cwd: Option<&Path>) -> Result<(String, String), String> {
+fn check_move(p: &Parsed, ctx: &Ctx, cwd: Option<&Path>) -> Result<(String, Plan), String> {
     let (srcs, dest) = p.operands.split_at(p.operands.len() - 1);
     let (d, _) = destination(p, ctx, cwd, srcs.len())?;
     let into_dir = d.exists;
@@ -847,7 +946,7 @@ fn check_move(p: &Parsed, ctx: &Ctx, cwd: Option<&Path>) -> Result<(String, Stri
         paths.push(r.path.to_string_lossy().into_owned());
     }
     paths.push(helper_path(&d.path, dest[0]));
-    Ok((format!("moves {}", list(&shown, ", ")), helper_line(ctx, "mv", &[], &p.flags, &paths)?))
+    Ok((format!("moves {}", list(&shown, ", ")), helper(ctx, safefs::Op::Mv, Vec::new(), &p.flags, None, paths)?))
 }
 
 #[cfg(test)]

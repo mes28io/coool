@@ -30,8 +30,7 @@ fn fx() -> Fx {
     let _ = std::fs::remove_dir_all(&base);
     let home = base.join("home");
     let proj = home.join("Desktop/proj");
-    let key = safefs::project_key(&proj);
-    let tool = home.join(format!(".claude/projects/{key}/{S}/tool-results"));
+    let tool = home.join(format!(".claude/projects/-bucket/{S}/tool-results"));
     let w = |p: &Path, s: &str| {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, s).unwrap();
@@ -41,7 +40,7 @@ fn fx() -> Fx {
     w(&home.join(".aws/credentials"), "aws");
     w(&home.join(".claude/settings.json"), "{}");
     w(&tool.join("shot.png"), "png");
-    w(&home.join(format!(".claude/projects/{key}/{OTHER}/tool-results/o.png")), "png");
+    w(&home.join(format!(".claude/projects/-bucket/{OTHER}/tool-results/o.png")), "png");
     w(&home.join(format!(".claude/projects/-other/{S}/tool-results/o2.png")), "png");
     w(&base.join("outside/f.txt"), "outside");
     w(&base.join("tmp/t.txt"), "temp");
@@ -64,12 +63,12 @@ fn fx() -> Fx {
     // `hl` is another name for the private key; `hlsrc/rc` for ~/.zshrc.
     std::fs::hard_link(home.join(".ssh/id_rsa"), proj.join("hl")).unwrap();
     std::fs::hard_link(home.join(".zshrc"), proj.join("hlsrc/rc")).unwrap();
-    let ctx = Ctx::with(proj.to_str().unwrap(), home.clone(), Some(tool.clone()), vec![base.join("tmp")], Some(PathBuf::from(EXE))).unwrap();
+    let ctx = Ctx::with(proj.to_str().unwrap(), home.clone(), Some(tool.clone()), vec![base.join("tmp")], Some(PathBuf::from(EXE)), base.join("grants")).unwrap();
     Fx { base, home, proj, tool, ctx }
 }
 
 fn fill(f: &Fx, s: &str) -> String {
-    let other = f.home.join(format!(".claude/projects/{}/{OTHER}/tool-results", safefs::project_key(&f.proj)));
+    let other = f.home.join(format!(".claude/projects/-bucket/{OTHER}/tool-results"));
     s.replace("{P}", f.proj.to_str().unwrap())
         .replace("{H}", f.home.to_str().unwrap())
         .replace("{B}", f.base.to_str().unwrap())
@@ -103,7 +102,6 @@ const TABLE: &[(&str, bool)] = &[
     ("true", true),
     ("cd {P}", true),
     ("cd {P} && touch renders/x.txt", true),
-    ("cd {P} && diff src/a.txt src/b.txt", true),
     ("cd '{P}' && cp 'src/a.txt' \"renders/with space.txt\"", true),
     ("cd {P} && cp src/a.txt renders/a\\ b.txt", true),
     ("cp {B}/tmp/t.txt {P}/renders/", true),
@@ -116,7 +114,11 @@ const TABLE: &[(&str, bool)] = &[
     ("cd {P} && cp .env.example renders/", true),
     ("cd {P}/renders && cp ../src/a.txt .", true),
     ("cd {P} && cmp src/a.txt src/b.txt", true),
-    ("cd {P} && file src/a.txt", true),
+    ("head -123456789 {P}/src/a.txt", true),
+    ("tail -c 3 {P}/src/a.txt", true),
+    ("cd {P} && cat -n src/a.txt", true),
+    ("cd {P} && wc src/a.txt", true),
+    ("cd {P} && cmp -s src/a.txt src/b.txt", true),
     ("cd {P} && cp link_in renders/", true),
     // Not safe: chains (one command at a time), other programs, shell features.
     ("cd {P} && cp src/a.txt renders/; rm -rf ~", false),
@@ -175,6 +177,26 @@ const TABLE: &[(&str, bool)] = &[
     ("cd {P} && cp -a src renders/", false),
     ("cd {P} && cp -RL src renders/", false),
     ("cd {P} && tail -f src/a.txt", false),
+    // Reads coool's helper doesn't do itself.
+    ("cd {P} && diff src/a.txt src/b.txt", false),
+    ("cd {P} && file src/a.txt", false),
+    ("cd {P} && cat -b src/a.txt", false),
+    ("cd {P} && cat -s src/a.txt", false),
+    ("cd {P} && tail -r src/a.txt", false),
+    ("cd {P} && wc -m src/a.txt", false),
+    ("cd {P} && cmp -l src/a.txt src/b.txt", false),
+    ("cd {P} && head -n 1 -c 2 src/a.txt", false),
+    // Counts: nine digits at most, also in the `-N` form.
+    ("head -1234567890 {P}/src/a.txt", false),
+    ("tail -n 1234567890 {P}/src/a.txt", false),
+    ("head -n +5 {P}/src/a.txt", false),
+    // Naming coool's helper, its executable or its grants.
+    ("/opt/coool/coool --coool-safe-fs 0123456789abcdef0123456789abcdef", false),
+    ("cd {P} && cat --coool-safe-fs", false),
+    ("cd {P} && cp src/a.txt renders/--coool-safe-fs", false),
+    ("cd {P} && cp /opt/coool/coool renders/", false),
+    ("ls {B}/grants", false),
+    ("ls '{H}/Library/Application Support/coool/safe-fs-grants'", false),
     ("cd {P} && cp src renders/", false),
     ("cd {P} && cat -", false),
     ("cd {P} && ls -R", false),
@@ -269,49 +291,107 @@ fn the_table() {
     assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
 }
 
+fn grant(v: &Verdict) -> &safefs::Grant {
+    match &v.plan {
+        Plan::Helper(g) => g,
+        Plan::Shell(s) => panic!("a shell line: {s}"),
+    }
+}
+
 #[test]
-fn writes_run_through_the_file_helper_with_a_plain_reason() {
+fn writes_and_reads_run_through_the_file_helper_with_a_plain_reason() {
     let f = fx();
+    let (p, t) = (f.proj.display().to_string(), f.tool.display().to_string());
     let v = judge(&fill(&f, "cd {P}; cp {T}/shot.png renders/x.png"), &f.ctx).unwrap();
     assert_eq!(v.reason, "copies a file from this chat's tool results to renders/x.png");
-    let (p, t) = (f.proj.display(), f.tool.display());
-    assert_eq!(v.rewritten, format!("builtin cd -- {p} && {EXE} --coool-safe-fs cp --root {p} --from {t} -- {t}/shot.png {p}/renders/x.png"));
-    // `~` spelled out, odd names single-quoted, a trailing `/` kept, flags one by one.
+    assert_eq!(v.prefix, format!("builtin cd -- {p} && "));
+    let g = grant(&v);
+    assert_eq!((g.op.as_str(), g.flags.as_str(), g.root.clone(), g.from.clone()), ("cp", "", f.proj.clone(), vec![f.tool.clone()]));
+    assert_eq!(g.args, [format!("{t}/shot.png"), format!("{p}/renders/x.png")]);
+    // The command carries only the grant's id; the grant is in the grants' folder, private.
+    let line = v.command(&f.ctx).unwrap();
+    let id = line.strip_prefix(&format!("builtin cd -- {p} && {EXE} --coool-safe-fs ")).unwrap_or_else(|| panic!("{line}"));
+    assert!(id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()), "{line}");
+    let sys = safefs::Sys { home: f.home.clone(), temps: vec![f.base.join("tmp")], grants: f.ctx.grants.clone() };
+    assert_eq!(&safefs::redeem(&sys.grants, id).unwrap().args, &g.args);
+    // Odd names stay exact in the grant, a trailing `/` kept, flags one letter each (`-v` dropped).
     let v = judge(&fill(&f, "cd {P} && cp -Rn src \"renders/it's here/\""), &f.ctx);
     assert!(v.is_err(), "a destination folder that doesn't exist: {v:?}");
     std::fs::create_dir(f.proj.join("renders/it's here")).unwrap();
     let v = judge(&fill(&f, "cd {P} && cp -Rn src \"renders/it's here/\""), &f.ctx).unwrap();
-    assert_eq!(v.rewritten, format!("builtin cd -- {p} && {EXE} --coool-safe-fs cp --root {p} -R -n -- {p}/src '{p}/renders/it'\\''s here/'"));
+    assert_eq!((grant(&v).flags.as_str(), grant(&v).args.clone()), ("Rn", vec![format!("{p}/src"), format!("{p}/renders/it's here/")]));
     assert_eq!(v.reason, "copies a folder from the project into renders/it's here/");
     let v = judge(&fill(&f, "mkdir -pv {P}/renders/a/b"), &f.ctx).unwrap();
-    assert_eq!(v.rewritten, format!("{EXE} --coool-safe-fs mkdir --root {p} -p -- {p}/renders/a/b"));
+    assert_eq!((grant(&v).op.as_str(), grant(&v).flags.as_str(), v.prefix.as_str()), ("mkdir", "p", ""));
     // A link inside the project is followed to its file: the helper gets the file itself.
     let v = judge(&fill(&f, "cd {P} && cp link_in renders/"), &f.ctx).unwrap();
-    assert!(v.rewritten.ends_with(&format!("-- {p}/src/a.txt {p}/renders/")), "{}", v.rewritten);
-    // Reads run as the system's program, re-quoted.
+    assert_eq!(grant(&v).args, [format!("{p}/src/a.txt"), format!("{p}/renders/")]);
+    // Content reads: the helper too, with the count.
     let v = judge(&fill(&f, "cd {P} && cat 'src/a.txt'"), &f.ctx).unwrap();
-    assert_eq!(v.rewritten, format!("builtin cd -- {p} && /bin/cat src/a.txt"));
+    assert_eq!((grant(&v).op.as_str(), grant(&v).args.clone()), ("cat", vec![format!("{p}/src/a.txt")]));
     assert_eq!(v.reason, "reads src/a.txt");
+    let v = judge(&fill(&f, "tail -20 {P}/src/a.txt"), &f.ctx).unwrap();
+    assert_eq!((grant(&v).flags.as_str(), grant(&v).count.as_deref()), ("n", Some("20")));
+    let v = judge(&fill(&f, "tail -n +2 {P}/src/a.txt"), &f.ctx).unwrap();
+    assert_eq!(grant(&v).count.as_deref(), Some("+2"));
+    let v = judge(&fill(&f, "head -c5 {P}/src/a.txt"), &f.ctx).unwrap();
+    assert_eq!((grant(&v).flags.as_str(), grant(&v).count.as_deref()), ("c", Some("5")));
+    // What reads no contents runs as the system's program, re-quoted.
+    let v = judge(&fill(&f, "cd {P} && ls -la 'renders'"), &f.ctx).unwrap();
+    assert_eq!(v.command(&f.ctx).unwrap(), format!("builtin cd -- {p} && /bin/ls -la renders"));
     let v = judge("echo -n hi", &f.ctx).unwrap();
-    assert_eq!(v.rewritten, "/bin/echo -n hi");
+    assert_eq!(v.command(&f.ctx).unwrap(), "/bin/echo -n hi");
 }
 
 #[test]
-fn without_a_helper_writes_go_to_the_person() {
+fn without_a_helper_writes_and_reads_go_to_the_person() {
     let f = fx();
     // No executable, or one inside the project (the chat could replace it).
     for exe in [None, Some(f.proj.join("bin/coool"))] {
-        let ctx = Ctx::with(f.proj.to_str().unwrap(), f.home.clone(), Some(f.tool.clone()), vec![], exe).unwrap();
+        let ctx = Ctx::with(f.proj.to_str().unwrap(), f.home.clone(), Some(f.tool.clone()), vec![], exe, f.base.join("grants")).unwrap();
         assert!(judge(&fill(&f, "cd {P} && cp src/a.txt renders/"), &ctx).is_err());
         assert!(judge(&fill(&f, "cd {P} && mkdir renders/x"), &ctx).is_err());
-        assert!(judge(&fill(&f, "cd {P} && cat src/a.txt"), &ctx).is_ok());
+        assert!(judge(&fill(&f, "cd {P} && cat src/a.txt"), &ctx).is_err());
+        assert!(judge(&fill(&f, "cd {P} && ls src"), &ctx).is_ok());
     }
+}
+
+#[test]
+fn the_tool_results_folder_is_the_session_records_own() {
+    let f = fx();
+    let projects = f.home.join(".claude/projects");
+    let rec = |bucket: &str, cwd: &Path| {
+        std::fs::create_dir_all(projects.join(bucket)).unwrap();
+        std::fs::write(projects.join(format!("{bucket}/{S}.jsonl")), format!("{{\"type\":\"summary\"}}\n{{\"cwd\":{}}}\n", serde_json::json!(cwd))).unwrap();
+    };
+    let root = f.proj.to_str().unwrap();
+    let find = || session_tool_results(&f.home, root, &f.proj, S);
+    // No record: none.
+    assert_eq!(find(), None);
+    // The record of this session, in this project: its own folder, whatever the bucket is called.
+    rec("-bucket", &f.proj);
+    assert_eq!(find(), Some(f.tool.clone()));
+    // A record whose folder is another project: none.
+    rec("-bucket", &f.base.join("outside"));
+    assert_eq!(find(), None);
+    rec("-bucket", &f.proj);
+    // The same session id in two buckets: none (never a guess).
+    rec("-other", &f.proj);
+    assert_eq!(find(), None);
+    std::fs::remove_file(projects.join(format!("-other/{S}.jsonl"))).unwrap();
+    assert_eq!(find(), Some(f.tool.clone()));
+    // A tool-results folder that is a link: none.
+    std::fs::rename(&f.tool, f.base.join("moved")).unwrap();
+    symlink(f.base.join("moved"), &f.tool).unwrap();
+    assert_eq!(find(), None);
+    // A session id that isn't one.
+    assert_eq!(session_tool_results(&f.home, root, &f.proj, "../x"), None);
 }
 
 #[test]
 fn a_folder_too_wide_is_never_judged_in() {
     let f = fx();
-    let with = |root: &Path| Ctx::with(root.to_str().unwrap(), f.home.clone(), None, vec![], None);
+    let with = |root: &Path| Ctx::with(root.to_str().unwrap(), f.home.clone(), None, vec![], None, f.base.join("grants"));
     assert!(with(&f.home).is_err(), "the home folder");
     assert!(with(Path::new("/")).is_err());
     assert!(with(&f.base).is_err(), "above home");
@@ -346,6 +426,7 @@ fn symlinks_are_resolved_on_disk_at_decision_time() {
 #[test]
 #[ignore]
 fn zz_dump() {
+    // `cargo test zz_dump -- --ignored --nocapture`: every row's verdict.
     let f = fx();
     for (cmd, _) in TABLE {
         println!("{:<70} => {:?}", cmd.chars().take(70).collect::<String>(), judge(&fill(&f, cmd), &f.ctx).map(|v| v.reason));

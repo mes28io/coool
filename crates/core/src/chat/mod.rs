@@ -800,7 +800,9 @@ fn judge_requests(sh: &mut Shared, o: &mut Out) {
         let ChatEventKind::PermissionRequest { request_id, tool, .. } = e else { continue };
         let Some(command) = sh.backend.shell_request(request_id) else { continue };
         let Ok(v) = judge::judge(&command, &ctx) else { continue };
-        if sh.backend.allow_judged(request_id, &v.rewritten, &mut extra).is_ok() {
+        // A helper command's grant is written here, just before the answer; unused, it expires in a minute.
+        let Ok(line) = v.command(&ctx) else { continue };
+        if sh.backend.allow_judged(request_id, &line, &mut extra).is_ok() {
             done.push((request_id.clone(), ChatEventKind::AutoAllowed { request_id: request_id.clone(), tool: tool.clone(), command, reason: v.reason }));
         }
     }
@@ -2215,14 +2217,22 @@ mod tests {
         assert_eq!(auto, (cp.clone(), "copies a file from the project to renders/b.txt".into(), "Bash".into()));
         let w: Value = serde_json::from_str(o.writes.last().unwrap()).unwrap();
         assert_eq!(w["response"]["response"]["behavior"], "allow");
-        assert_eq!(w["response"]["response"]["updatedInput"]["command"], format!("builtin cd -- {p} && /opt/coool/coool --coool-safe-fs cp --root {p} -- {p}/src/a.txt {p}/renders/b.txt"));
+        // The command names only a grant, written for it (in tests: a scratch folder, never the app's).
+        let grants = judge::test_grants();
+        let cmd = w["response"]["response"]["updatedInput"]["command"].as_str().unwrap().to_string();
+        let id = cmd.strip_prefix(&format!("builtin cd -- {p} && /opt/coool/coool --coool-safe-fs ")).unwrap_or_else(|| panic!("{cmd}"));
+        let g = crate::safefs::redeem(&grants, id).unwrap();
+        assert_eq!((g.op.as_str(), g.args.clone()), ("cp", vec![format!("{p}/src/a.txt"), format!("{p}/renders/b.txt")]));
         assert_eq!(w["response"]["response"]["updatedInput"]["description"], "copy", "the rest of the input is kept");
         assert!(w["response"]["response"].get("updatedPermissions").is_none(), "never an always");
-        // Still the person's: rm, the judge off, a mode that asks before edits, plan mode.
-        // A read runs as the system's program.
+        // A read: the helper too; `ls` runs as the system's program.
         let o = run("acceptEdits", true, &format!("cd {p} && cat src/a.txt"));
         let w: Value = serde_json::from_str(o.writes.last().unwrap()).unwrap();
-        assert_eq!(w["response"]["response"]["updatedInput"]["command"], format!("builtin cd -- {p} && /bin/cat src/a.txt"));
+        assert!(w["response"]["response"]["updatedInput"]["command"].as_str().unwrap().contains(" --coool-safe-fs "));
+        let o = run("acceptEdits", true, &format!("cd {p} && ls src"));
+        let w: Value = serde_json::from_str(o.writes.last().unwrap()).unwrap();
+        assert_eq!(w["response"]["response"]["updatedInput"]["command"], format!("builtin cd -- {p} && /bin/ls src"));
+        let _ = std::fs::remove_dir_all(&grants);
         // Still the person's: rm, a chain, the judge off, a mode that asks before edits, plan mode.
         for (mode, on, cmd) in [("acceptEdits", true, format!("cd {p}; rm src/a.txt")), ("acceptEdits", true, format!("cd {p}; mkdir x && cp src/a.txt x/")), ("acceptEdits", false, cp.clone()), ("default", true, cp.clone()), ("plan", true, cp.clone())] {
             let o = run(mode, on, &cmd);
