@@ -112,6 +112,9 @@ pub(crate) struct Acp {
     want_mode: Option<String>,
     /// Plan mode only (OpenCode chats, phase 1: read and answer, no edits; [`Acp::plan_only`]).
     plan_only: bool,
+    /// OpenCode's own server (port, password): its effective permissions are checked before the chat opens
+    /// ([`Acp::verify_permissions`]).
+    verify: Option<(u16, String)>,
     session: Option<String>,
     model: String,
     mode: String,
@@ -163,6 +166,7 @@ impl Acp {
             want_model: opts.model.clone().filter(|m| !m.trim().is_empty()),
             want_mode: opts.permission_mode.clone().filter(|m| flavor.modes().contains(&m.as_str())),
             plan_only: false,
+            verify: None,
             session: None,
             model: String::new(),
             mode: String::new(),
@@ -199,6 +203,15 @@ impl Acp {
     pub fn plan_only(mut self) -> Self {
         self.plan_only = true;
         self.want_mode = Some("plan".into());
+        self
+    }
+
+    /// Once the session is open (OpenCode's server is up then), its agents' effective permissions are read from its
+    /// own server (`GET /agent`, with the password) and the chat opens only if every agent denies its shell, edits
+    /// and other folders ([`permissions_ok`]): settings OpenCode merges after coool's (an organisation's, managed
+    /// ones) can't loosen them unseen. Fails closed: no answer, no chat.
+    pub fn verify_permissions(mut self, port: u16, password: &str) -> Self {
+        self.verify = Some((port, password.to_string()));
         self
     }
 
@@ -557,6 +570,13 @@ impl Acp {
                 self.flush_text(o);
                 self.loading = false;
                 self.session = r["sessionId"].as_str().map(str::to_string).or(self.resume.clone());
+                if let Some((port, pw)) = self.verify.clone() {
+                    let home = dirs::home_dir().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default();
+                    if let Err(e) = fetch_agents(port, &pw).and_then(|a| permissions_ok(&a, &home)) {
+                        self.fail_open(&format!("coool didn't open this {} chat: {e}", self.flavor.name()), o);
+                        return;
+                    }
+                }
                 self.read_settings(r);
                 self.opened(o);
             }
@@ -696,6 +716,105 @@ impl Acp {
                 .collect(),
         ))
     }
+}
+
+/// The permissions an OpenCode chat must have denied, in every agent (phase 1).
+pub(crate) const DENIED: &[&str] = &["bash", "edit", "external_directory"];
+
+/// Whether every agent of `agents` (OpenCode's `GET /agent`: `[{name, permission: [{permission, pattern, action}]}]`,
+/// rules in order, the last match winning) denies each of [`DENIED`]: a `{p, "*", deny}` rule, and after the last such
+/// rule none for `p` (by name or wildcard) that isn't `deny`. The one exception: OpenCode's own `external_directory`
+/// allow for its tool output folder under `home` (it reads back what its tools printed). Anything else, or a list
+/// that doesn't read as one, is a refusal naming the agent and permission.
+pub(crate) fn permissions_ok(agents: &Value, home: &str) -> Result<(), String> {
+    let list = agents.as_array().filter(|a| !a.is_empty()).ok_or("OpenCode listed no agents")?;
+    let own = format!("{}/.local/share/opencode/tool-output/", home.trim_end_matches('/'));
+    for a in list {
+        let name = a["name"].as_str().unwrap_or("?");
+        let rules = a["permission"].as_array().ok_or_else(|| format!("OpenCode's agent {name} lists no permissions"))?;
+        let field = |r: &Value, k: &str| r[k].as_str().unwrap_or("").to_string();
+        for p in DENIED {
+            let last = rules.iter().rposition(|r| field(r, "permission") == *p && field(r, "pattern") == "*" && field(r, "action") == "deny");
+            let Some(i) = last else { return Err(format!("OpenCode's agent {name} doesn't deny {p}")) };
+            for r in &rules[i + 1..] {
+                let (perm, pattern, action) = (field(r, "permission"), field(r, "pattern"), field(r, "action"));
+                if !glob(&perm, p) || action == "deny" {
+                    continue;
+                }
+                let own_output = *p == "external_directory" && action == "allow" && pattern.starts_with(&own) && !pattern.contains("..");
+                if !own_output {
+                    return Err(format!("OpenCode's settings let its agent {name} {action} {perm} `{pattern}` (coool's phase 1 denies {p}); check its organisation or managed settings"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// OpenCode's wildcard: `*` any run, `?` one character, everything else literal.
+fn glob(pat: &str, s: &str) -> bool {
+    let (p, s): (Vec<char>, Vec<char>) = (pat.chars().collect(), s.chars().collect());
+    let (mut i, mut j, mut star, mut mark) = (0, 0, None, 0);
+    while j < s.len() {
+        if i < p.len() && (p[i] == '?' || p[i] == s[j]) {
+            i += 1;
+            j += 1;
+        } else if i < p.len() && p[i] == '*' {
+            star = Some(i);
+            mark = j;
+            i += 1;
+        } else if let Some(st) = star {
+            i = st + 1;
+            mark += 1;
+            j = mark;
+        } else {
+            return false;
+        }
+    }
+    while i < p.len() && p[i] == '*' {
+        i += 1;
+    }
+    i == p.len()
+}
+
+/// `GET /agent` from OpenCode's own server on 127.0.0.1:`port` (HTTP Basic, user `opencode`), parsed. 10 s at most.
+pub(crate) fn fetch_agents(port: u16, password: &str) -> std::result::Result<Value, String> {
+    use base64::Engine;
+    use std::io::{Read, Write};
+    let err = |e: std::io::Error| format!("couldn't read OpenCode's permissions: {e}");
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let mut s = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(5)).map_err(err)?;
+    s.set_read_timeout(Some(Duration::from_secs(10))).map_err(err)?;
+    let auth = base64::engine::general_purpose::STANDARD.encode(format!("opencode:{password}"));
+    write!(s, "GET /agent HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Basic {auth}\r\nAccept: application/json\r\nConnection: close\r\n\r\n").map_err(err)?;
+    let mut buf = Vec::new();
+    s.read_to_end(&mut buf).map_err(err)?;
+    let end = buf.windows(4).position(|w| w == b"\r\n\r\n").ok_or("OpenCode's server gave no answer")?;
+    let head = String::from_utf8_lossy(&buf[..end]).into_owned();
+    let body = &buf[end + 4..];
+    let status = head.lines().next().unwrap_or("");
+    if !status.contains(" 200") {
+        return Err(format!("OpenCode's server answered `{status}` for its permissions"));
+    }
+    let body = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") { dechunk(body) } else { body.to_vec() };
+    serde_json::from_slice(&body).map_err(|e| format!("OpenCode's permissions didn't read as JSON: {e}"))
+}
+
+/// An HTTP/1.1 chunked body, joined.
+fn dechunk(body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut rest = body;
+    while let Some(i) = rest.windows(2).position(|w| w == b"\r\n") {
+        let size = String::from_utf8_lossy(&rest[..i]);
+        let n = usize::from_str_radix(size.split(';').next().unwrap_or("").trim(), 16).unwrap_or(0);
+        let after = &rest[i + 2..];
+        if n == 0 || after.len() < n {
+            break;
+        }
+        out.extend_from_slice(&after[..n]);
+        rest = after[n..].strip_prefix(b"\r\n").unwrap_or(&after[n..]);
+    }
+    out
 }
 
 /// A JSON-RPC id coool sent (a number; echoed as a string by some agents).

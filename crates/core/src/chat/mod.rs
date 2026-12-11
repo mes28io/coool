@@ -1092,14 +1092,15 @@ impl Chat {
     fn launch_acp(flavor: acp::Flavor, opts: &ChatOptions, mcp: &[McpServer], exe: Option<&std::path::Path>) -> std::result::Result<(Box<dyn Backend>, String, Vec<String>, Vec<(String, String)>), Unsupported> {
         // The wall checks `--cwd` against the folder as it resolves it.
         let cwd = std::fs::canonicalize(&opts.cwd).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| opts.cwd.clone());
-        let l = acp::launch(flavor, &cwd, acp::free_port(), &acp::password());
+        let (port, password) = (acp::free_port(), acp::password());
+        let l = acp::launch(flavor, &cwd, port, &password);
         let (program, args) = acp::walled(opts.provider, &l, &cwd, exe)?;
         let mut backend = acp::Acp::new(flavor, opts, mcp);
         if flavor == acp::Flavor::OpenCode {
             if opts.permission_mode.as_deref().is_some_and(|m| !m.trim().is_empty() && m != "plan") {
                 return Err(Unsupported { provider: opts.provider, what: "build mode (edits)" });
             }
-            backend = backend.plan_only();
+            backend = backend.plan_only().verify_permissions(port, &password);
         }
         Ok((Box::new(backend), program, args, l.env))
     }
