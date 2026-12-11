@@ -29,15 +29,17 @@ test("onboarding modes never include the never-ask ones", () => {
   assert.equal(modeWords("claude", "bypassPermissions"), "bypassPermissions");
 });
 
-test("OpenCode is read-only in phase 1: plan is its only mode, wherever a mode is offered", () => {
-  assert.deepEqual(START_MODES.opencode.map((m) => m.id), ["plan"]);
-  assert.deepEqual(PERMISSION_MODES.opencode.map((m) => m.id), ["plan"]);
-  assert.ok(!PERMISSION_MODES.opencode.some((m) => m.id === "build"));
+test("OpenCode offers plan and build, never a bypass", () => {
+  assert.deepEqual(START_MODES.opencode.map((m) => m.id), ["plan", "build"]);
+  assert.deepEqual(PERMISSION_MODES.opencode.map((m) => m.id).sort(), ["build", "plan"]);
   assert.equal(modeWords("opencode", "plan"), "Read and answer only, change nothing");
+  assert.equal(modeWords("opencode", "build"), "Edit files and run commands inside coool's walls");
 });
 
-test("a new OpenCode chat starts in plan whatever was saved or asked; the others keep theirs", () => {
-  assert.equal(startMode("opencode", "build"), "plan");
+test("a new OpenCode chat starts in build only when build was chosen, else plan; the others keep theirs", () => {
+  assert.equal(startMode("opencode", "build"), "build");
+  assert.equal(startMode("opencode", "auto"), "plan");
+  assert.equal(startMode("opencode", "bypassPermissions"), "plan");
   assert.equal(startMode("opencode", null), "plan");
   assert.equal(startMode("opencode", undefined), "plan");
   assert.equal(startMode("claude", "acceptEdits"), "acceptEdits");

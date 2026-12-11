@@ -29,13 +29,15 @@ export interface ProviderCaps {
   steer: boolean;
   fork: boolean;
   rewindConversation: boolean;
+  /** The project's files can go back to before a turn (coool's checkpoints); ACP chats: while the chat is open. */
+  rewindFiles: boolean;
   handoff: boolean;
   limits: boolean;
   ladderLead: boolean;
 }
 
-const FULL: ProviderCaps = { chat: true, terminal: true, history: true, resume: true, steer: true, fork: true, rewindConversation: true, handoff: true, limits: true, ladderLead: true };
-const ACP: ProviderCaps = { chat: true, terminal: false, history: false, resume: true, steer: false, fork: false, rewindConversation: false, handoff: false, limits: false, ladderLead: false };
+const FULL: ProviderCaps = { chat: true, terminal: true, history: true, resume: true, steer: true, fork: true, rewindConversation: true, rewindFiles: true, handoff: true, limits: true, ladderLead: true };
+const ACP: ProviderCaps = { chat: true, terminal: false, history: false, resume: true, steer: false, fork: false, rewindConversation: false, rewindFiles: true, handoff: false, limits: false, ladderLead: false };
 
 export const PROVIDER_CAPS: Record<Provider, ProviderCaps> = {
   claude: FULL,
@@ -43,6 +45,11 @@ export const PROVIDER_CAPS: Record<Provider, ProviderCaps> = {
   opencode: { ...ACP, limits: true },
   antigravity: ACP,
 };
+
+/** Whether a chat on `p` offers "Rewind to here": its conversation and files, or (ACP chats) its files only. */
+export function canRewind(p: Provider): boolean {
+  return PROVIDER_CAPS[p].rewindConversation || PROVIDER_CAPS[p].rewindFiles;
+}
 
 /** The providers a new chat may be started on now: the backend's list (older backends: Claude and Codex), in picker order. */
 export function chatProviders(env: Environment | null | undefined): Provider[] {

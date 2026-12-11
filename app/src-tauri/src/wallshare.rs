@@ -119,14 +119,54 @@ pub fn git_config_files(home: &str) -> Vec<String> {
     vec![format!("{h}/.gitconfig"), format!("{h}/.config/git/config"), format!("{h}/.config/git/credentials"), format!("{h}/.git-credentials")]
 }
 
-/// A repository's own settings files that carry a URL with a user or password (`config`, `config.worktree`), from its
-/// git folders. A wall keeps them unreadable and says so.
-pub fn repo_configs_with_userinfo(git_dirs: &[String]) -> Vec<String> {
+/// Whether a repository's own git setting can carry a credential: a credential helper or setting, an extra HTTP
+/// header or cookie file, a URL rewrite or any value with a user or password in a URL (the global screening's
+/// credential rules, [`git_key_ok`], without its include and alias rules: a repository's own are ordinary).
+pub fn repo_key_secret(key: &str, value: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    let section = k.split('.').next().unwrap_or("");
+    let name = k.rsplit('.').next().unwrap_or("");
+    section == "credential" || (section == "http" && matches!(name, "extraheader" | "cookiefile" | "proxyauthmethod")) || (section == "url" && has_userinfo(key)) || has_userinfo(value)
+}
+
+/// Whether a repository's settings file, as `git config --list -z` read it, holds a credential ([`repo_key_secret`]).
+pub fn repo_list_has_secret(list_z: &str) -> bool {
+    list_z.split('\0').filter(|r| !r.is_empty()).any(|rec| {
+        let (key, value) = rec.split_once('\n').unwrap_or((rec, "true"));
+        repo_key_secret(key, value)
+    })
+}
+
+/// A repository's own settings files that hold a credential (`config`, `config.worktree` in its git folders):
+/// screened like the global settings ([`repo_key_secret`], read with `git config --file <f> --list -z
+/// --no-includes`, which runs nothing). Fails closed: a file that can't be read or parsed, or no git to parse it, is
+/// listed too. A wall keeps them unreadable and says so.
+pub fn repo_configs_with_secrets(git_dirs: &[String]) -> Vec<String> {
+    let git = ["/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git"].into_iter().find(|g| std::path::Path::new(g).exists());
     let mut v = Vec::new();
     for g in git_dirs {
         for f in ["config", "config.worktree"] {
             let p = format!("{}/{f}", g.trim_end_matches('/'));
-            if std::fs::read_to_string(&p).is_ok_and(|t| t.lines().any(|l| !l.trim_start().starts_with(['#', ';']) && has_userinfo(l))) {
+            if std::fs::symlink_metadata(&p).is_err() {
+                continue;
+            }
+            let text = std::fs::read(&p).ok();
+            let lines_bad = text.as_ref().is_none_or(|t| String::from_utf8_lossy(t).lines().any(|l| !l.trim_start().starts_with(['#', ';']) && has_userinfo(l)));
+            let parsed = git.and_then(|git| {
+                std::process::Command::new(git)
+                    .args(["config", "--file", &p, "--list", "-z", "--no-includes"])
+                    .env_clear()
+                    .env("PATH", "/usr/bin:/bin")
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .stdin(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .and_then(|o| String::from_utf8(o.stdout).ok())
+            });
+            if lines_bad || parsed.as_deref().is_none_or(repo_list_has_secret) {
                 v.push(p);
             }
         }
@@ -146,6 +186,40 @@ mod tests {
         for no in ["https://github.com/x", "git@github.com:x/y.git", "ssh://git@host:22/x", "https://host/path@v1", "email = me@x.com", "https://host/?q=a@b"] {
             assert!(!has_userinfo(no), "{no}");
         }
+    }
+
+    /// A repository's own settings: the same credential screening as the global ones, failing closed.
+    #[test]
+    fn repository_settings_with_a_credential_are_found() {
+        let d = std::path::PathBuf::from(format!("/private/tmp/coool-wallshare-repo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let cases = [
+            ("plain", "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://github.com/x/y\n[alias]\n\tst = status\n", false),
+            ("userinfo", "[remote \"origin\"]\n\turl = https://tok@github.com/x/y\n", true),
+            ("extraheader", "[http]\n\textraHeader = Authorization: Bearer DUMMY\n", true),
+            ("scoped-header", "[http \"https://h/\"]\n\textraheader = AUTH DUMMY\n", true),
+            ("helper", "[credential]\n\thelper = store\n", true),
+            ("scoped-helper", "[credential \"https://h\"]\n\tusername = me\n", true),
+            ("insteadof", "[url \"https://u:pw@h/\"]\n\tinsteadOf = https://h/\n", true),
+            ("broken", "[core\n\tbare = false\n", true),
+        ];
+        for (name, text, secret) in cases {
+            let g = d.join(name);
+            std::fs::create_dir_all(&g).unwrap();
+            std::fs::write(g.join("config"), text).unwrap();
+            let found = repo_configs_with_secrets(&[g.to_string_lossy().into_owned()]);
+            assert_eq!(!found.is_empty(), secret, "{name}");
+        }
+        // A worktree's own settings too; an unreadable file fails closed; none at all is fine.
+        let w = d.join("wt");
+        std::fs::create_dir_all(&w).unwrap();
+        std::fs::write(w.join("config.worktree"), "[http]\n\tcookieFile = /x\n").unwrap();
+        assert_eq!(repo_configs_with_secrets(&[w.to_string_lossy().into_owned()]), [format!("{}/config.worktree", w.display())]);
+        let u = d.join("unreadable");
+        std::fs::create_dir_all(u.join("config")).unwrap();
+        assert_eq!(repo_configs_with_secrets(&[u.to_string_lossy().into_owned()]).len(), 1);
+        assert!(repo_configs_with_secrets(&[d.join("none").to_string_lossy().into_owned()]).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

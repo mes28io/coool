@@ -476,7 +476,7 @@ impl Wall {
             data: canonical(data).to_string_lossy().trim_end_matches('/').to_string(),
             path_tools: path_tools(&std::env::var_os("PATH").unwrap_or_default(), &home),
             repo_cache: repo_cache.to_string_lossy().into_owned(),
-            hidden: crate::wallshare::repo_configs_with_userinfo(&gits),
+            hidden: crate::wallshare::repo_configs_with_secrets(&gits),
             home,
         };
         spec.check().map_err(|e| format!("coool won't run commands here: {e}"))?;
@@ -491,7 +491,7 @@ impl Wall {
 
     /// What the log should say before the first command: settings files the command can't read.
     pub fn notes(&self) -> Vec<String> {
-        self.spec.hidden.iter().map(|h| format!("{h} has a password or token in a URL, so the commands can't read it (git won't work in them)")).collect()
+        self.spec.hidden.iter().map(|h| format!("{h} holds a credential (a password or token in a URL, a credential helper or an HTTP header), or couldn't be read, so the commands can't read it (git won't work in them)")).collect()
     }
 
     /// `sandbox-exec -p <profile> /bin/sh -c <cmd>` in the worktree, with the allowlisted environment.
@@ -782,7 +782,7 @@ echo "done"
         let c = |p: &Path| canonical(p).to_string_lossy().into_owned();
         let mut gits = vec![c(&main.join(".git"))];
         gits.push(format!("{}/.git", c(&wt)));
-        let s = Spec { wt: c(&wt), home: c(&home), temp: c(&temp), user_dir: None, git: Some(c(&main.join(".git"))), data: c(&data), path_tools: vec![], repo_cache: c(&cache), hidden: crate::wallshare::repo_configs_with_userinfo(&gits) };
+        let s = Spec { wt: c(&wt), home: c(&home), temp: c(&temp), user_dir: None, git: Some(c(&main.join(".git"))), data: c(&data), path_tools: vec![], repo_cache: c(&cache), hidden: crate::wallshare::repo_configs_with_secrets(&gits) };
         assert_eq!(s.hidden, vec![format!("{}/config", c(&main.join(".git")))], "the repository's settings with a password are found");
         s.check().unwrap();
         // Preferences: checked with the account's real home (its ~/Library closed as in a real run) and a stand-in domain.

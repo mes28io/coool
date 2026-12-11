@@ -67,7 +67,7 @@ import { voiceRef } from "./voice/VoiceHost";
 import { nextFrame } from "../lib/frame";
 import { bringNear, KeepScope, useKept, Windowed, type WindowApi } from "./Windowed";
 import { useKeepReadingPlace } from "../lib/layoutAnchor";
-import { PROVIDER_CAPS, PROVIDER_NAME, PROVIDER_SHORT } from "../lib/providers";
+import { canRewind, PROVIDER_CAPS, PROVIDER_NAME, PROVIDER_SHORT } from "../lib/providers";
 
 type Perm = Extract<ChatItem, { kind: "permission" }>;
 type Ask = Extract<ChatItem, { kind: "question" }>;
@@ -480,7 +480,7 @@ export function ChatTimeline({
           // Opaque from the header's bottom edge to the bar's bottom edge, then a short fade; in flow, so an expanded bar pushes the timeline down.
           <div ref={bar} className="sticky -top-1 z-20 bg-bg pt-1" data-checkpoints-sticky>
             <div className={cx("mx-auto max-w-[700px] pb-2 pt-2", compact ? "px-4" : "px-8")}>
-              <CheckpointsSlot chat={chat} cps={cps} onJump={jumpTo} onFiles={openFiles} onRewind={chat.sessionId && PROVIDER_CAPS[chat.provider].rewindConversation ? rewindAt : undefined} off={cpState && !cpState.on ? (cpState.reason ?? "off") : undefined} />
+              <CheckpointsSlot chat={chat} cps={cps} onJump={jumpTo} onFiles={openFiles} onRewind={chat.sessionId && canRewind(chat.provider) ? rewindAt : undefined} off={cpState && !cpState.on ? (cpState.reason ?? "off") : undefined} />
             </div>
             <div aria-hidden className="pointer-events-none absolute inset-x-0 top-full h-5" style={{ background: "linear-gradient(to bottom, var(--bg), transparent)" }} />
           </div>
@@ -684,7 +684,7 @@ function ItemView({ item, chat, reaction, onOpenTerminal, onResume }: { item: Ch
           reaction={reaction}
           attachments={item.attachments}
           scope={item.key}
-          onRewind={chat.sessionId && !item.unsent && PROVIDER_CAPS[chat.provider].rewindConversation ? () => void openRewind(chat.id, item.ts, item.text) : undefined}
+          onRewind={chat.sessionId && !item.unsent && canRewind(chat.provider) ? () => void openRewind(chat.id, item.ts, item.text) : undefined}
         />
       );
     case "note":

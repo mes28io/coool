@@ -608,6 +608,9 @@ const CLAUDE_VALUE: &[&str] = &[
 
 /// coool's wall wrapper flag (app/src-tauri/src/lanewall.rs).
 pub const WALL_FLAG: &str = "--coool-lane-wall";
+/// coool's command wall flag: one command of an OpenCode build chat's `run` tool (app/src-tauri/src/lanewall.rs,
+/// `command_plan`; crate::chat::acp::run).
+pub const COMMAND_WALL_FLAG: &str = "--coool-command-wall";
 const OPENCODE_VALUE: &[&str] = &[
     "-m", "--model", "--agent", "--format", "-f", "--file", "--title", "--attach", "-p", "--password", "-u", "--username", "--dir", "--port", "--variant", "--command",
     "-s", "--session", "--log-level",

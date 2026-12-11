@@ -54,7 +54,7 @@
 //!
 //! It exits 0 (a write prints one line), 1 (`cmp`: the files differ) or 2 with the reason it refused.
 
-use crate::chat::acp::policy::{AGENT_NOTES, ANYWHERE, ENV_EXAMPLES, NESTED_NOTES, fold, protected, secret};
+use crate::chat::acp::policy::{ENV_EXAMPLES, WALL_NOTES, fold, protected, secret};
 use serde::{Deserialize, Serialize};
 use std::ffi::{CString, OsStr, OsString};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -145,7 +145,7 @@ pub fn write_bar(rel: &Path) -> Option<String> {
     for c in rel.components() {
         let Component::Normal(n) = c else { return Some(format!("{show} is an unusual path")) };
         let f = fold(&n.to_string_lossy());
-        if ANYWHERE.iter().chain(NESTED_NOTES).chain(AGENT_NOTES.iter().filter(|x| x.starts_with('.'))).any(|x| fold(x) == f) {
+        if WALL_NOTES.iter().filter(|x| !x.contains('/')).any(|x| fold(x) == f) {
             return Some(format!("{show} holds {} (a name only the person places)", n.to_string_lossy()));
         }
         if secret_name(n) {

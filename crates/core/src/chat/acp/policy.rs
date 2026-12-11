@@ -7,7 +7,7 @@
 //! | the agent's own shell (`kind: execute`, OpenCode `bash`, agy `run_command`) | deny: [`RUN_MESSAGE`] |
 //! | a path outside the project (OpenCode `external_directory`, or any path that resolves outside) | deny |
 //! | an edit/write/delete/move inside the project, of no protected file ([`protected`]) | allow once |
-//! | an edit of a protected file (agent instructions, hook managers, `.git` internals, `coool.json`, `.envrc`, ...) | deny |
+//! | an edit of a protected file ([`WALL_NOTES`] at any depth, `skills` at the top: agent instructions, hook managers, `.git`, `coool.json`, `.envrc`, ...) | deny |
 //! | a read or search inside the project (OpenCode asks for `.env` files) | allow once, except secrets (`.env*`): deny |
 //! | fetch (`kind: fetch`, OpenCode `webfetch`) | allow once |
 //! | a tool of an MCP server coool itself passed in | allow once |
@@ -24,13 +24,36 @@ pub const RUN_MESSAGE: &str = "Commands run through coool's `run` tool.";
 /// What the agent is told about the policy (where its system prompt can be added to: agy's `_meta.antigravity.systemPrompt`).
 pub const AGENT_NOTE: &str = "# coool's permissions\n\ncoool answers your permission requests itself, by policy: edits to files inside this project are allowed (except agent instruction files, git hooks and settings, `.git`, `coool.json` and `.envrc`); anything outside the project is refused; your own shell or terminal tool is always refused. Commands run through coool's `run` tool. Don't retry a refused command another way.";
 
-/// The agents' instructions and settings at the top of a project (the lane wall's `NOTES`, app/src-tauri/src/lanewall.rs),
-/// plus coool's own project file. Never written by an agent of an ACP chat.
-pub const AGENT_NOTES: &[&str] = &["CLAUDE.md", "AGENTS.md", "GEMINI.md", "skills", ".claude", ".codex", ".gemini", ".opencode", ".agents", "opencode.json", "opencode.jsonc", ".mcp.json", "coool.json"];
-/// Instruction files the agents read at any depth (not only at the top).
-pub const NESTED_NOTES: &[&str] = &["CLAUDE.md", "AGENTS.md", "GEMINI.md"];
-/// Git hook managers' files at the top of a project: what they name runs on the person's next commit.
-pub const HOOK_MANAGERS: &[&str] = &[
+/// Names never written in a project, at any depth and in any letter case: git's own files and what git, the agents,
+/// the hook runners, direnv and the editor read as instructions or run by themselves. One list for both lines of
+/// defence: coool's policy refuses an edit to them ([`protected`]) and the wall itself can't write them
+/// (app/src-tauri/src/lanewall.rs `NOTES` is this list, for every lane and for an OpenCode chat). A name with a `/`
+/// is that run of folders and file.
+pub const WALL_NOTES: &[&str] = &[
+    ".git",
+    ".gitattributes",
+    ".gitmodules",
+    "CLAUDE.md",
+    "CLAUDE.local.md",
+    "AGENTS.md",
+    "AGENTS.override.md",
+    "GEMINI.md",
+    ".claude",
+    ".codex",
+    ".gemini",
+    ".opencode",
+    ".agents",
+    ".agent",
+    ".cursor",
+    ".cursorrules",
+    ".windsurf",
+    ".windsurfrules",
+    ".clinerules",
+    ".github/copilot-instructions.md",
+    "opencode.json",
+    "opencode.jsonc",
+    ".mcp.json",
+    "coool.json",
     ".husky",
     ".githooks",
     "lefthook.yml",
@@ -39,35 +62,43 @@ pub const HOOK_MANAGERS: &[&str] = &[
     ".lefthook.yaml",
     "lefthook-local.yml",
     "lefthook-local.yaml",
+    ".lefthook",
     ".pre-commit-config.yaml",
     ".simple-git-hooks.json",
     ".simple-git-hooks.js",
     ".simple-git-hooks.cjs",
+    ".envrc",
+    ".direnv",
+    ".vscode",
 ];
-/// Names protected anywhere in the project: git's internals and settings, and direnv's (which runs on `cd`).
-pub const ANYWHERE: &[&str] = &[".git", ".gitattributes", ".gitmodules", ".envrc", ".direnv"];
+/// At the project's top only (a `skills` folder deeper down is ordinary code).
+pub const TOP_NOTES: &[&str] = &["skills"];
+
+fn why(name: &str) -> &'static str {
+    match name {
+        ".git" | ".gitattributes" | ".gitmodules" => "git's internals or settings",
+        ".envrc" | ".direnv" => "direnv's settings",
+        ".vscode" => "the editor's settings",
+        n if n.contains("husky") || n.contains("githooks") || n.contains("lefthook") || n.contains("pre-commit") || n.contains("simple-git-hooks") => "a git hook manager's file",
+        _ => "the agents' instructions and settings",
+    }
+}
 
 /// Why `rel` (a path relative to the project folder) may not be written, or None.
 pub fn protected(rel: &Path) -> Option<&'static str> {
     let parts: Vec<String> = rel.components().filter_map(|c| if let Component::Normal(s) = c { Some(s.to_string_lossy().to_string()) } else { None }).collect();
     let Some(first) = parts.first() else { return Some("the project folder itself") };
     let eq = |a: &str, b: &str| fold(a) == fold(b);
-    if AGENT_NOTES.iter().any(|n| eq(n, first)) {
+    if TOP_NOTES.iter().any(|n| eq(n, first)) {
         return Some("the agents' instructions and settings");
     }
-    if HOOK_MANAGERS.iter().any(|n| eq(n, first)) {
-        return Some("a git hook manager's file");
-    }
-    for p in &parts {
-        if let Some(n) = ANYWHERE.iter().find(|n| eq(n, p)) {
-            return Some(match *n {
-                ".git" | ".gitattributes" | ".gitmodules" => "git's internals or settings",
-                _ => "direnv's settings",
-            });
+    for i in 0..parts.len() {
+        for n in WALL_NOTES {
+            let seq: Vec<&str> = n.split('/').collect();
+            if parts.len() - i >= seq.len() && seq.iter().zip(&parts[i..]).all(|(a, b)| eq(a, b)) {
+                return Some(why(n));
+            }
         }
-    }
-    if parts.last().is_some_and(|l| NESTED_NOTES.iter().any(|n| eq(n, l))) {
-        return Some("the agents' instructions");
     }
     None
 }
@@ -80,14 +111,13 @@ pub fn fold(s: &str) -> String {
 }
 
 /// The example files of `.env*` that hold no secrets, by convention: the only exceptions to [`secret`].
-pub const ENV_EXAMPLES: &[&str] = &[".env.example", ".env.sample", ".env.template"];
+pub use super::walls::ENV_EXAMPLES;
 
-/// A file that may hold secrets (OpenCode asks before reading these): any name starting with `.env` (`.env`,
-/// `.env.local`, `.envrc`, `.env-prod`, ...; case-folded), except exactly [`ENV_EXAMPLES`]. The one `.env` rule:
-/// the ACP policy, the safe-commands judge and its file helper all use it.
+/// A file that may hold secrets, never read: any name starting with `.env` (`.env`, `.env.local`, `.envrc`,
+/// `.env-prod`, ...; case-folded) but exactly [`ENV_EXAMPLES`], and keys and credential files. The one rule for the
+/// ACP policy, the safe-commands judge, its file helper and the walls ([`super::walls::secret_file`]).
 pub fn secret(rel: &Path) -> bool {
-    let Some(name) = rel.file_name().map(|n| fold(&n.to_string_lossy())) else { return false };
-    name.starts_with(".env") && !ENV_EXAMPLES.contains(&name.as_str())
+    rel.file_name().is_some_and(|n| super::walls::secret_file(&fold(&n.to_string_lossy())))
 }
 
 /// What a chat's approvals are decided against.
@@ -97,11 +127,21 @@ pub struct Policy {
     pub root: PathBuf,
     /// The MCP servers coool passed to the agent: their tools are allowed.
     pub mcp: Vec<String>,
+    /// Git's hooks folder when `core.hooksPath` puts it in the project ([`super::walls::hooks_dir`]): protected too.
+    pub hooks: Option<PathBuf>,
 }
 
 impl Policy {
     pub fn new(cwd: &str, mcp: &[String]) -> Self {
-        Policy { root: resolve_existing(&normalize(Path::new(cwd))), mcp: mcp.to_vec() }
+        let root = resolve_existing(&normalize(Path::new(cwd)));
+        let hooks = super::walls::hooks_dir(&root);
+        Policy { root, mcp: mcp.to_vec(), hooks }
+    }
+
+    /// Why the path `p` (absolute, resolved) inside the project may not be written, or None.
+    pub fn protected(&self, p: &Path) -> Option<&'static str> {
+        let rel = self.inside(p)?;
+        protected(&rel).or_else(|| self.hooks.as_ref().filter(|h| p.starts_with(h)).map(|_| "git's hooks folder (core.hooksPath)"))
     }
 
     /// `p` as an absolute, normalized path with its existing part's symlinks resolved (a relative path is taken from
@@ -132,7 +172,7 @@ impl Policy {
 }
 
 /// `.` and `..` taken out without touching the disk.
-fn normalize(p: &Path) -> PathBuf {
+pub(crate) fn normalize(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in p.components() {
         match c {
@@ -148,7 +188,7 @@ fn normalize(p: &Path) -> PathBuf {
 
 /// The longest existing ancestor canonicalized, the rest appended (so a symlink inside the project that points out is
 /// seen as outside, and `/tmp` is `/private/tmp`).
-fn resolve_existing(p: &Path) -> PathBuf {
+pub(crate) fn resolve_existing(p: &Path) -> PathBuf {
     let mut base = p.to_path_buf();
     let mut rest: Vec<std::ffi::OsString> = Vec::new();
     loop {
@@ -348,7 +388,7 @@ fn classify(flavor: Flavor, c: &Call, policy: &Policy) -> (Verdict, Class, Strin
         if resolved.is_empty() {
             return (Deny, Unknown, format!("coool refused an edit that names no file ({})", c.title));
         }
-        let bad: Vec<(PathBuf, &str)> = resolved.iter().filter_map(|p| protected(&policy.inside(p)?).map(|why| (p.clone(), why))).collect();
+        let bad: Vec<(PathBuf, &str)> = resolved.iter().filter_map(|p| policy.protected(p).map(|why| (p.clone(), why))).collect();
         if let Some((_, why)) = bad.first() {
             let paths: Vec<PathBuf> = bad.iter().map(|(p, _)| p.clone()).collect();
             return (Deny, Protected, format!("coool refused an edit to {}: {why}", rel_list(policy, &paths)));
@@ -510,11 +550,46 @@ mod tests {
             ("skills/x/SKILL.md", true),
             ("", true),
             ("src/skills/x.rs", false),
+            ("lefthook-local.yaml", true),
+            (".simple-git-hooks.json", true),
+            ("pkg/.vscode/settings.json", true),
+            ("pkg/opencode.json", true),
+            ("a/.github/copilot-instructions.md", true),
+            (".github/workflows/ci.yml", false),
+            ("CLAUDE.local.md", true),
+            ("src/.Cursor/rules", true),
             ("src/main.rs", false),
             ("docs/git.md", false),
             ("README.md", false),
         ] {
             assert_eq!(protected(Path::new(p)).is_some(), bad, "{p}");
         }
+    }
+
+    /// Git's hooks folder moved into the project (`core.hooksPath`) is protected like `.git/hooks`; keys and
+    /// credential files are secrets like `.env`. Build scripts, package scripts and CI workflows stay ordinary source.
+    #[test]
+    fn a_hooks_path_in_the_project_and_secret_files() {
+        let (d, _) = project("hooks_path");
+        let Ok(st) = std::process::Command::new("/usr/bin/git").args(["init", "-q"]).current_dir(&d).status() else { return };
+        if !st.success() {
+            return;
+        }
+        std::process::Command::new("/usr/bin/git").args(["config", "core.hooksPath", "tools/hooks"]).current_dir(&d).status().unwrap();
+        let p = Policy::new(&d.to_string_lossy(), &[]);
+        let root = p.root.to_string_lossy().to_string();
+        let edit = |f: &str| decide(Flavor::OpenCode, &req(Flavor::OpenCode, json!({"title": f, "kind": "edit", "rawInput": {"filepath": format!("{root}/{f}")}})), &p);
+        let read = |f: &str| decide(Flavor::OpenCode, &req(Flavor::OpenCode, json!({"title": f, "kind": "read", "rawInput": {"filePath": format!("{root}/{f}")}})), &p);
+        let dec = edit("tools/hooks/pre-commit");
+        assert_eq!((dec.verdict, dec.class), (Verdict::Deny, Class::Protected), "{}", dec.line);
+        assert!(dec.line.contains("core.hooksPath"), "{}", dec.line);
+        for ok in ["tools/build.sh", "package.json", ".github/workflows/ci.yml", "build.rs", "Makefile"] {
+            assert_eq!(edit(ok).verdict, Verdict::Allow, "{ok}");
+        }
+        for s in ["certs/server.pem", "config/credentials.json", "deploy/tls.key", "app/.env.local"] {
+            assert_eq!(read(s).class, Class::Secret, "{s}");
+        }
+        assert_eq!(read(".env.example").verdict, Verdict::Allow);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

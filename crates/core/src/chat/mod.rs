@@ -4,8 +4,9 @@
 //! - Claude Code: `claude -p --input-format stream-json --output-format stream-json`
 //!   (one long-lived process; user turns and control requests on stdin).
 //! - Codex: `codex app-server` (JSON-RPC 2.0 over stdio).
-//! - OpenCode and Antigravity: ACP ([`acp`]), behind [`Provider::enabled`] and coool's wall. OpenCode (phase 1) runs
-//!   `opencode acp` inside the lane wall's ACP form, read-only, in plan mode ([`acp::walled`]); Antigravity can't
+//! - OpenCode and Antigravity: ACP ([`acp`]), behind [`Provider::enabled`] and coool's wall. OpenCode runs
+//!   `opencode acp` inside the lane wall's ACP form ([`acp::walled`]): read-only in plan mode (phase 1), or
+//!   `workspace-write` in build mode with coool's `run` tool for commands (phase 2, `acp::run`); Antigravity can't
 //!   start yet.
 //!
 //! Frontends only ever see [`ChatEvent`]s; the wire formats stay in
@@ -19,7 +20,10 @@ pub mod judge;
 pub mod host;
 pub mod limit;
 
-pub use acp::opencode_chat_config;
+pub use acp::run::refuse as run_refusal;
+pub use acp::live_turns as acp_turns;
+pub use acp::walls;
+pub use acp::{TOP_NOTES, WALL_NOTES, opencode_chat_config};
 pub use claude::resume_at_once;
 pub use codex::{revert_once, take_revert_outcome};
 
@@ -1143,9 +1147,9 @@ impl Chat {
         if opts.account.is_some() && matches!(p, Provider::OpenCode | Provider::Antigravity) {
             return no("Claude Platform API keys");
         }
-        // OpenCode chats read and answer only (phase 1): plan mode; build (edits) comes with its command wall.
-        if p == Provider::OpenCode && opts.permission_mode.as_deref().is_some_and(|m| !m.trim().is_empty() && m != "plan") {
-            return no("build mode (edits)");
+        // OpenCode chats: plan (read-only, phase 1) or build (edits and coool's `run` tool inside the walls, phase 2).
+        if p == Provider::OpenCode && opts.permission_mode.as_deref().is_some_and(|m| !matches!(m.trim(), "" | "plan" | "build")) {
+            return no("modes other than plan and build");
         }
         Ok(())
     }
@@ -1213,21 +1217,46 @@ impl Chat {
     }
 
     /// An ACP chat (OpenCode, Antigravity): the backend answers the CLI's permission requests with coool's policy and
-    /// the CLI runs inside coool's wall (`exe`, coool's executable), never bare ([`acp::walled`]). OpenCode (phase 1):
-    /// read-only and in plan mode, its server password in the environment; Antigravity: a typed refusal for now.
+    /// the CLI runs inside coool's wall (`exe`, coool's executable), never bare ([`acp::walled`]). OpenCode: plan (no
+    /// mode given, or `plan`) is read-only and stays in plan mode (phase 1); `build` runs the wall `workspace-write`,
+    /// its edits answered by coool's policy, with coool's `run` tool for commands (phase 2, [`acp::run`]). Both carry
+    /// the server password in the environment only and open only once OpenCode's own server confirms the
+    /// permissions. Antigravity: a typed refusal for now.
     #[allow(clippy::type_complexity)]
     fn launch_acp(flavor: acp::Flavor, opts: &ChatOptions, mcp: &[McpServer], exe: Option<&std::path::Path>) -> std::result::Result<(Box<dyn Backend>, String, Vec<String>, Vec<(String, String)>), Unsupported> {
         // The wall checks `--cwd` against the folder as it resolves it.
         let cwd = std::fs::canonicalize(&opts.cwd).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| opts.cwd.clone());
-        let (port, password) = (acp::free_port(), acp::password());
-        let l = acp::launch(flavor, &cwd, port, &password);
-        let (program, args) = acp::walled(opts.provider, &l, &cwd, exe)?;
+        let port = acp::free_port();
+        // Never a guessable password: no random bytes from the system, no chat.
+        let password = acp::password().map_err(|_| Unsupported { provider: opts.provider, what: "starting without random bytes from the system (for its server password)" })?;
+        let mode = opts.permission_mode.as_deref().map(str::trim).unwrap_or("");
+        if flavor == acp::Flavor::OpenCode && !matches!(mode, "" | "plan" | "build") {
+            return Err(Unsupported { provider: opts.provider, what: "modes other than plan and build" });
+        }
+        let build = flavor == acp::Flavor::OpenCode && mode == "build";
+        let l = acp::launch(flavor, &cwd, port, &password, build);
+        let (program, args) = acp::walled(opts.provider, &l, &cwd, exe, build)?;
+        if build {
+            // `walled` refused without `exe`, so it is here. A command able to change coool's own program would run
+            // outside every wall the next time coool starts.
+            let exe = exe.unwrap_or(std::path::Path::new(""));
+            acp::walls::exe_check(exe, std::path::Path::new(&cwd), dirs::home_dir().as_deref()).map_err(|_| Unsupported {
+                provider: opts.provider,
+                what: "build mode while coool's own program is inside this project or another folder its walls can write (a command could change it: run coool from Applications)",
+            })?;
+        }
         let mut backend = acp::Acp::new(flavor, opts, mcp);
         if flavor == acp::Flavor::OpenCode {
-            if opts.permission_mode.as_deref().is_some_and(|m| !m.trim().is_empty() && m != "plan") {
-                return Err(Unsupported { provider: opts.provider, what: "build mode (edits)" });
+            // Every command of every chat is denied this port while the chat lives (`acp::walls::owned_ports`).
+            backend = backend.hold_port(acp::walls::PortClaim::new(port));
+            backend = if build {
+                let exe = exe.map(std::path::Path::to_path_buf).unwrap_or_default();
+                let run = acp::run::RunServer::start(acp::run::RunConfig { exe, dir: cwd.clone(), deny_ports: vec![port] }).map_err(|_| Unsupported { provider: opts.provider, what: "running commands (coool's run tool couldn't start)" })?;
+                backend.build(Some(run))
+            } else {
+                backend.plan_only()
             }
-            backend = backend.plan_only().verify_permissions(port, &password);
+            .verify_permissions(port, &password);
         }
         Ok((Box::new(backend), program, args, l.env))
     }
@@ -2324,14 +2353,17 @@ mod tests {
                 Ok((_, prog, args, _)) => panic!("{p:?} launched {prog} {args:?}"),
             }
         }
-        // OpenCode (phase 1): plan mode only; build is refused by name before anything runs.
+        // OpenCode: plan or build; anything else (a bypass among them) is refused by name before anything runs.
         let oc = ladder_opts(Provider::OpenCode, "/tmp", false);
-        for m in ["build", "default", "auto"] {
+        for m in ["default", "auto", "yolo", "bypassPermissions", "accept-edits"] {
             let o = ChatOptions { permission_mode: Some(m.into()), ..oc.clone() };
-            assert_eq!(Chat::can_start_when(&o, true), Err(Unsupported { provider: Provider::OpenCode, what: "build mode (edits)" }), "{m}");
-            assert_eq!(Chat::launch_acp(acp::Flavor::OpenCode, &o, &[], Some(std::path::Path::new("/x/coool"))).err().map(|e| e.what), Some("build mode (edits)"));
+            let what = "modes other than plan and build";
+            assert_eq!(Chat::can_start_when(&o, true), Err(Unsupported { provider: Provider::OpenCode, what }), "{m}");
+            assert_eq!(Chat::launch_acp(acp::Flavor::OpenCode, &o, &[], Some(std::path::Path::new("/x/coool"))).err().map(|e| e.what), Some(what));
         }
-        assert_eq!(Chat::can_start_when(&ChatOptions { permission_mode: Some("plan".into()), ..oc.clone() }, true), Ok(()));
+        for m in ["plan", "build"] {
+            assert_eq!(Chat::can_start_when(&ChatOptions { permission_mode: Some(m.into()), ..oc.clone() }, true), Ok(()));
+        }
         // With coool's executable: the wrapper, read-only, the exact ACP form on the canonical folder, the password in
         // the environment only.
         let (mut b, prog, args, env) = Chat::launch_acp(acp::Flavor::OpenCode, &oc, &[], Some(std::path::Path::new("/x/coool"))).unwrap();
@@ -2341,11 +2373,46 @@ mod tests {
         assert_eq!(args[8], "--port");
         assert!(args[9].parse::<u16>().is_ok_and(|n| n >= 1024) && args.len() == 10, "{args:?}");
         let pw = &env.iter().find(|(k, _)| k == "OPENCODE_SERVER_PASSWORD").unwrap().1;
-        assert!(pw.len() >= 32 && !args.iter().any(|a| a.contains(pw.as_str())));
-        // The backend refuses build and starts in plan.
+        assert!(pw.len() == 64 && !args.iter().any(|a| a.contains(pw.as_str())));
+        // Its port is coool's for this whole process while the chat lives: every command of every chat is denied it.
+        let plan_port: u16 = args[9].parse().unwrap();
+        assert!(acp::walls::owned_ports().contains(&plan_port));
+        // The read-only chat refuses build and starts in plan.
         let mut out = Out::default();
-        assert_eq!(b.set_permission_mode("build", &mut out).unwrap_err().downcast_ref::<Unsupported>().map(|u| u.what), Some("build mode (edits)"));
+        assert!(b.set_permission_mode("build", &mut out).unwrap_err().downcast_ref::<Unsupported>().is_some_and(|u| u.what.starts_with("build mode in a chat started read-only")));
         b.set_permission_mode("plan", &mut out).unwrap();
+        // A build chat (phase 2): workspace-write, the same exact form, coool's `run` server in the session's MCP
+        // servers (HTTP, its token a header), never the password on the command line; it may go to plan and back.
+        let ob = ChatOptions { permission_mode: Some("build".into()), ..oc.clone() };
+        // Never while coool's own program sits in a folder the walls write (here, the project /private/tmp).
+        let inside = std::path::PathBuf::from(format!("/private/tmp/coool-exe-check-{}", std::process::id()));
+        std::fs::write(&inside, "x").unwrap();
+        let refused = Chat::launch_acp(acp::Flavor::OpenCode, &ob, &[], Some(&inside)).err().map(|e| e.what);
+        let _ = std::fs::remove_file(&inside);
+        assert!(refused.is_some_and(|w| w.starts_with("build mode while coool's own program is inside this project")), "{refused:?}");
+        let exe = std::path::Path::new("/usr/bin/true");
+        let (mut b, _, args, env) = Chat::launch_acp(acp::Flavor::OpenCode, &ob, &[], Some(exe)).unwrap();
+        assert_eq!(args[..5], ["--coool-lane-wall", "workspace-write", "/private/tmp", "--", "opencode"]);
+        assert_eq!(args[5..9], ["acp", "--cwd", "/private/tmp", "--port"]);
+        assert_eq!(args.len(), 10);
+        let pw = &env.iter().find(|(k, _)| k == "OPENCODE_SERVER_PASSWORD").unwrap().1;
+        assert!(!args.iter().any(|a| a.contains(pw.as_str()) || a.contains("auto") || a.contains("dangerously")));
+        let mut out = Out::default();
+        b.start(&mut out);
+        b.on_line(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#, &mut out);
+        let new: serde_json::Value = serde_json::from_str(&out.writes[1]).unwrap();
+        let servers = new["params"]["mcpServers"].as_array().unwrap();
+        assert_eq!(servers.len(), 1);
+        assert_eq!((servers[0]["type"].as_str(), servers[0]["name"].as_str()), (Some("http"), Some("coool-run")));
+        assert!(servers[0]["url"].as_str().unwrap().starts_with("http://127.0.0.1:") && servers[0]["headers"][0]["value"].as_str().unwrap().starts_with("Bearer "));
+        b.set_permission_mode("plan", &mut out).unwrap();
+        b.set_permission_mode("build", &mut out).unwrap();
+        let (build_port, run_port): (u16, u16) = (args[9].parse().unwrap(), servers[0]["url"].as_str().unwrap()["http://127.0.0.1:".len()..].trim_end_matches("/mcp").parse().unwrap());
+        let owned = acp::walls::owned_ports();
+        assert!(owned.contains(&plan_port) && owned.contains(&build_port) && owned.contains(&run_port), "{owned:?}");
+        drop(b);
+        let owned = acp::walls::owned_ports();
+        assert!(!owned.contains(&build_port) && !owned.contains(&run_port), "{owned:?}");
         // Claude Code and Codex start as before.
         for p in [Provider::Claude, Provider::Codex] {
             assert_eq!(Chat::can_start(&ladder_opts(p, "/tmp", true)), Ok(()));

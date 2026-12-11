@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chatModels, chatProviders, cliFound, cliPath, isLegacyProvider, planUsage, PROVIDER_CAPS, PROVIDER_NAME, PROVIDER_SHORT, PROVIDERS } from "./providers.ts";
+import { canRewind, chatModels, chatProviders, cliFound, cliPath, isLegacyProvider, planUsage, PROVIDER_CAPS, PROVIDER_NAME, PROVIDER_SHORT, PROVIDERS } from "./providers.ts";
 import { START_MODES } from "./startModes.ts";
 
 const ALL = ["claude", "codex", "opencode", "antigravity"];
@@ -31,6 +31,11 @@ test("capabilities mirror crates/core/src/model.rs", () => {
   }
   assert.equal(PROVIDER_CAPS.opencode.limits, true);
   assert.equal(PROVIDER_CAPS.antigravity.limits, false);
+  // Every provider's files can be rewound; ACP chats' conversations can't.
+  for (const p of ["claude", "codex", "opencode", "antigravity"] as const) {
+    assert.equal(PROVIDER_CAPS[p].rewindFiles, true, p);
+    assert.equal(canRewind(p), true, p);
+  }
 });
 
 test("chatProviders: Claude and Codex unless the backend says more, always in picker order", () => {
