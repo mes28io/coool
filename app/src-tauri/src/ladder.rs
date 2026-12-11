@@ -588,7 +588,7 @@ impl State {
                 let wall = wall.clone();
                 std::thread::spawn(move || match crate::capprobe::cheapest(cli, &listed) {
                     Some(m) => crate::capprobe::run_cli(cli, version, &m, &wall, &crate::capprobe::base(), now_ms()),
-                    None => ProbeRun { cli, version, model: String::new(), ran_ms: now_ms(), results: Vec::new(), error: Some("no model listed to probe".into()) },
+                    None => ProbeRun { cli, version, model: String::new(), ran_ms: now_ms(), results: Vec::new(), error: Some(if listed.is_empty() { "no model listed to probe" } else { "only free or contributor models are listed, so there is none to probe" }.into()) },
                 })
             })
             .collect();

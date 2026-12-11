@@ -504,7 +504,7 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
               e.preventDefault();
               void addFiles(chat.id, files);
             }}
-            className="selectable relative block max-h-[200px] min-h-[52px] w-full resize-none bg-transparent px-4 pb-1 pt-3.5 text-prose outline-none placeholder:text-faint"
+            className={cx("selectable relative block max-h-[200px] min-h-[52px] w-full resize-none bg-transparent px-4 pb-1 pt-3.5 text-prose outline-none placeholder:text-faint", !text && "overflow-hidden whitespace-nowrap text-ellipsis")}
           />
           </div>
           {/* In a narrow composer (under 470px: a wide side panel beside the chat) the chips drop what isn't needed to

@@ -1615,16 +1615,16 @@ function TurnEnd({ item, chat }: { item: Extract<ChatItem, { kind: "turn" }>; ch
   const row = (
     <>
       {item.failed ? <IAlert size={13} className="text-err-text" /> : item.ok ? <ICheck size={13} className="text-faint" /> : <IReturn size={13} />}
-      <span className={cx("font-medium", item.failed ? "text-err-text" : "text-dim")}>
+      <span className={cx("shrink-0 whitespace-nowrap font-medium", item.failed ? "text-err-text" : "text-dim")}>
         {verb} <span className="tnum">{fmtElapsed(item.durationMs)}</span>
       </span>
-      {parts.length > 0 && <span className="min-w-0 truncate">· {parts.join(" · ")}</span>}
+      {parts.length > 0 && <span className="min-w-0 truncate whitespace-nowrap">· {parts.join(" · ")}</span>}
     </>
   );
   if (!b)
     return (
       <div className="group/turn -mt-1 px-1" data-turn-end={item.failed ? "failed" : item.ok ? "done" : "stopped"}>
-        <div className="flex items-center gap-1.5 text-small text-faint">
+        <div className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-small text-faint">
           {row}
           <TurnFork chat={chat} item={item} />
         </div>
@@ -1634,13 +1634,13 @@ function TurnEnd({ item, chat }: { item: Extract<ChatItem, { kind: "turn" }>; ch
     );
   return (
     <div className="group/turn -mt-1 px-1" data-turn-end={item.failed ? "failed" : item.ok ? "done" : "stopped"}>
-      <div className="flex items-center gap-1">
+      <div className="flex min-w-0 items-center gap-1">
       <button
         type="button"
         onClick={() => setOpen(!open)}
         aria-expanded={open}
         title={open ? "Hide where the time went" : "Where the time went"}
-        className="group -mx-1 flex max-w-full items-center gap-1.5 rounded-[6px] px-1 text-left text-small text-faint transition-colors duration-150 hover:bg-hover"
+        className="group -mx-1 flex min-w-0 max-w-full items-center gap-1.5 whitespace-nowrap rounded-[6px] px-1 text-left text-small text-faint transition-colors duration-150 hover:bg-hover"
         data-turn-toggle
       >
         {row}

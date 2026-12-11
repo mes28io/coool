@@ -646,6 +646,8 @@ pub(super) fn tmp_in<'a>(dir: &'a Dir, name: &OsStr, bytes: &[u8], exec: bool, l
     Ok(t)
 }
 
+/// Why Undo leaves a file the person (or a tool) changed after the rewind.
+pub const CHANGED_AFTER: &str = "it was changed after the rewind, so it was left as it is";
 const CHANGED_NOW: &str = "it changed while coool was putting it back, so it was left as it is";
 
 /// Puts `tmp` at `name` only while it still holds `cur` (absent, or exactly that file): checked right before, and the
@@ -1081,7 +1083,7 @@ pub fn undo(repo: &Repo, root: &Path, before: &str, target: &str, paths: Option<
             stopped(&mut r, rest(i), &e);
             return Ok(r);
         }
-        let s = step(&sb, repo, root, &p.path, Side { entry: left.get(&p.path), tree: target }, Side { entry: to, tree: before }, "it was changed after the rewind, so it was left as it is", trash);
+        let s = step(&sb, repo, root, &p.path, Side { entry: left.get(&p.path), tree: target }, Side { entry: to, tree: before }, CHANGED_AFTER, trash);
         r.add(&p.path, rel, to.is_none(), s);
         if let Err(e) = progress(&p.path, r.outcome.last().map_or("failed", |o| o.1)) {
             stopped(&mut r, rest(i + 1), &e);
