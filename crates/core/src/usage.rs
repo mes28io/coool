@@ -956,6 +956,13 @@ impl UsageMonitor {
         g.focused = focused;
     }
 
+    /// Whether the app is in use: focused, or within the grace after losing focus (what gates Claude's and
+    /// Codex's probes; OpenCode's and Antigravity's background reads use it too).
+    pub fn is_active(&self) -> bool {
+        let g = self.inner.lock().unwrap();
+        g.focused || now_ms() < g.active_until_ms
+    }
+
     /// Ask for a probe of `provider` at the next [`tick`](Self::tick), past
     /// any back-off and regardless of focus.
     pub fn refresh_now(&self, provider: Provider) {

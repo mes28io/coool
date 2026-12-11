@@ -1950,6 +1950,10 @@ export function mockBackend(): Backend {
     ladderCaps: () => ladderCaps.caps(),
     ladderCapsSet: (key, field, value) => ladderCaps.set(key, field, value),
     ladderCapsTest: (cli) => ladderCaps.test(cli),
+    async ladderUsageOpened() {},
+    onLadderStatus() {
+      return () => {};
+    },
     // A usage view's refresh button: that one CLI read again (the others as they were), after a moment.
     async ladderRefresh(cli) {
       await delay(900);

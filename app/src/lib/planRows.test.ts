@@ -61,6 +61,10 @@ test("OpenCode Go: its limits from opencode.ai with the local spend and console 
   assert.deepEqual(failed.use, { kind: "line", text: "$1.20 used through this Mac in the last 30 days (4 sessions)", link: OPENCODE_CONSOLE });
   assert.equal(failed.limitsError, "Couldn't read the limits: opencode.ai refused the OpenCode Go key; run `opencode auth login` and sign in to OpenCode Go again");
   assert.equal(budgetExtraLine(failed), "OpenCode Go · usage unknown ($1.20 used here in the last 30 days (4 sessions))");
+  // A later reading failed: the last good limits stay, with why beside them.
+  const kept = extraPlanRows({ ...st, opencode_usage_error: "opencode.ai didn't answer" }, now)[0];
+  assert.equal(kept.use.kind, "windows");
+  assert.equal(kept.limitsError, "Couldn't update the limits: opencode.ai didn't answer");
   // Off (or an older backend): exactly today's behaviour.
   assert.deepEqual(extraPlanRows({ ...st, opencode_usage: null }, now)[0].use, failed.use);
   assert.equal(extraPlanRows({ ...st, opencode_usage: null }, now)[0].limitsError, undefined);
