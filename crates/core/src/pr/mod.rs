@@ -187,7 +187,7 @@ fn owner_name(path: &str) -> Option<String> {
     let p = path.strip_suffix('/').unwrap_or(path);
     let p = p.strip_suffix(".git").unwrap_or(p);
     let (owner, name) = p.split_once('/')?;
-    (gh_name_ok(owner) && gh_name_ok(name) && name != ".git").then(|| format!("{owner}/{name}"))
+    (gh_owner_ok(owner) && gh_repo_ok(name)).then(|| format!("{owner}/{name}"))
 }
 
 /// The remote on github.com: https (port 443 only) or http, ssh (any port), git, or scp-style.
@@ -207,9 +207,17 @@ pub fn is_github_url(u: &str) -> bool {
     github_parts(u).is_some()
 }
 
-/// A GitHub owner or repository name as coool passes it to gh.
-fn gh_name_ok(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 100 && !s.starts_with(['-', '.']) && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+/// A GitHub owner (user or organization): letters, digits and hyphens, starting with a letter or digit (GitHub's
+/// sign-up rule; older accounts may end in a hyphen or have two in a row), plus the `_shortcode` an Enterprise Managed
+/// User's name carries. Never a dot, so no owner is `.git` or ends in it.
+fn gh_owner_ok(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.starts_with(|c: char| c.is_ascii_alphanumeric()) && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+}
+
+/// A GitHub repository name: letters, digits, `-`, `_` and `.`, at most 100; it may start with a dot (`.github`) but
+/// isn't `.`, `..` or `.git`, and never starts with `-` (it could pass for an option).
+fn gh_repo_ok(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 100 && !s.starts_with('-') && !matches!(s, "." | ".." | ".git") && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 /// "owner/name" for a github.com remote URL (`.git` and a trailing `/` dropped), None for anything else (another
@@ -232,7 +240,7 @@ pub fn redact_text(s: &str) -> String {
 /// A `gh-resolved` value or a typed "owner/name": Some when it is one.
 pub fn repo_name(s: &str) -> Option<String> {
     let (o, n) = s.trim().split_once('/')?;
-    (gh_name_ok(o) && gh_name_ok(n)).then(|| format!("{o}/{n}"))
+    (gh_owner_ok(o) && gh_repo_ok(n)).then(|| format!("{o}/{n}"))
 }
 
 /// Where a pull request from `repo` (the push's GitHub repository) opens and with which head: `resolved` is the

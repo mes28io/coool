@@ -850,3 +850,33 @@ fn a_commit_hook_printing_a_credential_is_redacted() {
     let e = crate::changes::git::commit(&work, "x").unwrap_err().to_string();
     assert!(e.contains("cannot reach") && !e.contains("pa'ss") && !e.contains("SEKRIT"), "{e}");
 }
+
+/// Peer review 3 #15: GitHub's own naming rules. A repository may start with '.' (`.github`, `.dotfiles`) but isn't
+/// `.`, `..` or `.git`; an owner (user or organization) is letters, digits and hyphens (and an Enterprise Managed
+/// User's `_shortcode`), never a dot, so no owner ends in `.git`.
+#[test]
+fn github_names_follow_githubs_rules() {
+    for (u, want) in [
+        ("https://github.com/o/.github", Some("o/.github")),
+        ("git@github.com:o/.github.git", Some("o/.github")),
+        ("https://github.com/o/.dotfiles.git", Some("o/.dotfiles")),
+        ("https://github.com/my-org/r", Some("my-org/r")),
+        ("https://github.com/octo_acme/r", Some("octo_acme/r")),
+        ("https://github.com/o/.", None),
+        ("https://github.com/o/..", None),
+        ("https://github.com/o/.git", None),
+        ("https://github.com/o/-r", None),
+        ("https://github.com/x.git/r", None),
+        ("https://github.com/my.org/r", None),
+        ("https://github.com/.o/r", None),
+        // Older accounts can end in a hyphen or have two in a row: taken.
+        ("https://github.com/o-/r", Some("o-/r")),
+        ("https://github.com/a--b/r", Some("a--b/r")),
+        ("https://github.com/_o/r", None),
+    ] {
+        assert_eq!(github_repo(u).as_deref(), want, "{u}");
+    }
+    assert_eq!(repo_name("o/.github").as_deref(), Some("o/.github"));
+    assert_eq!(repo_name("x.git/r"), None);
+    assert_eq!(repo_name("o/.."), None);
+}
