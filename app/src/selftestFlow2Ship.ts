@@ -4,11 +4,11 @@
 // environment).
 //
 // `projectfile` (coool.json, app/src-tauri/src/projectfile.rs): the main checkout holds a coool.json (setup writes
-//   `.setup-marker` into the worktree, cleanup appends the worktree's folder name to $HOME/cleanup-ran). Before any
-//   approval a new worktree gets no setup (the outcome says skipped); Settings > Git & worktrees shows the exact
-//   commands and an Approve button; Approve (the real button) approves; later worktrees are set up; Clean (Settings)
-//   and Remove (Settings) run the cleanup; the driver then rewrites coool.json (marker PF-CHANGE-JSON) and coool asks
-//   again: not approved, a new worktree gets no setup, removing a worktree runs no cleanup.
+//   `.setup-marker` into the worktree, cleanup prints `cleanup-ran <worktree folder name>`, read by the driver in coool's
+//   run logs: the setup wall lets a command write only in the worktree). Before any approval a new worktree gets no
+//   setup (the outcome says skipped); Settings > Git & worktrees shows the exact commands and an Approve button;
+//   Approve (the real button) approves; later worktrees are set up; Clean (Settings) and Remove (Settings) run the
+//   cleanup; the driver then rewrites coool.json (marker PF-CHANGE-JSON) and coool asks again: not approved, a new worktree gets no setup, removing a worktree runs no cleanup.
 //   Worktrees (made through worktreeStart, the New session sheet's own path): pf-before (pre-approval, kept),
 //   pf-approved (kept; Clean once), pf-removed (removed from Settings: cleanup runs), pf-late (made approved, removed
 //   after the file changed: cleanup skipped), pf-changed (made after the change, kept).
@@ -96,7 +96,8 @@ export function shipScenarios(k: ShipKit): Record<string, () => Promise<void>> {
     async projectfile() {
       const status = () => invoke("project_file_status", { project: dir }) as Promise<PfStatus>;
       const runOf = (s: PfStatus, kind: string, name: string) => s.runs.filter((r) => r.kind === kind && r.worktree.endsWith(`/${name}`)).sort((a, b) => b.at - a.at)[0];
-      const rowOf = (a: string) => $(`[data-setting="${a}"]`);
+      // A settings row, or one of the project file's lists (data-attr: they sit inside the row with Approve).
+      const rowOf = (a: string) => $(`[data-setting="${a}"]`) ?? $(`[data-attr="${a}"]`);
       const openGit = async () => {
         useStore.getState().openSettings("git");
         await waitFor("the settings page", () => $("[data-settings-page]"), 10_000);
@@ -183,7 +184,7 @@ export function shipScenarios(k: ShipKit): Record<string, () => Promise<void>> {
         }, 30_000);
         const r = runOf(await status(), "cleanup", "pf-approved");
         if (!r || r.state !== "ok") throw new Error(`cleanup record ${JSON.stringify(r)}`);
-        return `line "${text(line)}"; record ${r.state} "${r.summary}" (the driver checks $HOME/cleanup-ran has pf-approved)`;
+        return `line "${text(line)}"; record ${r.state} "${r.summary}" (the driver checks the cleanup logs name pf-approved)`;
       });
 
       let removedBefore = "";

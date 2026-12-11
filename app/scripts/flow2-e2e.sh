@@ -11,7 +11,8 @@
 # Accessibility for whatever runs this script); at the other markers it reads or changes the disk (flow2/ship-fixture.sh
 # for projectfile and ship). Run it in the sandbox Mac, never on the person's own: it takes the keyboard and the front.
 # `ship` never reaches a network: the remote is a local bare repository, `gh` is flow2/fake-gh.sh, and every git coool
-# runs gets GIT_ALLOW_PROTOCOL=file:ssh and GIT_SSH_COMMAND=$ROOT/bin/fake-ssh (flow2/fake-ssh.sh: it serves only the
+# runs gets GIT_ALLOW_PROTOCOL=file:ssh and GIT_SSH_COMMAND=$ROOT/bin/fake-ssh through the $ROOT/bin/git wrapper
+# (ship-fixture.sh; coool drops inherited GIT_* variables) and core.sshCommand (flow2/fake-ssh.sh: it serves only the
 # local bare repository, so the github.com URL coool sees never leaves the machine; with no fake-ssh, ssh just fails).
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd -P)
@@ -50,16 +51,20 @@ fresh() {
   g commit -q -m "start"
 }
 
-# Stand-in `opencode` and `agy` (usage-refresh): --version's last number counts the --version calls, so a test sees a
-# second reading; signed in to OpenCode Go and Antigravity; nothing else they say is read.
+# Stand-in `opencode` and `agy` (usage-refresh): --version's last number is the time in seconds, so a later reading
+# shows a larger one (coool reads them inside its status wall, where a stand-in can keep no count of its own); signed
+# in to OpenCode Go and Antigravity; nothing else they say is read. coool's lane wall finds the CLIs in the account's
+# own home (getpwuid), not $HOME: they go there (~/.opencode/bin/opencode, ~/.local/bin/agy), never over a real install,
+# and are removed after the scenario (unfakes, and at exit).
+RH=$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory | awk '{print $2}')
+PLANTED=""
 fakes() {
   for c in opencode agy; do
     cat > "$ROOT/bin/$c" <<EOF
 #!/bin/sh
-n=\$(cat "$ROOT/$c.count" 2>/dev/null || echo 0)
-echo "\$*" >> "$ROOT/$c.calls"
+# coool-flow2-e2e stand-in
 case "\$1" in
-  --version) n=\$((n + 1)); echo \$n > "$ROOT/$c.count"; echo "$( [ $c = opencode ] && echo 1.4 || echo 1.5).\$n" ;;
+  --version) echo "$( [ $c = opencode ] && echo 1.4 || echo 1.5).\$(date +%s)" ;;
   auth) printf '\342\227\217 OpenCode Go oauth\n' ;;
   models) [ "$c" = opencode ] && echo "opencode-go/kimi-k3" || echo "gemini-3.5-pro" ;;
   usage) echo '{}' ;;
@@ -68,15 +73,23 @@ case "\$1" in
 esac
 EOF
     chmod +x "$ROOT/bin/$c"
+    case $c in opencode) d=.opencode/bin ;; *) d=.local/bin ;; esac
+    if [ -e "$RH/$d/$c" ] && ! grep -q 'coool-flow2-e2e stand-in' "$RH/$d/$c"; then echo "$RH/$d/$c exists and isn't the stand-in: run this in the sandbox Mac"; exit 1; fi
+    [ -e "$RH/$d/$c" ] || PLANTED="$PLANTED $RH/$d/$c"
+    mkdir -p "$RH/$d"
+    cp "$ROOT/bin/$c" "$RH/$d/$c"
   done
 }
+unfakes() { for f in $PLANTED; do rm -f "$f"; done; PLANTED=""; }
+trap unfakes EXIT
 
 ok=1
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got [$2] want [$3]"; ok=0; fi; }
 
 for SC in $(echo "${FLOW2_SCENARIOS:-triage-keys,flow-keys,compare-run,carry-on,limit,ladder-restart,usage-refresh,projectfile,ship}" | tr ',' ' '); do
   fresh
-  rm -f "$ROOT/bin/opencode" "$ROOT/bin/agy" "$ROOT/bin/gh" "$ROOT/bin/fake-ssh" "$ROOT"/*.count "$ROOT"/*.calls
+  rm -f "$ROOT/bin/opencode" "$ROOT/bin/agy" "$ROOT/bin/gh" "$ROOT/bin/fake-ssh" "$ROOT/bin/git"
+  unfakes
   case "$SC" in
     carry-on|limit) touch "$H/.standin-signed-in" "$H/.standin-echo" ;;
     ladder-restart) touch "$H/.standin-args" ;;
@@ -89,7 +102,7 @@ for SC in $(echo "${FLOW2_SCENARIOS:-triage-keys,flow-keys,compare-run,carry-on,
   env -i HOME="$H" USER="${USER:-demo}" LOGNAME="${LOGNAME:-demo}" TMPDIR="${TMPDIR:-/tmp/}" LANG=en_US.UTF-8 SHELL=/bin/zsh \
     PATH="$ROOT/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin" \
     COOOL_SELFTEST="$SC" COOOL_SELFTEST_DIR="$W" COOOL_SELFTEST_SHOTS="$ROOT/shots/$SC" COOOL_SELFTEST_LOG="$LOG" \
-    COOOL_SELFTEST_SIZE=1280x760 GIT_ALLOW_PROTOCOL=file:ssh GIT_SSH_COMMAND="$ROOT/bin/fake-ssh" GIT_TRACE="$ROOT/git-trace.log" \
+    COOOL_SELFTEST_SIZE=1280x760 GIT_ALLOW_PROTOCOL=file:ssh GIT_SSH_COMMAND="$ROOT/bin/fake-ssh" \
     "$ROOT/app/$NAME" >> "$ROOT/logs/app.out" 2>&1 &
   APP=$!
   done_presses=0; seen_marks=""

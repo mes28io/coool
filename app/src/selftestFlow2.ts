@@ -408,20 +408,21 @@ export function flow2Scenarios(k: Flow2Kit): Record<string, () => Promise<void>>
         await log(`COMPARE-STARTED ${rows.map((r) => r.cwd).join("|")}`);
         return rows.map((r) => `chat ${r.id}: ${r.model} in ${r.cwd.replace(/^.*\/code\//, "~/code/")}`).join("; ");
       });
-      await step("compare-run: the sidebar rows of the set: titled '<prompt> · <model>', and whether the suffix shows", async () => {
+      await step("compare-run: the sidebar rows of the set: the title, its model in its own chip (never cut), the compare tag", async () => {
         showRecent();
         const keys2 = ids.map((id) => keyOf(id)!);
-        // The title is given once each CLI reported its session (nameWhenKnown), then the session list catches up.
-        await waitFor("both rows titled with their model", () => keys2.every((k) => / · /.test(text($("span.text-base", rowOf(k) ?? document.createElement("i"))))), 30_000).catch(() => {});
+        // The title "<prompt> · <model>" is given once each CLI reported its session (nameWhenKnown), then the session
+        // list catches up; a row shows the model as its own chip ([data-model-tag]) and the set's tag ([data-compare-tag]).
+        await waitFor("both rows with their model chip", () => keys2.every((k) => $("[data-model-tag]", rowOf(k) ?? document.createElement("i"))), 30_000).catch(() => {});
         const out = keys2.map((k) => {
           const r = rowOf(k);
           const t = r ? ($("span.text-base", r) as HTMLElement | null) : null;
-          return { k, title: t ? text(t) : "(no row)", cut: !!t && t.scrollWidth > t.clientWidth + 1, project: r ? text($("span.text-dim", r)) : "" };
+          const m = r ? $("[data-model-tag]", r) : null;
+          return { k, title: t ? text(t) : "(no row)", model: m ? text(m) : "", modelCut: !!m && m.scrollWidth > m.clientWidth + 1, cut: !!t && t.scrollWidth > t.clientWidth + 1, tag: !!(r && $("[data-compare-tag]", r)), project: r ? text($("span.text-dim", r)) : "" };
         });
         await shot("compare-rows", 300);
-        const cut = out.filter((o) => o.cut).length;
-        if (out.some((o) => !/ · (Opus|Sonnet)/.test(o.title))) throw new Error(`titles ${out.map((o) => JSON.stringify(o.title)).join(", ")}`);
-        return `${out.map((o) => `"${o.title}" (${o.cut ? "suffix cut off" : "fits"}; project "${o.project}")`).join("; ")}; ${cut} of 2 cut; a shared tag on the set: ${$all("[data-compare-set]").length ? "yes" : "none"}`;
+        if (out.some((o) => !/^(Opus|Sonnet)/.test(o.model) || o.modelCut || !o.tag)) throw new Error(`rows ${JSON.stringify(out)}`);
+        return `${out.map((o) => `"${o.title}" + chip "${o.model}" (title ${o.cut ? "cut" : "fits"}; project "${o.project}")`).join("; ")}; compare tags on both`;
       });
     },
 

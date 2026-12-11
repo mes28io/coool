@@ -30,14 +30,17 @@
 #                               coool's run.rs exec() only ADDS variables to the child's environment (Command::env), it
 #                               never clears it, so the variables reach every git coool starts.
 #   GIT_SSH_COMMAND=$ROOT/bin/fake-ssh
-#   GIT_TRACE=$ROOT/git-trace.log   every git command coool runs is traced here; ship_check reads the exact push argv from it.
-# Both are only read from the environment, nothing else is needed. The sandbox rule: the fixture refuses (returns 1) unless
+# coool passes no inherited GIT_* variable to the git it runs for checkpoints, rewinds, pushes and PRs
+# (crates/core/src/pr/run.rs), so for those the launch's GIT_SSH_COMMAND / GIT_ALLOW_PROTOCOL don't count: the
+# repository's core.sshCommand names the fake ssh, and $ROOT/bin/git (a wrapper first on the launch's PATH, which coool's
+# `git` resolves through) puts GIT_ALLOW_PROTOCOL=file:ssh and GIT_SSH_COMMAND back as the safety net and logs every
+# argv to $ROOT/git-trace.log (`trace: git <args>`), where ship_check reads the exact push and ls-remote calls. The sandbox rule: the fixture refuses (returns 1) unless
 # a login shell with the launch's PATH resolves `gh` to $ROOT/bin/gh, because coool adopts the login shell's PATH
 # (app/src-tauri/src/env.rs) and a real gh earlier on it would be called.
 #
 # Files used under $ROOT: remote/repo.git (the bare remote), seed-main (the commit main had when pushed first),
 # bin/gh (fake-gh.sh), bin/fake-ssh (fake-ssh.sh), ssh-calls.log, gh-calls.log, gh-pr-state, gh-pr-1-body.md, git-trace.log. Under $HOME: code/repo-main (a git worktree
-# of the repository on main, for the default-branch half of `ship`), cleanup-ran (`projectfile`).
+# of the repository on main, for the default-branch half of `ship`). bin/git (`ship`): see below.
 
 FLOW2_HERE=${FLOW2_HERE:-$(cd "$(dirname "$0")/flow2" 2>/dev/null && pwd -P)}
 
@@ -66,7 +69,7 @@ ship_fixture() {
       # worktrees' .coool/ stay out of git's status (a worktree with an untracked marker would not count as clean, and
       # Remove only offers clean ones).
       echo '.setup-marker' >> "$R/.git/info/exclude"
-      printf '{"worktree":{"setup":["echo setup-ran > .setup-marker"],"cleanup":["basename $PWD >> %s/cleanup-ran"]}}\n' "$H" > "$R/coool.json"
+      printf '{"worktree":{"setup":["echo setup-ran > .setup-marker"],"cleanup":["echo cleanup-ran $(basename $PWD)"]}}\n' > "$R/coool.json"
       return 0 ;;
     ship)
       BARE="$ROOT/remote/repo.git"
@@ -77,6 +80,13 @@ ship_fixture() {
       sed "s|@ROOT@|$ROOT|g" "$FLOW2_HERE/fake-ssh.sh" > "$ROOT/bin/fake-ssh"
       chmod +x "$ROOT/bin/fake-ssh"
       rm -f "$ROOT/ssh-calls.log"
+      # The git coool runs: logs its argv, then the real git with the safety net back on.
+      cat > "$ROOT/bin/git" <<EOF
+#!/bin/sh
+{ printf 'trace: git'; for a in "\$@"; do printf ' %s' "\$a"; done; echo; } >> "$ROOT/git-trace.log"
+GIT_ALLOW_PROTOCOL=file:ssh GIT_SSH_COMMAND="$ROOT/bin/fake-ssh" exec /usr/bin/git "\$@"
+EOF
+      chmod +x "$ROOT/bin/git"
       _g "$H" "$R" remote add origin git@github.com:coool-test/repo.git || return 1
       _g "$H" "$R" config core.sshCommand "$ROOT/bin/fake-ssh" || return 1
       _g "$H" "$R" config ssh.variant simple || return 1
@@ -105,6 +115,12 @@ ship_fixture() {
         echo "FAIL ship fixture: a login shell finds gh at [$got], not the fake [$ROOT/bin/gh]; not launching"
         return 1
       fi
+      got=$(env -i HOME="$H" USER="${USER:-demo}" LOGNAME="${LOGNAME:-demo}" TMPDIR="${TMPDIR:-/tmp/}" SHELL=/bin/zsh \
+        PATH="$ROOT/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin" /bin/zsh -ilc 'command -v git' 2>/dev/null | tail -1)
+      if [ "$got" != "$ROOT/bin/git" ]; then
+        echo "FAIL ship fixture: a login shell finds git at [$got], not the wrapper [$ROOT/bin/git]; not launching"
+        return 1
+      fi
       return 0 ;;
   esac
   echo "ship_fixture: unknown scenario $sc"; return 1
@@ -112,7 +128,12 @@ ship_fixture() {
 
 # ------------------------------------------------------------------------------------------------------------ checks
 
-_cleanup_lines() { [ -f "$1/cleanup-ran" ] && sort "$1/cleanup-ran" | tr '\n' ' ' || echo "(none)"; }
+# The worktrees whose cleanup ran: the `cleanup-ran <name>` lines of coool's cleanup logs (the setup wall lets a command
+# write only in the worktree, so the cleanup prints its name instead of writing it somewhere).
+_cleanup_lines() { # <REPO_DIR>
+  _l=$(cat "$1"/.coool-projectfile/worktree-logs/*-cleanup-*.log 2>/dev/null | grep -E '^cleanup-ran pf-[a-z-]+$' | sed 's/^cleanup-ran //' | sort | tr '\n' ' ')
+  [ -n "$_l" ] && echo "$_l" || echo "(none)"
+}
 _marker() { [ -e "$1/.setup-marker" ] && cat "$1/.setup-marker" || echo "absent"; }
 
 _pf_state() { # the disk as far as the worktrees go
@@ -130,9 +151,9 @@ ship_mid() {
     projectfile:PF-CHANGE-JSON)
       _pf_state "$H" "$R"
       _chk "projectfile: pf-late (made while approved) has the setup marker" "$(_marker "$R/.coool/worktrees/pf-late")" "setup-ran"
-      _chk "projectfile: cleanup ran for Clean (pf-approved) and Remove (pf-removed), nothing else yet" "$(_cleanup_lines "$H")" "pf-approved pf-removed "
+      _chk "projectfile: cleanup ran for Clean (pf-approved) and Remove (pf-removed), nothing else yet" "$(_cleanup_lines "$R")" "pf-approved pf-removed "
       _chk "projectfile: coool's approvals file exists in the self-test's data folder" "$([ -s "$R/.coool-projectfile/worktree-approvals.json" ] && echo yes || echo no)" "yes"
-      printf '{"worktree":{"setup":["echo setup-ran-v2 > .setup-marker"],"cleanup":["basename $PWD >> %s/cleanup-ran"]}}\n' "$H" > "$R/coool.json"
+      printf '{"worktree":{"setup":["echo setup-ran-v2 > .setup-marker"],"cleanup":["echo cleanup-ran $(basename $PWD)"]}}\n' > "$R/coool.json"
       echo "ok   coool.json rewritten (setup is now setup-ran-v2)" ;;
     ship:SHIP-PUSHED)
       _chk "ship: the bare remote has feature/x at the local commit" "$(_bare "$H" "$BARE" rev-parse refs/heads/feature/x)" "$(_g "$H" "$R" rev-parse refs/heads/feature/x)"
@@ -168,7 +189,7 @@ ship_check() {
       _pf_state "$H" "$R"
       _chk "projectfile: pf-late is gone (removed after the change)" "$([ -e "$W/pf-late" ] && echo present || echo gone)" "gone"
       _chk "projectfile: pf-changed (made after the change) exists with no setup marker" "$([ -d "$W/pf-changed" ] && _marker "$W/pf-changed" || echo missing)" "absent"
-      _chk "projectfile: cleanup ran only while approved (Clean pf-approved, Remove pf-removed; not pf-late)" "$(_cleanup_lines "$H")" "pf-approved pf-removed "
+      _chk "projectfile: cleanup ran only while approved (Clean pf-approved, Remove pf-removed; not pf-late)" "$(_cleanup_lines "$R")" "pf-approved pf-removed "
       _chk "projectfile: branches of the removed worktrees are deleted, the kept ones remain" "$(_g "$H" "$R" branch --format='%(refname:short)' | grep '^coool/' | sort | tr '\n' ' ')" "coool/pf-approved coool/pf-before coool/pf-changed "
       _chk "projectfile: coool.json is the changed file" "$(grep -c setup-ran-v2 "$R/coool.json")" "1" ;;
     ship)
@@ -199,19 +220,23 @@ ship_check() {
       _chk "ship: every gh pr list / pr view named the repository" "$(awk -F'\t' '$1=="CALL" && $3=="pr" && ($4=="list"||$4=="view")' "$L" | grep -vc -F -e '--repo=github.com/coool-test/repo' | tr -d ' ')" "0"
       _chk "ship: the fake ssh served only the bare repository (nothing refused)" "$(grep -c refused "$ROOT/ssh-calls.log" 2>/dev/null; true)" "0"
       _chk "ship: the PR body is the template (commit subject and file)" "$(cat "$ROOT/gh-pr-1-body.md" 2>/dev/null)" "$(printf '## Changes\n\n- Add the feature x note\n\n## Files (1)\n\n- `feature.txt`\n')"
-      # The exact git push argv (git's own trace of coool's git calls).
+      # The exact git argv (the bin/git wrapper's log of coool's git calls). A push names the URL (not the remote) and
+      # sends the commit id: `push --no-follow-tags --recurse-submodules=check <url> <sha>:refs/heads/<branch>`; a
+      # first push sets the upstream afterwards with `git config branch.<b>.remote/merge`.
       T="$ROOT/git-trace.log"
+      URL="git@github.com:coool-test/repo.git"
       if [ ! -s "$T" ]; then
-        echo "FAIL ship: git trace $T is empty or missing (the launch needs GIT_TRACE=$T)"; _bad=1
+        echo "FAIL ship: git trace $T is empty or missing (the bin/git wrapper wasn't used)"; _bad=1
       else
         for b in feature/x main; do
-          ref="refs/heads/$b:refs/heads/$b"
-          n=$(grep -E ' push ' "$T" | grep -c -F "$ref" || true)
+          ref=":refs/heads/$b"
+          n=$(grep -E ' push ' "$T" | grep -c -E " [0-9a-f]{40}$ref( |\$)" || true)
           _chk "ship: git push of $b was traced" "$([ "$n" -ge 1 ] && echo yes || echo "no ($n)")" "yes"
-          _chk "ship: every push of $b has --no-follow-tags, an explicit refspec on origin, and never force, tags, a + refspec or delete" "$(grep -E ' push ' "$T" | grep -F "$ref" | grep -c -E -e '--no-follow-tags .*origin '"$ref"'( |$)')/$(grep -E ' push ' "$T" | grep -F "$ref" | grep -c -E -e '--force|--force-with-lease| -f |\+refs|--tags|--mirror|--delete|--all| :refs')" "$n/0"
+          _chk "ship: every push of $b has --no-follow-tags, the remote's URL and a commit id refspec, and never force, tags, a + refspec or delete" "$(grep -E ' push ' "$T" | grep -E " [0-9a-f]{40}$ref( |\$)" | grep -c -E -e "--no-follow-tags .*$URL [0-9a-f]{40}$ref( |\$)")/$(grep -E ' push ' "$T" | grep -E "$ref( |\$)" | grep -c -E -e '--force|--force-with-lease| -f | \+|--tags|--mirror|--delete|--all| -u | :refs')" "$n/0"
         done
-        _chk "ship: the first push of feature/x has -u" "$(grep -E ' push ' "$T" | grep -F 'refs/heads/feature/x:refs/heads/feature/x' | grep -c -F ' -u ')" "$(grep -E ' push ' "$T" | grep -c -F 'refs/heads/feature/x:refs/heads/feature/x')"
-        _chk "ship: the push of main (which has an upstream) has no -u" "$(grep -E ' push ' "$T" | grep -F 'refs/heads/main:refs/heads/main' | grep -c -F ' -u ')" "0"
+        _chk "ship: the first push of feature/x set its upstream (git config branch.feature/x.remote origin)" "$(grep -c -F 'trace: git config branch.feature/x.remote origin' "$T")" "1"
+        _chk "ship: the push of main (which has an upstream) set none" "$(grep -c -F 'trace: git config branch.main.' "$T")" "0"
+        _chk "ship: before the PR, what the URL has for feature/x was read (ls-remote)" "$([ "$(grep -c -F "ls-remote $URL refs/heads/feature/x" "$T")" -ge 1 ] && echo yes || echo no)" "yes"
       fi ;;
     *) echo "ship_check: unknown scenario $sc"; return 1 ;;
   esac
