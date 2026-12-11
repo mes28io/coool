@@ -66,7 +66,8 @@ export function planLines(p: RewindPlan): { leave: string; files: string; outsid
   const outside = moving.filter((f) => f.outside).length;
   const later = p.leaving - 1;
   return {
-    leave: later > 0 ? `Turn ${p.turn} and the ${plural(later, "turn")} after it leave the conversation.` : `Turn ${p.turn} leaves the conversation.`,
+    // A blocked conversation part (the first turn, an old thread): nothing leaves, so don't say it does.
+    leave: p.conversation_blocked ? "The conversation stays as it is." : later > 0 ? `Turn ${p.turn} and the ${plural(later, "turn")} after it leave the conversation.` : `Turn ${p.turn} leaves the conversation.`,
     files: p.files_blocked ? p.files_blocked : moving.length ? `${plural(moving.length, "file")} go${moving.length === 1 ? "es" : ""} back to how ${moving.length === 1 ? "it was" : "they were"} before it.` : "No files changed since then.",
     outside: outside ? `${plural(outside, "file")} changed outside the chat since then (by you, another tool or a branch switch): ${outside === 1 ? "it goes" : "they go"} back too.` : null,
     kept: left.length ? `${plural(left.length, "file")} ${left.length === 1 ? "is" : "are"} left as ${left.length === 1 ? "it is" : "they are"}.` : null,
