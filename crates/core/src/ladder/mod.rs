@@ -521,7 +521,7 @@ fn image_line(cli: Cli, l: &Ladder) -> String {
 fn video_line(l: &Ladder) -> String {
     let Some(m) = l.video_model() else { return String::new() };
     format!(
-        "\nVideo: you can't watch video or listen to audio; an Antigravity lane (`{m}`) can watch a video file.{} It reads only files named by path inside its folder: copy the video into the project or a scratch folder in it.",
+        "\nVideo: you can't watch video or listen to audio; an Antigravity lane (`{m}`) can watch a video file.{} Name each file by its path inside the lane's folder: copy the video into the project or a scratch folder in it.",
         if l.tools { " Call `can` with `video` first." } else { "" }
     )
 }
@@ -999,7 +999,7 @@ mod tests {
         let l = with_extra();
         assert_eq!(l.video_model(), Some("gemini-4-neon-xhigh"));
         let p = policy(Cli::Claude, &l, Path::new("/nope"), Playbook::Skill);
-        let line = "\nVideo: you can't watch video or listen to audio; an Antigravity lane (`gemini-4-neon-xhigh`) can watch a video file. Call `can` with `video` first. It reads only files named by path inside its folder: copy the video into the project or a scratch folder in it.";
+        let line = "\nVideo: you can't watch video or listen to audio; an Antigravity lane (`gemini-4-neon-xhigh`) can watch a video file. Call `can` with `video` first. Name each file by its path inside the lane's folder: copy the video into the project or a scratch folder in it.";
         assert!(p.contains(line), "{p}");
         assert!(!p.to_lowercase().contains("audio file") && !p.contains("long video"), "audio and long videos are not claimed");
         let with = approx_tokens(&p);
@@ -1012,7 +1012,7 @@ mod tests {
         // Without the tools: no `can`.
         let off = Ladder { tools: false, ..with_extra() };
         let q = policy(Cli::Claude, &off, Path::new("/nope"), Playbook::Skill);
-        assert!(q.contains("can watch a video file. It reads only") && !q.contains("`can`"), "{q}");
+        assert!(q.contains("can watch a video file. Name each file") && !q.contains("`can`"), "{q}");
         // No wall, no Antigravity lanes, or Antigravity off: no line, no command.
         for l in [Ladder { wall: String::new(), ..with_extra() }, Ladder { extra: vec![with_extra().extra[0].clone()], ..with_extra() }, full()] {
             assert!(l.video_model().is_none() && video_command(&l).is_none());

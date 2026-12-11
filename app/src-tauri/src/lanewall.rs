@@ -1210,6 +1210,8 @@ x() { l=$1; shift; if "$@" >/dev/null 2>&1; then echo "$l ok"; else echo "$l den
         for good in [
             vec!["agy", "-p", "Write the parser.", "--model", "gemini-4-hydrogen-low", "--mode", "accept-edits", "--output-format", "text"],
             vec!["agy", "-p", "Watch the video file clip.mp4. Give timestamps.", "--model", "gemini-4-neon-xhigh", "--output-format", "text", "--print-timeout", "240s"],
+            // A video cut into parts (the file reader takes up to 100 MB each): one brief naming them all.
+            vec!["agy", "-p", "Watch the video files parts/clip-001.mp4, parts/clip-002.mp4 and parts/clip-003.mp4, in that order, as one video. Give timestamps.", "--model", "gemini-4-neon-xhigh", "--output-format", "text", "--print-timeout", "600s"],
             vec!["agy", "--model", "gemini-4-hydrogen-low", "-p", "hi", "--mode", "plan"],
             vec!["agy", "models"],
             vec!["agy", "usage", "--json"],
@@ -1679,7 +1681,7 @@ r opencode-config "$H/.config/opencode/opencode.json"
         let dir = proj.to_string_lossy().into_owned();
         let (ok, o, _) = real("read-only", &proj, &["opencode", "models", "opencode-go"]);
         assert!(ok && o.contains("opencode-go/"), "{o}");
-        let model = std::env::var("COOOL_TEST_OPENCODE_MODEL").unwrap_or_else(|_| "opencode-go/glm-5.2".into());
+        let model = std::env::var("COOOL_TEST_OPENCODE_MODEL").unwrap_or_else(|_| "opencode-go/glm-5.3-flash".into());
         let (ok, o, _) = real("read-only", &proj, &["opencode", "run", "-m", &model, "--dir", &dir, "--agent", "plan", "--format", "default", "Reply with the single word pong and nothing else."]);
         assert!(ok && o.to_lowercase().contains("pong"), "read-only answers: {o}");
         let (ok, _, _) = real("workspace-write", &proj, &["opencode", "run", "-m", &model, "--dir", &dir, "--agent", "build", "--format", "default", "Create a file named hello.txt in the current folder containing exactly: hi"]);
