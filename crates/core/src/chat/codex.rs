@@ -2192,7 +2192,8 @@ mod tests {
         c.on_line(&json!({"method": "turn/completed", "params": {"turn": {"id": "t1", "status": "failed", "error": err, "durationMs": 5}}}).to_string(), &mut o);
         let limits: Vec<_> = o.events.iter().filter(|e| matches!(e, ChatEventKind::Limit { .. })).collect();
         assert_eq!(limits.len(), 1, "{:?}", o.events);
-        let ChatEventKind::Limit { provider, window, resets_ms, text, .. } = limits[0] else { unreachable!() };
+        let ChatEventKind::Limit { provider, window, resets_ms, text, signal, .. } = limits[0] else { unreachable!() };
+        assert_eq!(*signal, Some(limit::LimitSignal::CodexErrorInfo));
         assert_eq!((*provider, window.as_deref(), *resets_ms), (Provider::Codex, Some("5-hour"), Some(reset * 1000)));
         assert_eq!(text, "You’ve hit your usage limit.");
         assert!(!o.events.iter().any(|e| matches!(e, ChatEventKind::Notice { level: NoticeLevel::Error, .. })), "{:?}", o.events);
@@ -2202,5 +2203,10 @@ mod tests {
         c.on_line(&json!({"method": "turn/started", "params": {"turn": {"id": "t2"}}}).to_string(), &mut o);
         c.on_line(&json!({"method": "turn/completed", "params": {"turn": {"id": "t2", "status": "failed", "error": {"message": "Rate limit reached", "codexErrorInfo": "rateLimitExceeded"}}}}).to_string(), &mut o);
         assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::Notice { level: NoticeLevel::Error, .. })) && !o.events.iter().any(|e| matches!(e, ChatEventKind::Limit { .. })));
+        // The words count only where Codex itself starts with them: an error that quotes them later is not a limit.
+        let mut o = Out::default();
+        c.on_line(&json!({"method": "turn/started", "params": {"turn": {"id": "t3"}}}).to_string(), &mut o);
+        c.on_line(&json!({"method": "turn/completed", "params": {"turn": {"id": "t3", "status": "failed", "error": {"message": "stream error: tool printed: You've hit your usage limit", "codexErrorInfo": "other"}}}}).to_string(), &mut o);
+        assert!(!o.events.iter().any(|e| matches!(e, ChatEventKind::Limit { .. })), "{:?}", o.events);
     }
 }

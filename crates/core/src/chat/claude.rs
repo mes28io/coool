@@ -972,10 +972,16 @@ impl Claude {
                 return;
             }
             // A usage limit: "You've hit your 5-hour limit · resets 9pm (…)" (`error: "rate_limit"`), CHAT_SPEC "Usage limits".
+            // The words count only on the CLI's API error message or after its refusing `rate_limit_event`: a
+            // synthetic message with no error flag (local command output) in the same words is not a limit.
+            let flagged = v["error"].is_string() || v["isApiErrorMessage"].as_bool() == Some(true);
             let now = now_ms();
-            let words = limit::claude_text(&text, now, limit::local_offset(now));
+            let words = limit::claude_text(&text, now, limit::local_offset(now)).filter(|_| flagged || self.limit.is_some());
             if words.is_some() || (v["error"] == "rate_limit" && self.limit.is_some()) {
                 let mut h = words.unwrap_or_default();
+                if flagged {
+                    h.signal = Some(limit::LimitSignal::ApiError);
+                }
                 if let Some(info) = limit::claude_rate_limit_info(&v["apiErrorParams"]["rate_limit_info"]) {
                     h.merge(info);
                 }
@@ -1173,13 +1179,20 @@ impl Claude {
             let now = now_ms();
             let words = limit::claude_text(&text, now, limit::local_offset(now));
             if words.is_some() || self.limit.is_some() {
-                self.show_limit(words.unwrap_or_default(), o);
+                let mut h = words.unwrap_or_default();
+                h.signal = Some(limit::LimitSignal::FailedResult);
+                self.show_limit(h, o);
             } else if self.last_error.as_deref() != Some(text.as_str()) {
                 // Often already reported by the error message that preceded the result.
                 o.ev(error_notice(text));
             }
-        } else if ok && let Some(t) = v["result"].as_str() {
-            // Some versions end a refused turn with a result that isn't flagged as an error.
+        } else if ok
+            && self.limit.is_some()
+            && let Some(t) = v["result"].as_str()
+        {
+            // Some versions end a refused turn with a result that isn't flagged as an error: its words count only after
+            // the CLI's own refusing `rate_limit_event` this turn. A successful answer that merely starts with the
+            // words (the agent quoting a notice from a file) is not a limit (and never resumes a chat by itself).
             let now = now_ms();
             if let Some(h) = limit::claude_text(t, now, limit::local_offset(now)) {
                 self.show_limit(h, o);
@@ -2682,7 +2695,7 @@ mod tests {
         }
         let limits: Vec<_> = o.events.iter().filter(|e| matches!(e, ChatEventKind::Limit { .. })).collect();
         assert_eq!(limits.len(), 1, "{:?}", o.events);
-        let ChatEventKind::Limit { provider, window, resets_ms, reset_source, text: t } = limits[0] else { unreachable!() };
+        let ChatEventKind::Limit { provider, window, resets_ms, reset_source, text: t, .. } = limits[0] else { unreachable!() };
         assert_eq!((*provider, window.as_deref(), *resets_ms, *reset_source), (Provider::Claude, Some("5-hour"), Some(1_794_679_200_000), limit::ResetSource::Cli));
         assert_eq!(t, text);
         assert!(!o.events.iter().any(|e| matches!(e, ChatEventKind::Notice { level: NoticeLevel::Error, .. })), "{:?}", o.events);
@@ -2699,5 +2712,37 @@ mod tests {
         c.on_line(&lines[0].to_string(), &mut o);
         c.on_line(&json!({"type": "result", "subtype": "success", "is_error": false, "result": "done", "duration_ms": 1}).to_string(), &mut o);
         assert!(!o.events.iter().any(|e| matches!(e, ChatEventKind::Limit { .. } | ChatEventKind::Notice { .. })), "{:?}", o.events);
+    }
+
+    /// The limit's words in what the agent wrote (quoting a file, a log, a test fixture) are not a limit: only the CLI's
+    /// own signals are (a refusing `rate_limit_event`, an API error message, a failed result).
+    #[test]
+    fn limit_words_in_a_successful_answer_are_not_a_limit() {
+        let text = "You've hit your 5-hour limit · resets 9pm (Europe/Istanbul)";
+        let mut c = Claude::new(&opts());
+        // The agent's final answer starts with the words; the turn succeeded.
+        let mut o = Out::default();
+        c.on_line(&json!({"type": "assistant", "message": {"id": "m1", "model": "claude-x", "role": "assistant", "content": [{"type": "text", "text": text}]}, "parent_tool_use_id": null, "session_id": "s1"}).to_string(), &mut o);
+        c.on_line(&json!({"type": "result", "subtype": "success", "is_error": false, "result": text, "duration_ms": 1}).to_string(), &mut o);
+        assert!(!o.events.iter().any(|e| matches!(e, ChatEventKind::Limit { .. })), "{:?}", o.events);
+        // The old form too.
+        let mut o = Out::default();
+        c.on_line(&json!({"type": "result", "subtype": "success", "is_error": false, "result": "Claude AI usage limit reached|1796580000", "duration_ms": 1}).to_string(), &mut o);
+        assert!(!o.events.iter().any(|e| matches!(e, ChatEventKind::Limit { .. })), "{:?}", o.events);
+        // A synthetic message with no error flag (local command output) carrying the words: not a limit either.
+        let mut o = Out::default();
+        c.on_line(&json!({"type": "assistant", "message": {"id": "m2", "model": "<synthetic>", "role": "assistant", "content": [{"type": "text", "text": text}]}, "parent_tool_use_id": null, "session_id": "s1"}).to_string(), &mut o);
+        c.on_line(&json!({"type": "result", "subtype": "success", "is_error": false, "result": text, "duration_ms": 1}).to_string(), &mut o);
+        assert!(!o.events.iter().any(|e| matches!(e, ChatEventKind::Limit { .. })), "{:?}", o.events);
+        // With the CLI's refusing event, an unflagged result in the words is the limit (some versions end that way),
+        // and the event names its signal.
+        let mut o = Out::default();
+        c.on_line(&json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 1794679200u64, "rateLimitType": "five_hour", "isUsingOverage": false}}).to_string(), &mut o);
+        c.on_line(&json!({"type": "result", "subtype": "success", "is_error": false, "result": text, "duration_ms": 1}).to_string(), &mut o);
+        assert!(matches!(&o.events[..], [ChatEventKind::Limit { signal: Some(limit::LimitSignal::RateLimitEvent), .. }, ..]), "{:?}", o.events);
+        // An API error message names its own.
+        let mut o = Out::default();
+        c.on_line(&json!({"type": "assistant", "message": {"id": "m3", "model": "<synthetic>", "role": "assistant", "content": [{"type": "text", "text": text}]}, "parent_tool_use_id": null, "error": "rate_limit"}).to_string(), &mut o);
+        assert!(matches!(&o.events[..], [ChatEventKind::Limit { signal: Some(limit::LimitSignal::ApiError), .. }, ..]), "{:?}", o.events);
     }
 }

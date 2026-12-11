@@ -12,7 +12,7 @@
 //!   notification through notify.rs for what needs the person).
 
 use crate::{Core, Res};
-use coool_core::pr::{self, Gh, Notice, Offer, PrDraft, PrInfo, RepoState, Watch, run};
+use coool_core::pr::{self, Gh, Notice, Offer, PrDraft, PrInfo, RepoState, Seen, Watch, run};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -49,13 +49,18 @@ fn gh_status(at: &Path, fresh: bool) -> Gh {
     g
 }
 
-fn remember_pr(root: &str, branch: &str, p: Option<PrInfo>) {
+/// The PR cache's key for a state: its folder and the PR's repository and head ("up/proj#me:feat").
+fn pr_key(s: &RepoState) -> Option<(String, String)> {
+    Some((s.root.clone(), format!("{}#{}", s.pr_repo.as_deref()?, s.pr_head.as_deref()?)))
+}
+
+fn remember_pr(key: &(String, String), p: Option<PrInfo>) {
     let mut g = PRS.lock().unwrap();
     let m = g.get_or_insert_with(HashMap::new);
     if m.len() > 64 {
         m.clear();
     }
-    m.insert((root.to_string(), branch.to_string()), (Instant::now(), p));
+    m.insert(key.clone(), (Instant::now(), p));
 }
 
 /// The repository's state with gh's status and the open PR filled in.
@@ -68,15 +73,16 @@ fn full_state(at: &Path, fresh: bool) -> Res<(RepoState, Option<String>)> {
     if s.gh != Gh::Ready {
         return Ok((s, None));
     }
+    // The PR lookup names the repository (never gh's own pick); none can be told: no lookup (the PR button says why).
+    let (Some(pr_repo), Some(head_owner), Some(key)) = (s.pr_repo.clone(), s.repo.as_deref().and_then(|r| r.split('/').next()).map(str::to_string), pr_key(&s)) else { return Ok((s, None)) };
     let branch = s.push_branch().unwrap_or_default().to_string();
-    let key = (s.root.clone(), branch.clone());
     if !fresh && let Some(m) = PRS.lock().unwrap().as_ref() && let Some((t, p)) = m.get(&key) && t.elapsed() < Duration::from_secs(90) {
         s.pr = p.clone();
         return Ok((s, None));
     }
-    match run::pr_for_branch(Path::new(&s.root), &branch) {
+    match run::pr_for_branch(Path::new(&s.root), &pr_repo, &head_owner, &branch) {
         Ok(p) => {
-            remember_pr(&s.root, &branch, p.clone());
+            remember_pr(&key, p.clone());
             s.pr = p;
             Ok((s, None))
         }
@@ -98,17 +104,13 @@ pub struct Pushed {
     commits: u32,
 }
 
-/// Pushes the branch as planned now (the state is read again here, whatever the page showed).
+/// Pushes the branch as planned now: the state is read again here, and nothing is pushed unless it is still what the
+/// person saw (`seen`: branch, commit, remote, push URL, remote branch; `run::push_seen`).
 #[tauri::command(async)]
-pub fn pr_push(cwd: String, confirm_default: Option<bool>) -> Res<Pushed> {
-    let s = run::read_state(&dir(&cwd)?).map_err(|e| e.to_string())?;
-    let plan = pr::push_plan(&s, confirm_default.unwrap_or(false))?;
-    if plan.commits == 0 && !plan.set_upstream {
-        return Err(format!("Nothing to push: {}/{} already has this branch's commits", plan.remote, plan.dst));
-    }
-    run::push(Path::new(&s.root), &plan).map_err(|e| e.to_string())?;
-    if let Some(m) = PRS.lock().unwrap().as_mut() {
-        m.remove(&(s.root.clone(), plan.dst.clone()));
+pub fn pr_push(cwd: String, confirm_default: Option<bool>, seen: Seen) -> Res<Pushed> {
+    let (s, plan) = run::push_seen(&dir(&cwd)?, &seen, confirm_default.unwrap_or(false))?;
+    if let (Some(m), Some(k)) = (PRS.lock().unwrap().as_mut(), pr_key(&s)) {
+        m.remove(&k);
     }
     let what = if plan.commits == 1 { "1 commit".to_string() } else { format!("{} commits", plan.commits) };
     Ok(Pushed { message: format!("Pushed {what} to {}/{}{}", plan.remote, plan.dst, if plan.set_upstream { " (now its upstream)" } else { "" }), remote: plan.remote, branch: plan.dst, commits: plan.commits })
@@ -122,17 +124,21 @@ pub fn pr_draft(cwd: String, subject: Option<String>) -> Res<PrDraft> {
     if let Some(x) = subject.as_deref().and_then(|m| m.lines().next()).map(str::trim).filter(|x| !x.is_empty()) {
         subjects.push(x.to_string());
     }
-    let head = s.push_branch().unwrap_or("").to_string();
-    let base = s.default_branch.clone().unwrap_or_else(|| "main".into());
+    let head = s.pr_head.clone().or_else(|| s.push_branch().map(str::to_string)).unwrap_or_default();
+    let base = s.pr_base.clone().or_else(|| s.default_branch.clone()).unwrap_or_else(|| "main".into());
     // AI DRAFT HOOK (APP_SPEC "Push and pull requests"): an AI-written title and body would replace this template
     // here (source "ai"), opt-in, with the same subjects and files as input; the person still edits it in the sheet.
     Ok(pr::template(&head, &base, &subjects, &files))
 }
 
-/// `gh pr create` with the text the person saw and edited. The branch must be pushed (no commits left to push).
+/// `gh pr create` with the text the person saw and edited, in the repository, from the head and into the base the
+/// sheet showed (`seen`; refused when any of it, the branch or its commit changed since). The branch must be pushed
+/// (no commits left to push).
 #[tauri::command(async)]
-pub fn pr_create(app: AppHandle, cwd: String, chat: Option<usize>, session: Option<String>, title: String, body: String, draft: Option<bool>) -> Res<PrInfo> {
+#[allow(clippy::too_many_arguments)]
+pub fn pr_create(app: AppHandle, cwd: String, chat: Option<usize>, session: Option<String>, title: String, body: String, draft: Option<bool>, seen: Seen) -> Res<PrInfo> {
     let (s, _) = full_state(&dir(&cwd)?, true)?;
+    run::check_seen(&s, &seen, true)?;
     if !s.github {
         return Err("Pull requests from coool are GitHub only, and this remote isn't on github.com".into());
     }
@@ -144,7 +150,9 @@ pub fn pr_create(app: AppHandle, cwd: String, chat: Option<usize>, session: Opti
     if s.on_default() {
         return Err("This is the default branch: a pull request needs a branch of its own".into());
     }
-    let Some(base) = s.default_branch.clone() else { return Err("The remote's default branch isn't known: run git remote set-head origin --auto".into()) };
+    let (Some(repo), Some(head), Some(base), Some(key)) = (s.pr_repo.clone(), s.pr_head.clone(), s.pr_base.clone(), pr_key(&s)) else {
+        return Err("coool can't tell which GitHub repository, head or base branch the pull request would use, so it opens none".into());
+    };
     if s.upstream_branch.is_none() || s.ahead > 0 {
         return Err("Push the branch first".into());
     }
@@ -156,16 +164,15 @@ pub fn pr_create(app: AppHandle, cwd: String, chat: Option<usize>, session: Opti
         return Err("Write a title first".into());
     }
     let body: String = body.chars().take(60_000).collect();
-    let head = s.push_branch().unwrap_or_default().to_string();
-    let url = run::pr_create(Path::new(&s.root), &base, &head, &title, &body, draft.unwrap_or(false)).map_err(|e| e.to_string())?;
+    let url = run::pr_create(Path::new(&s.root), &repo, &base, &head, &title, &body, draft.unwrap_or(false)).map_err(|e| e.to_string())?;
     let number = url.rsplit('/').next().and_then(|n| n.parse::<u64>().ok());
-    let info = match number.map(|n| run::pr_view(Path::new(&s.root), n)) {
+    let info = match number.map(|n| run::pr_view(Path::new(&s.root), &repo, n)) {
         Some(Ok(p)) => p,
         _ => PrInfo { number: number.unwrap_or(0), url, state: "open".into(), draft: draft.unwrap_or(false), title, head: head.clone(), base, mergeable: "unknown".into(), ..Default::default() },
     };
-    remember_pr(&s.root, &head, Some(info.clone()));
+    remember_pr(&key, Some(info.clone()));
     if let Some(c) = chat {
-        watch(&app, c, PathBuf::from(&s.root), info.number, session, None);
+        watch(&app, c, PathBuf::from(&s.root), repo, key, info.number, session, None);
     }
     Ok(info)
 }
@@ -174,6 +181,10 @@ pub fn pr_create(app: AppHandle, cwd: String, chat: Option<usize>, session: Opti
 
 struct Entry {
     cwd: PathBuf,
+    /// The PR's repository ("owner/name"), named on every read.
+    repo: String,
+    /// Its PR cache key.
+    key: (String, String),
     number: u64,
     auto: bool,
     session: Option<String>,
@@ -206,12 +217,13 @@ struct WatchEvent {
     error: Option<String>,
 }
 
-fn watch(app: &AppHandle, chat: usize, cwd: PathBuf, number: u64, session: Option<String>, auto: Option<bool>) {
+#[allow(clippy::too_many_arguments)]
+fn watch(app: &AppHandle, chat: usize, cwd: PathBuf, repo: String, key: (String, String), number: u64, session: Option<String>, auto: Option<bool>) {
     {
         let mut g = WATCHES.lock().unwrap();
         let m = g.get_or_insert_with(HashMap::new);
         match m.get_mut(&chat) {
-            Some(e) if e.number == number && !e.watch.stopped => {
+            Some(e) if e.number == number && e.repo == repo && !e.watch.stopped => {
                 if let Some(a) = auto {
                     e.auto = a;
                 }
@@ -220,7 +232,7 @@ fn watch(app: &AppHandle, chat: usize, cwd: PathBuf, number: u64, session: Optio
                 }
             }
             _ => {
-                m.insert(chat, Entry { cwd, number, auto: auto.unwrap_or(false), session, watch: Watch::default(), due: Instant::now() });
+                m.insert(chat, Entry { cwd, repo, key, number, auto: auto.unwrap_or(false), session, watch: Watch::default(), due: Instant::now() });
             }
         }
     }
@@ -233,12 +245,12 @@ fn watch(app: &AppHandle, chat: usize, cwd: PathBuf, number: u64, session: Optio
 fn watch_loop(app: AppHandle) {
     loop {
         std::thread::sleep(Duration::from_secs(5));
-        let due: Vec<(usize, PathBuf, u64)> = {
+        let due: Vec<(usize, PathBuf, String, (String, String), u64)> = {
             let g = WATCHES.lock().unwrap();
-            g.as_ref().map(|m| m.iter().filter(|(_, e)| e.due <= Instant::now()).map(|(c, e)| (*c, e.cwd.clone(), e.number)).collect()).unwrap_or_default()
+            g.as_ref().map(|m| m.iter().filter(|(_, e)| e.due <= Instant::now()).map(|(c, e)| (*c, e.cwd.clone(), e.repo.clone(), e.key.clone(), e.number)).collect()).unwrap_or_default()
         };
-        for (chat, cwd, number) in due {
-            let read = run::pr_view(&cwd, number).map_err(|e| e.to_string());
+        for (chat, cwd, repo, key, number) in due {
+            let read = run::pr_view(&cwd, &repo, number).map_err(|e| e.to_string());
             let (step, session, ended) = {
                 let mut g = WATCHES.lock().unwrap();
                 let Some(e) = g.as_mut().and_then(|m| m.get_mut(&chat)).filter(|e| e.number == number) else { continue };
@@ -253,7 +265,7 @@ fn watch_loop(app: AppHandle) {
             }
             let pr = read.as_ref().ok().cloned();
             if let Some(p) = &pr {
-                remember_pr(&cwd.to_string_lossy(), &p.head, (p.state == "open").then(|| p.clone()));
+                remember_pr(&key, (p.state == "open").then(|| p.clone()));
             }
             let act: Vec<Notice> = step.notices.iter().filter(|n| n.actionable()).cloned().collect();
             let message = match (&pr, act.is_empty()) {
@@ -274,7 +286,8 @@ fn watch_loop(app: AppHandle) {
 #[tauri::command(async)]
 pub fn pr_watch(app: AppHandle, chat: usize, cwd: String, number: u64, session: Option<String>, auto: Option<bool>) -> Res<()> {
     let s = run::read_state(&dir(&cwd)?).map_err(|e| e.to_string())?;
-    watch(&app, chat, PathBuf::from(s.root), number, session, auto);
+    let (Some(repo), Some(key)) = (s.pr_repo.clone(), pr_key(&s)) else { return Err("coool can't tell which GitHub repository this branch's pull request is in".into()) };
+    watch(&app, chat, PathBuf::from(s.root), repo, key, number, session, auto);
     Ok(())
 }
 
