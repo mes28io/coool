@@ -225,6 +225,8 @@ pub struct Repo {
     pub git_dir: PathBuf,
     /// The chat's folder, relative to `top` ("" when it is the top).
     pub rel: String,
+    /// The repository's shared git folder (the main checkout's, for a linked worktree): where its objects are.
+    pub common: PathBuf,
 }
 
 impl Repo {
@@ -243,12 +245,13 @@ pub fn repo_of(folder: &Path) -> Option<Repo> {
     if crate::project::in_engine_data(folder) {
         return None;
     }
-    let o = String::from_utf8_lossy(&git(folder, &["rev-parse", "--show-toplevel", "--absolute-git-dir", "--show-prefix"], &[], None, soon()).ok()?).into_owned();
+    let o = String::from_utf8_lossy(&git(folder, &["rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir", "--show-prefix"], &[], None, soon()).ok()?).into_owned();
     let mut l = o.lines();
     let top = PathBuf::from(l.next()?);
     let git_dir = PathBuf::from(l.next()?);
+    let common = PathBuf::from(l.next()?);
     let rel = l.next().unwrap_or("").trim().trim_end_matches('/').to_string();
-    Some(Repo { top, git_dir, rel })
+    Some(Repo { top, git_dir, rel, common })
 }
 
 /// The chat's snapshots, oldest first.
@@ -353,8 +356,17 @@ pub fn snapshot(folder: &Path, key: &str, kind: Kind, ts: u64, lim: &Limits, rec
         return Err(Skip::EngineData);
     }
     let Some(repo) = repo_of(folder) else { return Err(Skip::NotRepo) };
+    // The ignored names are read before and after the tree (and joined), so a file that was there throughout is
+    // either in the tree or in the list, even when an ignore rule changed meanwhile.
+    let ignored_before = ignored_now(folder, deadline);
     let (tree, left_out) = write_tree(folder, &repo.git_dir, lim, deadline)?;
-    let omitted = omitted_now(folder, &repo, left_out, deadline);
+    let omitted = match (ignored_before, ignored_now(folder, deadline)) {
+        (Some(mut a), Some(b)) => {
+            a.extend(b);
+            Some(omitted_list(&repo, a, left_out))
+        }
+        _ => None,
+    };
     let head = git(folder, &["rev-parse", "-q", "--verify", "HEAD^{commit}"], &[], None, deadline).map(text).unwrap_or_else(|_| "-".into());
     let head = if head.is_empty() { "-".to_string() } else { head };
     let refname = ref_name(key, ts, kind);
@@ -364,13 +376,7 @@ pub fn snapshot(folder: &Path, key: &str, kind: Kind, ts: u64, lim: &Limits, rec
         _ => {
             let mut msg = format!("coool checkpoint {} head {head}\n\n", kind.word());
             match &omitted {
-                Some(v) => {
-                    msg.push_str("omitted:\n");
-                    for p in v {
-                        msg.push_str(p);
-                        msg.push('\n');
-                    }
-                }
+                Some(o) => msg.push_str(&o.encode()),
                 None => msg.push_str("omitted: unknown\n"),
             }
             let env = [("GIT_AUTHOR_NAME", "coool"), ("GIT_AUTHOR_EMAIL", "checkpoints@coool.invalid"), ("GIT_COMMITTER_NAME", "coool"), ("GIT_COMMITTER_EMAIL", "checkpoints@coool.invalid")];
@@ -384,13 +390,102 @@ pub fn snapshot(folder: &Path, key: &str, kind: Kind, ts: u64, lim: &Limits, rec
     Ok((Snap { ts, kind, commit, tree, head, refname }, reused))
 }
 
-/// Most paths an omitted list holds; past it, the list is "unknown".
-const MAX_OMITTED: usize = 10_000;
+/// Most names an omitted list stores, and most bytes; past either, it stores the first ones (in byte order) and says
+/// it stopped ([`Omitted::truncated`]).
+const MAX_OMITTED: usize = 20_000;
+const MAX_OMITTED_BYTES: usize = 1 << 20;
 
-/// What was in `folder` but is not in its snapshot, as paths from the repository's top ("dir/" for a whole folder):
+/// What was in a folder but not in its snapshot, as names from the repository's top ("dir/" for a whole folder):
 /// ignored files and folders (as git's ignore rules name them), untracked files over the size limit, and folders git
-/// doesn't go into. None when it can't be told exactly (git failed, too many, or a name that isn't plain text).
-fn omitted_now(folder: &Path, repo: &Repo, left_out: Vec<Vec<u8>>, deadline: Instant) -> Option<Vec<String>> {
+/// doesn't go into. Names are bytes, exactly as git gives them (`-z`): a name with a line break, a carriage return or
+/// bytes that aren't UTF-8 is still one name, never two and never another.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Omitted {
+    /// Sorted (bytes), without repeats.
+    pub names: Vec<Vec<u8>>,
+    /// The list was too long to store whole: it holds the first names in byte order, so it is complete only for
+    /// paths up to its last name ([`Omitted::there_then`]).
+    pub truncated: bool,
+}
+
+impl Omitted {
+    fn new(mut names: Vec<Vec<u8>>) -> Omitted {
+        names.retain(|n| !n.is_empty());
+        names.sort();
+        names.dedup();
+        let mut bytes = 0;
+        let keep = names.iter().take_while(|n| {
+            bytes += n.len() + 1;
+            bytes <= MAX_OMITTED_BYTES
+        });
+        let keep = keep.count().min(MAX_OMITTED);
+        let truncated = keep < names.len();
+        names.truncate(keep);
+        Omitted { names, truncated }
+    }
+
+    /// Whether `path` (from the top) was in the folder then though not in the snapshot: `Some(true)` it is listed
+    /// (or a folder above it is), `Some(false)` provably not, None the list stopped before it (it can't tell).
+    pub fn there_then(&self, path: &str) -> Option<bool> {
+        let p = path.as_bytes();
+        // A name that covers `p` is `p` or a folder above it: either sorts at or before `p`.
+        if self.names.iter().any(|o| o.as_slice() == p || (o.ends_with(b"/") && p.starts_with(o))) {
+            return Some(true);
+        }
+        if self.truncated && self.names.last().is_none_or(|l| p > l.as_slice()) {
+            return None;
+        }
+        Some(false)
+    }
+
+    /// The commit message's part: `omitted-z: <count>[ truncated]`, then the names NUL-separated, base64, in lines.
+    fn encode(&self) -> String {
+        use base64::Engine;
+        let mut raw = Vec::new();
+        for n in &self.names {
+            raw.extend_from_slice(n);
+            raw.push(0);
+        }
+        let b = base64::engine::general_purpose::STANDARD.encode(raw);
+        let mut s = format!("omitted-z: {}{}\n", self.names.len(), if self.truncated { " truncated" } else { "" });
+        for chunk in b.as_bytes().chunks(76) {
+            s.push_str(std::str::from_utf8(chunk).unwrap_or_default());
+            s.push('\n');
+        }
+        s
+    }
+
+    /// The part of a checkpoint commit's message after its subject. None: not known.
+    fn decode(rest: &[u8]) -> Option<Omitted> {
+        if let Some(r) = rest.strip_prefix(b"omitted-z: ") {
+            use base64::Engine;
+            let nl = r.iter().position(|&b| b == b'\n').unwrap_or(r.len());
+            let head = std::str::from_utf8(&r[..nl]).ok()?;
+            let (count, truncated) = match head.trim().split_once(' ') {
+                Some((c, "truncated")) => (c, true),
+                Some(_) => return None,
+                None => (head.trim(), false),
+            };
+            let count: usize = count.parse().ok()?;
+            let b64: Vec<u8> = r[nl.min(r.len())..].iter().copied().filter(|b| !b.is_ascii_whitespace()).collect();
+            let raw = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+            let names: Vec<Vec<u8>> = if raw.is_empty() { Vec::new() } else { raw.strip_suffix(&[0])?.split(|&b| b == 0).map(<[u8]>::to_vec).collect() };
+            return (names.len() == count).then_some(Omitted { names, truncated });
+        }
+        // A checkpoint from a coool 0.8.2 build before this format: one name per line. Its writer refused names with a
+        // line break, so splitting on "\n" alone (a carriage return stays part of the name) reads it exactly.
+        let r = rest.strip_prefix(b"omitted:")?;
+        if r.starts_with(b" unknown") {
+            return None;
+        }
+        let r = r.strip_prefix(b"\n").unwrap_or(r);
+        Some(Omitted { names: r.split(|&b| b == b'\n').filter(|l| !l.is_empty()).map(<[u8]>::to_vec).collect(), truncated: false })
+    }
+}
+
+/// The ignored names in `folder` now (from the repository's top, "dir/" for a folder; `git status -z`). None: git
+/// failed.
+fn ignored_now(folder: &Path, deadline: Instant) -> Option<Vec<Vec<u8>>> {
     let st = git(folder, &["status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=normal", "--ignore-submodules=all", "--", "."], &[], None, deadline).ok()?;
     let mut out = Vec::new();
     let mut skip_next = false;
@@ -403,38 +498,36 @@ fn omitted_now(folder: &Path, repo: &Repo, left_out: Vec<Vec<u8>>, deadline: Ins
             skip_next = true;
         }
         if let Some(p) = e.strip_prefix(b"!! ") {
-            out.push(String::from_utf8(p.to_vec()).ok()?);
+            out.push(p.to_vec());
         }
     }
-    for n in left_out {
-        let n = String::from_utf8(n).ok()?;
-        out.push(if repo.rel.is_empty() { n } else { format!("{}/{n}", repo.rel) });
-    }
-    if out.len() > MAX_OMITTED || out.iter().any(|p| p.contains('\n') || p.is_empty()) {
-        return None;
-    }
-    out.sort();
-    out.dedup();
     Some(out)
 }
 
-/// The omitted list a checkpoint commit records (see [`omitted_now`]). None: not known (a checkpoint from before
-/// coool 0.8.2, or one that couldn't tell).
-pub fn omitted_of(repo: &Repo, commit: &str) -> Option<Vec<String>> {
-    let raw = git(&repo.top, &["cat-file", "commit", commit], &[], None, soon()).ok()?;
-    let s = String::from_utf8(raw).ok()?;
-    let (_, msg) = s.split_once("\n\n")?;
-    let (_, rest) = msg.split_once("\n\n")?;
-    let rest = rest.strip_prefix("omitted:")?;
-    if rest.starts_with(" unknown") {
-        return None;
+/// The omitted list of a snapshot: the ignored names, and `left_out` (relative to the chat's folder) from the top.
+fn omitted_list(repo: &Repo, ignored: Vec<Vec<u8>>, left_out: Vec<Vec<u8>>) -> Omitted {
+    let mut all = ignored;
+    for n in left_out {
+        all.push(if repo.rel.is_empty() {
+            n
+        } else {
+            let mut p = repo.rel.as_bytes().to_vec();
+            p.push(b'/');
+            p.extend_from_slice(&n);
+            p
+        });
     }
-    Some(rest.lines().filter(|l| !l.is_empty()).map(str::to_string).collect())
+    Omitted::new(all)
 }
 
-/// Whether `path` (from the top) is covered by an omitted list: the path itself or a folder above it.
-pub fn covered(omitted: &[String], path: &str) -> bool {
-    omitted.iter().any(|o| o == path || (o.ends_with('/') && path.starts_with(o.as_str())))
+/// The omitted list a checkpoint commit records ([`Omitted`]). None: not known (a checkpoint from before coool 0.8.2,
+/// or one that couldn't tell).
+pub fn omitted_of(repo: &Repo, commit: &str) -> Option<Omitted> {
+    let raw = git(&repo.top, &["cat-file", "commit", commit], &[], None, soon()).ok()?;
+    let at = raw.windows(2).position(|w| w == b"\n\n")? + 2;
+    let msg = &raw[at..];
+    let at = msg.windows(2).position(|w| w == b"\n\n")? + 2;
+    Omitted::decode(&msg[at..])
 }
 
 /// Whether a start snapshot that finished at `finished` (epoch ms) is late: the chat's events since the prompt
@@ -508,17 +601,29 @@ pub struct TurnSnaps {
 /// How far before the transcript's time of a prompt its start snapshot may be (the app sees the prompt first).
 const START_SLACK: u64 = 30_000;
 
-/// The snapshots of each turn (`turns`: the prompts' times, oldest first). A turn's start is the start snapshot
-/// nearest its prompt (from a little before it up to the next prompt); its end, the last end snapshot before the
-/// next prompt. A turn without a start snapshot of its own, or whose start snapshot was late, has no start: the
-/// previous turn's end is no stand-in (the person may have changed files between the turns).
+/// The snapshots of each turn (`turns`: the prompts' times, oldest first). Each start snapshot belongs to exactly one
+/// turn: of the turns whose window holds it (from a little before the prompt, never before the previous prompt, up to
+/// the next prompt), the one whose prompt is nearest (a tie: the prompt at or before it). A turn's start is the
+/// nearest start snapshot it owns; its end, the last end snapshot before the next prompt. A turn without a start
+/// snapshot of its own, or whose start snapshot was late, has no start: neither the previous turn's end nor another
+/// turn's start is a stand-in (the person may have changed files between the turns).
 pub fn match_turns(turns: &[u64], snaps: &[Snap]) -> Vec<TurnSnaps> {
+    let window = |i: usize| {
+        let t = turns[i];
+        let prev = if i == 0 { 0 } else { turns[i - 1] };
+        (t.saturating_sub(START_SLACK).max(prev), turns.get(i + 1).copied().unwrap_or(u64::MAX))
+    };
+    // Each start snapshot's one turn.
+    let owner = |s: &Snap| -> Option<usize> {
+        (0..turns.len()).filter(|&i| {
+            let (lo, hi) = window(i);
+            s.ts >= lo && s.ts < hi
+        }).min_by_key(|&i| (s.ts.abs_diff(turns[i]), turns[i] > s.ts))
+    };
     let mut out: Vec<TurnSnaps> = Vec::with_capacity(turns.len());
     for (i, &t) in turns.iter().enumerate() {
-        let next = turns.get(i + 1).copied().unwrap_or(u64::MAX);
-        let prev = if i == 0 { 0 } else { turns[i - 1] };
-        let lo = t.saturating_sub(START_SLACK).max(prev);
-        let start = snaps.iter().filter(|s| matches!(s.kind, Kind::Start | Kind::Late) && s.ts >= lo && s.ts < next).min_by_key(|s| s.ts.abs_diff(t)).cloned();
+        let next = window(i).1;
+        let start = snaps.iter().filter(|s| matches!(s.kind, Kind::Start | Kind::Late) && owner(s) == Some(i)).min_by_key(|s| s.ts.abs_diff(t)).cloned();
         let end = snaps.iter().filter(|s| s.kind == Kind::End && s.ts >= t.min(start.as_ref().map_or(t, |s| s.ts)) && s.ts < next).next_back().cloned();
         let late = start.as_ref().is_some_and(|s| s.kind == Kind::Late);
         out.push(TurnSnaps { start: start.filter(|_| !late), end, late });
@@ -555,13 +660,14 @@ pub fn diff_trees(repo: &Repo, a: &str, b: &str) -> Result<Vec<Delta>, GitErr> {
     Ok(v)
 }
 
-/// (mode, blob id) of each of `paths` (from the top) that is in `tree`.
-pub fn entries(repo: &Repo, tree: &str, paths: &[&str]) -> HashMap<String, (String, String)> {
+/// (mode, blob id) of each of `paths` (from the top) that is in `tree`. Err: git couldn't say (never read as "not
+/// there": a path missing from the answer is one the tree doesn't have).
+pub fn entries(repo: &Repo, tree: &str, paths: &[&str]) -> Result<HashMap<String, (String, String)>, GitErr> {
     let mut out = HashMap::new();
     for chunk in paths.chunks(500) {
         let mut args = vec!["ls-tree", "-r", "-z", tree, "--"];
         args.extend(chunk.iter().copied());
-        let Ok(o) = git(&repo.top, &args, &[("GIT_LITERAL_PATHSPECS", "1")], None, soon()) else { continue };
+        let o = git(&repo.top, &args, &[("GIT_LITERAL_PATHSPECS", "1")], None, soon())?;
         for line in o.split(|&c| c == 0).filter(|x| !x.is_empty()) {
             // A name that isn't UTF-8 is never taken for the path it reads like.
             let Ok(s) = std::str::from_utf8(line) else { continue };
@@ -572,7 +678,7 @@ pub fn entries(repo: &Repo, tree: &str, paths: &[&str]) -> HashMap<String, (Stri
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// The tree of a checkpoint commit.

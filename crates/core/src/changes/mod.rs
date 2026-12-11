@@ -255,6 +255,16 @@ pub struct Rewound {
     /// The snapshot of the files right before Undo (so what Undo replaced can be recovered too).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo_before: Option<String>,
+    /// Each path's `done` says what the rewind really did to it (from coool 0.8.2): Undo acts only on paths it wrote or
+    /// moved to the Trash. False in a record written before (Undo then checks each path's content instead).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outcomes: bool,
+    /// Where the conversation was cut (while `pending`, what tells whether the agent took the cut): Claude Code's
+    /// message it resumed at and the prompt it dropped; Codex's turn it reverted before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_prompt: Option<String>,
 }
 
 /// One path a rewind set out to change: "write" (back to how it was) or "trash" (made after the checkpoint).
@@ -263,6 +273,11 @@ pub struct RewoundPath {
     /// From the repository's top.
     pub path: String,
     pub action: String,
+    /// What the rewind really did ([`Rewound::outcomes`]): "started" (it began on it and stopped before it could
+    /// note the end: unknown), "written", "trashed", "already" (it held that already), "left" (changed meanwhile, or
+    /// coool doesn't touch it), "failed". None: not reached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done: Option<String>,
 }
 
 impl Rewound {
