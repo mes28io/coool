@@ -1270,7 +1270,10 @@ impl Chat {
     fn launch_acp(flavor: acp::Flavor, opts: &ChatOptions, mcp: &[McpServer], exe: Option<&std::path::Path>) -> std::result::Result<(Box<dyn Backend>, String, Vec<String>, Vec<(String, String)>), Unsupported> {
         // The wall checks `--cwd` against the folder as it resolves it.
         let cwd = std::fs::canonicalize(&opts.cwd).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| opts.cwd.clone());
-        let port = acp::free_port();
+        // OpenCode's server listens on one of coool's chat ports, all of which every command wall denies; none free, no
+        // chat (APP_SPEC "Ladder 3.8").
+        let claim = if flavor == acp::Flavor::OpenCode { Some(acp::walls::claim_port().ok_or(Unsupported { provider: opts.provider, what: acp::walls::NO_CHAT_PORT })?) } else { None };
+        let port = claim.as_ref().map_or(0, acp::walls::PortClaim::port);
         // Never a guessable password: no random bytes from the system, no chat.
         let password = acp::password().map_err(|_| Unsupported { provider: opts.provider, what: "starting without random bytes from the system (for its server password)" })?;
         let mode = opts.permission_mode.as_deref().map(str::trim).unwrap_or("");
@@ -1305,11 +1308,14 @@ impl Chat {
         }
         let mut backend = acp::Acp::new(flavor, opts, mcp);
         if flavor == acp::Flavor::OpenCode {
-            // Every command of every chat is denied this port while the chat lives (`acp::walls::owned_ports`).
-            backend = backend.hold_port(acp::walls::PortClaim::new(port));
+            // Not handed to another chat of this process while this one lives.
+            backend = backend.hold_port(claim);
             backend = if build {
                 let exe = exe.map(std::path::Path::to_path_buf).unwrap_or_default();
-                let run = acp::run::RunServer::start(acp::run::RunConfig { exe, dir: cwd.clone(), deny_ports: vec![port] }).map_err(|_| Unsupported { provider: opts.provider, what: "running commands (coool's run tool couldn't start)" })?;
+                let run = acp::run::RunServer::start(acp::run::RunConfig { exe, dir: cwd.clone() }).map_err(|e| Unsupported {
+                    provider: opts.provider,
+                    what: if e.kind() == std::io::ErrorKind::AddrInUse { acp::walls::NO_CHAT_PORT } else { "running commands (coool's run tool couldn't start)" },
+                })?;
                 backend.build(Some(run))
             } else {
                 backend.plan_only()
@@ -2484,9 +2490,9 @@ mod tests {
         assert!(args[9].parse::<u16>().is_ok_and(|n| n >= 1024) && args.len() == 10, "{args:?}");
         let pw = &env.iter().find(|(k, _)| k == "OPENCODE_SERVER_PASSWORD").unwrap().1;
         assert!(pw.len() == 64 && !args.iter().any(|a| a.contains(pw.as_str())));
-        // Its port is coool's for this whole process while the chat lives: every command of every chat is denied it.
+        // Its port is one of coool's chat ports (every command of every chat is denied them all), held while it lives.
         let plan_port: u16 = args[9].parse().unwrap();
-        assert!(acp::walls::owned_ports().contains(&plan_port));
+        assert!(acp::walls::chat_ports().contains(&plan_port) && acp::walls::owned_ports().contains(&plan_port));
         // The read-only chat refuses build and starts in plan.
         let mut out = Out::default();
         assert!(b.set_permission_mode("build", &mut out).unwrap_err().downcast_ref::<Unsupported>().is_some_and(|u| u.what.starts_with("build mode in a chat started read-only")));
@@ -2520,6 +2526,7 @@ mod tests {
         let (build_port, run_port): (u16, u16) = (args[9].parse().unwrap(), servers[0]["url"].as_str().unwrap()["http://127.0.0.1:".len()..].trim_end_matches("/mcp").parse().unwrap());
         let owned = acp::walls::owned_ports();
         assert!(owned.contains(&plan_port) && owned.contains(&build_port) && owned.contains(&run_port), "{owned:?}");
+        assert!([build_port, run_port].iter().all(|p| acp::walls::chat_ports().contains(p)) && build_port != run_port && build_port != plan_port);
         drop(b);
         let owned = acp::walls::owned_ports();
         assert!(!owned.contains(&build_port) && !owned.contains(&run_port), "{owned:?}");

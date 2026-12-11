@@ -986,7 +986,8 @@ fn dump(evs: &[ChatEvent]) {
 fn real_turns(flavor: Flavor, model: &str) -> (String, String) {
     let tag = if flavor == Flavor::OpenCode { "opencode" } else { "agy" };
     let cwd = real_dir(tag);
-    let l = launch(flavor, &cwd, free_port(), &password().unwrap(), false);
+    let port = walls::claim_port().unwrap();
+    let l = launch(flavor, &cwd, port.port(), &password().unwrap(), false);
     let o = ChatOptions { model: Some(model.into()), ..opts(&cwd) };
     let mut c = Chat::spawn(1, Provider::Codex, &cwd, l.program, &l.args, &l.env, None, Box::new(Acp::new(flavor, &o, &[]))).unwrap();
     let evs = wait_for(&c, "ready", 60, |e| e.iter().any(|e| matches!(&e.kind, ChatEventKind::Ready { model: m, .. } if m == model)));
@@ -1048,7 +1049,8 @@ fn real_turns(flavor: Flavor, model: &str) -> (String, String) {
     wait_for(&c, "the exit", 15, |e| e.iter().any(|e| matches!(e.kind, ChatEventKind::Exited { .. })));
 
     // Loaded again.
-    let l = launch(flavor, &cwd, free_port(), &password().unwrap(), false);
+    let port = walls::claim_port().unwrap();
+    let l = launch(flavor, &cwd, port.port(), &password().unwrap(), false);
     let o = ChatOptions { resume: Some(sid.clone()), ..opts(&cwd) };
     let mut c = Chat::spawn(2, Provider::Codex, &cwd, l.program, &l.args, &l.env, None, Box::new(Acp::new(flavor, &o, &[]))).unwrap();
     let evs = wait_for(&c, "the load", 60, |e| e.iter().any(|e| matches!(e.kind, ChatEventKind::Ready { .. })));
