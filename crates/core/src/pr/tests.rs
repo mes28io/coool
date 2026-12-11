@@ -797,3 +797,56 @@ fn push_settings_cant_widen_a_push() {
     assert_eq!(g(&bare, &["rev-parse", "refs/heads/feat"]), before);
     assert!(!has("refs/heads/secret"));
 }
+
+/// Peer review 3 #8: an apostrophe or an `@` in a password, a token in a query string, a CI log URL with a credential:
+/// none of them reaches the state, a sentence, a check's link, the watcher's notice or the agent's message.
+#[test]
+fn credentials_with_odd_characters_never_show() {
+    for (raw, secret) in [
+        ("fatal: unable to access 'https://me:pa'ss@github.com/o/r/': 403", "pa'ss"),
+        ("https://me:p@ss@github.com/o/r", "p@ss"),
+        ("https://github.com/o/r?access_token=SEKRIT", "SEKRIT"),
+        ("remote: see https://ci.example/run?token=SEKRIT#L3 for details", "SEKRIT"),
+    ] {
+        let r = redact_text(raw);
+        assert!(!r.contains(secret), "{raw} -> {r}");
+        assert!(!redact_url(raw).contains(secret), "{raw} -> {}", redact_url(raw));
+    }
+    assert_eq!(redact_url("https://me:pa'ss@github.com/o/r"), "https://***@github.com/o/r");
+    // A check's log link: a credential in it drops it, a query string goes.
+    let view = VIEW
+        .replace("https://github.com/o/r/actions/runs/1/job/2", "https://ci.example/runs/1?token=SEKRIT#step")
+        .replace("https://circleci.com/x", "https://bot:SEKRIT@circleci.com/x");
+    let p = parse_view(&view).unwrap();
+    assert_eq!(p.checks[0].url.as_deref(), Some("https://ci.example/runs/1#step"));
+    assert_eq!(p.checks[2].url, None);
+    // The agent's message: the PR's own URL and the check links.
+    let mut p = p;
+    p.url = "https://github.com/o/r/pull/12?token=SEKRIT".into();
+    let m = tell_message(&p, &[Notice::ChecksFailed { checks: vec![Check { name: "t".into(), state: "fail".into(), url: Some("https://x:SEKRIT@ci.example/1".into()) }] }]);
+    assert!(!m.contains("SEKRIT"), "{m}");
+    // The watcher's last notice when gh keeps failing.
+    let mut w = Watch::default();
+    let mut last = Step::default();
+    for _ in 0..MAX_FAILS {
+        last = w.on_read(Err("gh: fetching https://me:SEKRIT@github.com/o/r failed"), false);
+    }
+    let n = &last.notices[0];
+    assert!(!n.line().contains("SEKRIT") && !serde_json::to_string(n).unwrap().contains("SEKRIT"), "{n:?}");
+}
+
+/// Peer review 3 #8: a failing commit hook that prints the remote URL (credential and all) doesn't put it in the ship
+/// error.
+#[test]
+fn a_commit_hook_printing_a_credential_is_redacted() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tmp("hookurl");
+    let (work, _bare) = repo(&t);
+    let hook = work.join(".git/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\necho \"cannot reach https://me:pa'ss@github.com/o/r?token=SEKRIT\" >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(work.join("h.txt"), "h").unwrap();
+    g(&work, &["add", "h.txt"]);
+    let e = crate::changes::git::commit(&work, "x").unwrap_err().to_string();
+    assert!(e.contains("cannot reach") && !e.contains("pa'ss") && !e.contains("SEKRIT"), "{e}");
+}

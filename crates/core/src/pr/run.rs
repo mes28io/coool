@@ -67,7 +67,7 @@ fn exec_env(program: &str, dir: &Path, args: &[String], env: &[(&str, &str)], un
                 let _ = ch.kill();
                 let _ = ch.wait();
                 let _ = (ro.join(), re.join());
-                bail!("{program} {} didn't finish within {} s, so it was stopped", args.iter().find(|a| !a.starts_with('-')).map(String::as_str).unwrap_or(""), limit.as_secs());
+                bail!("{}", super::redact_text(&format!("{program} {} didn't finish within {} s, so it was stopped", args.iter().find(|a| !a.starts_with('-') && !a.contains('=')).map(String::as_str).unwrap_or(""), limit.as_secs())));
             }
             None => std::thread::sleep(Duration::from_millis(20)),
         }
@@ -381,7 +381,7 @@ pub fn pr_create(root: &Path, repo: &str, base: &str, head: &str, title: &str, b
         if !o.ok {
             bail!("{}", super::gh_error(&o.stderr));
         }
-        o.stdout.lines().map(str::trim).find(|l| l.starts_with("https://")).map(str::to_string).ok_or_else(|| anyhow!("gh didn't say where the pull request is"))
+        o.stdout.lines().map(str::trim).find(|l| l.starts_with("https://")).map(super::redact_url).ok_or_else(|| anyhow!("gh didn't say where the pull request is"))
     })();
     let _ = std::fs::remove_dir_all(&dir);
     res

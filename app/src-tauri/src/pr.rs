@@ -86,7 +86,7 @@ fn full_state(at: &Path, fresh: bool) -> Res<(RepoState, Option<String>)> {
             s.pr = p;
             Ok((s, None))
         }
-        Err(e) => Ok((s, Some(e.to_string()))),
+        Err(e) => Ok((s, Some(pr::redact_text(&e.to_string())))),
     }
 }
 
@@ -281,7 +281,7 @@ fn watch_loop(app: AppHandle) {
                 app.state::<Arc<Core>>().notifier.on_pr(chat, session.as_deref(), &format!("PR #{}: {}", p.number, lines[0]), &if lines.len() > 1 { format!("{} more · {}", lines.len() - 1, p.title) } else { p.title.clone() });
             }
             let notices = step.notices.iter().map(|n| NoticeView { notice: n.clone(), line: n.line(), actionable: n.actionable() }).collect();
-            let _ = app.emit("pr-watch", WatchEvent { chat, pr, notices, message, wake: step.wake, stopped: ended, error: read.err() });
+            let _ = app.emit("pr-watch", WatchEvent { chat, pr, notices, message, wake: step.wake, stopped: ended, error: read.err().map(|e| pr::redact_text(&e)) });
         }
     }
 }

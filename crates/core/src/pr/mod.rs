@@ -218,33 +218,15 @@ pub fn github_repo(u: &str) -> Option<String> {
     owner_name(&github_parts(u)?.path)
 }
 
-/// `u` with its userinfo (`user:password@`, `token@`) replaced by `***@`, so a credential in a remote URL is never
-/// shown; scp-style `git@host:` (a user name, no secret) stays.
+/// `u` with its userinfo (`user:password@`, `token@`) as `***@` and its query string as `?***`, so a credential in a
+/// remote URL is never shown; scp-style `git@host:` (a user name, no secret) stays ([`crate::util::redact_url`]).
 pub fn redact_url(u: &str) -> String {
-    redact_text(u)
+    crate::util::redact_url(u)
 }
 
-/// Every `scheme://userinfo@` in `s` (a URL inside a message, git's or gh's output) with the userinfo as `***`.
+/// Every URL's userinfo and query string in `s` (a message, git's or gh's output) as `***` ([`crate::util::redact`]).
 pub fn redact_text(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(i) = rest.find("://") {
-        let (head, tail) = rest.split_at(i + 3);
-        out.push_str(head);
-        // The authority: up to the first '/', whitespace or quote.
-        let end = tail.find(|c: char| c == '/' || c.is_whitespace() || matches!(c, '\'' | '"' | '<' | '>' | '`')).unwrap_or(tail.len());
-        let auth = &tail[..end];
-        match auth.rfind('@') {
-            Some(at) => {
-                out.push_str("***");
-                out.push_str(&auth[at..]);
-            }
-            None => out.push_str(auth),
-        }
-        rest = &tail[end..];
-    }
-    out.push_str(rest);
-    out
+    crate::util::redact(s)
 }
 
 /// A `gh-resolved` value or a typed "owner/name": Some when it is one.
@@ -678,9 +660,21 @@ struct RawView {
     comments: Vec<serde_json::Value>,
 }
 
+/// A check's log link as the page and the agent may get it: https only, no credential (a link carrying userinfo is
+/// dropped), no query string (cut: tokens travel there), nothing odd in it.
 fn safe_url(u: Option<&str>) -> Option<String> {
     let u = u?.trim();
-    (u.starts_with("https://") && u.len() < 600 && !u.chars().any(|c| c.is_whitespace() || c.is_control() || c == '<' || c == '>' || c == '`')).then(|| u.to_string())
+    if !(u.starts_with("https://") && u.len() < 600 && !u.chars().any(|c| c.is_whitespace() || c.is_control() || c == '<' || c == '>' || c == '`')) {
+        return None;
+    }
+    let rest = &u["https://".len()..];
+    if rest[..rest.find('/').unwrap_or(rest.len())].contains('@') {
+        return None;
+    }
+    Some(match u.find('?') {
+        Some(q) => format!("{}{}", &u[..q], u[q..].find('#').map(|f| &u[q + f..]).unwrap_or("")),
+        None => u.to_string(),
+    })
 }
 
 fn one_line(s: &str, max: usize) -> String {
@@ -746,7 +740,7 @@ pub fn parse_view(json: &str) -> anyhow::Result<PrInfo> {
     };
     Ok(PrInfo {
         number: r.number,
-        url: r.url,
+        url: redact_url(&r.url),
         state: r.state.to_ascii_lowercase(),
         draft: r.is_draft,
         title: one_line(&r.title, 300),
@@ -805,7 +799,7 @@ impl Notice {
             Notice::Conflicted => "It has conflicts with its base branch".into(),
             Notice::Merged => "Merged".into(),
             Notice::Closed => "Closed without merging".into(),
-            Notice::Unreadable { error } => format!("coool stopped watching it: {}", one_line(error, 160)),
+            Notice::Unreadable { error } => format!("coool stopped watching it: {}", one_line(&redact_text(error), 160)),
         }
     }
     /// Worth a notification and a Tell the agent button.
@@ -856,7 +850,7 @@ impl Watch {
                 self.fails += 1;
                 if self.fails >= MAX_FAILS {
                     self.stopped = true;
-                    return Step { notices: vec![Notice::Unreadable { error: e.to_string() }], next: None, wake: None };
+                    return Step { notices: vec![Notice::Unreadable { error: redact_text(e) }], next: None, wake: None };
                 }
                 let d = EVERY.saturating_mul(1 << self.fails.min(5)).min(MAX_DELAY);
                 return Step { notices: vec![], next: Some(d), wake: None };
@@ -945,5 +939,6 @@ pub fn tell_message(pr: &PrInfo, notices: &[Notice]) -> String {
             _ => {}
         }
     }
-    parts.join("\n\n")
+    // No credential reaches the agent: not in the PR's URL, a check's link or a URL inside quoted text.
+    redact_text(&parts.join("\n\n"))
 }
