@@ -1432,17 +1432,21 @@ fn an_acp_chats_rewind_holds_protected_paths() {
     r.put("AGENTS.md", "n1\n");
     r.put("deep/CLAUDE.md", "d1\n");
     r.put("myhooks/post-checkout", "h1\n");
-    r.git(&["add", "-A"]);
+    // A nested repository whose hooks folder lies outside it, in the project (final review, finding 7).
+    r.put("vendor/hooks/pre-commit", "v1\n");
+    r.git(&["init", "-q", "vendor/lib"]);
+    r.git(&["-C", "vendor/lib", "config", "core.hooksPath", "../hooks"]);
+    r.git(&["add", "a.rs", "AGENTS.md", "deep", "myhooks", "vendor/hooks"]);
     r.git(&["commit", "-qm", "base"]);
     let s = r.snap(key, Kind::Start, 1000);
-    for (p, v) in [("a.rs", "x2\n"), ("AGENTS.md", "n2\n"), ("deep/CLAUDE.md", "d2\n"), ("myhooks/post-checkout", "h2\n")] {
+    for (p, v) in [("a.rs", "x2\n"), ("AGENTS.md", "n2\n"), ("deep/CLAUDE.md", "d2\n"), ("myhooks/post-checkout", "h2\n"), ("vendor/hooks/pre-commit", "v2\n")] {
         r.put(p, v);
     }
     let e = r.snap(key, Kind::End, 2000);
     let before = r.snap(key, Kind::Rewind, 3000);
     let repo = repo_of(&r.dir).unwrap();
     let held = Held::new(&r.dir);
-    let protected = ["AGENTS.md", "deep/CLAUDE.md", "myhooks/post-checkout"];
+    let protected = ["AGENTS.md", "deep/CLAUDE.md", "myhooks/post-checkout", "vendor/hooks/pre-commit"];
     // Preview.
     let shown = plan_held(&repo, &s.commit, &before.tree, &[e.tree.as_str()], &[], Some(&held)).unwrap();
     for p in protected {
@@ -1464,6 +1468,7 @@ fn an_acp_chats_rewind_holds_protected_paths() {
     assert_eq!(r.read("a.rs").as_deref(), Some("x1\n"));
     assert_eq!(r.read("AGENTS.md").as_deref(), Some("n2\n"));
     assert_eq!(r.read("myhooks/post-checkout").as_deref(), Some("h2\n"));
+    assert_eq!(r.read("vendor/hooks/pre-commit").as_deref(), Some("v2\n"));
     // Undo: a record that lists the protected paths as written (a Claude-style rewind) leaves them too.
     r.put("a.rs", "x2\n");
     let done = rs(&repo, &r.dir, &s.tree, &before.tree, &unheld, &tr);
@@ -1474,25 +1479,34 @@ fn an_acp_chats_rewind_holds_protected_paths() {
     assert!(!u.retry);
     assert_eq!(r.read("a.rs").as_deref(), Some("x2\n"));
     assert_eq!(r.read("AGENTS.md").as_deref(), Some("n1\n"), "held by the ACP Undo");
+    assert_eq!(r.read("vendor/hooks/pre-commit").as_deref(), Some("v1\n"), "held by the ACP Undo");
     // Claude's Undo puts it back.
     let u = ud(&repo, &r.dir, &before.tree, &s.tree, Some(&paths.into_iter().filter(|p| p.path == "AGENTS.md").collect::<Vec<_>>()), &tr);
     assert_eq!(u.written, vec!["AGENTS.md".to_string()], "{u:?}");
     assert_eq!(r.read("AGENTS.md").as_deref(), Some("n2\n"));
 }
 
-/// The command wall's temp folders (`.coool-tmp/`, in the project's `info/exclude`) are never in a checkpoint.
+/// The command wall's temp folders (`.coool-tmp`) are never in a checkpoint: skipped by coool's own filter, and
+/// ignored by git through coool's `.gitignore` in it (nothing in `.git` written).
 #[test]
 fn the_command_temp_folder_is_never_in_a_checkpoint() {
     let r = Repo0::new("work-tmp");
     r.put("a.rs", "a1\n");
     r.git(&["add", "-A"]);
     r.git(&["commit", "-qm", "base"]);
-    std::fs::create_dir_all(r.dir.join(".git/info")).unwrap();
-    std::fs::write(r.dir.join(".git/info/exclude"), "# coool: each command's temp folder\n.coool-tmp/\n").unwrap();
-    r.put(".coool-tmp/0123abcd/cache/pip/x.whl", "WORK-TMP-CONTENT\n");
+    // No ignore at all: coool's filter alone.
+    r.put(".coool-tmp/0123456789abcdef/cache/pip/x.whl", "WORK-TMP-CONTENT\n");
     r.put("a.rs", "a2\n");
-    let s = r.snap("opencode:work", Kind::Start, 1000);
-    let tree = r.git(&["ls-tree", "-r", "--name-only", &s.tree]);
-    assert!(!tree.contains(".coool-tmp") && !has_blob(&r, "WORK-TMP-CONTENT\n"), "{tree}");
+    for (key, at) in [("opencode:work", 1000), ("claude:work", 1500)] {
+        let s = r.snap(key, Kind::Start, at);
+        let tree = r.git(&["ls-tree", "-r", "--name-only", &s.tree]);
+        assert!(!tree.contains(".coool-tmp") && !has_blob(&r, "WORK-TMP-CONTENT\n"), "{tree}");
+        let o = omitted_of(&repo_of(&r.dir).unwrap(), &s.commit).unwrap();
+        assert_ne!(o.there_then(".coool-tmp/0123456789abcdef/cache/pip/x.whl"), Some(true), "not listed as not covered");
+    }
+    // coool's `.gitignore`: git ignores it by itself.
+    r.put(".coool-tmp/.gitignore", &crate::chat::walls::work_tmp_gitignore());
     assert!(r.git(&["status", "--porcelain", "--untracked-files=all"]).lines().all(|l| !l.contains(".coool-tmp")));
+    assert!(!r.dir.join(".git/info/exclude").exists() || !std::fs::read_to_string(r.dir.join(".git/info/exclude")).unwrap().contains("coool"));
+    assert!(crate::chat::walls::in_work_tmp("?? .coool-tmp/") && crate::chat::walls::in_work_tmp("? sub/.coool-tmp/x") && !crate::chat::walls::in_work_tmp("?? coool-tmp/x"));
 }

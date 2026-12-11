@@ -642,9 +642,13 @@ pub fn write_tree(folder: &Path, repo: &Repo, lim: &Limits, deadline: Instant, a
                 skip_next = true;
             }
             if let Some(p) = r.strip_prefix(b"!! ") {
-                omitted.push(p.to_vec());
+                if !crate::chat::walls::in_work_tmp(&String::from_utf8_lossy(p)) {
+                    omitted.push(p.to_vec());
+                }
             } else if let Some(p) = r.strip_prefix(b"?? ") {
-                if p.ends_with(b"/") || (acp && is_secret(p)) {
+                if crate::chat::walls::in_work_tmp(&String::from_utf8_lossy(p)) {
+                    // The command wall's temp folders (git ignores them by their own `.gitignore`; skipped here too).
+                } else if p.ends_with(b"/") || (acp && is_secret(p)) {
                     // A folder git doesn't go into (another repository); an ACP chat's secret-named file.
                     omitted.push(p.to_vec());
                 } else {

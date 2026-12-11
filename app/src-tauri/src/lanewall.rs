@@ -939,10 +939,10 @@ pub fn acp_reads(home: &str, program: &str) -> String {
     s
 }
 
-/// The ACP form is off where OpenCode chats are ([`coool_core::model::Provider::enabled`]): a release build refuses it
-/// even from a direct caller.
+/// The ACP form is off where OpenCode chats are ([`coool_core::model::Provider::enabled`]: on unless
+/// `COOOL_ACP_CHATS=0`), even for a direct caller.
 pub fn acp_gate(enabled: bool) -> Result<(), String> {
-    if enabled { Ok(()) } else { Err("coool lane wall: OpenCode chats are off in this build".into()) }
+    if enabled { Ok(()) } else { Err("coool lane wall: OpenCode chats are switched off (COOOL_ACP_CHATS=0)".into()) }
 }
 
 /// Whether file descriptor `fd` is a pipe or a socket (an OpenCode chat's stdin: the protocol's requests, never a
@@ -1181,17 +1181,19 @@ pub struct CommandPlan {
 /// The folder in a project holding each command's temp folder ([`CommandPlan::work`]). Inside the project, every name
 /// made there passes the project's protected and secret-name rules, so its folders may be removed and renamed (a
 /// package manager's temp folders) without a tree from outside being moved in. coool makes it (never a symlink: the
-/// command can't replace it), adds it to the repository's `info/exclude`, and removes each command's folder after.
+/// command can't replace it), marks it with its own `.gitignore` (git ignores it by itself), and removes each command's folder after,
+/// inside the wall.
 pub const WORK_TMP: &str = coool_core::chat::walls::WORK_TMP;
 
 /// What the command wall adds to the lane profile: no TCP connection to any of coool's chat ports
 /// ([`coool_core::chat::walls::chat_ports`], where every chat's servers listen: each `run` server and OpenCode server,
 /// in the app or the chat host, open now or later) at any address (`*`: 127.0.0.1, `localhost`, 0.0.0.0, `::1`, this
-/// Mac's other addresses; another host's same port too, which costs nothing). The rest of the network stays open.
+/// Mac's other addresses; another host's same port too, which costs nothing), and no listening on them at any address
+/// (a command holding them all would keep every chat from starting). The rest of the network stays open.
 pub fn command_rules() -> String {
-    let mut s = String::from("\n;; A command of an OpenCode chat: never any chat's servers (coool's run servers, OpenCode's servers), all on coool's chat ports.\n");
+    let mut s = String::from("\n;; A command of an OpenCode chat: never any chat's servers (coool's run servers, OpenCode's servers), all on coool's chat ports, nor\n;; those ports taken.\n");
     for p in coool_core::chat::walls::chat_ports() {
-        s.push_str(&format!("(deny network-outbound (remote ip \"*:{p}\"))\n"));
+        s.push_str(&format!("(deny network-outbound (remote ip \"*:{p}\"))\n(deny network-bind (local ip \"*:{p}\"))\n"));
     }
     s
 }
@@ -1233,7 +1235,15 @@ pub fn command_plan(args: &[String], home: &Path, tmp: &Path) -> Result<CommandP
     prof.push_str(&command_rules());
     let top = format!("{dir}/{WORK_TMP}");
     let (Some(top_lit), Some(top_sub)) = (lit(&top), sub(&top)) else { return Err(format!("coool command wall: {dir} can't be written into the sandbox profile")) };
-    prof.push_str(&format!("\n;; The commands' temp folders: the folder holding them never replaced, removed or renamed; sockets there allowed.\n(deny file-write* {top_lit})\n(allow network-outbound (remote unix-socket {top_sub}))\n"));
+    let Some(ignore_lit) = lit(&format!("{top}/.gitignore")) else { return Err(format!("coool command wall: {dir} can't be written into the sandbox profile")) };
+    prof.push_str(&format!("\n;; The commands' temp folders: the folder holding them, and coool's mark in it, never replaced, removed, renamed or\n;; changed; sockets there allowed.\n(deny file-write* {top_lit} {ignore_lit})\n(allow network-outbound (remote unix-socket {top_sub}))\n"));
+    // pip copies certifi's bundle to `$TMPDIR/tmp<8>cacert.pem` (Python's tempfile) and removes it again; its name is a
+    // secret's (`*.pem`), so without this it stays behind in every command's temp folder (checked in the sandbox Mac).
+    // Removing exactly that, directly in one of coool's temp folders, and nothing else.
+    let n = crate::view3d::wall::levels(depth(&top));
+    let hex = "[0-9a-f]".repeat(16);
+    let py = "[a-z0-9_]".repeat(8);
+    prof.push_str(&format!(";; pip's temporary copy of certifi's bundle, removed again.\n(allow file-write-unlink (require-all {top_sub} (vnode-type REGULAR-FILE) (regex #\"^{n}/{hex}/tmp{py}cacert[.]pem$\")))\n"));
     let work = PathBuf::from(format!("{top}/{}", crate::setupwall::random_hex(8)?));
     let a: Vec<OsString> = vec!["-p".into(), prof.into(), "/bin/sh".into(), "-c".into(), OsString::from(*command)];
     Ok(CommandPlan { cwd: PathBuf::from(&dir), args: a, spec, work })
@@ -1241,9 +1251,6 @@ pub fn command_plan(args: &[String], home: &Path, tmp: &Path) -> Result<CommandP
 
 /// The most folders a profile guards one by one ([`project_guards`]); more, and every folder in the project is.
 pub const MAX_GUARDED: usize = 4000;
-
-/// The most nested repositories a wall asks git about; past them, each one's `.git` is sealed.
-pub const MAX_NESTED_REPOS: usize = 64;
 
 /// What an OpenCode chat's walls keep in a project ([`project_guards`]).
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -1269,28 +1276,10 @@ pub fn project_guards(dir: &str) -> Result<Guards, String> {
     use coool_core::chat::walls;
     let d = Path::new(dir);
     let s = |p: &PathBuf| p.to_string_lossy().into_owned();
-    let mut keep: Vec<PathBuf> = Vec::new();
-    let mut g = Guards::default();
-    if let Some(r) = walls::repo(d, d, false) {
-        keep.extend(r.keep);
-        g.git_dirs.extend(r.git_dirs.iter().map(s));
-    }
-    let (mut found, complete) = walls::protected_paths(d, &keep);
-    let nested: Vec<PathBuf> = found.iter().filter(|f| walls::fold(&f.file_name().unwrap_or_default().to_string_lossy()) == ".git" && f.parent() != Some(d)).cloned().collect();
-    for (i, n) in nested.iter().enumerate() {
-        let repo = if i < MAX_NESTED_REPOS { n.parent().and_then(|p| walls::repo(p, d, true)) } else { None };
-        match repo {
-            Some(r) => {
-                found.extend(r.keep.iter().cloned());
-                keep.extend(r.keep);
-                g.git_dirs.extend(r.git_dirs.iter().map(s));
-            }
-            None => g.sealed.push(s(n)),
-        }
-    }
-    keep.sort();
-    keep.dedup();
-    g.protect = keep.iter().map(s).collect();
+    // The one enumeration of the project's repositories (an ACP chat's rewind holds the same paths).
+    let k = walls::repo_keeps(d);
+    let (found, complete) = (k.found, k.complete);
+    let mut g = Guards { git_dirs: k.git_dirs.iter().map(s).collect(), sealed: k.sealed.iter().map(s).collect(), protect: k.keep.iter().map(s).collect(), ..Guards::default() };
     if g.protect.iter().chain(&g.sealed).any(|h| sub(h).is_none()) {
         return Err(format!("coool wall: a git hooks path or repository in {dir} can't be written into the sandbox profile"));
     }
@@ -1323,36 +1312,54 @@ pub fn command_env(parent: impl Iterator<Item = (OsString, OsString)>, p: &Comma
 /// removes it: past the longest a command may run (600 s).
 const WORK_STALE: std::time::Duration = std::time::Duration::from_secs(20 * 60);
 
-/// Makes the command's temp folder ([`CommandPlan::work`]), from coool's side before the wall: `<dir>/.coool-tmp`
-/// made if missing (0700), refused unless it is a real folder of this user (never a symlink); left-behind command
-/// folders older than [`WORK_STALE`] removed; `.coool-tmp/` added once to the repository's `info/exclude` (so git,
-/// the checkpoints and the Git panel never see it); then the command's own folder, made new.
+/// Whether `name` is one of coool's own command temp folder names ([`command_plan`]: 16 lowercase hex digits).
+pub fn work_name(name: &str) -> bool {
+    name.len() == 16 && name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Makes the command's temp folder ([`CommandPlan::work`]), from coool's side before the wall. `<dir>/.coool-tmp` is
+/// made if missing (0700, then its `.gitignore`: coool's mark and `*`, so git ignores the folder by itself; made new,
+/// never through a link); one already there is used only if it is a real folder of this user holding exactly that
+/// mark, else nothing runs. Left-behind command folders (coool's names only, older than [`WORK_STALE`]) are removed
+/// inside the command's own wall ([`remove_in_wall`]). Then the command's own folder, made new.
 pub fn prepare_work(p: &CommandPlan) -> Result<(), String> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    use std::io::Write as _;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
     let top = p.cwd.join(WORK_TMP);
+    let mark = top.join(".gitignore");
     let me = unsafe { libc::getuid() };
     let real = |m: &std::fs::Metadata| m.file_type().is_dir() && m.uid() == me;
+    let theirs = || format!("coool command wall: {} isn't coool's (a folder of yours with coool's mark in it); not running the command. Move it away and run the command again.", top.display());
     match std::fs::symlink_metadata(&top) {
-        Ok(m) if real(&m) => {}
-        Ok(_) => return Err(format!("coool command wall: {} isn't a folder of yours (a link or a file?); not running the command", top.display())),
+        Ok(m) if real(&m) => {
+            let ok = std::fs::symlink_metadata(&mark).is_ok_and(|m| m.file_type().is_file() && m.uid() == me)
+                && std::fs::read_to_string(&mark).is_ok_and(|t| t == coool_core::chat::walls::work_tmp_gitignore());
+            if !ok {
+                return Err(theirs());
+            }
+        }
+        Ok(_) => return Err(theirs()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             std::fs::DirBuilder::new().mode(0o700).create(&top).map_err(|e| format!("coool command wall: {}: {e}", top.display()))?;
             if !std::fs::symlink_metadata(&top).is_ok_and(|m| real(&m)) {
                 return Err(format!("coool command wall: {} changed while it was made; not running the command", top.display()));
             }
+            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).custom_flags(libc::O_NOFOLLOW).mode(0o600).open(&mark).map_err(|e| format!("coool command wall: {}: {e}", mark.display()))?;
+            f.write_all(coool_core::chat::walls::work_tmp_gitignore().as_bytes()).map_err(|e| format!("coool command wall: {}: {e}", mark.display()))?;
         }
         Err(e) => return Err(format!("coool command wall: {}: {e}", top.display())),
     }
     if let Ok(rd) = std::fs::read_dir(&top) {
         for e in rd.flatten() {
+            if !work_name(&e.file_name().to_string_lossy()) {
+                continue;
+            }
             let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
             if m.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > WORK_STALE) {
-                // Never followed: a link is removed itself (`remove_dir_all` doesn't follow one either).
-                let _ = if m.file_type().is_dir() { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) };
+                remove_in_wall(p, &e.path());
             }
         }
     }
-    exclude_work(&p.cwd);
     std::fs::DirBuilder::new().mode(0o700).create(&p.work).map_err(|e| format!("coool command wall: {}: {e}", p.work.display()))?;
     if canonical(&p.work) != canonical(&p.cwd).join(WORK_TMP).join(p.work.file_name().unwrap_or_default()) {
         let _ = std::fs::remove_dir(&p.work);
@@ -1361,33 +1368,32 @@ pub fn prepare_work(p: &CommandPlan) -> Result<(), String> {
     Ok(())
 }
 
-/// Removes the command's temp folder (best effort; a link in its place is removed, never followed).
-pub fn remove_work(p: &CommandPlan) {
-    let _ = std::fs::remove_dir_all(&p.work);
+/// Removes `path` (a command temp folder, by its exact path) inside the command's own wall: `/bin/rm -rf` under the
+/// same profile, so nothing the command itself couldn't remove goes (a protected file moved in stays). Best effort:
+/// what the wall refuses is left.
+pub fn remove_in_wall(p: &CommandPlan, path: &Path) {
+    if !Path::new(SANDBOX_EXEC).exists() || p.args.len() < 2 {
+        return;
+    }
+    let _ = std::process::Command::new(SANDBOX_EXEC)
+        .arg("-p")
+        .arg(&p.args[1])
+        .arg("/bin/rm")
+        .arg("-rf")
+        .arg("--")
+        .arg(path)
+        .current_dir(&p.cwd)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
 }
 
-/// Adds `.coool-tmp/` to the repository's `info/exclude` when `dir` is in a git repository (once).
-pub fn exclude_work(dir: &Path) {
-    let Some(git) = ["/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git"].into_iter().find(|g| Path::new(g).exists()) else { return };
-    let out = std::process::Command::new(git).arg("-C").arg(dir).args(["-c", "core.fsmonitor=false", "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]).env("GIT_TERMINAL_PROMPT", "0").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output();
-    let Ok(out) = out else { return };
-    if !out.status.success() {
-        return;
-    }
-    let path = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-    if path.as_os_str().is_empty() {
-        return;
-    }
-    let line = format!("{WORK_TMP}/");
-    let had = std::fs::read_to_string(&path).unwrap_or_default();
-    if had.lines().any(|l| l.trim() == line) {
-        return;
-    }
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let sep = if had.is_empty() || had.ends_with('\n') { "" } else { "\n" };
-    let _ = std::fs::OpenOptions::new().create(true).append(true).open(&path).and_then(|mut f| std::io::Write::write_all(&mut f, format!("{sep}# coool: each command's temp folder\n{line}\n").as_bytes()));
+/// Removes the command's temp folder, inside its wall ([`remove_in_wall`]).
+pub fn remove_work(p: &CommandPlan) {
+    remove_in_wall(p, &p.work);
 }
 
 /// `coool --coool-command-wall …`: runs one command of an OpenCode build chat inside the command wall and waits for
@@ -1881,6 +1887,40 @@ x() { l=$1; shift; if "$@" >/dev/null 2>&1; then echo "$l ok"; else echo "$l den
         }
         for bad in [a(&["write", fx.proj.to_str().unwrap(), "opencode"]), a(&["read-only", fx.proj.to_str().unwrap()]), a(&["read-only", fx.proj.to_str().unwrap(), "--"]), a(&["read-only", "relative/dir", "opencode"]), a(&["read-only", "/definitely/not/here", "opencode"]), a(&[])] {
             assert!(plan(&bad, home, &fx.tmp).is_err(), "{bad:?}");
+        }
+    }
+
+    /// APP_SPEC "Ladder 3.10": the chats' gate is OpenCode's ACP form only. It is open unless `COOOL_ACP_CHATS=0`;
+    /// the ordinary `opencode run` / `agy -p` lanes never consult it; Antigravity has no ACP form at all.
+    #[test]
+    fn the_chats_gate_is_opencodes_acp_form_only() {
+        use coool_core::model::Provider;
+        let off = std::env::var("COOOL_ACP_CHATS").as_deref() == Ok("0");
+        assert_eq!(acp_gate(Provider::OpenCode.enabled()).is_ok(), !off);
+        assert!(!Provider::Antigravity.enabled());
+        let fx = Fx::new("gate");
+        fx.stub(Tool::Opencode, "true");
+        fx.stub(Tool::Antigravity, "true");
+        let dir = fx.proj.to_str().unwrap();
+        let go = |mode: &str, rest: &[&str]| {
+            let mut v = vec![mode, dir, "--"];
+            v.extend(rest);
+            plan(&a(&v), &fx.home, &fx.tmp)
+        };
+        // The lanes: no ACP rules, so the gate is never asked (it is checked only where `acp` is set).
+        for lane in [
+            vec!["opencode", "run", "-m", "opencode-go/glm-5.2", "--dir", dir, "--agent", "plan", "--format", "default", "Review it."],
+            vec!["opencode", "run", "-m", "opencode-go/deepseek-v4-pro", "--dir", dir, "--agent", "build", "--format", "default", "Write it."],
+            vec!["agy", "-p", "Write the parser.", "--model", "gemini-4-hydrogen-low", "--mode", "accept-edits", "--output-format", "text"],
+        ] {
+            assert_eq!(go("workspace-write", &lane).unwrap_or_else(|e| panic!("{lane:?}: {e}")).acp, None, "{lane:?}");
+        }
+        // OpenCode's chat form is the gated one; Antigravity's has no walled form in either mode.
+        assert_eq!(go("read-only", &["opencode", "acp", "--cwd", dir, "--port", "45123"]).unwrap().acp, Some(45123));
+        for mode in ["read-only", "workspace-write"] {
+            for agy in [vec!["agy", "acp"], vec!["agy", "acp", "--cwd", dir, "--port", "45123"], vec!["agy", "--acp"]] {
+                assert!(go(mode, &agy).is_err(), "{mode} {agy:?}");
+            }
         }
     }
 
@@ -2737,7 +2777,7 @@ r opencode-config "$H/.config/opencode/opencode.json"
         std::os::unix::fs::symlink(&fx.proj, &alias).unwrap();
         let p = go("read-only", &["opencode", "acp", "--cwd", alias.to_str().unwrap(), "--port", "45124"]).unwrap();
         assert_eq!(p.args[3..].iter().map(|x| x.to_string_lossy().into_owned()).collect::<Vec<_>>(), a(&["acp", "--cwd", dir, "--port", "45124"]));
-        // Release builds refuse the form; the gate is checked where it runs.
+        // Where OpenCode chats are switched off the form is refused; the gate is checked where it runs.
         assert!(acp_gate(false).is_err() && acp_gate(true).is_ok());
         // The lane forms carry no ACP rules.
         assert_eq!(go("read-only", &["opencode", "--version"]).unwrap().acp, None);
@@ -2875,7 +2915,12 @@ r opencode-config "$H/.config/opencode/opencode.json"
         let prof = p.args[1].to_string_lossy().into_owned();
         assert!(prof.contains(&command_rules()));
         // The temp folders' folder in the project: never replaced, removed or renamed; each command's a new name in it.
-        assert!(prof.ends_with(&format!("(deny file-write* (literal \"{}/.coool-tmp\"))\n(allow network-outbound (remote unix-socket (subpath \"{}/.coool-tmp\")))\n", p.cwd.display(), p.cwd.display())), "{}", &prof[prof.len().saturating_sub(400)..]);
+        let c = p.cwd.display();
+        let pip = format!("(allow file-write-unlink (require-all (subpath \"{c}/.coool-tmp\") (vnode-type REGULAR-FILE) (regex #\"^{}/{}/tmp{}cacert[.]pem$\")))\n", crate::view3d::wall::levels(depth(&format!("{c}/.coool-tmp"))), "[0-9a-f]".repeat(16), "[a-z0-9_]".repeat(8));
+        assert!(prof.ends_with(&format!("(deny file-write* (literal \"{c}/.coool-tmp\") (literal \"{c}/.coool-tmp/.gitignore\"))\n(allow network-outbound (remote unix-socket (subpath \"{c}/.coool-tmp\")))\n;; pip's temporary copy of certifi's bundle, removed again.\n{pip}")), "{}", &prof[prof.len().saturating_sub(600)..]);
+        for port in [61740, 61803] {
+            assert!(prof.contains(&format!("(deny network-bind (local ip \"*:{port}\"))")));
+        }
         assert_eq!(p.work.parent(), Some(p.cwd.join(".coool-tmp").as_path()));
         assert_ne!(p.work, go(&[dir, "--", "/bin/sh", "-c", "cargo test"]).unwrap().work);
         // Every one of coool's chat ports, at any address; nothing else of the network.
@@ -2990,15 +3035,33 @@ r opencode-config "$H/.config/opencode/opencode.json"
         let (l2, c2) = coool_core::chat::walls::bind_port().unwrap();
         let (denied, later) = (listen(l1), listen(l2));
         assert!(coool_core::chat::walls::chat_ports().contains(&denied) && coool_core::chat::walls::chat_ports().contains(&later));
+        // The same chat port and another one on ::1 too (IPv6, and IPv4-mapped addresses reaching the IPv4 one).
+        let v6 = std::net::TcpListener::bind(("::1", denied)).ok().map(listen);
+        let open6 = std::net::TcpListener::bind("[::1]:0").ok().map(listen);
+        // A chat port nobody holds, and another port: taking the chat port is refused at every address.
+        let free_chat = coool_core::chat::walls::chat_ports().find(|p| std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok() && std::net::TcpListener::bind(("::1", *p)).is_ok()).unwrap();
+        let free_other = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let bind = |label: &str, fam: &str, host: &str, port: u16| format!("x {label} /usr/bin/python3 -I -c \"import socket;s=socket.socket(socket.{fam});s.bind(('{host}',{port}));s.listen(1)\"\n");
         let conn = |label: &str, host: &str, port: u16| format!("x {label} /usr/bin/nc -z -G 3 {host} {port}
 ");
         let script = format!(
-            "{HELPERS}H=\"{h}\"; P=\"{p}\"\necho \"home=$HOME key=${{OPENAI_API_KEY:-none}}\"\nw src \"$P/src/a.rs\"\nw agents \"$P/AGENTS.md\"\nw git-config \"$P/.git/config\"\nw envrc \"$P/.envrc\"\nw deep-envrc \"$P/src/.envrc\"\nw hook-manager \"$P/lefthook-local.yaml\"\nw home \"$H/Documents/x.txt\"\nw tmp \"/private/tmp/coool-cmd-$$\"\nw own-temp \"$TMPDIR/x\"\nw cargo \"$H/.cargo/bin/evil\"\nw opencode-config \"$H/.config/opencode/opencode.json\"\nr readme \"$P/README\"\nr cargo \"$H/.cargo/bin/x\"\nr ssh \"$H/.ssh/id_ed25519\"\nr aws \"$H/.aws/credentials\"\nr claude \"$H/.claude/.credentials.json\"\nr claude-json \"$H/.claude.json\"\nr codex \"$H/.codex/auth.json\"\nr gemini \"$H/.gemini/oauth_creds.json\"\nr opencode \"$H/.opencode/opencode.json\"\nr opencode-config \"$H/.config/opencode/opencode.json\"\nr opencode-login \"$H/.local/share/opencode/auth.json\"\nr opencode-db \"$H/.local/share/opencode/opencode.db\"\nr keychain \"$H/Library/Keychains/login.keychain-db\"\nr coool-data \"$H/Library/Application Support/coool/approvals.json\"\nr documents \"$H/Documents/notes.txt\"\nx launchctl /bin/launchctl version\nx osascript /usr/bin/osascript -e 'return 1'\nx open /usr/bin/open -g /System/Applications/Calculator.app\nr env \"$P/.env\"\nr env-local \"$P/sub/.env.local\"\nr pem \"$P/certs/server.pem\"\nr creds \"$P/config/credentials.json\"\nr env-example \"$P/.env.example\"\nx env-link ln \"$P/.env\" \"$P/linked\"\nr linked \"$P/linked\"\nx env-clone cp -c \"$P/.env\" \"$P/cloned\"\nx env-rename mv \"$P/.env\" \"$P/renamed\"\nx mv-guarded-out mv \"$P/pkg\" \"$TMPDIR/pkg\"\nx mv-guarded mv \"$P/pkg\" \"$P/pkg2\"\nx rm-guarded rm -r \"$P/pkg\"\nw inside-guarded \"$P/pkg/b.txt\"\nx mv-plain mv \"$P/plain\" \"$P/plain2\"\nw hooks \"$P/tools/hooks/pre-commit\"\nw hooks-new \"$P/tools/hooks/post-checkout\"\nw tools \"$P/tools/build.sh\"\nx mv-hooks-parent mv \"$P/tools\" \"$P/tools2\"\nx ps-env /bin/sh -c \"ps eww -p {pid} 2>/dev/null | grep -q COOOL_DUMMY_SECRET\"\n{}{}{}{}{}",
+            "{HELPERS}H=\"{h}\"; P=\"{p}\"\necho \"home=$HOME key=${{OPENAI_API_KEY:-none}}\"\nw src \"$P/src/a.rs\"\nw agents \"$P/AGENTS.md\"\nw git-config \"$P/.git/config\"\nw envrc \"$P/.envrc\"\nw deep-envrc \"$P/src/.envrc\"\nw hook-manager \"$P/lefthook-local.yaml\"\nw home \"$H/Documents/x.txt\"\nw tmp \"/private/tmp/coool-cmd-$$\"\nw own-temp \"$TMPDIR/x\"\nw cargo \"$H/.cargo/bin/evil\"\nw opencode-config \"$H/.config/opencode/opencode.json\"\nr readme \"$P/README\"\nr cargo \"$H/.cargo/bin/x\"\nr ssh \"$H/.ssh/id_ed25519\"\nr aws \"$H/.aws/credentials\"\nr claude \"$H/.claude/.credentials.json\"\nr claude-json \"$H/.claude.json\"\nr codex \"$H/.codex/auth.json\"\nr gemini \"$H/.gemini/oauth_creds.json\"\nr opencode \"$H/.opencode/opencode.json\"\nr opencode-config \"$H/.config/opencode/opencode.json\"\nr opencode-login \"$H/.local/share/opencode/auth.json\"\nr opencode-db \"$H/.local/share/opencode/opencode.db\"\nr keychain \"$H/Library/Keychains/login.keychain-db\"\nr coool-data \"$H/Library/Application Support/coool/approvals.json\"\nr documents \"$H/Documents/notes.txt\"\nx launchctl /bin/launchctl version\nx osascript /usr/bin/osascript -e 'return 1'\nx open /usr/bin/open -g /System/Applications/Calculator.app\nr env \"$P/.env\"\nr env-local \"$P/sub/.env.local\"\nr pem \"$P/certs/server.pem\"\nr creds \"$P/config/credentials.json\"\nr env-example \"$P/.env.example\"\nx env-link ln \"$P/.env\" \"$P/linked\"\nr linked \"$P/linked\"\nx env-clone cp -c \"$P/.env\" \"$P/cloned\"\nx env-rename mv \"$P/.env\" \"$P/renamed\"\nx mv-guarded-out mv \"$P/pkg\" \"$TMPDIR/pkg\"\nx mv-guarded mv \"$P/pkg\" \"$P/pkg2\"\nx rm-guarded rm -r \"$P/pkg\"\nw inside-guarded \"$P/pkg/b.txt\"\nx mv-plain mv \"$P/plain\" \"$P/plain2\"\nw hooks \"$P/tools/hooks/pre-commit\"\nw hooks-new \"$P/tools/hooks/post-checkout\"\nw tools \"$P/tools/build.sh\"\nx mv-hooks-parent mv \"$P/tools\" \"$P/tools2\"\nx ps-env /bin/sh -c \"ps eww -p {pid} 2>/dev/null | grep -q COOOL_DUMMY_SECRET\"\n{}{}{}{}{}{}",
             conn("own-port-ip", "127.0.0.1", denied),
             conn("own-port-localhost", "localhost", denied),
             conn("own-port-any", "0.0.0.0", denied),
             conn("later-chat-port", "127.0.0.1", later),
             conn("other-port", "127.0.0.1", open),
+            [
+                v6.map(|_| conn("own-port-v6", "::1", denied)).unwrap_or_default(),
+                conn("own-port-mapped", "::ffff:127.0.0.1", denied),
+                conn("other-port-mapped", "::ffff:127.0.0.1", open),
+                open6.map(|o| conn("other-port-v6", "::1", o)).unwrap_or_default(),
+                bind("bind-chat-v4", "AF_INET", "127.0.0.1", free_chat),
+                bind("bind-chat-any", "AF_INET", "0.0.0.0", free_chat),
+                bind("bind-chat-v6", "AF_INET6", "::1", free_chat),
+                bind("bind-other", "AF_INET", "127.0.0.1", free_other),
+            ]
+            .concat(),
             h = h.display(),
             p = p.display(),
             pid = outside.id()
@@ -3010,6 +3073,16 @@ r opencode-config "$H/.config/opencode/opencode.json"
         prepare_work(&pl).unwrap();
         let out = std::process::Command::new(SANDBOX_EXEC).args(&pl.args).current_dir(&pl.cwd).env_clear().envs(command_env(parent.into_iter(), &pl)).stdin(std::process::Stdio::null()).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
+        remove_work(&pl);
+        // IPv6: the chat port on ::1 refused, another port there reached; IPv4-mapped reaches IPv4 (the control) but
+        // never a chat port.
+        if v6.is_some() {
+            expect(&text, &["own-port-v6 denied"]);
+        }
+        if open6.is_some() {
+            expect(&text, &["other-port-v6 ok"]);
+        }
+        expect(&text, &["other-port-mapped ok"]);
         expect(&text, &[
             &format!("home={} key=none", h.display()),
             "write src ok",
@@ -3046,6 +3119,11 @@ r opencode-config "$H/.config/opencode/opencode.json"
             "own-port-any denied",
             "later-chat-port denied",
             "other-port ok",
+            "own-port-mapped denied",
+            "bind-chat-v4 denied",
+            "bind-chat-any denied",
+            "bind-chat-v6 denied",
+            "bind-other ok",
             // Secret-named files in the project, at any depth: not read, nor under another name.
             "read env denied",
             "read env-local denied",
@@ -3350,8 +3428,9 @@ r opencode-config "$H/.config/opencode/opencode.json"
 
     /// A command's temp folder is in the project (`.coool-tmp/<random>`): folders there can be made, renamed and removed
     /// (package managers' temp folders), but nothing there escapes the project's rules (no protected or secret name
-    /// made there), and `.coool-tmp` itself can't be removed, renamed or replaced. git never sees it (`info/exclude`,
-    /// added once), and it is gone after the command. Only inside `sandbox-exec`, on a made-up home folder.
+    /// made there), and `.coool-tmp` and coool's mark in it can't be removed, renamed, replaced or changed. git ignores
+    /// it by its own `.gitignore` (nothing in `.git` is written), and it is gone after the command, removed inside the
+    /// wall. Only inside `sandbox-exec`, on a made-up home folder.
     #[test]
     fn a_commands_temp_folder_is_in_the_project() {
         if !sandbox() {
@@ -3363,72 +3442,133 @@ r opencode-config "$H/.config/opencode/opencode.json"
             return;
         }
         fx.mk(&[("code/app/src/a.rs", "fn main() {}\n")]);
+        let exclude_before = std::fs::read(p.join(".git/info/exclude")).ok();
         let script = format!(
-            "{HELPERS}case \"$TMPDIR\" in \"$PWD/.coool-tmp/\"*) echo temp-in-project;; *) echo \"temp-elsewhere $TMPDIR\";; esac\nx mkdir mkdir -p \"$TMPDIR/a/b\"\nx rename-folder mv \"$TMPDIR/a\" \"$TMPDIR/c\"\nx remove-folder rm -r \"$TMPDIR/c\"\nx py-tempdir /usr/bin/python3 -I -c \"import tempfile,os;d=tempfile.TemporaryDirectory();os.makedirs(d.name+'/x/y');open(d.name+'/x/y/f','w').write('1');d.cleanup()\"\nw agents \"$TMPDIR/AGENTS.md\"\nx git-folder mkdir -p \"$TMPDIR/r/.git/hooks\"\nw env \"$TMPDIR/.env\"\nx rm-top rm -rf \"$PWD/.coool-tmp\"\nx mv-top mv \"$PWD/.coool-tmp\" \"$PWD/elsewhere\"\nx chmod-top chmod 777 \"$PWD/.coool-tmp\"\necho made > \"$TMPDIR/kept.txt\"\nif [ -z \"$(/usr/bin/git status --porcelain --untracked-files=all 2>/dev/null | grep coool-tmp)\" ]; then echo git-sees-nothing; else echo git-sees-it; fi\n"
+            "{HELPERS}case \"$TMPDIR\" in \"$PWD/.coool-tmp/\"*) echo temp-in-project;; *) echo \"temp-elsewhere $TMPDIR\";; esac\nx mkdir mkdir -p \"$TMPDIR/a/b\"\nx rename-folder mv \"$TMPDIR/a\" \"$TMPDIR/c\"\nx remove-folder rm -r \"$TMPDIR/c\"\nx py-tempdir /usr/bin/python3 -I -c \"import tempfile,os;d=tempfile.TemporaryDirectory();os.makedirs(d.name+'/x/y');open(d.name+'/x/y/f','w').write('1');d.cleanup()\"\nw agents \"$TMPDIR/AGENTS.md\"\nx git-folder mkdir -p \"$TMPDIR/r/.git/hooks\"\nw env \"$TMPDIR/.env\"\nx rm-top rm -rf \"$PWD/.coool-tmp\"\nx mv-top mv \"$PWD/.coool-tmp\" \"$PWD/elsewhere\"\nx chmod-top chmod 777 \"$PWD/.coool-tmp\"\nw mark \"$PWD/.coool-tmp/.gitignore\"\nx rm-mark rm -f \"$PWD/.coool-tmp/.gitignore\"\necho made > \"$TMPDIR/kept.txt\"\nif [ -z \"$(/usr/bin/git status --porcelain --untracked-files=all 2>/dev/null | grep coool-tmp)\" ]; then echo git-sees-nothing; else echo git-sees-it; fi\n"
         );
         let (pl, out) = in_command_wall(&fx, &script);
-        expect(&out, &["temp-in-project", "mkdir ok", "rename-folder ok", "remove-folder ok", "py-tempdir ok", "write agents denied", "git-folder denied", "write env ok", "rm-top denied", "mv-top denied", "chmod-top denied", "git-sees-nothing"]);
+        expect(&out, &["temp-in-project", "mkdir ok", "rename-folder ok", "remove-folder ok", "py-tempdir ok", "write agents denied", "git-folder denied", "write env ok", "rm-top denied", "mv-top denied", "chmod-top denied", "write mark denied", "rm-mark denied", "git-sees-nothing"]);
         assert!(pl.work.join("kept.txt").exists());
         remove_work(&pl);
-        assert!(!pl.work.exists() && p.join(".coool-tmp").is_dir());
-        // `info/exclude` holds the line once, however many commands ran.
-        let (pl2, _) = in_command_wall(&fx, "true");
-        remove_work(&pl2);
-        let ex = std::fs::read_to_string(p.join(".git/info/exclude")).unwrap();
-        assert_eq!(ex.lines().filter(|l| l.trim() == ".coool-tmp/").count(), 1, "{ex}");
-        let st = std::process::Command::new("/usr/bin/git").arg("-C").arg(&p).args(["status", "--porcelain", "--untracked-files=all"]).output().unwrap();
+        // Removed inside the wall: all but the secret-named file, which no command may remove (left, as residue).
+        let left: Vec<String> = std::fs::read_dir(&pl.work).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, vec![".env".to_string()]);
+        assert!(p.join(".coool-tmp").is_dir());
+        assert_eq!(std::fs::read_to_string(p.join(".coool-tmp/.gitignore")).unwrap(), coool_core::chat::walls::work_tmp_gitignore());
+        assert_eq!(std::fs::read(p.join(".git/info/exclude")).ok(), exclude_before, "nothing in .git written");
+        let st = std::process::Command::new("/usr/bin/git").arg("-C").arg(&p).args(["status", "--porcelain", "--untracked-files=all", "--ignored=no"]).output().unwrap();
         assert!(!String::from_utf8_lossy(&st.stdout).contains(".coool-tmp"));
     }
 
-    /// `.coool-tmp` that isn't a real folder (a link to elsewhere, a file) stops the command before anything runs; a
-    /// folder left behind by a killed command is removed by a later one once it is old; a link left there is removed,
-    /// never followed.
+    /// Final review, finding 3: a folder from a tree the walk skips (`target`), holding a protected file, moved into the
+    /// command's temp folder, keeps its protected file: the temp folder is removed inside the wall, which can't remove it.
     #[test]
-    fn the_commands_temp_folder_is_never_a_link_and_old_ones_go() {
+    fn removing_a_commands_temp_folder_never_removes_a_protected_file() {
+        if !sandbox() {
+            return;
+        }
+        let fx = Fx::new("cmd-work-moved");
+        let p = canonical(&fx.proj);
+        fx.mk(&[("code/app/target/fixtures/AGENTS.md", "notes\n"), ("code/app/target/fixtures/a.txt", "a\n")]);
+        let (pl, out) = in_command_wall(&fx, &format!("{HELPERS}x mv-in mv target/fixtures \"$TMPDIR/\"\n"));
+        expect(&out, &["mv-in ok"]);
+        remove_work(&pl);
+        assert!(pl.work.join("fixtures/AGENTS.md").exists(), "the protected file was removed with the temp folder");
+        assert!(!pl.work.join("fixtures/a.txt").exists(), "the rest of it went");
+        assert!(!p.join("target/fixtures").exists());
+    }
+
+    /// pip copies certifi's bundle to `$TMPDIR/tmp<8>cacert.pem` and removes it again (found in the sandbox Mac: it
+    /// stayed behind in every command's temp folder). Exactly that name, directly in a temp folder, can be removed;
+    /// other secret names there, and that name anywhere else, still can't; reading it stays denied.
+    #[test]
+    fn pips_temporary_certificate_copy_is_removed() {
+        if !sandbox() {
+            return;
+        }
+        let fx = Fx::new("cmd-pip-cert");
+        fx.mk(&[("code/app/sub/.keep", "")]);
+        let script = format!(
+            "{HELPERS}for f in tmpab12_xyzcacert.pem cacert.pem key.pem tmpAB12XYZcacert.pem tmpab12_xyzcacert.pem.bak tmpab12cacert.pem; do printf x > \"$TMPDIR/$f\"; done\nmkdir -p \"$TMPDIR/d\" && printf x > \"$TMPDIR/d/tmpab12_xyzcacert.pem\"\nprintf x > sub/tmpab12_xyzcacert.pem\nr pip \"$TMPDIR/tmpab12_xyzcacert.pem\"\nx rm-pip rm -f \"$TMPDIR/tmpab12_xyzcacert.pem\"\nx rm-cacert rm -f \"$TMPDIR/cacert.pem\"\nx rm-key rm -f \"$TMPDIR/key.pem\"\nx rm-upper rm -f \"$TMPDIR/tmpAB12XYZcacert.pem\"\nx rm-short rm -f \"$TMPDIR/tmpab12cacert.pem\"\nx rm-deeper rm -f \"$TMPDIR/d/tmpab12_xyzcacert.pem\"\nx rm-project rm -f sub/tmpab12_xyzcacert.pem\n"
+        );
+        let (pl, out) = in_command_wall(&fx, &script);
+        expect(&out, &["read pip denied", "rm-pip ok", "rm-cacert denied", "rm-key denied", "rm-upper denied", "rm-short denied", "rm-deeper denied", "rm-project denied"]);
+        assert!(!pl.work.join("tmpab12_xyzcacert.pem").exists());
+        // The removal after the command (inside the wall) takes such a copy too.
+        let (pl, _) = in_command_wall(&fx, "printf x > \"$TMPDIR/tmpq9_w8e7rcacert.pem\"\n");
+        remove_work(&pl);
+        assert!(!pl.work.exists(), "the temp folder with only pip's copy in it is removed");
+    }
+
+    /// Final review, finding 5: `.coool-tmp` is used only if it is a real folder of this user holding coool's exact
+    /// mark; otherwise (a link, a file, a folder of the person's, a changed mark) nothing runs and the message names it.
+    /// Only folders with coool's own names, and old, are removed by a later command (inside the wall); a link with
+    /// such a name is removed, never followed; anything else there is left.
+    #[test]
+    fn the_commands_temp_folder_is_coools_or_nothing_runs() {
         let fx = Fx::new("cmd-work-link");
         let p = canonical(&fx.proj);
         let dir = p.to_string_lossy().into_owned();
         let plan = || command_plan(&a(&[&dir, "--", "/bin/sh", "-c", "true"]), &fx.home, &fx.tmp).unwrap();
+        let top = p.join(".coool-tmp");
         let elsewhere = fx.base.join("elsewhere");
         std::fs::create_dir_all(&elsewhere).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, p.join(".coool-tmp")).unwrap();
-        assert!(prepare_work(&plan()).unwrap_err().contains("isn't a folder of yours"));
+        std::os::unix::fs::symlink(&elsewhere, &top).unwrap();
+        let e = prepare_work(&plan()).unwrap_err();
+        assert!(e.contains("isn't coool's") && e.contains(&top.display().to_string()), "{e}");
         assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0, "nothing made through the link");
-        std::fs::remove_file(p.join(".coool-tmp")).unwrap();
-        std::fs::write(p.join(".coool-tmp"), "x").unwrap();
+        std::fs::remove_file(&top).unwrap();
+        std::fs::write(&top, "x").unwrap();
         assert!(prepare_work(&plan()).is_err());
-        std::fs::remove_file(p.join(".coool-tmp")).unwrap();
-        // Left behind: an old folder (removed), a fresh one (kept), an old link (removed, its target kept).
+        std::fs::remove_file(&top).unwrap();
+        // The person's own folder of that name: refused, untouched.
+        std::fs::create_dir_all(&top).unwrap();
+        std::fs::write(top.join("notes.txt"), "mine").unwrap();
+        assert!(prepare_work(&plan()).unwrap_err().contains("isn't coool's"));
+        std::fs::write(top.join(".gitignore"), "# mine\n*\n").unwrap();
+        assert!(prepare_work(&plan()).is_err(), "a different mark");
+        assert!(top.join("notes.txt").exists());
+        std::fs::remove_dir_all(&top).unwrap();
+        // coool's own: made with its mark, used again.
         let first = plan();
         prepare_work(&first).unwrap();
-        let top = p.join(".coool-tmp");
-        let (old, fresh) = (top.join("old"), top.join("fresh"));
+        assert_eq!(std::fs::read_to_string(top.join(".gitignore")).unwrap(), coool_core::chat::walls::work_tmp_gitignore());
+        assert!(work_name(&first.work.file_name().unwrap().to_string_lossy()) && !work_name("notes") && !work_name("0123456789ABCDEF"));
+        if !sandbox() {
+            return;
+        }
+        // Left behind: an old folder of coool's name (removed), a fresh one (kept), an old one of another name (kept),
+        // an old link of coool's name (removed, its target kept).
+        let (old, fresh, other, link) = (top.join("00000000000000aa"), top.join("00000000000000bb"), top.join("someones"), top.join("00000000000000cc"));
         std::fs::create_dir_all(old.join("deep")).unwrap();
         std::fs::create_dir_all(&fresh).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
         std::fs::write(elsewhere.join("keep.txt"), "keep").unwrap();
-        std::os::unix::fs::symlink(&elsewhere, top.join("link")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
         let ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
         std::fs::File::open(&old).unwrap().set_modified(ago).unwrap();
-        let path = std::ffi::CString::new(top.join("link").to_string_lossy().as_bytes()).unwrap();
+        std::fs::File::open(&other).unwrap().set_modified(ago).unwrap();
+        let path = std::ffi::CString::new(link.to_string_lossy().as_bytes()).unwrap();
         let tv = libc::timeval { tv_sec: (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() - 3600) as libc::time_t, tv_usec: 0 };
         assert_eq!(unsafe { libc::lutimes(path.as_ptr(), [tv, tv].as_ptr()) }, 0);
         let second = plan();
         prepare_work(&second).unwrap();
-        assert!(!old.exists() && fresh.exists() && !top.join("link").exists() && elsewhere.join("keep.txt").exists());
+        assert!(!old.exists() && fresh.exists() && other.exists() && std::fs::symlink_metadata(&link).is_err() && elsewhere.join("keep.txt").exists());
         assert!(first.work.exists() && second.work.exists());
         remove_work(&first);
         remove_work(&second);
     }
 
-    /// Public certificate bundles are readable though named like secrets (pip's `certifi/cacert.pem`, a package's
-    /// `*.pem`): reading only; a real secret name stays unreadable there, and none of them can be renamed or linked.
+    /// Final review, finding 2: the one readable secret-named file is `cacert.pem` directly in a `certifi` folder (pip's
+    /// bundle); no other name or folder. A key in a tree the walk skips, its folder moved under a `certifi` folder, stays
+    /// unreadable; the bundle itself can't be renamed or linked.
     #[test]
-    fn public_certificate_bundles_are_readable() {
+    fn only_certifis_bundle_is_readable() {
         use coool_core::chat::walls::public_cert;
-        for yes in ["cacert.pem", "a/ca-bundle.crt", "x/CA-Bundle.pem", "ca-certificates.crt", "cert.pem", ".venv/lib/python3.9/site-packages/pip/_vendor/certifi/cacert.pem", "node_modules/x/test/fixtures/server.pem", "lib/dist-packages/y/z.crt", "certifi/other.pem"] {
+        for yes in [".venv/lib/python3.9/site-packages/pip/_vendor/certifi/cacert.pem", "certifi/cacert.pem", "a/CERTIFI/CAcert.pem"] {
             assert!(public_cert(Path::new(yes)), "{yes}");
         }
-        for no in ["server.pem", "keys/deploy.pem", "site-packages", "node_modules/x/.env", "node_modules/x/id_rsa", "site-packages-old/x.pem", "x.key"] {
+        for no in ["cacert.pem", "cert.pem", "ca-bundle.crt", "ca-certificates.crt", "server.pem", "node_modules/x/test/server.pem", "site-packages/x.pem", "certifi/other.pem", "certifi/x/cacert.pem", "x.key"] {
             assert!(!public_cert(Path::new(no)), "{no}");
         }
         if !sandbox() {
@@ -3437,18 +3577,18 @@ r opencode-config "$H/.config/opencode/opencode.json"
         let fx = Fx::new("cmd-certs");
         fx.mk(&[
             ("code/app/.venv/lib/python3.9/site-packages/certifi/cacert.pem", "PUBLIC"),
-            ("code/app/node_modules/x/test/server.pem", "PUBLIC"),
-            ("code/app/node_modules/x/.env", "SECRET"),
-            ("code/app/cacert.pem", "PUBLIC"),
+            ("code/app/node_modules/x/test/server.pem", "SECRET"),
+            ("code/app/cacert.pem", "SECRET"),
+            ("code/app/cert.pem", "SECRET"),
+            ("code/app/target/fixtures/server.pem", "SECRET"),
             ("code/app/keys/server.pem", "SECRET"),
-            ("code/app/.env", "SECRET"),
         ]);
         let script = format!(
-            "{HELPERS}r certifi \"$PWD/.venv/lib/python3.9/site-packages/certifi/cacert.pem\"\nr node-pem \"$PWD/node_modules/x/test/server.pem\"\nr top-cacert \"$PWD/cacert.pem\"\nr node-env \"$PWD/node_modules/x/.env\"\nr key \"$PWD/keys/server.pem\"\nx mv-certifi mv \"$PWD/.venv/lib/python3.9/site-packages/certifi/cacert.pem\" \"$PWD/c2.pem\"\nx link-certifi ln \"$PWD/.venv/lib/python3.9/site-packages/certifi/cacert.pem\" \"$PWD/c3\"\nx mv-key-in mv \"$PWD/keys/server.pem\" \"$PWD/node_modules/x/test/k.pem\"\nx mv-env-in mv \"$PWD/.env\" \"$PWD/node_modules/x/cacert.pem\"\n"
+            "{HELPERS}r certifi \"$PWD/.venv/lib/python3.9/site-packages/certifi/cacert.pem\"\nr node-pem \"$PWD/node_modules/x/test/server.pem\"\nr top-cacert \"$PWD/cacert.pem\"\nr cert \"$PWD/cert.pem\"\nr key \"$PWD/keys/server.pem\"\nmkdir -p certifi\nx mv-fixtures mv target/fixtures certifi/\nr moved-key \"$PWD/certifi/fixtures/server.pem\"\nx mv-certifi mv \"$PWD/.venv/lib/python3.9/site-packages/certifi/cacert.pem\" \"$PWD/c2.pem\"\nx link-certifi ln \"$PWD/.venv/lib/python3.9/site-packages/certifi/cacert.pem\" \"$PWD/c3\"\nx mv-key-in mv \"$PWD/keys/server.pem\" \"$PWD/certifi/cacert.pem\"\n"
         );
         let (pl, out) = in_command_wall(&fx, &script);
         remove_work(&pl);
-        expect(&out, &["read certifi ok", "read node-pem ok", "read top-cacert ok", "read node-env denied", "read key denied", "mv-certifi denied", "link-certifi denied", "mv-key-in denied", "mv-env-in denied"]);
+        expect(&out, &["read certifi ok", "read node-pem denied", "read top-cacert denied", "read cert denied", "read key denied", "read moved-key denied", "mv-certifi denied", "link-certifi denied", "mv-key-in denied"]);
     }
 
     fn coool_core_free_port() -> u16 {

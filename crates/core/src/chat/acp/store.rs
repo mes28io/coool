@@ -575,4 +575,21 @@ mod tests {
         assert!(l.sessions(&root, Duration::from_secs(1 << 40), |_| true).is_empty());
         let _ = fs::remove_dir_all(&root);
     }
+
+    /// APP_SPEC "Ladder 3.10": with the gate as the hub uses it, OpenCode's records are listed (unless
+    /// `COOOL_ACP_CHATS=0`), an Antigravity record never is.
+    #[test]
+    fn the_lists_show_opencode_records_never_antigravitys() {
+        let root = tmp("gate");
+        let mut r = Recorder::new(&root, Provider::OpenCode, "/p", true);
+        run(&mut r, "ses_oc", 0, 1, "build");
+        let mut r = Recorder::new(&root, Provider::Antigravity, "/p", false);
+        run(&mut r, "ses_agy", 0, 1, "plan");
+        let mut l = Lister::default();
+        assert_eq!(l.sessions(&root, Duration::from_secs(1 << 40), |_| true).len(), 2);
+        let listed: Vec<Provider> = l.sessions(&root, Duration::from_secs(1 << 40), Provider::enabled).iter().map(|s| s.provider).collect();
+        let off = std::env::var("COOOL_ACP_CHATS").as_deref() == Ok("0");
+        assert_eq!(listed, if off { vec![] } else { vec![Provider::OpenCode] });
+        let _ = fs::remove_dir_all(&root);
+    }
 }

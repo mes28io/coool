@@ -61,6 +61,16 @@ export const START_MODES: Record<Provider, StartMode[]> = {
 };
 
 /**
+ * The New session sheet's one honest line under an OpenCode chat's chips (APP_SPEC "Ladder 3.10"): what the mode does
+ * without asking, and what its walls stop.
+ */
+export const OPENCODE_MODE_NOTE: Record<"plan" | "build", string> = {
+  plan: "Plan reads and answers only. Its wall is read-only: nothing in the folder changes.",
+  build:
+    "Build edits files and runs commands in this folder without asking you. Its walls keep it out of other folders, .git, secrets like .env and agent instruction files; commands can still reach the internet.",
+};
+
+/**
  * The CLI the New session sheet starts on: what the caller asked for, else the chosen default (the onboarding,
  * Settings > General), else the folder's last one, else Claude Code; one that isn't installed gives way to one that
  * is (`installed` null: not known yet).

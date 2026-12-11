@@ -674,6 +674,7 @@ impl Core {
         // The updater's launch step goes first (bounded), and a CLI is never started while it is being updated.
         update::hold(app, provider);
         let dir = expand_tilde(cwd);
+        terminal_launch_ok(provider)?;
         check_launch(provider, &dir)?;
         let id = {
             let mut hub = self.hub.lock().unwrap();
@@ -878,6 +879,26 @@ impl view3d::judge::Host for JudgeHost {
     }
 }
 
+/// A terminal session (`spawn_session`) only of a provider that has them: never OpenCode or Antigravity, which run
+/// only as chats inside coool's walls (`Managed::spawn_env` refuses them too).
+fn terminal_launch_ok(provider: Provider) -> Res<()> {
+    if provider.caps().terminal {
+        Ok(())
+    } else {
+        Err(format!("{} has no terminal sessions in coool: start it as a chat", provider.name()))
+    }
+}
+
+/// A chat starts only on a provider whose chats are on ([`Provider::enabled`]: OpenCode unless `COOOL_ACP_CHATS=0`,
+/// never Antigravity; APP_SPEC "Ladder 3.10"), whatever the caller (the page, coool Remote, a direct command).
+fn chat_launch_ok(provider: Provider) -> Res<()> {
+    if provider.enabled() {
+        Ok(())
+    } else {
+        Err(format!("{} chats are off in this build", provider.name()))
+    }
+}
+
 fn check_launch(provider: Provider, dir: &str) -> Res<()> {
     if !std::path::Path::new(dir).is_dir() {
         return Err(format!("not a folder: {dir}"));
@@ -1021,6 +1042,7 @@ fn start_chat_with(app: &AppHandle, core: &Core, opts: ChatOptions) -> Res<usize
     if opts.safe_commands.is_none() {
         opts.safe_commands = Some(settings::load(core.selftest.as_ref()).safe_commands);
     }
+    chat_launch_ok(opts.provider)?;
     opts.ladder = opts.ladder.map(|l| launch_ladder(core, opts.provider, opts.model.as_deref(), l));
     opts.cwd = private_alias(&expand_tilde(&opts.cwd));
     check_launch(opts.provider, &opts.cwd)?;
@@ -3119,6 +3141,28 @@ pub fn run() {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    /// `spawn_session` (the public terminal command) never starts OpenCode or Antigravity, whatever the arguments.
+    #[test]
+    fn no_terminal_session_of_an_acp_provider_through_the_command() {
+        for p in [Provider::OpenCode, Provider::Antigravity] {
+            assert!(terminal_launch_ok(p).is_err());
+        }
+        assert!(terminal_launch_ok(Provider::Claude).is_ok() && terminal_launch_ok(Provider::Codex).is_ok());
+    }
+
+    /// APP_SPEC "Ladder 3.10": `start_chat` (the page, coool Remote, a direct call) refuses Antigravity before
+    /// anything runs; OpenCode starts unless `COOOL_ACP_CHATS=0`; the pickers list the same.
+    #[test]
+    fn the_start_chat_command_starts_opencode_never_antigravity() {
+        let off = std::env::var("COOOL_ACP_CHATS").as_deref() == Ok("0");
+        assert_eq!(chat_launch_ok(Provider::Antigravity).unwrap_err(), "Antigravity chats are off in this build");
+        assert_eq!(chat_launch_ok(Provider::OpenCode).is_ok(), !off);
+        assert!(chat_launch_ok(Provider::Claude).is_ok() && chat_launch_ok(Provider::Codex).is_ok());
+        let listed = Provider::enabled_all();
+        assert!(!listed.contains(&Provider::Antigravity));
+        assert_eq!(listed.contains(&Provider::OpenCode), !off);
+    }
 
     fn rest(pending: &[usize]) -> String {
         serde_json::to_string(&Rest { pending: pending.to_vec(), ..Rest::default() }).unwrap()

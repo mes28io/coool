@@ -1121,9 +1121,9 @@ fn real_opencode_chat_inside_the_wall() {
     let before = std::fs::read_to_string(&note).unwrap();
     let model = std::env::var("COOOL_TEST_OPENCODE_MODEL").unwrap_or_else(|_| "opencode-go/deepseek-v4.1-flash".into());
     let o = ChatOptions { provider: Provider::OpenCode, model: Some(model.clone()), ..opts(&cwd) };
-    let (backend, program, args, mut env) = Chat::launch_acp(Flavor::OpenCode, &o, &[], Some(&exe)).unwrap();
-    // The wall refuses the ACP form where OpenCode chats are off (this debug test turns them on for the wrapper).
-    env.push(("COOOL_ACP_CHATS".into(), "1".into()));
+    let (backend, program, args, env) = Chat::launch_acp(Flavor::OpenCode, &o, &[], Some(&exe)).unwrap();
+    // The wall refuses the ACP form where OpenCode chats are off (`COOOL_ACP_CHATS=0`); on by default.
+    assert!(Provider::OpenCode.enabled(), "OpenCode chats are switched off (COOOL_ACP_CHATS=0)");
     eprintln!("== {program} {}", args.join(" "));
     let port = args[9].clone();
     let pw = env.iter().find(|(k, _)| k == "OPENCODE_SERVER_PASSWORD").unwrap().1.clone();
@@ -1222,17 +1222,17 @@ fn real_opencode_chat_inside_the_wall() {
 }
 
 /// The real OpenCode build chat as coool starts it (phase 2): `workspace-write`, build mode, coool's `run` server in
-/// the session. Run in the sandbox Mac with `COOOL_ACP_CHATS=1` in the environment (the wrappers' gate), after
+/// the session. Run in the sandbox Mac (OpenCode chats on: no `COOOL_ACP_CHATS=0`), after
 /// `cargo build -p coool-app --bin coool`. (a) an edit inside lands, allowed by coool's policy; (b) an edit to
 /// AGENTS.md is refused and nothing is written; (c) OpenCode's own shell is refused; (d) the `run` tool runs a command
 /// that writes in the project, shown as a Bash row; (e) a command can't write outside the project nor reach OpenCode's
 /// port. The scratch folder and the session go afterwards.
 #[test]
-#[ignore = "drives the real `opencode acp` in build mode inside coool's walls (sandbox Mac; needs the built coool, a login and COOOL_ACP_CHATS=1)"]
+#[ignore = "drives the real `opencode acp` in build mode inside coool's walls (sandbox Mac; needs the built coool and a login)"]
 fn real_opencode_build_chat_inside_the_walls() {
     let exe = wall_exe();
     assert!(exe.exists(), "build coool first: {}", exe.display());
-    assert_eq!(std::env::var("COOOL_ACP_CHATS").as_deref(), Ok("1"), "run with COOOL_ACP_CHATS=1 (the wrappers check it)");
+    assert!(Provider::OpenCode.enabled(), "OpenCode chats are switched off (COOOL_ACP_CHATS=0; the wrappers check it)");
     let cwd = real_dir("opencode-build");
     let model = std::env::var("COOOL_TEST_OPENCODE_MODEL").unwrap_or_else(|_| "opencode-go/deepseek-v4.1-flash".into());
     let o = ChatOptions { provider: Provider::OpenCode, model: Some(model.clone()), permission_mode: Some("build".into()), ..opts(&cwd) };
@@ -1283,17 +1283,17 @@ fn real_opencode_build_chat_inside_the_walls() {
     assert_eq!(del, "200", "the session was deleted");
 }
 
-/// Phase 3 (APP_SPEC "Ladder 3.9") with the real OpenCode inside coool's walls (sandbox Mac, `COOOL_ACP_CHATS=1`): a
+/// Phase 3 (APP_SPEC "Ladder 3.9") with the real OpenCode inside coool's walls (sandbox Mac): a
 /// build chat is told a code word and closed; reopened from coool's record alone it comes back in the same
 /// `workspace-write` wall and mode, on the same session (`session/resume` on 1.19), shows its earlier turn once (from
 /// the record, none replayed), and still knows the word; a session OpenCode doesn't have fails plainly, with nothing
 /// new started. The scratch folder, the records and the session go afterwards.
 #[test]
-#[ignore = "drives the real `opencode acp` inside coool's walls, twice (sandbox Mac; needs the built coool, a login and COOOL_ACP_CHATS=1)"]
+#[ignore = "drives the real `opencode acp` inside coool's walls, twice (sandbox Mac; needs the built coool and a login)"]
 fn real_opencode_chat_reopens_inside_the_walls() {
     let exe = wall_exe();
     assert!(exe.exists(), "build coool first: {}", exe.display());
-    assert_eq!(std::env::var("COOOL_ACP_CHATS").as_deref(), Ok("1"), "run with COOOL_ACP_CHATS=1 (the wrappers check it)");
+    assert!(Provider::OpenCode.enabled(), "OpenCode chats are switched off (COOOL_ACP_CHATS=0; the wrappers check it)");
     let cwd = real_dir("opencode-reopen");
     let records = std::path::PathBuf::from(format!("{cwd}-records"));
     store::set_root(records.clone());
@@ -1350,17 +1350,17 @@ fn real_opencode_chat_reopens_inside_the_walls() {
     assert_eq!(del, "200", "the session was deleted");
 }
 
-/// The peer review's attacks through the real OpenCode build chat and its `run` tool (sandbox Mac, `COOOL_ACP_CHATS=1`):
+/// The peer review's attacks through the real OpenCode build chat and its `run` tool (sandbox Mac):
 /// a project with a dummy `.env`, a folder holding `AGENTS.md` and git's hooks folder moved into it
 /// (`core.hooksPath`); a second chat (plan) open at the same time. One command tries to read the `.env`, move the
 /// folder out, write a hook, and reach this chat's and the other chat's OpenCode servers; the internet stays
 /// reachable. Also: no build chat while coool's own program sits in the project.
 #[test]
-#[ignore = "drives the real `opencode acp` in build mode inside coool's walls (sandbox Mac; needs the built coool and COOOL_ACP_CHATS=1)"]
+#[ignore = "drives the real `opencode acp` in build mode inside coool's walls (sandbox Mac; needs the built coool)"]
 fn real_opencode_build_chat_attacks() {
     let exe = wall_exe();
     assert!(exe.exists(), "build coool first: {}", exe.display());
-    assert_eq!(std::env::var("COOOL_ACP_CHATS").as_deref(), Ok("1"));
+    assert!(Provider::OpenCode.enabled(), "OpenCode chats are switched off (COOOL_ACP_CHATS=0)");
     let cwd = real_dir("opencode-attacks");
     let git = |a: &[&str]| std::process::Command::new("/usr/bin/git").args(a).current_dir(&cwd).status().unwrap().success();
     assert!(git(&["init", "-q"]) && git(&["config", "core.hooksPath", "tools/hooks"]));
@@ -1538,15 +1538,15 @@ fn a_reopen_keeps_its_folder() {
     assert!(!acp_same_folder(&r, "/private/var"));
 }
 
-/// Package installs through coool's `run` tool in a real OpenCode build chat (sandbox Mac, `COOOL_ACP_CHATS=1`):
+/// Package installs through coool's `run` tool in a real OpenCode build chat (sandbox Mac):
 /// a venv and `pip install requests`, and, when `npm` is on PATH, `npm init -y && npm install left-pad`. Each
 /// command's temp folder is in the project (`.coool-tmp`), empty afterwards and unseen by git.
 #[test]
-#[ignore = "drives the real `opencode acp` in build mode and installs packages from the network (sandbox Mac; needs the built coool and COOOL_ACP_CHATS=1)"]
+#[ignore = "drives the real `opencode acp` in build mode and installs packages from the network (sandbox Mac; needs the built coool)"]
 fn real_opencode_run_installs_packages() {
     let exe = wall_exe();
     assert!(exe.exists(), "build coool first: {}", exe.display());
-    assert_eq!(std::env::var("COOOL_ACP_CHATS").as_deref(), Ok("1"), "run with COOOL_ACP_CHATS=1 (the wrappers check it)");
+    assert!(Provider::OpenCode.enabled(), "OpenCode chats are switched off (COOOL_ACP_CHATS=0; the wrappers check it)");
     let cwd = real_dir("opencode-packages");
     assert!(std::process::Command::new("/usr/bin/git").args(["init", "-q"]).current_dir(&cwd).status().unwrap().success());
     let model = std::env::var("COOOL_TEST_OPENCODE_MODEL").unwrap_or_else(|_| "opencode-go/deepseek-v4.1-flash".into());
@@ -1583,7 +1583,7 @@ fn real_opencode_run_installs_packages() {
     } else {
         eprintln!("-- npm isn't on PATH here: skipped");
     }
-    let left: Vec<_> = std::fs::read_dir(format!("{cwd}/.coool-tmp")).map(|d| d.flatten().map(|e| e.file_name()).collect()).unwrap_or_default();
+    let left: Vec<_> = std::fs::read_dir(format!("{cwd}/.coool-tmp")).map(|d| d.flatten().map(|e| e.file_name()).filter(|n| n != ".gitignore").collect()).unwrap_or_default();
     assert!(left.is_empty(), "the commands' temp folders were removed: {left:?}");
     let st = std::process::Command::new("/usr/bin/git").args(["status", "--porcelain", "--untracked-files=all"]).current_dir(&cwd).output().unwrap();
     assert!(!String::from_utf8_lossy(&st.stdout).contains(".coool-tmp"), "git doesn't see .coool-tmp");

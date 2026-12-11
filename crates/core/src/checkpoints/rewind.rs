@@ -270,19 +270,28 @@ pub fn is_lfs_pointer(b: &[u8]) -> bool {
 /// in its preview, its apply and its Undo: the walls' protected names ([`crate::chat::WALL_NOTES`] at any depth,
 /// `skills` at the top: the policy's `protected`) and git's hooks folder when `core.hooksPath` puts it inside the
 /// project ([`crate::chat::acp::walls::hooks_dir`]). Claude and Codex chats have none (`None` wherever one is taken).
-pub struct Held(crate::chat::acp::policy::Policy);
+pub struct Held {
+    policy: crate::chat::acp::policy::Policy,
+    /// What every repository in the folder keeps (its hooks folder and the way there) and the nested `.git`s git
+    /// couldn't answer for: the walls' own enumeration ([`crate::chat::walls::repo_keeps`]).
+    keep: Vec<std::path::PathBuf>,
+}
 
 impl Held {
-    /// For the chat folder `root`.
+    /// For the chat folder `root` (canonical).
     pub fn new(root: &Path) -> Held {
-        Held(crate::chat::acp::policy::Policy::new(&root.to_string_lossy(), &[]))
+        let k = crate::chat::walls::repo_keeps(root);
+        let mut keep = k.keep;
+        keep.extend(k.sealed);
+        Held { policy: crate::chat::acp::policy::Policy::new(&root.to_string_lossy(), &[]), keep }
     }
 
     /// Why `git_path` (from the repository's top) is held, or None.
     pub fn why(&self, repo: &Repo, git_path: &str) -> Option<String> {
         use crate::chat::acp::policy::{normalize, protected, resolve_existing};
         let by_name = protected(Path::new(&rel_to(repo, git_path))).or_else(|| protected(Path::new(git_path)));
-        let w = by_name.or_else(|| self.0.protected(&resolve_existing(&normalize(&repo.abs(git_path)))))?;
+        let abs = resolve_existing(&normalize(&repo.abs(git_path)));
+        let w = by_name.or_else(|| self.policy.protected(&abs)).or_else(|| self.keep.iter().any(|k| abs.starts_with(k)).then_some("a git hooks folder (core.hooksPath) of a repository in this folder"))?;
         Some(format!("{w}: coool's walls keep this chat's agent from changing it, so a rewind doesn't either (held)"))
     }
 }

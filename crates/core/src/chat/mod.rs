@@ -2449,9 +2449,20 @@ mod tests {
     fn acp_chats_are_gated_and_never_launch_bare() {
         for p in [Provider::OpenCode, Provider::Antigravity] {
             let o = ladder_opts(p, "/tmp", false);
-            if std::env::var_os("COOOL_ACP_CHATS").is_none() {
+            // OpenCode chats are on (APP_SPEC "Ladder 3.10") unless `COOOL_ACP_CHATS=0`; Antigravity's never start.
+            let off = p == Provider::Antigravity || std::env::var("COOOL_ACP_CHATS").as_deref() == Ok("0");
+            if off {
                 assert_eq!(Chat::can_start(&o), Err(Unsupported { provider: p, what: "starting chats in this build" }));
-                assert!(Chat::start(1, o.clone(), "coool", &[], None).is_err());
+            } else {
+                assert_eq!(Chat::can_start(&o), Ok(()));
+            }
+            // Never started here: refused by the gate, or (OpenCode) without coool's executable by the wall.
+            assert!(Chat::start(1, o.clone(), "coool", &[], None).is_err());
+            let fresh = |what| ChatOptions { permission_mode: Some(what), ..o.clone() };
+            if p == Provider::Antigravity {
+                for m in ["plan", "build", "default", "yolo"] {
+                    assert_eq!(Chat::can_start(&fresh(m.into())).unwrap_err().what, "starting chats in this build", "{m}");
+                }
             }
             assert_eq!(Chat::can_start_when(&o, false), Err(Unsupported { provider: p, what: "starting chats in this build" }));
             assert_eq!(Chat::can_start_when(&o, true), Ok(()));

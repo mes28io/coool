@@ -74,7 +74,12 @@ impl Managed {
 
     /// [`Self::spawn`] with `env` added; for a Claude Platform key's arguments ([`crate::platform::cli_args`]), any key
     /// and the other logins removed from its environment (as for a chat).
+    /// Refuses a provider with no terminal sessions (`ProviderCaps::terminal`: OpenCode and Antigravity, which run only
+    /// as chats inside coool's walls), whatever the arguments, before anything is opened or started.
     pub fn spawn_env(provider: Provider, args: &[String], cwd: &str, rows: u16, cols: u16, env: &[(String, String)]) -> Result<Self> {
+        if !provider.caps().terminal {
+            return Err(crate::model::Unsupported { provider, what: "terminal sessions" }.into());
+        }
         let pty = native_pty_system();
         let pair = pty
             .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
@@ -252,6 +257,18 @@ fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No terminal session of a provider without one (OpenCode, Antigravity), whatever the arguments: refused before
+    /// a pty is opened or anything started (APP_SPEC "Ladder 3.10").
+    #[test]
+    fn no_terminal_session_of_an_acp_provider() {
+        for p in [Provider::OpenCode, Provider::Antigravity] {
+            for args in [vec![], vec!["acp".to_string()], vec!["acp".into(), "--dangerously-skip-permissions".into()]] {
+                let e = Managed::spawn_env(p, &args, "/tmp", 24, 80, &[]).err().expect("refused");
+                assert!(e.downcast_ref::<crate::model::Unsupported>().is_some_and(|u| u.provider == p && u.what == "terminal sessions"), "{e}");
+            }
+        }
+    }
 
     #[test]
     fn paste_is_bracketed_only_when_enabled_and_cannot_escape() {

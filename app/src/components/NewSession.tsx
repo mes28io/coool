@@ -40,7 +40,7 @@ import { getChatDefaults, getDefaultCli, useSeenModels } from "../lib/prefs";
 import { useOverlaps } from "../lib/projectChanges";
 import { accountLabel, folderDefault, keyOf, keyTail, loadPlatform, SUBSCRIPTION, usePlatform } from "../lib/platform";
 import { AccountMenu } from "./Platform";
-import { modeWords, startMode, startProvider } from "../lib/startModes";
+import { modeWords, OPENCODE_MODE_NOTE, startMode, startProvider } from "../lib/startModes";
 import { estimateSize } from "../lib/termlite";
 import { chatModels, chatProviders, cliFound, planUsage, PROVIDER_CAPS, PROVIDER_NAME, PROVIDER_SHORT } from "../lib/providers";
 import type { Environment, Provider, Session } from "../lib/types";
@@ -850,6 +850,11 @@ export function NewSession({ initialCwd, initialProvider, close }: { initialCwd?
             <div className="ml-1 min-w-0 flex-1 pl-1">{!terminal && caps.ladderLead && <LadderSheetRow l={ladder} />}</div>
             <VoiceButton target={voiceId} />
           </div>
+          {provider === "opencode" && !terminal && (
+            <p className="px-3.5 pb-2.5 text-small text-faint" data-ns-opencode-note={modeNow === "build" ? "build" : "plan"}>
+              {OPENCODE_MODE_NOTE[modeNow === "build" ? "build" : "plan"]}
+            </p>
+          )}
         </div>
       </div>
 

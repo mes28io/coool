@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { modeWords, PERMISSION_MODES, START_MODES, startMode, startProvider } from "./startModes.ts";
+import { modeWords, OPENCODE_MODE_NOTE, PERMISSION_MODES, START_MODES, startMode, startProvider } from "./startModes.ts";
 
 const inst = (claude: boolean, codex: boolean) => ({ claude, codex, opencode: false, antigravity: false });
 const both = inst(true, true);
@@ -34,6 +34,12 @@ test("OpenCode offers plan and build, never a bypass", () => {
   assert.deepEqual(PERMISSION_MODES.opencode.map((m) => m.id).sort(), ["build", "plan"]);
   assert.equal(modeWords("opencode", "plan"), "Read and answer only, change nothing");
   assert.equal(modeWords("opencode", "build"), "Edit files and run commands inside coool's walls");
+});
+
+test("the sheet's OpenCode line says what build does without asking, and what its walls stop", () => {
+  assert.match(OPENCODE_MODE_NOTE.build, /without asking/);
+  for (const w of ["other folders", ".git", "secrets", "agent instruction files", "internet"]) assert.ok(OPENCODE_MODE_NOTE.build.includes(w), w);
+  assert.match(OPENCODE_MODE_NOTE.plan, /read-only/);
 });
 
 test("a new OpenCode chat starts in build only when build was chosen, else plan; the others keep theirs", () => {

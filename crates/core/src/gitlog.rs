@@ -226,7 +226,7 @@ fn assemble(main: &str, limit: usize, mut side: impl FnMut(&str, &str) -> Option
 
 /// `git status --porcelain` lines -> how many paths changed.
 fn count_status(out: &str) -> u32 {
-    out.lines().filter(|l| l.len() > 3).count() as u32
+    out.lines().filter(|l| l.len() > 3 && !crate::chat::walls::in_work_tmp(l)).count() as u32
 }
 
 /// What `git status --porcelain=v2 --branch` says: (branch, head, changed paths).
@@ -237,7 +237,7 @@ fn parse_status_v2(out: &str) -> (Option<String>, Option<String>, u32) {
             branch = Some(h.trim().to_string()).filter(|b| !b.is_empty() && b != "(detached)");
         } else if let Some(o) = l.strip_prefix("# branch.oid ") {
             head = Some(o.trim().to_string()).filter(|o| !o.is_empty() && o != "(initial)");
-        } else if !l.starts_with('#') && l.len() > 2 {
+        } else if !l.starts_with('#') && l.len() > 2 && !crate::chat::walls::in_work_tmp(l) {
             n += 1;
         }
     }
