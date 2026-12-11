@@ -11,6 +11,8 @@ import { setHome } from "./lib/format";
 import { keysCaptured } from "./lib/macKeys";
 import { useMotion } from "./lib/motion";
 import { coverOf, useUpdates, watchUpdates } from "./lib/update";
+import { watchLife } from "./lib/life";
+import { LifeNotice } from "./components/LifeNotice";
 import { UpdateScreen } from "./components/UpdateScreen";
 import { matchShortcut } from "./lib/shortcuts";
 import { useFlowKeys } from "./lib/flow";
@@ -207,6 +209,8 @@ function useBackendEvents() {
       b.onPtyExit((id) => useStore.getState().markExited(id)),
       // The updater (lib/update.ts): the rail's update icon and its panel.
       watchUpdates(),
+      // When coool closes unexpectedly (lib/life.ts): the notice, the page's heartbeat, the kept tabs.
+      watchLife(),
       b.onConfirmQuit(() => {
         const s = useStore.getState();
         const ptys = Object.values(s.ptys).filter((p) => p.running && !s.exited[p.id]).length;
@@ -312,6 +316,7 @@ export default function App() {
       <Onboarding />
       <VoiceHost />
       <Toasts />
+      <LifeNotice />
       <AttachViewer />
       <MediaViewer />
       <UpdateScreen />

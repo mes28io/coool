@@ -871,6 +871,8 @@ fn marker_path(core: &Core) -> Option<PathBuf> {
 /// `false` (nothing exits) when the relaunch can't be started. A self-test exits without relaunching.
 fn restart_into(u: &Updater, app: &AppHandle, core: &Core, bundle: &Path, from: &str, to: &str) -> bool {
     let selftest = core.selftest.as_ref();
+    crate::life::crumb("update-installed", &format!("{from} -> {to}; restarting"));
+    let _busy = crate::life::busy("update restart");
     let kept = crate::chathost::counts(core).1;
     if let Some(p) = marker_path(core) {
         let _ = marker::write(&p, from, to);
@@ -1063,6 +1065,7 @@ fn update_cli(u: &Updater, app: &AppHandle, c: cli::Cli) {
 
 /// Downloads and stages coool's newer version. A failure is quiet: back to "available", retried later.
 fn stage_app(u: &Updater, app: &AppHandle) -> bool {
+    let _busy = crate::life::busy("update download");
     let Some(bundle) = own_bundle() else { return false };
     let Some(rel) = u.latest.lock().unwrap().clone() else { return false };
     if staged_path(&bundle).and_then(|s| bundle_version(&s)).as_deref() == Some(rel.version.as_str()) {

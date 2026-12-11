@@ -12,6 +12,7 @@ import { IAlert, ICheck } from "../icons";
 import { Button, cx } from "../primitives";
 import { ExtraPlanBlocks, UsageBlock, useUsageProviders } from "../Usage";
 import { UpdatesGroup } from "./Updates";
+import { lastCloseLine, type LifeStatus } from "../../lib/lifeRules";
 import { Group, Note, Row, Switch } from "./ui";
 
 const inputCls =
@@ -195,6 +196,43 @@ function AboutUpdate() {
   );
 }
 
+/** "Last unexpected close" (APP_SPEC "When coool closes unexpectedly"): when, why if known, and the record to copy. */
+function LastClose() {
+  const [last, setLast] = useState<LifeStatus["last"] | undefined>(undefined);
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void api()
+      .lifeStatus()
+      .then((s) => live && setLast(s?.last ?? null));
+    return () => {
+      live = false;
+    };
+  }, []);
+  if (!last) return null;
+  const copy = () =>
+    void api()
+      .lifeDetails()
+      .then((d) => navigator.clipboard.writeText(d))
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1500);
+      });
+  return (
+    <Row
+      attr="last-close"
+      label="Last unexpected close"
+      desc={lastCloseLine(last)}
+      k="crash freeze hang unexpected close quit record"
+      control={
+        <Button variant="outline" className="h-[30px] px-2.5 text-small" onClick={copy} data-last-close-copy>
+          {copied ? "Copied" : "Copy details"}
+        </Button>
+      }
+    />
+  );
+}
+
 export function About() {
   const open = useStore((s) => s.openSettings);
   const [version, setVersion] = useState<string | null>(null);
@@ -214,6 +252,7 @@ export function About() {
     <Group>
       <Row attr="version" label="coool" desc="Open source (MIT). A workspace for the coding agents you already pay for." k="version build" control={<span className="text-base text-dim tnum">{isTauri ? (version ? `Version ${version}` : "…") : "Browser preview"}</span>} />
       <AboutUpdate />
+      <LastClose />
       <Row
         attr="about-clis"
         label="Claude Code and Codex"

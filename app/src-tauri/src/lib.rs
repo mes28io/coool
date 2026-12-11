@@ -25,6 +25,7 @@ mod history;
 mod ladder;
 mod lanewall;
 mod lid;
+mod life;
 mod media;
 mod login;
 mod menubar;
@@ -2288,9 +2289,12 @@ fn request_quit(app: &AppHandle) {
 
 /// The menu bar item's Stop all chats: every chat and terminal session, hosted ones too.
 fn stop_all_from_menubar(app: &AppHandle) {
-    let core = app.state::<Arc<Core>>();
-    core.hub.lock().unwrap().kill_all();
-    core.kick();
+    // Off the main thread: stopping waits for the CLIs and the chat host (the menu would freeze the app meanwhile).
+    let core = app.state::<Arc<Core>>().inner().clone();
+    thread::spawn(move || {
+        core.hub.lock().unwrap().kill_all();
+        core.kick();
+    });
 }
 
 /// The menu bar item's Quit coool: as ⌘Q, with the window brought forward first when it is going to ask.
@@ -2412,6 +2416,8 @@ pub fn run() {
     set_wall_program();
 
     let selftest = selftest::SelfTest::from_env();
+    // How the last run ended, a safe start or not, this run's "running" marker and the panic hook (life.rs).
+    let life = life::begin(selftest.as_ref());
     let quiet = selftest.as_ref().is_some_and(|t| t.quiet_window());
     let prefs = settings::load(selftest.as_ref());
     device::pilot::dataset::set_enabled(prefs.pilot_log);
@@ -2431,10 +2437,12 @@ pub fn run() {
         // Ladder's plugin folder (APP_SPEC "Ladder") goes in the run's own folder too.
         hub.set_ladder_root(Some(t.dir().join(".coool-ladder")));
     }
-    let mut usage = UsageMonitor::new();
+    let usage = UsageMonitor::new();
     // Self-test runs stay off the person's accounts: free file reads only.
     // Probes send no prompt and spend no model usage; the self-test turns them on only when asked.
-    usage.set_probes(selftest.is_none() || std::env::var_os("COOOL_SELFTEST_PROBES").is_some());
+    let probes = selftest.is_none() || std::env::var_os("COOOL_SELFTEST_PROBES").is_some();
+    // A safe start holds them back until "Start normally".
+    usage.set_probes(probes && !life.is_safe());
     // The lid hold: the real helper and readings, or (a self-test with `COOOL_LID_DRYRUN=1`, debug builds only) the
     // real helper code in its dry-run mode inside the test's folder, with readings the test sets.
     let lid_fake = match &selftest {
@@ -2509,7 +2517,14 @@ pub fn run() {
         core.ladder.forbid_auto_usage();
     }
     // Capability probes run by themselves once per CLI version, never in a self-test.
-    core.ladder.set_auto_probe(core.selftest.is_none());
+    core.ladder.set_auto_probe(core.selftest.is_none() && !life.is_safe());
+    {
+        let c = core.clone();
+        life.later(move || {
+            c.usage.set_probes(probes);
+            c.ladder.set_auto_probe(c.selftest.is_none());
+        });
+    }
     let devices = Arc::new(device::Devices::default());
 
     // A self-test gets a web data store of its own, and a window that must not take the person's focus
@@ -2519,7 +2534,7 @@ pub fn run() {
     if let Some(t) = &core.selftest {
         t.adjust_config(context.config_mut());
     }
-    if quiet {
+    if quiet || life.background() {
         for w in context.config_mut().app.windows.iter_mut() {
             w.focus = false;
         }
@@ -2531,7 +2546,10 @@ pub fn run() {
     core.notifier.set_muted(core.selftest.is_some() && std::env::var("COOOL_SELFTEST_SOUNDS").map_or(true, |v| v != "1"));
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
-    let builder = builder.activate_ignoring_other_apps(!quiet);
+    let builder = builder.activate_ignoring_other_apps(!quiet && !life.background());
+    // A page whose web process ended is recorded and reloaded (life.rs).
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(|w| life::web_process_ended(w));
     #[allow(unused_mut)]
     let mut app = builder
         .plugin(tauri_plugin_dialog::init())
@@ -2553,6 +2571,12 @@ pub fn run() {
         .manage(Arc::new(voice::Voice::new()))
         .manage(Arc::new(update::Updater::new(core.selftest.is_some())))
         .invoke_handler(tauri::generate_handler![
+            life::life_status,
+            life::life_details,
+            life::life_dismiss,
+            life::life_start_normally,
+            life::life_beat,
+            life::life_selftest_info,
             attach::attach_paths,
             attach::attach_bytes,
             attach::attach_image,
@@ -2908,12 +2932,21 @@ pub fn run() {
             c.hub.lock().unwrap().set_chat_mcp(Some(Box::new(move |id, opts| d.mcp.server_for(id, &opts.cwd, opts.provider).into_iter().chain(lad.server_for(id, opts)).chain(eng.mcp.server_for(&eng, id, &opts.cwd)).collect())));
             // Chats a chat host kept running while coool was closed (or across an update): taken in again.
             chathost::init(&handle, &c);
-            // Voice (APP_SPEC "Voice"): its folder (the self-test's own during a run) and the Fn key watcher.
-            voice::init(&handle, c.selftest.as_ref().map(|t| t.dir()));
-            // coool Remote (docs/REMOTE.md): off unless the person turned it on.
-            remote::init(&handle, &c);
+            // Voice (APP_SPEC "Voice"): its folder (the self-test's own during a run) and the Fn key watcher; coool
+            // Remote (docs/REMOTE.md): off unless the person turned it on. Both started below.
+            // A safe start (life.rs) holds back voice, Remote and the history index until "Start normally".
+            let life = life::get().expect("life::begin ran");
+            {
+                let (h, c) = (handle.clone(), c.clone());
+                let hist = app.state::<Arc<history::HistoryState>>().inner().clone();
+                life.later(move || {
+                    voice::init(&h, c.selftest.as_ref().map(|t| t.dir()));
+                    remote::init(&h, &c);
+                    hist.spawn();
+                });
+            }
             spawn_refresher(handle.clone(), c.clone());
-            app.state::<Arc<history::HistoryState>>().inner().spawn();
+            life::spawn_watchdog(handle.clone(), c.clone());
             // Updates of coool and the CLIs, before any chat starts (update/mod.rs).
             update::spawn_launch(handle.clone());
             motion::spawn_watch(handle.clone());
@@ -2958,6 +2991,9 @@ pub fn run() {
                 win.state::<Arc<Core>>().usage.set_active(*f);
                 if win.label() == "main" {
                     win.state::<Arc<Core>>().notifier.set_focused(*f);
+                    if let Some(l) = life::get() {
+                        l.set_focus(*f);
+                    }
                 }
             }
             // The rest is the main window's: pop-ups of the in-app browser (browser.rs) and artifact previews close freely.
@@ -2992,9 +3028,15 @@ pub fn run() {
             if code.is_none() && !core.allow_exit.load(Ordering::SeqCst) && running > 0 && core.confirm_quit.load(Ordering::Relaxed) {
                 api.prevent_exit();
                 let _ = handle.emit("confirm-quit", running);
+            } else if let Some(l) = life::get() {
+                l.quit_requested();
             }
         }
         RunEvent::Exit => {
+            // The clean end, first: the "running" marker goes, so the chat host never reopens a quit (life.rs).
+            if let Some(l) = life::get() {
+                l.quit();
+            }
             menubar::shutdown();
             chathost::stop_for_quit(&core);
             // An update installed while coool ran goes in now, so it is what opens next time.

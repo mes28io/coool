@@ -597,6 +597,8 @@ interface ChatStore {
   setHandoff(id: number, on: boolean): void;
   ensure(info: ChatInfo): void;
   apply(id: number, events: ChatEvent[]): void;
+  /** Several chats' events in one store update (one notification for every subscriber). */
+  applyMany(batches: [number, ChatEvent[]][]): void;
   /**
    * Rebuild a chat from a full replay. Live events that arrived before the
    * replay (seq above the replay's) are kept, so nothing is lost either way.
@@ -672,6 +674,16 @@ export const useChats = create<ChatStore>((set) => ({
       const next = applyEvents(cur, events);
       return next === cur ? s : { chats: { ...s.chats, [id]: next } };
     }),
+  applyMany: (batches) =>
+    set((s) => {
+      let chats = s.chats;
+      for (const [id, events] of batches) {
+        const cur = chats[id] ?? emptyChat(id);
+        const next = applyEvents(cur, events);
+        if (next !== cur) chats = { ...chats, [id]: next };
+      }
+      return chats === s.chats ? s : { chats };
+    }),
   replace: (id, info, events, seq) =>
     set((s) => {
       const cur = s.chats[id];
@@ -732,7 +744,7 @@ export const chatQueue = (() => {
     due = false;
     const all = [...q];
     q.clear();
-    for (const [id, events] of all) useChats.getState().apply(id, events);
+    if (all.length) useChats.getState().applyMany(all);
   };
   return {
     push(id: number, events: ChatEvent[]) {
