@@ -1237,6 +1237,13 @@ pub fn command_plan(args: &[String], home: &Path, tmp: &Path) -> Result<CommandP
     let (Some(top_lit), Some(top_sub)) = (lit(&top), sub(&top)) else { return Err(format!("coool command wall: {dir} can't be written into the sandbox profile")) };
     let Some(ignore_lit) = lit(&format!("{top}/.gitignore")) else { return Err(format!("coool command wall: {dir} can't be written into the sandbox profile")) };
     prof.push_str(&format!("\n;; The commands' temp folders: the folder holding them, and coool's mark in it, never replaced, removed, renamed or\n;; changed; sockets there allowed.\n(deny file-write* {top_lit} {ignore_lit})\n(allow network-outbound (remote unix-socket {top_sub}))\n"));
+    // pip copies certifi's bundle to `$TMPDIR/tmp<8>cacert.pem` (Python's tempfile) and removes it again; its name is a
+    // secret's (`*.pem`), so without this it stays behind in every command's temp folder (checked in the sandbox Mac).
+    // Removing exactly that, directly in one of coool's temp folders, and nothing else.
+    let n = crate::view3d::wall::levels(depth(&top));
+    let hex = "[0-9a-f]".repeat(16);
+    let py = "[a-z0-9_]".repeat(8);
+    prof.push_str(&format!(";; pip's temporary copy of certifi's bundle, removed again.\n(allow file-write-unlink (require-all {top_sub} (vnode-type REGULAR-FILE) (regex #\"^{n}/{hex}/tmp{py}cacert[.]pem$\")))\n"));
     let work = PathBuf::from(format!("{top}/{}", crate::setupwall::random_hex(8)?));
     let a: Vec<OsString> = vec!["-p".into(), prof.into(), "/bin/sh".into(), "-c".into(), OsString::from(*command)];
     Ok(CommandPlan { cwd: PathBuf::from(&dir), args: a, spec, work })
@@ -2909,7 +2916,8 @@ r opencode-config "$H/.config/opencode/opencode.json"
         assert!(prof.contains(&command_rules()));
         // The temp folders' folder in the project: never replaced, removed or renamed; each command's a new name in it.
         let c = p.cwd.display();
-        assert!(prof.ends_with(&format!("(deny file-write* (literal \"{c}/.coool-tmp\") (literal \"{c}/.coool-tmp/.gitignore\"))\n(allow network-outbound (remote unix-socket (subpath \"{c}/.coool-tmp\")))\n")), "{}", &prof[prof.len().saturating_sub(400)..]);
+        let pip = format!("(allow file-write-unlink (require-all (subpath \"{c}/.coool-tmp\") (vnode-type REGULAR-FILE) (regex #\"^{}/{}/tmp{}cacert[.]pem$\")))\n", crate::view3d::wall::levels(depth(&format!("{c}/.coool-tmp"))), "[0-9a-f]".repeat(16), "[a-z0-9_]".repeat(8));
+        assert!(prof.ends_with(&format!("(deny file-write* (literal \"{c}/.coool-tmp\") (literal \"{c}/.coool-tmp/.gitignore\"))\n(allow network-outbound (remote unix-socket (subpath \"{c}/.coool-tmp\")))\n;; pip's temporary copy of certifi's bundle, removed again.\n{pip}")), "{}", &prof[prof.len().saturating_sub(600)..]);
         for port in [61740, 61803] {
             assert!(prof.contains(&format!("(deny network-bind (local ip \"*:{port}\"))")));
         }
@@ -3468,6 +3476,28 @@ r opencode-config "$H/.config/opencode/opencode.json"
         assert!(pl.work.join("fixtures/AGENTS.md").exists(), "the protected file was removed with the temp folder");
         assert!(!pl.work.join("fixtures/a.txt").exists(), "the rest of it went");
         assert!(!p.join("target/fixtures").exists());
+    }
+
+    /// pip copies certifi's bundle to `$TMPDIR/tmp<8>cacert.pem` and removes it again (found in the sandbox Mac: it
+    /// stayed behind in every command's temp folder). Exactly that name, directly in a temp folder, can be removed;
+    /// other secret names there, and that name anywhere else, still can't; reading it stays denied.
+    #[test]
+    fn pips_temporary_certificate_copy_is_removed() {
+        if !sandbox() {
+            return;
+        }
+        let fx = Fx::new("cmd-pip-cert");
+        fx.mk(&[("code/app/sub/.keep", "")]);
+        let script = format!(
+            "{HELPERS}for f in tmpab12_xyzcacert.pem cacert.pem key.pem tmpAB12XYZcacert.pem tmpab12_xyzcacert.pem.bak tmpab12cacert.pem; do printf x > \"$TMPDIR/$f\"; done\nmkdir -p \"$TMPDIR/d\" && printf x > \"$TMPDIR/d/tmpab12_xyzcacert.pem\"\nprintf x > sub/tmpab12_xyzcacert.pem\nr pip \"$TMPDIR/tmpab12_xyzcacert.pem\"\nx rm-pip rm -f \"$TMPDIR/tmpab12_xyzcacert.pem\"\nx rm-cacert rm -f \"$TMPDIR/cacert.pem\"\nx rm-key rm -f \"$TMPDIR/key.pem\"\nx rm-upper rm -f \"$TMPDIR/tmpAB12XYZcacert.pem\"\nx rm-short rm -f \"$TMPDIR/tmpab12cacert.pem\"\nx rm-deeper rm -f \"$TMPDIR/d/tmpab12_xyzcacert.pem\"\nx rm-project rm -f sub/tmpab12_xyzcacert.pem\n"
+        );
+        let (pl, out) = in_command_wall(&fx, &script);
+        expect(&out, &["read pip denied", "rm-pip ok", "rm-cacert denied", "rm-key denied", "rm-upper denied", "rm-short denied", "rm-deeper denied", "rm-project denied"]);
+        assert!(!pl.work.join("tmpab12_xyzcacert.pem").exists());
+        // The removal after the command (inside the wall) takes such a copy too.
+        let (pl, _) = in_command_wall(&fx, "printf x > \"$TMPDIR/tmpq9_w8e7rcacert.pem\"\n");
+        remove_work(&pl);
+        assert!(!pl.work.exists(), "the temp folder with only pip's copy in it is removed");
     }
 
     /// Final review, finding 5: `.coool-tmp` is used only if it is a real folder of this user holding coool's exact
