@@ -10,8 +10,8 @@ import { type Chat, type ChatItem, useChats } from "../lib/chat";
 import { carryReady, otherProvider, PROVIDER_NAME } from "../lib/handoff";
 import { useLadderStatus } from "../lib/ladder";
 import { clock, type LimitItem } from "../lib/limitRules";
+import { PROVIDER_CAPS, PROVIDERS, planUsage } from "../lib/providers";
 import { onContext, showMenu } from "../lib/contextMenu";
-import type { Provider } from "../lib/types";
 import { IBranch, IReturn } from "./icons";
 import { Button, cx } from "./primitives";
 
@@ -19,12 +19,13 @@ import { Button, cx } from "./primitives";
 export function ContinueButton({ chatId, item }: { chatId: number; item: LimitItem }) {
   const to = otherProvider(item.provider);
   const st = useLadderStatus();
-  const usage = useStore((s) => s.usage[to]);
+  const usage = useStore((s) => planUsage(s.usage, to ?? item.provider));
   const busy = useChats((s) => {
     const c = s.chats[chatId];
     return !!c && c.running && c.state !== "idle";
   });
   const [going, setGoing] = useState(false);
+  if (!to) return null;
   const ready = carryReady(to, st?.[to], usage, Date.now());
   if (!ready.ok || item.phase === "sent" || item.phase === "superseded") return null;
   const go = () => {
@@ -52,7 +53,8 @@ const TO_WORD = { continue: "Continued in", fork: "Forked into", summary: "Forke
 
 function LinkRow({ end, dir }: { end: LinkEnd; dir: "from" | "to" }) {
   const { title, provider } = useLinkTitle(end);
-  const name = provider === "claude" || provider === "codex" ? PROVIDER_NAME[provider as Provider] : "another agent";
+  const known = PROVIDERS.find((p) => p === provider);
+  const name = known ? PROVIDER_NAME[known] : "another agent";
   const words = dir === "from" ? FROM_WORD[end.kind] : TO_WORD[end.kind];
   return (
     <button
@@ -94,7 +96,7 @@ export function TurnFork({ chat, item, className }: { chat: Chat; item: Extract<
     await checkGit(src);
     void showMenu(forkItems(src, item));
   };
-  if (!chat.sessionId) return null;
+  if (!chat.sessionId || !PROVIDER_CAPS[chat.provider].fork) return null;
   return (
     <button
       type="button"

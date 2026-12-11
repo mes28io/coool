@@ -8,6 +8,7 @@ import type { Chat, ChatItem } from "../lib/chat";
 import { useMotion } from "../lib/motion";
 import { laterLine } from "../lib/questionKeys";
 import { cx, ease } from "./primitives";
+import { PROVIDER_SHORT } from "../lib/providers";
 
 const laterKey = (chat: number, requestId: string) => `${chat}:${requestId}`;
 
@@ -55,7 +56,7 @@ export function LaterBar({ chat, compact }: { chat: Chat; compact?: boolean }) {
   const item = id ? (chat.items.find((i) => i.kind === "question" && i.requestId === id) as Ask | undefined) : undefined;
   const folded = useQuestionLater((s) => !!(id && s.later[laterKey(chat.id, id)]));
   const show = !!item && folded && chat.running && item.answer === null;
-  const who = chat.provider === "claude" ? "Claude" : "Codex";
+  const who = PROVIDER_SHORT[chat.provider];
   return (
     <AnimatePresence initial={false}>
       {show && (

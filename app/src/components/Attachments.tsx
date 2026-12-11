@@ -18,6 +18,7 @@ import { AttachedMedia } from "./Media";
 import { mediaKind } from "../lib/mediaRules";
 import { onContext } from "../lib/contextMenu";
 import { attachMenu } from "../lib/menus/misc";
+import { PROVIDER_SHORT } from "../lib/providers";
 
 const reveal = (path: string) => void api().attachReveal(path).catch(() => {});
 
@@ -187,12 +188,12 @@ function ImageTile({ img, size, state, error, onOpen, onRemove, more, layout }: 
 // ---------- the composer ----------
 
 /** The attach button of the composer row. */
-export function AttachButton({ chat, disabled, provider }: { chat: number; disabled?: string | null; provider: string }) {
+export function AttachButton({ chat, disabled, provider }: { chat: number; disabled?: string | null; provider: Provider }) {
   return (
     <Chip
       onClick={() => void pickFiles(chat).catch(() => {})}
       disabled={!!disabled}
-      title={disabled ?? `Attach images or files\nImages go to ${provider === "claude" ? "Claude" : "Codex"} as images; other files as paths it reads.\nYou can also paste, or drop files on the chat.`}
+      title={disabled ?? `Attach images or files\nImages go to ${PROVIDER_SHORT[provider]} as images; other files as paths it reads.\nYou can also paste, or drop files on the chat.`}
       className="px-1.5"
     >
       <span data-attach-button className="flex items-center">
@@ -256,7 +257,7 @@ export function AttachTray({ chat }: { chat: number }) {
 }
 
 /** The veil over a chat while files are dragged over it. */
-export function DropVeil({ chat, provider, compact }: { chat: number; provider: string; compact?: boolean }) {
+export function DropVeil({ chat, provider, compact }: { chat: number; provider: Provider; compact?: boolean }) {
   const over = useAttach((s) => (s.over?.chat === chat ? s.over.count : 0));
   return (
     <AnimatePresence>
@@ -274,7 +275,7 @@ export function DropVeil({ chat, provider, compact }: { chat: number; provider: 
             {!compact && <Fan />}
             <div className="text-center">
               <div className="text-prose font-medium text-fg">Drop to attach {over === 1 ? "this file" : `${over} files`}</div>
-              <div className="mt-0.5 text-small text-faint">Images go to {provider === "claude" ? "Claude" : "Codex"} as images; other files as paths it reads</div>
+              <div className="mt-0.5 text-small text-faint">Images go to {PROVIDER_SHORT[provider]} as images; other files as paths it reads</div>
             </div>
           </div>
         </motion.div>

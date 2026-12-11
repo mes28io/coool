@@ -21,6 +21,7 @@ import { layoutOf, mergeReorder, planTabs, type TabMode } from "../lib/tabStripR
 import { SHORTCUTS } from "../lib/shortcuts";
 import { onContext } from "../lib/contextMenu";
 import { tabMenu } from "../lib/menus/chatWired";
+import { PROVIDER_NAME } from "../lib/providers";
 
 export function Workspace() {
   countRender("Workspace");
@@ -222,7 +223,7 @@ function useTabInfo(tab: Tab) {
     : chatBits.title
       ? chatBits.title
       : r.startingChat || r.chat !== null
-        ? `New ${(chatBits.provider ?? r.startingChat?.provider) === "codex" ? "Codex" : "Claude Code"} chat`
+        ? `New ${PROVIDER_NAME[chatBits.provider ?? r.startingChat?.provider ?? "claude"]} chat`
         : r.starting
           ? `New ${r.starting.provider} session`
           : leaf.target

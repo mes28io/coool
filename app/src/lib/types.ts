@@ -1,7 +1,7 @@
 import type { Attachment } from "./attachRules";
 // Serde form of coool_core::model (crates/core/src/model.rs).
 
-export type Provider = "claude" | "codex";
+export type Provider = "claude" | "codex" | "opencode" | "antigravity";
 export type Status = "busy" | "idle" | "ended";
 export type ActivityKind = "prompt" | "text" | "tool" | "error" | "agent";
 
@@ -495,6 +495,8 @@ export interface Environment {
   home: string;
   claude: string | null;
   codex: string | null;
+  /** The providers a new chat may be started on now (absent on older backends: Claude and Codex). */
+  chat_providers?: Provider[];
 }
 
 // ---------- git history (crates/core/src/gitlog.rs) ----------

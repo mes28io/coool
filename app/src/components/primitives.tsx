@@ -108,6 +108,7 @@ export function PathText({ path, className }: { path: string; className?: string
  * Claude in its orange, the monochrome OpenAI mark in the current text colour.
  */
 export function ProviderMark({ provider, size = 13, className }: { provider: Provider; size?: number; className?: string }) {
+  if (provider === "opencode" || provider === "antigravity") return <ExtraMark cli={provider} size={size} className={className} />;
   return (
     <span
       role="img"

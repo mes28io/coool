@@ -11,7 +11,7 @@ import { attention, sameAttention, useChatDigest, useUnseen, type Attention, typ
 import { laneIdOf, laneKey, lanesOf } from "../lib/laneHelpers";
 import { useLaneRows } from "../lib/laneHelpersLive";
 import { laneItems } from "./LaneHelperRows";
-import type { ChatInfo, PtyInfo, Session, Status } from "../lib/types";
+import type { ChatInfo, Provider, PtyInfo, Session, Status } from "../lib/types";
 import type { UiStatus } from "./primitives";
 import { sessionKey } from "../lib/types";
 import { useMoveKeys, useStableOrder } from "../lib/stable";
@@ -29,6 +29,7 @@ import { AnimateScope } from "../lib/motion";
 import { countRender, markOnce } from "../lib/perfCount";
 import { byAgent, useHistoryCounts } from "../lib/history";
 import { useHiddenKeys, useTriageKeys } from "../lib/triage";
+import { PROVIDER_NAME } from "../lib/providers";
 
 export interface Project {
   cwd: string;
@@ -476,7 +477,7 @@ const ProjectGroup = memo(function ProjectGroup({ p: all, selected, digest, froz
   const items: Item[] = [
     ...p.startingChats.map((c) => ({
       key: `chat:${c.id}`,
-      el: <Row selected={selected === `chat:${c.id}`} onClick={() => useStore.getState().open({ kind: "chat", id: c.id })} title={`New ${c.provider === "claude" ? "Claude Code" : "Codex"} chat`} status={c.state === "idle" ? "idle" : "starting"} provider={c.provider} meta="now" />,
+      el: <Row selected={selected === `chat:${c.id}`} onClick={() => useStore.getState().open({ kind: "chat", id: c.id })} title={`New ${PROVIDER_NAME[c.provider]} chat`} status={c.state === "idle" ? "idle" : "starting"} provider={c.provider} meta="now" />,
     })),
     ...p.starting.map((s) => ({
       key: `pty:${s.id}`,
@@ -633,7 +634,7 @@ function Row({
   onClick: () => void;
   title: string;
   status: UiStatus;
-  provider: "claude" | "codex";
+  provider: Provider;
   meta: string;
   /** Last folder of the session's cwd when it is not the project folder; shown in the tooltip. */
   cwdName?: string;

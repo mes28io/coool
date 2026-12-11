@@ -16,6 +16,7 @@ import { riskOf } from "../lib/risk";
 import { useStore } from "../store";
 import { IAlert, IChevron, IClose, ISpark } from "./icons";
 import { cx } from "./primitives";
+import { PROVIDER_SHORT } from "../lib/providers";
 
 type Perm = Extract<ChatItem, { kind: "permission" }>;
 type Tool = Extract<ChatItem, { kind: "tool" }>;
@@ -52,7 +53,7 @@ export function chatSource(perm: Perm, chat: Chat, project: string | null): Expl
       break;
     }
   }
-  return { id: perm.requestId, tool: perm.tool, input: perm.input, cwd: chat.cwd, project, ctx, steps, who: chat.provider === "codex" ? "Codex" : "Claude", plan, readable: true };
+  return { id: perm.requestId, tool: perm.tool, input: perm.input, cwd: chat.cwd, project, ctx, steps, who: PROVIDER_SHORT[chat.provider], plan, readable: true };
 }
 
 /** The chat's permission request, explained (the context is read once per change of the chat's items). */

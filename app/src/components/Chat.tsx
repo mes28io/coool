@@ -17,7 +17,7 @@ import { FillBar, Handoff } from "./AgentFill";
 import { LadderTally, TierTag, tierWord, useChatTiers } from "./LadderTally";
 import { LiveTurnBar, TurnBar, useTurnBreakdown, Waterfall } from "./TurnBreakdown";
 import { modelLabel } from "../lib/models";
-import type { Activity, RememberOption } from "../lib/types";
+import type { Activity, Provider, RememberOption } from "../lib/types";
 import { ArtifactCard } from "./ArtifactCard";
 import { AwayCard, useChatAway } from "./Away";
 import { StepImages } from "./Attachments";
@@ -66,6 +66,7 @@ import { voiceRef } from "./voice/VoiceHost";
 import { nextFrame } from "../lib/frame";
 import { bringNear, KeepScope, useKept, Windowed, type WindowApi } from "./Windowed";
 import { useKeepReadingPlace } from "../lib/layoutAnchor";
+import { PROVIDER_NAME, PROVIDER_SHORT } from "../lib/providers";
 
 type Perm = Extract<ChatItem, { kind: "permission" }>;
 type Ask = Extract<ChatItem, { kind: "question" }>;
@@ -557,7 +558,7 @@ export function ChatTimeline({
 /** Under a reply that asks the person to restart Claude Code / Codex: restart it here and send "continue". */
 function RestartOffer({ chat }: { chat: Chat }) {
   const busy = useRestarting((s) => !!s.on[chat.id]);
-  const cli = chat.provider === "claude" ? "Claude Code" : "Codex";
+  const cli = PROVIDER_NAME[chat.provider];
   return (
     <div className="-mt-1 flex items-center gap-2.5" data-restart-offer={busy ? "busy" : "idle"}>
       <Button variant="outline" className="h-[30px] gap-1.5 px-2.5 text-small" disabled={busy} onClick={() => void restartChat(chat.id, "continue")}>
@@ -1211,10 +1212,10 @@ export function Ticks({ text }: { text: string }) {
   );
 }
 
-const modeName = (provider: string, id: string) => PERMISSION_MODES[provider]?.find((m) => m.id === id)?.label ?? id;
+const modeName = (provider: Provider, id: string) => PERMISSION_MODES[provider]?.find((m) => m.id === id)?.label ?? id;
 
 /** The timeline note once a remember option was applied: what changed, and where it is kept. */
-export function rememberedNote(r: RememberOption, provider: string): string {
+export function rememberedNote(r: RememberOption, provider: Provider): string {
   if (r.mode && r.scope === "chat") return `this chat is now in ${modeName(provider, r.mode)} mode`;
   const what = r.label.replace(/^Always allow /, "always allowing ").replace(/^Allow /, "allowing ").replace(/^Switch /, "switched ");
   return r.file ? `${what}, saved to ${r.file}` : what;
@@ -1255,7 +1256,7 @@ function Approval({ item, chat }: { item: Perm; chat: Chat }) {
   if (item.tool === "ExitPlanMode") return <PlanApproval item={item} chat={chat} />;
   const d = permDetail(item, chat.cwd);
   const dev = deviceAsk(item);
-  const who = chat.provider === "claude" ? "Claude" : "Codex";
+  const who = PROVIDER_SHORT[chat.provider];
   const quick = item.remember[0]?.scope === "chat" ? item.remember[0] : null;
   // A file edit shows as its diff on the file as it is now, with context (the Changes panel's viewer).
   const edit = dev ? null : editPairs(item.tool, item.input);
@@ -1363,7 +1364,7 @@ function answersOf(item: Ask, drafts: Draft[]): string[][] {
 /** `bare`: without its title row (the Needs you page has its own header above it). */
 export function QuestionCard({ item, chat, bare }: { item: Ask; chat: Chat; bare?: boolean }) {
   const [drafts, setDrafts] = useState<Draft[]>(() => item.questions.map(() => ({ picked: [], other: "" })));
-  const who = chat.provider === "claude" ? "Claude" : "Codex";
+  const who = PROVIDER_SHORT[chat.provider];
   const answers = answersOf(item, drafts);
   const complete = answers.every((a) => a.length > 0);
   const single = item.questions.length === 1 && !item.questions[0].multi_select;
@@ -1732,7 +1733,7 @@ function openFailedWhy(f: Extract<ChatItem, { kind: "open_failed" }>, cli: strin
 }
 
 function OpenFailedCard({ item, chat }: { item: Extract<ChatItem, { kind: "open_failed" }>; chat: Chat }) {
-  const cli = chat.provider === "claude" ? "Claude Code" : "Codex";
+  const cli = PROVIDER_NAME[chat.provider];
   // The raw error is secondary when we could say it plainly; the only thing to read when we couldn't.
   const [raw, setRaw] = useKept(`open-failed:${item.key}`, item.reason === "other");
   const [copied, setCopied] = useState<number | null>(null);
@@ -1800,7 +1801,7 @@ function Welcome({ chat, onSuggest }: { chat: Chat; onSuggest: (t: string) => vo
         <ProviderMark provider={chat.provider} size={26} />
       </div>
       <div className="mt-4 text-display font-semibold tracking-[-0.02em]">
-        {chat.provider === "claude" ? "Claude Code" : "Codex"} in {folderName(chat.cwd)}
+        {PROVIDER_NAME[chat.provider]} in {folderName(chat.cwd)}
       </div>
       <p className="mt-1 max-w-[380px] text-base text-dim">
         Ask for anything. Type <Kbd>/</Kbd> for commands; the model and permission mode are in the composer.

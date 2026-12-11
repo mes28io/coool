@@ -71,7 +71,8 @@ function carryItems(s: Session): MenuEntry[] {
   if (!s.cwd || s.nested) return [];
   const src = sourceOfSession(s);
   void checkGit(src);
-  return [continueItem(src), ...forkItems(src, null)];
+  const cont = continueItem(src);
+  return [...(cont ? [cont] : []), ...forkItems(src, null)];
 }
 
 /** A project header's menu. */

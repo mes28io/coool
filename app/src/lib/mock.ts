@@ -30,6 +30,7 @@ import { mockHistory } from "./mockHistory";
 import { seedTriage, type Mark } from "./triage";
 import { mockName, mockRename } from "./mockTitles";
 import { CTX_DEMO_ID, ctxAgentMap, ctxCompacting, ctxDemoMap } from "./mockContext";
+import { planUsage } from "./providers";
 import type { Activity, ActivityKind, Agent, ArtifactInfo, ChatEvent, InsightsStatus, LaneInfo, PlanUsage, PlatformKey, Provider, Session, Snapshot, Tokens, UsageWindow } from "./types";
 
 const HOME = "/Users/you";
@@ -1852,7 +1853,7 @@ export function mockBackend(): Backend {
     async environment() {
       // `?env=nocodex` / `?env=noclaude` / `?env=none`: a CLI not installed (the onboarding's and the new-session sheet's lines).
       const e = /[?&]env=(\w+)/.exec(location.search)?.[1] ?? "";
-      return { home: HOME, claude: e === "noclaude" || e === "none" ? null : "/usr/local/bin/claude", codex: e === "nocodex" || e === "none" ? null : "/opt/homebrew/bin/codex" };
+      return { home: HOME, claude: e === "noclaude" || e === "none" ? null : "/usr/local/bin/claude", codex: e === "nocodex" || e === "none" ? null : "/opt/homebrew/bin/codex", chat_providers: ["claude", "codex"] };
     },
     async quit() {
       ptys.forEach((p) => endPty(p.id));
@@ -1865,7 +1866,7 @@ export function mockBackend(): Backend {
     },
     async usageRefresh(provider) {
       await delay(900);
-      const u = usage[provider];
+      const u = planUsage(usage, provider);
       if (!u || u.error || usageMode === "norefresh") return;
       u.fetched_ms = Date.now();
       u.stale = false;

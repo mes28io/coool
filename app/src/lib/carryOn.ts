@@ -15,6 +15,7 @@ import { carriedTitle } from "./flowRules";
 import { displayTitle } from "./format";
 import { buildHandoff, carryReady, filesFromTurns, otherProvider, planOf, PROVIDER_NAME, turnsFromActivity, turnsFromItems, waitingOf, type HandoffFile } from "./handoff";
 import { ladderStatusNow } from "./ladder";
+import { PROVIDER_CAPS, planUsage } from "./providers";
 import { withSetupNote } from "./projectFileRules";
 import { useRewind } from "./rewind";
 import { dropRewound } from "./rewindRules";
@@ -66,10 +67,11 @@ export function sourceOfSession(s: Session): CarrySource {
 const keyOf = (src: CarrySource) => (src.sessionId ? sessionKey({ provider: src.provider, id: src.sessionId }) : null);
 
 /** Whether the other agent can take this chat now ("Continue in Codex"): the same readings as Ladder's `budget`. */
-export function continueTarget(provider: Provider): { to: Provider; ok: boolean; why: string } {
+export function continueTarget(provider: Provider): { to: Provider; ok: boolean; why: string } | null {
   const to = otherProvider(provider);
+  if (!to) return null;
   const st = ladderStatusNow();
-  const r = carryReady(to, st?.[to], useStore.getState().usage[to], Date.now());
+  const r = carryReady(to, st?.[to], planUsage(useStore.getState().usage, to), Date.now());
   return { to, ...r };
 }
 
@@ -140,6 +142,7 @@ function refuseBusy(src: CarrySource): boolean {
 export async function continueOnOther(src: CarrySource, why?: string | null): Promise<boolean> {
   if (refuseBusy(src)) return false;
   const t = continueTarget(src.provider);
+  if (!t) return false;
   if (!t.ok) {
     toast(`Can't continue in ${PROVIDER_NAME[t.to]}: ${t.why}.`, "error");
     return false;
@@ -255,6 +258,7 @@ export async function checkGit(src: CarrySource): Promise<boolean | null> {
 /** "Fork chat" / "Fork from here": in a new worktree (first: the default in a git repository) or in this folder, each
  *  saying when it starts from a summary. Not in a git repository: this folder only. */
 export function forkItems(src: CarrySource, turn: TurnItem | null): MenuEntry[] {
+  if (!PROVIDER_CAPS[src.provider].fork) return [];
   const base = turn ? "Fork from here" : "Fork chat";
   const git = gitOf.get(src.cwd);
   const wheres: ForkWhere[] = git === false ? ["here"] : ["worktree", "here"];
@@ -266,8 +270,9 @@ export function forkItems(src: CarrySource, turn: TurnItem | null): MenuEntry[] 
 }
 
 /** "Continue in Codex" / "Continue in Claude Code" (disabled with the reason when it can't take the chat). */
-export function continueItem(src: CarrySource): MenuEntry {
+export function continueItem(src: CarrySource): MenuEntry | null {
   const t = continueTarget(src.provider);
+  if (!t) return null;
   const name = PROVIDER_NAME[t.to];
   if (src.busy) return { label: `Continue in ${name} (stop this chat first)`, action: () => {}, enabled: false };
   if (!t.ok) return { label: `Continue in ${name} (${t.why})`, action: () => {}, enabled: false };

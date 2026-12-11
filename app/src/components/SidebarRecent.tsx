@@ -55,6 +55,7 @@ import { laneItems } from "./LaneHelperRows";
 import { SidebarSkeleton } from "./Skeletons";
 import { reducedMotion } from "./StepRail";
 import { TitleInput, useTitleEdit } from "./TitleEdit";
+import { PROVIDER_NAME } from "../lib/providers";
 
 // ---------- the store's part ----------
 
@@ -247,7 +248,7 @@ export function RecentView({ open, onKeyDown }: { open: boolean; onKeyDown: (e: 
       const proj = c.project || c.cwd;
       items.push({
         key: l.key,
-        el: <RecentRow selected={selected === l.key} onClick={() => useStore.getState().open({ kind: "chat", id: c.id })} project={proj} title={`New ${c.provider === "claude" ? "Claude Code" : "Codex"} chat`} status={c.state === "idle" ? "idle" : "starting"} provider={c.provider} age="now" path={pathOf(c.cwd)} />,
+        el: <RecentRow selected={selected === l.key} onClick={() => useStore.getState().open({ kind: "chat", id: c.id })} project={proj} title={`New ${PROVIDER_NAME[c.provider]} chat`} status={c.state === "idle" ? "idle" : "starting"} provider={c.provider} age="now" path={pathOf(c.cwd)} />,
       });
     } else if (l.kind === "pty") {
       const p = l.p;

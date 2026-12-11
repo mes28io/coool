@@ -34,6 +34,7 @@ import { IBack, IBranch, ICheck, IExternal, IFolder, IPencil, IPlus, ITrash } fr
 import { Markdown } from "./Markdown";
 import { Button, cx, IconButton, Segmented } from "./primitives";
 import { reducedMotion } from "./StepRail";
+import { PROVIDER_NAME } from "../lib/providers";
 
 const POLL_MS = 3000;
 /** The editor's text and its gutter: the same font and line height, so the numbers line up. */
@@ -270,7 +271,7 @@ function Overview({
     );
   const f = ov.folder;
   const started = ov.started_model && model && ov.started_model !== model ? ov.started_model : null;
-  const cli = provider === "codex" ? "Codex" : "Claude Code";
+  const cli = PROVIDER_NAME[provider];
   return (
     <div className="scroll flex min-h-0 flex-1 flex-col gap-2 pb-3 pl-3 pr-[2px]" data-context-list>
       {/* Folder */}

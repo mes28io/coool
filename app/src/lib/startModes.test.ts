@@ -4,7 +4,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { modeWords, START_MODES, startProvider } from "./startModes.ts";
 
-const both = { claude: true, codex: true };
+const inst = (claude: boolean, codex: boolean) => ({ claude, codex, opencode: false, antigravity: false });
+const both = inst(true, true);
 
 test("the caller's choice wins, then the chosen default, then the folder's, then Claude Code", () => {
   assert.equal(startProvider("codex", "claude", "claude", both), "codex");
@@ -14,9 +15,9 @@ test("the caller's choice wins, then the chosen default, then the folder's, then
 });
 
 test("a CLI that isn't installed gives way to one that is; unknown keeps the choice", () => {
-  assert.equal(startProvider(undefined, "codex", undefined, { claude: true, codex: false }), "claude");
-  assert.equal(startProvider(undefined, null, undefined, { claude: false, codex: true }), "codex");
-  assert.equal(startProvider(undefined, "codex", undefined, { claude: false, codex: false }), "codex");
+  assert.equal(startProvider(undefined, "codex", undefined, inst(true, false)), "claude");
+  assert.equal(startProvider(undefined, null, undefined, inst(false, true)), "codex");
+  assert.equal(startProvider(undefined, "codex", undefined, inst(false, false)), "codex");
   assert.equal(startProvider(undefined, "codex", undefined, null), "codex");
 });
 

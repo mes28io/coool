@@ -6,12 +6,13 @@ import { nameOfModel } from "../lib/compare";
 import { COMPARE_CAP, pickLabel, samePick, togglePick, type ModelPick } from "../lib/flowRules";
 import { modelColor, modelLabel } from "../lib/models";
 import { useSeenModels } from "../lib/prefs";
-import type { Provider } from "../lib/types";
+import { chatProviders, cliFound, PROVIDER_NAME } from "../lib/providers";
+import type { Environment } from "../lib/types";
 import { useStore } from "../store";
 import { ICheck, IFanout } from "./icons";
 import { cx, ProviderMark } from "./primitives";
 
-const NAME: Record<Provider, string> = { claude: "Claude Code", codex: "Codex" };
+const NAME = PROVIDER_NAME;
 const head = "px-2.5 pb-1 pt-1.5 font-mono text-micro font-semibold uppercase tracking-[0.06em] text-faint";
 
 /** The row above the model list that turns compare on (with the model chosen so far as the first pick). */
@@ -29,9 +30,9 @@ export function CompareToggle({ onOn }: { onOn: () => void }) {
 }
 
 /** The checks: every installed CLI's default and the models it reported. */
-export function CompareMenu({ picks, setPicks, env, onOff, onDone }: { picks: ModelPick[]; setPicks: (p: ModelPick[]) => void; env: { claude: string | null; codex: string | null } | null; onOff: () => void; onDone: () => void }) {
+export function CompareMenu({ picks, setPicks, env, onOff, onDone }: { picks: ModelPick[]; setPicks: (p: ModelPick[]) => void; env: Environment | null; onOff: () => void; onDone: () => void }) {
   const seen = useSeenModels();
-  const providers = (["claude", "codex"] as Provider[]).filter((p) => !env || !!env[p]);
+  const providers = chatProviders(env).filter((p) => cliFound(env, p));
   const full = picks.length >= COMPARE_CAP;
   const flip = (p: ModelPick) => {
     const r = togglePick(picks, p);

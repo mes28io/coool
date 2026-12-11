@@ -5,6 +5,7 @@ import { api } from "../../lib/backend";
 import { setChatDefault, setDefaultCli, updateAppPrefs, useAppPrefs, useChatDefaults, useDefaultCli, useInstalledApps, useSeenModels } from "../../lib/prefs";
 import type { MenuBarMode, NotifySounds, PowerStatus } from "../../lib/settingsTypes";
 import { loginText, notifyText, useLoginItem, useNotifyPermission } from "../../lib/systemPerms";
+import { chatProviders, PROVIDER_NAME } from "../../lib/providers";
 import type { Provider } from "../../lib/types";
 import { AUTO_CHOICES, setAutoSettle, useTriage, type AutoDays } from "../../lib/triage";
 import { useStore } from "../../store";
@@ -31,7 +32,7 @@ const CLAUDE_ALIASES: Option<string>[] = [
  */
 export function modelChoices(provider: Provider, seen: { id: string; label: string }[], current: string | null): Option<string>[] {
   const models: Option<string>[] = [
-    { value: DEFAULT, label: "CLI default", hint: provider === "claude" ? "Whatever claude picks (your /model choice)" : "What ~/.codex/config.toml says" },
+    { value: DEFAULT, label: "CLI default", hint: provider === "claude" ? "Whatever claude picks (your /model choice)" : provider === "codex" ? "What ~/.codex/config.toml says" : "The CLI's own choice" },
     ...(provider === "claude" ? CLAUDE_ALIASES : []),
     ...seen.filter((m) => !CLAUDE_ALIASES.some((a) => a.value === m.id)).map((m) => ({ value: m.id, label: m.label, hint: m.id })),
   ];
@@ -42,7 +43,7 @@ export function modelChoices(provider: Provider, seen: { id: string; label: stri
 function ChatDefaultsRows({ provider }: { provider: Provider }) {
   const d = useChatDefaults()[provider];
   const seen = useSeenModels()[provider];
-  const name = provider === "claude" ? "Claude Code" : "Codex";
+  const name = PROVIDER_NAME[provider];
   const models = modelChoices(provider, seen, d.model);
   const modes: Option<string>[] = [{ value: DEFAULT, label: "CLI default", hint: "The CLI's own setting" }, ...(PERMISSION_MODES[provider] ?? []).map((m) => ({ value: m.id, label: m.label, hint: m.description }))];
   return (
@@ -55,18 +56,18 @@ function ChatDefaultsRows({ provider }: { provider: Provider }) {
           </span>
         }
         k={`${name} default model new chat`}
-        desc={seen.length || provider === "claude" ? "The model a new chat starts on. You can still switch in the chat." : "The model a new chat starts on. More choices appear after a Codex chat runs."}
+        desc={seen.length || provider === "claude" ? "The model a new chat starts on. You can still switch in the chat." : `The model a new chat starts on. More choices appear after a ${name} chat runs.`}
         control={<Select label={`${name} default model`} value={d.model ?? DEFAULT} options={models} width={260} onChange={(v) => setChatDefault(provider, { model: v === DEFAULT ? null : v })} />}
       />
       <Row
         attr={`default-mode-${provider}`}
         label={
           <span className="flex items-center gap-2">
-            <ProviderMark provider={provider} /> {name} {provider === "claude" ? "permission mode" : "approvals"}
+            <ProviderMark provider={provider} /> {name} {provider === "claude" ? "permission mode" : provider === "codex" ? "approvals" : "permissions"}
           </span>
         }
         k={`${name} default permission mode approvals new chat`}
-        desc={provider === "claude" ? "What a new chat may do without asking." : "When a new Codex chat asks before running something."}
+        desc={provider === "claude" ? "What a new chat may do without asking." : `When a new ${name} chat asks before running something.`}
         control={<Select label={`${name} default permission mode`} value={d.mode ?? DEFAULT} options={modes} width={260} onChange={(v) => setChatDefault(provider, { mode: v === DEFAULT ? null : v })} />}
       />
     </>
@@ -95,6 +96,7 @@ function usePower(on: boolean) {
 export function General() {
   const [prefs, , unavailable] = useAppPrefs();
   const defaultCli = useDefaultCli();
+  const env = useStore((s) => s.env);
   const apps = useInstalledApps();
   const showAutomation = useStore((s) => s.showAutomation);
   const setShowAutomation = useStore((s) => s.setShowAutomation);
@@ -133,15 +135,15 @@ export function General() {
               width={260}
               options={[
                 { value: "auto", label: "Not chosen", hint: "The folder’s last agent, else Claude Code" },
-                { value: "claude", label: "Claude Code" },
-                { value: "codex", label: "Codex" },
+                ...chatProviders(env).map((p) => ({ value: p, label: PROVIDER_NAME[p] })),
               ]}
               onChange={(v) => setDefaultCli(v === "auto" ? null : v)}
             />
           }
         />
-        <ChatDefaultsRows provider="claude" />
-        <ChatDefaultsRows provider="codex" />
+        {chatProviders(env).map((p) => (
+          <ChatDefaultsRows key={p} provider={p} />
+        ))}
       </Group>
 
       <Group label="Your work" footer="Asked in the onboarding. Changing it installs nothing: the iPhone and the sandbox Mac are set up from their panels.">

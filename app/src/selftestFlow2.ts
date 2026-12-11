@@ -437,11 +437,11 @@ export function flow2Scenarios(k: Flow2Kit): Record<string, () => Promise<void>>
       });
       await step("carry-on: Continue in Codex: a new Codex chat in the same folder, the handoff in its composer, not sent", async () => {
         const t = await waitFor("Codex ready (ladder_status: installed and signed in)", () => {
-          const r = continueTarget("claude");
+          const r = continueTarget("claude")!;
           return r.ok ? r : null;
         }, 60_000).catch(async () => {
           setLadderStatus(await api().ladderStatus());
-          const r = continueTarget("claude");
+          const r = continueTarget("claude")!;
           if (!r.ok) throw new Error(`Continue in Codex is refused: ${r.why}`);
           return r;
         });

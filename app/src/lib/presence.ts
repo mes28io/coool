@@ -14,6 +14,7 @@
 import { create } from "zustand";
 import { api, type BrowserActivity, type SimActivity } from "./backend";
 import { useChats } from "./chat";
+import type { Provider } from "./types";
 import { phrase, whoLine, type PresenceDevice } from "./presenceWords";
 
 export type CursorPhase = "active" | "resting" | "leaving";
@@ -25,7 +26,7 @@ export interface Cursor {
   slot: number;
   who: string;
   by: "agent" | "pilot";
-  provider: "claude" | "codex" | null;
+  provider: Provider | null;
   /** What it is doing now (the label's second line). */
   say: string;
   /** The point it is at / gliding to, in the device's own coordinates (points, guest pixels); null: not placed yet. */

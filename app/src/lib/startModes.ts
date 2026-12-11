@@ -21,6 +21,9 @@ export const START_MODES: Record<Provider, StartMode[]> = {
     { id: "untrusted", label: "Ask me before anything that isn’t plainly safe", cli: "untrusted" },
     { id: "on-request", label: "Work on its own, ask when it needs to", cli: "on-request" },
   ],
+  // No modes to offer yet: their chats start in the CLI's own default.
+  opencode: [],
+  antigravity: [],
 };
 
 /**
@@ -32,7 +35,7 @@ export function startProvider(asked: Provider | undefined, chosen: Provider | nu
   if (asked) return asked;
   const p = chosen ?? folder ?? "claude";
   if (!installed || installed[p]) return p;
-  const other: Provider = p === "claude" ? "codex" : "claude";
+  const other: Provider = p === "claude" ? "codex" : "claude"; // a new provider that is not installed gives way to Claude
   return installed[other] ? other : p;
 }
 

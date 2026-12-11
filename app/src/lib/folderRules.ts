@@ -3,9 +3,10 @@
 // folder right now. The disk side is crates/core/src/folders (the `folders_*` commands).
 
 import { score } from "./fuzzy.ts";
+import type { Provider } from "./types.ts";
 
 export interface SessionLike {
-  provider: "claude" | "codex";
+  provider: Provider;
   id: string;
   cwd: string;
   project?: string;
@@ -21,7 +22,7 @@ export interface RecentProject {
   count: number;
   /** The newest session's time (ms). */
   last: number;
-  providers: ("claude" | "codex")[];
+  providers: Provider[];
 }
 
 const projectOf = (s: { project?: string; cwd: string }) => s.project || s.cwd;

@@ -8,6 +8,7 @@ import { restartAsk } from "../lib/restartRules";
 import { useStore, type Sheet } from "../store";
 import { NewSession } from "./NewSession";
 import { Button, cx } from "./primitives";
+import type { Provider } from "../lib/types";
 
 export function Sheets() {
   const sheet = useStore((s) => s.sheet);
@@ -95,7 +96,7 @@ function QuitConfirm({ running, keep, close }: { running: number; keep: number; 
   );
 }
 
-function RestartConfirm({ chat, provider, message, close }: { chat: number; provider: string; message: string; close: () => void }) {
+function RestartConfirm({ chat, provider, message, close }: { chat: number; provider: Provider; message: string; close: () => void }) {
   const t = restartAsk(provider);
   return (
     <Confirm

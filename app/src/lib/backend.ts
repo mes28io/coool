@@ -506,7 +506,7 @@ export interface PresenceActor {
   /** A pilot step's decider: `memory` or `haiku`. */
   decider?: string | null;
   /** The chat's provider, when coool started it. */
-  provider?: "claude" | "codex" | null;
+  provider?: Provider | null;
 }
 export interface SimActivity extends PresenceActor {
   udid: string;

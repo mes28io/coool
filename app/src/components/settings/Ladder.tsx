@@ -7,6 +7,7 @@ import { antigravityTable, candidates, EXTRA_NAME, modelRank, opencodeTable, ROL
 import { useSeenModels } from "../../lib/prefs";
 import { LadderBudget } from "../LadderBudget";
 import { CONTEXT_LABEL, CONTEXT_LINE, setContextPref, useContextPref } from "../../lib/agentContext";
+import { PROVIDER_NAME } from "../../lib/providers";
 import type { Provider } from "../../lib/types";
 import { useState } from "react";
 import { copyText } from "../../lib/contextMenu";
@@ -17,7 +18,7 @@ import { CapsRows, TestAllButton } from "./LadderCaps";
 import { Group, Note, Row, Select, Switch, type Option } from "./ui";
 
 const AUTO = "__auto__";
-const NAME: Record<Provider, string> = { claude: "Claude Code", codex: "Codex" };
+const NAME = PROVIDER_NAME;
 
 function ProviderRows({ provider }: { provider: Provider }) {
   const prefs = useLadderPrefs();

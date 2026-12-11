@@ -2,6 +2,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useNow } from "../lib/clock";
 import { registerOverlay } from "../lib/overlays";
+import { planUsage } from "../lib/providers";
 import type { PlanUsages, Provider, UsageWindow } from "../lib/types";
 import { useStore } from "../store";
 import { IBell, IClock, IGauge, IGear, IHome, IMoon, ICompose, ISearch, ISun } from "./icons";
@@ -140,7 +141,7 @@ type UsageItem = { p: Provider; w: UsageWindow };
 
 /** The 5-hour and weekly limits with a reading, provider by provider (per-model limits and credits are on the page). */
 function usageItems(usage: PlanUsages, providers: readonly Provider[]): UsageItem[] {
-  return providers.flatMap((p) => (usage[p]?.windows ?? []).filter((w) => w.used_percent !== null && w.window_minutes !== null && !w.model).map((w) => ({ p, w })));
+  return providers.flatMap((p) => (planUsage(usage, p)?.windows ?? []).filter((w) => w.used_percent !== null && w.window_minutes !== null && !w.model).map((w) => ({ p, w })));
 }
 
 const leftOf = (w: UsageWindow) => Math.round(100 - Math.max(0, Math.min(100, w.used_percent ?? 0)));

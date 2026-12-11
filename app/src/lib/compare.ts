@@ -74,7 +74,7 @@ export interface CompareStart {
 /** A model's short name: the one its CLI reported ("GPT-6.2-Sol"), else coool's reading of the id ("Opus 4.1"). */
 export function nameOfModel(id: string): string {
   const seen = seenModelsNow();
-  return [...seen.claude, ...seen.codex].find((m) => m.id === id)?.label || modelLabel(id);
+  return Object.values(seen).flat().find((m) => m.id === id)?.label || modelLabel(id);
 }
 
 export async function startCompare(c: CompareStart): Promise<number[]> {

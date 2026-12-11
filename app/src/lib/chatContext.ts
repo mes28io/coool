@@ -160,6 +160,7 @@ export function onDiskChange(dirty: boolean, mine: CtxStamp | null, disk: CtxSta
 
 /** What an edit means for the chat that is running, per CLI (verified against Claude Code 2.1.330 and Codex 0.171.0). */
 export function whenItApplies(provider: Provider, group: CtxGroup): string {
+  if (provider !== "claude" && provider !== "codex") return "It reads its instructions when a chat starts: a running chat keeps what it started with.";
   if (provider === "codex")
     return group === "skills"
       ? "Codex lists skills when a thread starts; the skill's file itself is read when the agent opens it."
