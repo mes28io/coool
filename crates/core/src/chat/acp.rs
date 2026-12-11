@@ -229,10 +229,10 @@ impl Acp {
 
     fn open(&mut self, o: &mut Out) {
         let mut p = json!({"cwd": self.cwd, "mcpServers": self.mcp_servers()});
-        if self.flavor == Flavor::Antigravity
-            && let Some(c) = &self.context
-        {
-            p["_meta"] = json!({"antigravity": {"systemPrompt": {"append": c}}});
+        if self.flavor == Flavor::Antigravity {
+            // agy's permission replies carry no message: what the policy refuses, and why, goes in its system prompt.
+            let text = crate::agent_context::join_prompts(Some(policy::AGENT_NOTE), self.context.as_deref()).unwrap_or_default();
+            p["_meta"] = json!({"antigravity": {"systemPrompt": {"append": text}}});
         }
         match self.resume.clone() {
             Some(id) => {

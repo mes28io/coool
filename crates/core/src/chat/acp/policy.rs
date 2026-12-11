@@ -21,6 +21,9 @@ use std::path::{Component, Path, PathBuf};
 /// What the agent and the person are told when the agent's own shell is refused.
 pub const RUN_MESSAGE: &str = "Commands run through coool's `run` tool.";
 
+/// What the agent is told about the policy (where its system prompt can be added to: agy's `_meta.antigravity.systemPrompt`).
+pub const AGENT_NOTE: &str = "# coool's permissions\n\ncoool answers your permission requests itself, by policy: edits to files inside this project are allowed (except agent instruction files, git hooks and settings, `.git`, `coool.json` and `.envrc`); anything outside the project is refused; your own shell or terminal tool is always refused. Commands run through coool's `run` tool. Don't retry a refused command another way.";
+
 /// The agents' instructions and settings at the top of a project (the lane wall's `NOTES`, app/src-tauri/src/lanewall.rs),
 /// plus coool's own project file. Never written by an agent of an ACP chat.
 pub const AGENT_NOTES: &[&str] = &["CLAUDE.md", "AGENTS.md", "GEMINI.md", "skills", ".claude", ".codex", ".gemini", ".opencode", ".agents", "opencode.json", "opencode.jsonc", ".mcp.json", "coool.json"];

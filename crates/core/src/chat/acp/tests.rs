@@ -429,13 +429,21 @@ fn modes_and_models() {
 fn mcp_servers_and_context_ride_on_the_session() {
     let mcp = vec![McpServer { name: "coool-device".into(), command: "/x/coool".into(), args: vec!["--coool-device-mcp".into()], env: vec![("T".into(), "v".into())], allow_all: true, tool_timeout_sec: None }];
     let mut b = Acp::new(Flavor::Antigravity, &opts("/tmp"), &mcp);
-    b.context = Some("# coool\nCommands run through coool's `run` tool.".into());
+    b.context = Some("# coool context\nYou run inside coool.".into());
     let mut o = Out::default();
     b.start(&mut o);
     b.on_line(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#, &mut o);
     let w: Value = serde_json::from_str(&o.writes[1]).unwrap();
     assert_eq!(w["params"]["mcpServers"], json!([{"name": "coool-device", "command": "/x/coool", "args": ["--coool-device-mcp"], "env": [{"name": "T", "value": "v"}]}]));
-    assert!(w["params"]["_meta"]["antigravity"]["systemPrompt"]["append"].as_str().unwrap().contains("`run`"));
+    // The policy note first (agy's refusals carry no message), then the coool context.
+    let append = w["params"]["_meta"]["antigravity"]["systemPrompt"]["append"].as_str().unwrap();
+    assert!(append.starts_with("# coool's permissions") && append.contains("Commands run through coool's `run` tool.") && append.ends_with("You run inside coool."), "{append}");
+    // OpenCode's session/new carries no `_meta`.
+    let mut oc = Acp::new(Flavor::OpenCode, &opts("/tmp"), &[]);
+    let mut o2 = Out::default();
+    oc.start(&mut o2);
+    oc.on_line(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#, &mut o2);
+    assert!(serde_json::from_str::<Value>(&o2.writes[1]).unwrap()["params"].get("_meta").is_none());
     // A tool of that server is allowed by policy.
     b.on_line(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}"#, &mut o);
     let mut o = Out::default();
