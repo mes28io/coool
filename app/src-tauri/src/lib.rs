@@ -527,6 +527,8 @@ impl Core {
         let waiting_chats: Vec<usize> = chats.iter().filter(|c| c.state == ChatState::WaitingPermission).map(|c| c.id).collect();
         remote::on_sessions(self, &sessions, &waiting_chats);
         self.usage.tick();
+        // OpenCode's and Antigravity's usage, by themselves on the same occasions (only when due).
+        self.ladder.auto_tick(self.usage.is_active());
         let usage = UsageOut { claude: self.usage.get(Provider::Claude), codex: self.usage.get(Provider::Codex) };
         let show_automation = self.show_automation.load(Ordering::Relaxed);
         // The menu bar item's own counts (menubar/), from the same rows.
@@ -2474,6 +2476,7 @@ pub fn run() {
     // OpenCode Go's limits are always read, but never in a self-test (it would read the person's own OpenCode key).
     if core.selftest.is_some() {
         core.ladder.forbid_opencode_limits();
+        core.ladder.forbid_auto_usage();
     }
     // Capability probes run by themselves once per CLI version, never in a self-test.
     core.ladder.set_auto_probe(core.selftest.is_none());
@@ -2692,6 +2695,7 @@ pub fn run() {
             motion::motion_hints,
             ladder::ladder_status,
             ladder::ladder_refresh,
+            ladder::ladder_usage_opened,
             ladder::lanehelper::lane_helpers,
             ladder::lanehelper::lane_helper_log,
             ladder::lanehelper::lane_helper_stop,

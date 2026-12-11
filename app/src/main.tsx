@@ -52,6 +52,8 @@ void initBackend().then((b) => {
       if (st?.codex.installed && st.codex_models.length && !seenModelsNow().codex.length) rememberModels("codex", st.codex_models);
     });
   ladderStatus();
+  // OpenCode's and Antigravity's usage, read in the background by the backend, arrives as a whole status.
+  b.onLadderStatus?.(setLadderStatus);
   setInterval(ladderStatus, 10 * 60_000);
   // The models chats report, for Settings > General's default model before any chat of that provider runs.
   useChats.subscribe((s, p) => {

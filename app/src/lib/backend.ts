@@ -258,6 +258,10 @@ export interface Backend extends SettingsBackend, FoldersBackend, HistoryBackend
   ladderStatus(): Promise<import("./ladder").LadderStatus | null>;
   /** A usage view's refresh button: reads that helper-only CLI again now (ignored within a few seconds of its last read). */
   ladderRefresh(cli: "opencode" | "antigravity"): Promise<import("./ladder").LadderStatus>;
+  /** A usage view opened: the backend reads OpenCode's and Antigravity's usage again if it is stale (answer: `onLadderStatus`). */
+  ladderUsageOpened?(): Promise<void>;
+  /** The status after a background read of OpenCode's or Antigravity's usage. */
+  onLadderStatus?(cb: (s: import("./ladder").LadderStatus) => void): Unlisten;
   /** Ladder's lane helpers (`spawn` on OpenCode or Antigravity; lib/laneHelpers.ts). Optional: an older build has none. */
   laneHelpers?(): Promise<import("./laneHelpers").LaneHelperRow[]>;
   /** A lane helper's transcript from byte offset `from`. */
@@ -922,6 +926,8 @@ async function tauriBackend(): Promise<Backend> {
     editUndo: () => soft<void>("edit_undo"),
     motionHints: () => soft<MotionHints>("motion_hints").catch(() => null),
     ladderStatus: () => soft<import("./ladder").LadderStatus>("ladder_status").catch(() => null),
+    ladderUsageOpened: () => soft<void>("ladder_usage_opened"),
+    onLadderStatus: (cb) => sub<import("./ladder").LadderStatus>("ladder-status", cb),
     ladderRefresh: (cli) => soft<import("./ladder").LadderStatus>("ladder_refresh", { cli }),
     laneHelpers: () => soft<import("./laneHelpers").LaneHelperRow[]>("lane_helpers"),
     laneHelperLog: (id, from) => soft<import("./laneHelpers").LaneLogChunk>("lane_helper_log", { id, from }),

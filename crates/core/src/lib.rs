@@ -38,6 +38,7 @@ mod subagents;
 pub mod tail;
 pub mod titles;
 pub mod usage;
+pub mod usage_sched;
 pub mod util;
 pub mod watch;
 pub mod wire;

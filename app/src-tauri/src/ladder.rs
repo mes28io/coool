@@ -27,7 +27,7 @@
 //! The one exception, allowed by the person and switchable in Settings > Usage: OpenCode Go's limits, which no CLI
 //! command prints, are asked of opencode.ai with the `opencode-go` key from OpenCode's own auth file
 //! ([`coool_core::opencode_go`], which keeps the key to that one request). Only here, only on the status's own refresh
-//! (at most every [`OPENCODE_LIMITS_GAP_MS`]) or the usage views' refresh button (at most every [`REFRESH_GAP_MS`]),
+//! (at most every [`coool_core::usage_sched`]'s wait) or the usage views' refresh button (at most every [`REFRESH_GAP_MS`]),
 //! only when OpenCode says it is signed in to OpenCode Go, never in a self-test, and never from a lane or the lane
 //! wall (those are other processes; nothing there calls this).
 
@@ -46,7 +46,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// `spawn` on OpenCode and Antigravity: a lane coool runs and shows as the lead's child.
 pub mod lanehelper;
@@ -148,10 +148,6 @@ pub fn refresh_due(last: u64, now: u64) -> bool {
     last == 0 || now.saturating_sub(last) >= REFRESH_GAP_MS
 }
 
-/// OpenCode Go's limits are asked of opencode.ai at most this often in the background (the status's own refresh); a
-/// press of the refresh button may ask again after [`REFRESH_GAP_MS`].
-pub const OPENCODE_LIMITS_GAP_MS: u64 = 3 * 60_000;
-
 /// What to do with OpenCode Go's limits on a status read.
 #[derive(Debug, PartialEq)]
 enum GoLimits {
@@ -172,6 +168,45 @@ fn go_limits_due(on: bool, cli: &budget::Cli, last: u64, now: u64, gap: u64) -> 
     Some(last == 0 || now.saturating_sub(last) >= gap)
 }
 
+/// When each helper-only CLI's usage was last read, and what failed ([`coool_core::usage_sched::Track`]).
+#[derive(Default)]
+struct AutoUsage {
+    /// The first time anything asked (about app start).
+    started_ms: u64,
+    opencode: coool_core::usage_sched::Track,
+    antigravity: coool_core::usage_sched::Track,
+    /// The newest end of a lane helper on OpenCode, on Antigravity, already acted on.
+    lane_seen: (u64, u64),
+}
+
+impl AutoUsage {
+    fn track(&mut self, cli: LaneCli) -> Option<&mut coool_core::usage_sched::Track> {
+        match cli {
+            LaneCli::Opencode => Some(&mut self.opencode),
+            LaneCli::Antigravity => Some(&mut self.antigravity),
+            _ => None,
+        }
+    }
+}
+
+/// Antigravity's read goes into the status: a reading that failed keeps the last good limits (and their time, so
+/// "Updated … ago" stays true); a CLI that is signed out shows none. Returns how the read went (None: nothing to
+/// read, not installed or signed out).
+fn put_agy(s: &mut Status, a: budget::Cli, models: Vec<ModelOption>, usage: Option<Vec<coool_core::usage::UsageWindow>>, now: u64) -> Option<bool> {
+    let outcome = (a.installed && a.logged_in != Some(false)).then_some(usage.is_some());
+    s.antigravity = a;
+    // A failed `agy models` keeps the list read before.
+    if !models.is_empty() {
+        s.antigravity_models = models;
+    }
+    if outcome == Some(false) && s.antigravity_usage.is_some() {
+        return outcome;
+    }
+    s.antigravity_usage = usage;
+    s.antigravity_checked_ms = now;
+    outcome
+}
+
 #[derive(Default)]
 pub struct State {
     socket: OnceLock<PathBuf>,
@@ -189,6 +224,10 @@ pub struct State {
     opencode_limits_off: std::sync::atomic::AtomicBool,
     /// When OpenCode Go's limits were last asked for (claimed before asking, so two reads never overlap).
     go_asked_ms: Mutex<u64>,
+    /// The background reads of OpenCode's and Antigravity's usage ([`coool_core::usage_sched`]).
+    auto: Mutex<AutoUsage>,
+    /// A self-test: nothing is read in the background.
+    auto_off: std::sync::atomic::AtomicBool,
     /// Serialises spawns, so two concurrent calls can't both take the last slot.
     spawning: Mutex<()>,
     /// Lane helpers: `spawn` on OpenCode or Antigravity ([`lanehelper`]).
@@ -372,19 +411,155 @@ impl State {
         let opencode = opencode_status();
         let (opencode_models, opencode_listed) = if opencode.installed { opencode_models_listed() } else { Default::default() };
         let opencode_spend = if opencode.installed { opencode_spend() } else { None };
-        let go = self.go_limits(&opencode, OPENCODE_LIMITS_GAP_MS);
-        let (antigravity, antigravity_models, antigravity_usage) = agy_status();
+        let go = self.go_limits(&opencode, self.background_gap(LaneCli::Opencode));
+        // Antigravity: not again inside its own wait (a failing one backs off) nor while another read of it runs.
+        let agy = self.claim_background(LaneCli::Antigravity).then(agy_status);
         let ffmpeg = crate::env::which("ffmpeg").is_some();
         let now = now_ms();
-        {
+        let go_outcome = match &go {
+            GoLimits::Read(r) => Some(r.is_ok()),
+            _ => None,
+        };
+        let agy_outcome = {
             let mut s = self.status.lock().unwrap();
             // Kept unless this read asked again (a read within the gap keeps the last one).
             let (opencode_usage, opencode_usage_error) = (s.opencode_usage.take(), s.opencode_usage_error.take());
-            *s = Status { claude, codex, opencode, antigravity, image, codex_models, opencode_models, opencode_spend, antigravity_models, antigravity_usage, opencode_usage, opencode_usage_error, ffmpeg, codex_listed, opencode_listed, checked_ms: now, opencode_checked_ms: now, antigravity_checked_ms: now };
+            // A failed OpenCode Go reading keeps the last good one, and its time.
+            let opencode_checked_ms = if go_outcome == Some(false) && opencode_usage.is_some() { s.opencode_checked_ms } else { now };
+            let (a, am, au, ac) = (s.antigravity.clone(), s.antigravity_models.clone(), s.antigravity_usage.take(), s.antigravity_checked_ms);
+            *s = Status { claude, codex, opencode, antigravity: a, image, codex_models, opencode_models, opencode_spend, antigravity_models: am, antigravity_usage: au, opencode_usage, opencode_usage_error, ffmpeg, codex_listed, opencode_listed, checked_ms: now, opencode_checked_ms, antigravity_checked_ms: ac };
             Self::apply_go_limits(&mut s, go);
+            agy.map(|(a, models, usage)| put_agy(&mut s, a, models, usage, now))
+        };
+        if let Some(o) = agy_outcome {
+            self.release_background(LaneCli::Antigravity, o);
+        }
+        if let Some(o) = go_outcome {
+            self.note_read(LaneCli::Opencode, o);
         }
         *self.refreshing.lock().unwrap() = false;
         self.auto_probes();
+    }
+
+    /// How long OpenCode's or Antigravity's background reads wait after the last one (longer after failures).
+    fn background_gap(&self, cli: LaneCli) -> u64 {
+        use coool_core::usage_sched::{BASE_MS, interval_ms};
+        self.auto.lock().unwrap().track(cli).map_or(BASE_MS, |t| interval_ms(t.fails))
+    }
+
+    /// Takes the right to read `cli` in the background: not while a read of it runs, not inside its wait (never
+    /// read: now). The caller ends it with [`Self::release_background`].
+    fn claim_background(&self, cli: LaneCli) -> bool {
+        use coool_core::usage_sched::interval_ms;
+        let now = now_ms();
+        let mut a = self.auto.lock().unwrap();
+        if a.started_ms == 0 {
+            a.started_ms = now;
+        }
+        let Some(t) = a.track(cli) else { return false };
+        if t.in_flight || (t.last_try_ms != 0 && now.saturating_sub(t.last_try_ms) < interval_ms(t.fails)) {
+            return false;
+        }
+        t.started(now);
+        true
+    }
+
+    /// Ends a read taken with [`Self::claim_background`] (`ok`: None when there was nothing to read).
+    fn release_background(&self, cli: LaneCli, ok: Option<bool>) {
+        let now = now_ms();
+        if let Some(t) = self.auto.lock().unwrap().track(cli) {
+            match ok {
+                Some(ok) => t.ended(now, ok),
+                None => t.in_flight = false,
+            }
+        }
+    }
+
+    /// Notes a read that ran outside a claim (OpenCode's full status read).
+    fn note_read(&self, cli: LaneCli, ok: bool) {
+        let now = now_ms();
+        if let Some(t) = self.auto.lock().unwrap().track(cli)
+            && !t.in_flight
+        {
+            t.started(now);
+            t.ended(now, ok);
+        }
+    }
+
+    /// Reads OpenCode's and Antigravity's usage by themselves, on the same occasions as Claude's and Codex's
+    /// (`event`: the background tick, the usage view opening, a lane finishing; `active`: the app is in use) but
+    /// only when [`coool_core::usage_sched::due`] says so: the CLI installed and signed in, not in a self-test,
+    /// one read at a time, never more often than every 5 minutes, longer after failures. The new status goes to
+    /// the window as `ladder-status`. Returns at once.
+    pub fn auto_usage(&self, event: coool_core::usage_sched::Event, clis: &[LaneCli], active: bool) {
+        use coool_core::usage_sched::{Ask, due};
+        if self.auto_off.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        // Not before the first full read says what is installed and signed in.
+        let (read, oc, ag) = {
+            let st = self.status.lock().unwrap();
+            (st.checked_ms != 0, st.opencode.installed && st.opencode.logged_in == Some(true), st.antigravity.installed && st.antigravity.logged_in != Some(false))
+        };
+        if !read {
+            return;
+        }
+        let now = now_ms();
+        for &cli in clis {
+            let ready = match cli {
+                LaneCli::Opencode => oc,
+                LaneCli::Antigravity => ag,
+                _ => false,
+            };
+            {
+                let mut a = self.auto.lock().unwrap();
+                if a.started_ms == 0 {
+                    a.started_ms = now;
+                }
+                let started_ms = a.started_ms;
+                let Some(t) = a.track(cli) else { continue };
+                if !due(&Ask { now, started_ms, track: *t, ready, allowed: true, active, event }) {
+                    continue;
+                }
+                t.started(now);
+            }
+            let Some(app) = self.app.get().cloned() else {
+                self.release_background(cli, None);
+                continue;
+            };
+            std::thread::spawn(move || {
+                let me = app.state::<Arc<Core>>().ladder.clone();
+                let gap = me.background_gap(cli);
+                let ok = me.read_cli(cli, gap);
+                me.release_background(cli, ok);
+                let _ = app.emit("ladder-status", me.status.lock().unwrap().clone());
+            });
+        }
+    }
+
+    /// The background tick (the hub's refresh calls it): the interval's reads, and a read after a lane on that CLI
+    /// finished. Cheap when nothing is due.
+    pub fn auto_tick(&self, active: bool) {
+        use coool_core::usage_sched::Event;
+        self.auto_usage(Event::Tick, &[LaneCli::Opencode, LaneCli::Antigravity], active);
+        for cli in [LaneCli::Opencode, LaneCli::Antigravity] {
+            let ended = self.lanes.last_ended_ms(cli);
+            let fresh = {
+                let mut a = self.auto.lock().unwrap();
+                let seen = if cli == LaneCli::Opencode { &mut a.lane_seen.0 } else { &mut a.lane_seen.1 };
+                let fresh = ended > *seen;
+                *seen = (*seen).max(ended);
+                fresh
+            };
+            if fresh {
+                self.auto_usage(Event::LaneDone, &[cli], active);
+            }
+        }
+    }
+
+    /// Nothing is read in the background in a self-test (OpenCode's key and `agy` stay alone).
+    pub fn forbid_auto_usage(&self) {
+        self.auto_off.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The usage views' refresh button for OpenCode or Antigravity: reads that one CLI again now (OpenCode: its
@@ -408,30 +583,49 @@ impl State {
             }
             p.insert(cli, now);
         }
+        // One read per CLI at a time (a background read of it may be running).
+        {
+            let mut au = self.auto.lock().unwrap();
+            let Some(t) = au.track(cli) else { return self.status.lock().unwrap().clone() };
+            if t.in_flight {
+                return self.status.lock().unwrap().clone();
+            }
+            t.started(now);
+        }
+        let ok = self.read_cli(cli, REFRESH_GAP_MS);
+        self.release_background(cli, ok);
+        self.status.lock().unwrap().clone()
+    }
+
+    /// Reads one helper-only CLI now (`gap`: how soon OpenCode Go's limits may be asked again). Some(true): a good
+    /// usage reading; Some(false): the reading failed (the last good one stays); None: nothing to read.
+    fn read_cli(&self, cli: LaneCli, gap: u64) -> Option<bool> {
         match cli {
             LaneCli::Opencode => {
                 let o = opencode_status();
                 let spend = if o.installed { opencode_spend() } else { None };
-                let go = self.go_limits(&o, REFRESH_GAP_MS);
+                let go = self.go_limits(&o, gap);
+                let outcome = match &go {
+                    GoLimits::Read(r) => Some(r.is_ok()),
+                    _ => None,
+                };
                 let mut s = self.status.lock().unwrap();
+                let had = s.opencode_usage.is_some();
                 s.opencode = o;
                 s.opencode_spend = spend;
                 Self::apply_go_limits(&mut s, go);
-                s.opencode_checked_ms = now_ms();
+                // A failed reading keeps the last good one, so its time stays.
+                if !(outcome == Some(false) && had) {
+                    s.opencode_checked_ms = now_ms();
+                }
+                outcome
             }
             _ => {
                 let (a, models, usage) = agy_status();
                 let mut s = self.status.lock().unwrap();
-                s.antigravity = a;
-                // A failed `agy models` keeps the list read before.
-                if !models.is_empty() {
-                    s.antigravity_models = models;
-                }
-                s.antigravity_usage = usage;
-                s.antigravity_checked_ms = now_ms();
+                put_agy(&mut s, a, models, usage, now_ms())
             }
         }
-        self.status.lock().unwrap().clone()
     }
 
     /// A self-test never reads the person's own OpenCode key; what was read is forgotten.
@@ -442,7 +636,7 @@ impl State {
         s.opencode_usage_error = None;
     }
 
-    /// OpenCode Go's limits, if they may be asked for now (`gap`: [`OPENCODE_LIMITS_GAP_MS`] in the background,
+    /// OpenCode Go's limits, if they may be asked for now (`gap`: [`coool_core::usage_sched`]'s wait in the background,
     /// [`REFRESH_GAP_MS`] for the refresh button). The only caller of [`coool_core::opencode_go::read_limits`].
     fn go_limits(&self, cli: &budget::Cli, gap: u64) -> GoLimits {
         let on = !self.opencode_limits_off.load(std::sync::atomic::Ordering::Relaxed);
@@ -470,8 +664,8 @@ impl State {
                 s.opencode_usage = Some(w);
                 s.opencode_usage_error = None;
             }
+            // The last good reading stays (its "Updated … ago" tells how old it is); the failure is told beside it.
             GoLimits::Read(Err(e)) => {
-                s.opencode_usage = None;
                 s.opencode_usage_error = Some(e);
             }
         }
@@ -1539,6 +1733,13 @@ pub fn ladder_status(core: tauri::State<'_, Arc<Core>>) -> Status {
     core.ladder.status(true)
 }
 
+/// A usage view (page, popover, panel) opened: OpenCode's and Antigravity's usage are read again if the reading is
+/// stale ([`coool_core::usage_sched`]). Returns at once; the new status arrives as `ladder-status`.
+#[tauri::command(async)]
+pub fn ladder_usage_opened(core: tauri::State<'_, Arc<Core>>) {
+    core.ladder.auto_usage(coool_core::usage_sched::Event::Opened, &[LaneCli::Opencode, LaneCli::Antigravity], true);
+}
+
 /// The usage views' refresh button for a helper-only plan: `cli` is `opencode` or `antigravity` ([`State::refresh_cli`]).
 #[tauri::command(async)]
 pub fn ladder_refresh(core: tauri::State<'_, Arc<Core>>, cli: String) -> Result<Status, String> {
@@ -1554,6 +1755,7 @@ pub fn ladder_refresh(core: tauri::State<'_, Arc<Core>>, cli: String) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use coool_core::usage_sched::BASE_MS;
     use coool_core::ladder::{Role, Tier};
 
     fn helper(parent: usize) -> Helper {
@@ -1600,17 +1802,17 @@ mod tests {
         let go = budget::Cli { installed: true, version: Some("1.17.18".into()), logged_in: Some(true), plan: Some("OpenCode Go".into()) };
         let t = 1_000_000_000;
         // Off, not installed, not signed in, sign-in unknown: never asked (and nothing shown).
-        assert_eq!(go_limits_due(false, &go, 0, t, OPENCODE_LIMITS_GAP_MS), None);
-        assert_eq!(go_limits_due(true, &budget::Cli::default(), 0, t, OPENCODE_LIMITS_GAP_MS), None);
-        assert_eq!(go_limits_due(true, &budget::Cli { logged_in: Some(false), ..go.clone() }, 0, t, OPENCODE_LIMITS_GAP_MS), None);
-        assert_eq!(go_limits_due(true, &budget::Cli { logged_in: None, ..go.clone() }, 0, t, OPENCODE_LIMITS_GAP_MS), None);
+        assert_eq!(go_limits_due(false, &go, 0, t, BASE_MS), None);
+        assert_eq!(go_limits_due(true, &budget::Cli::default(), 0, t, BASE_MS), None);
+        assert_eq!(go_limits_due(true, &budget::Cli { logged_in: Some(false), ..go.clone() }, 0, t, BASE_MS), None);
+        assert_eq!(go_limits_due(true, &budget::Cli { logged_in: None, ..go.clone() }, 0, t, BASE_MS), None);
         // Never asked: now. In the background at most every few minutes; the refresh button every few seconds.
-        assert_eq!(go_limits_due(true, &go, 0, t, OPENCODE_LIMITS_GAP_MS), Some(true));
-        assert_eq!(go_limits_due(true, &go, t, t + OPENCODE_LIMITS_GAP_MS - 1, OPENCODE_LIMITS_GAP_MS), Some(false));
-        assert_eq!(go_limits_due(true, &go, t, t + OPENCODE_LIMITS_GAP_MS, OPENCODE_LIMITS_GAP_MS), Some(true));
+        assert_eq!(go_limits_due(true, &go, 0, t, BASE_MS), Some(true));
+        assert_eq!(go_limits_due(true, &go, t, t + BASE_MS - 1, BASE_MS), Some(false));
+        assert_eq!(go_limits_due(true, &go, t, t + BASE_MS, BASE_MS), Some(true));
         assert_eq!(go_limits_due(true, &go, t, t + REFRESH_GAP_MS - 1, REFRESH_GAP_MS), Some(false));
         assert_eq!(go_limits_due(true, &go, t, t + REFRESH_GAP_MS, REFRESH_GAP_MS), Some(true));
-        assert!(OPENCODE_LIMITS_GAP_MS >= 60_000);
+        assert!(BASE_MS >= 60_000);
     }
 
     #[test]
@@ -1631,7 +1833,7 @@ mod tests {
         assert_eq!(st.go_limits(&budget::Cli { installed: true, logged_in: Some(true), ..Default::default() }, 0), GoLimits::Clear);
         let mut s = s;
         State::apply_go_limits(&mut s, GoLimits::Read(Err(coool_core::opencode_go::Failure::Refused.line())));
-        assert!(s.opencode_usage.is_none() && s.opencode_usage_error.as_deref().is_some_and(|e| e.contains("opencode auth login")));
+        assert!(s.opencode_usage.is_none() && s.opencode_usage_error.as_deref().is_some_and(|e| e.contains("opencode auth login")), "nothing read before: nothing shown");
         let st = State::default();
         st.status.lock().unwrap().antigravity_checked_ms = now_ms();
         let s = st.refresh_cli(coool_core::ladder::LaneCli::Antigravity);
@@ -1639,6 +1841,38 @@ mod tests {
         // Only OpenCode and Antigravity have the button.
         let s = st.refresh_cli(coool_core::ladder::LaneCli::Codex);
         assert!(!s.codex.installed && st.pressed.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_failed_antigravity_read_keeps_the_last_good_limits_and_their_time() {
+        let w = |p: f64| vec![coool_core::usage::UsageWindow { id: "w".into(), label: "Weekly".into(), kind: "weekly".into(), used_percent: Some(p), resets_ms: None, window_minutes: None, model: None, severity: None, binding: None, as_of_ms: 1, detail: None }];
+        let ok = budget::Cli { installed: true, logged_in: Some(true), ..Default::default() };
+        let mut s = Status::default();
+        assert_eq!(put_agy(&mut s, ok.clone(), vec![], Some(w(40.0)), 100), Some(true));
+        assert_eq!((s.antigravity_checked_ms, s.antigravity_usage.as_ref().map(Vec::len)), (100, Some(1)));
+        // `agy usage` failed: the reading and its time stay, so "Updated ... ago" is the reading's age.
+        assert_eq!(put_agy(&mut s, ok.clone(), vec![], None, 900), Some(false));
+        assert_eq!((s.antigravity_checked_ms, s.antigravity_usage.as_ref().map(Vec::len)), (100, Some(1)));
+        // Signed out: nothing to read, nothing shown.
+        let out = budget::Cli { logged_in: Some(false), ..ok };
+        assert_eq!(put_agy(&mut s, out, vec![], None, 1_000), None);
+        assert_eq!((s.antigravity_checked_ms, s.antigravity_usage.is_none()), (1_000, true));
+    }
+
+    #[test]
+    fn background_reads_wait_and_back_off_per_cli() {
+        let st = State::default();
+        assert!(st.claim_background(LaneCli::Antigravity), "never read: now");
+        assert!(!st.claim_background(LaneCli::Antigravity), "one read at a time");
+        st.release_background(LaneCli::Antigravity, Some(false));
+        assert!(!st.claim_background(LaneCli::Antigravity), "inside the wait");
+        assert_eq!(st.background_gap(LaneCli::Antigravity), 2 * BASE_MS, "one failure doubles it");
+        assert_eq!(st.background_gap(LaneCli::Opencode), BASE_MS, "each CLI has its own");
+        assert!(st.claim_background(LaneCli::Opencode));
+        // A self-test reads nothing by itself.
+        st.forbid_auto_usage();
+        st.auto_usage(coool_core::usage_sched::Event::Tick, &[LaneCli::Opencode], true);
+        assert!(st.auto.lock().unwrap().opencode.in_flight, "unchanged: nothing new was started");
     }
 
     #[test]
