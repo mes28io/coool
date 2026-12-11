@@ -388,6 +388,9 @@ pub enum ChatEventKind {
         reset_source: limit::ResetSource,
         /// The CLI's own words.
         text: String,
+        /// The CLI's signal it came from (a `limit` event from an earlier coool has none: never resumed by itself).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signal: Option<limit::LimitSignal>,
     },
     /// What became of the limit whose `limit` event has seq `limit_seq`: armed (to fire at `at_ms`), cancelled,
     /// dismissed, sent (coool sent [`limit::CONTINUE_TEXT`]; its `user_message` follows) or expired. `auto`: armed by
@@ -2346,7 +2349,7 @@ mod tests {
         }
         let mut c = Chat::spawn(3, Provider::Codex, "/", "/bin/sh", &["-c".into(), "cat >/dev/null".into()], &[], None, Box::new(Lim)).unwrap();
         let reset = now_ms() + 3_600_000;
-        lock(&c.shared).push(limit::LimitHit { window: Some("5-hour".into()), resets_ms: Some(reset), text: "You've hit your usage limit.".into() }.event(Provider::Codex));
+        lock(&c.shared).push(limit::LimitHit { window: Some("5-hour".into()), resets_ms: Some(reset), text: "You've hit your usage limit.".into(), signal: Some(limit::LimitSignal::CodexErrorInfo) }.event(Provider::Codex));
         let seq = c.info().limit.unwrap().seq;
         c.limit_action(&limit::LimitAction::Arm { limit_seq: seq, resets_ms: None, auto: false }).unwrap();
         assert!(c.limit_armed());

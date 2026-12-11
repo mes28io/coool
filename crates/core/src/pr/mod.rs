@@ -39,9 +39,26 @@ pub struct RepoState {
     pub remotes: u32,
     /// Where a push goes: the upstream's remote, else `origin`, else the only remote.
     pub remote: Option<String>,
+    /// The URL a push to `remote` really goes to (`git remote get-url --push`: its pushurl, with `insteadOf` and
+    /// `pushInsteadOf` applied).
     pub remote_url: Option<String>,
-    /// The remote is on github.com.
+    /// How many URLs a push to `remote` goes to (several `pushurl` / `url` entries: git pushes to each; coool doesn't).
+    pub push_urls: u32,
+    /// The push URL is on github.com.
     pub github: bool,
+    /// The commit HEAD is on (full id; None: no commit yet).
+    pub head: Option<String>,
+    /// The GitHub repository the branch is pushed to ("owner/name", from `remote_url`).
+    pub repo: Option<String>,
+    /// The GitHub repository a pull request opens in ("owner/name"): the one `gh repo set-default` chose
+    /// (`remote.<r>.gh-resolved`), else `repo`. None: it can't be told, and no PR is opened.
+    pub pr_repo: Option<String>,
+    /// The PR's head as gh takes it: the branch, or "owner:branch" when it goes from a fork to another repository.
+    pub pr_head: Option<String>,
+    /// The PR's base branch: `pr_repo`'s default branch (its remote's HEAD, else `main` / `master`).
+    pub pr_base: Option<String>,
+    /// A line for the PR sheet about where the PR goes (another GitHub remote it could go to instead).
+    pub pr_note: Option<String>,
     /// The branch's upstream branch name on `remote` (None: no upstream yet).
     pub upstream_branch: Option<String>,
     /// The upstream's remote-tracking ref exists locally.
@@ -92,6 +109,128 @@ pub fn is_github_url(u: &str) -> bool {
         || u.strip_prefix("https://").and_then(|r| r.split_once('@')).is_some_and(|(_, h)| h.starts_with("github.com/"))
 }
 
+/// A GitHub owner or repository name as coool passes it to gh.
+fn gh_name_ok(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 100 && !s.starts_with(['-', '.']) && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// "owner/name" for a github.com remote URL (https, ssh or scp-like; `.git` and a trailing `/` dropped), None for
+/// anything else (another host, a path, a URL with more or fewer parts).
+pub fn github_repo(u: &str) -> Option<String> {
+    let t = u.trim();
+    if !is_github_url(t) {
+        return None;
+    }
+    let lower = t.to_ascii_lowercase();
+    let at = lower.find("github.com").map(|i| i + "github.com".len())?;
+    let rest = t[at..].trim_start_matches([':', '/']);
+    let rest = rest.split(['?', '#']).next().unwrap_or("").trim_end_matches('/');
+    let rest = rest.strip_suffix(".git").unwrap_or(rest);
+    let mut p = rest.split('/');
+    let (owner, name) = (p.next()?, p.next()?);
+    (p.next().is_none() && gh_name_ok(owner) && gh_name_ok(name)).then(|| format!("{owner}/{name}"))
+}
+
+/// A `gh-resolved` value or a typed "owner/name": Some when it is one.
+pub fn repo_name(s: &str) -> Option<String> {
+    let (o, n) = s.trim().split_once('/')?;
+    (gh_name_ok(o) && gh_name_ok(n)).then(|| format!("{o}/{n}"))
+}
+
+/// Where a pull request from `repo` (the push's GitHub repository) opens and with which head: `resolved` is the
+/// repository `gh repo set-default` chose, when there is one. Same repository: the branch; another (a fork's parent):
+/// "owner:branch", so gh can't take a same-named branch of the target for it.
+pub fn pr_target(repo: Option<&str>, resolved: Option<&str>, branch: &str) -> Option<(String, String)> {
+    let repo = repo?;
+    let target = resolved.unwrap_or(repo);
+    if target.eq_ignore_ascii_case(repo) {
+        return Some((target.to_string(), branch.to_string()));
+    }
+    let owner = repo.split('/').next()?;
+    Some((target.to_string(), format!("{owner}:{branch}")))
+}
+
+/// What the person saw on the button or in the sheet when they clicked, sent back with the click. The backend reads
+/// the repository again and does nothing unless it is still exactly this (another branch checked out, a commit made
+/// or a remote changed meanwhile: they look again).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Seen {
+    /// The local branch.
+    pub branch: String,
+    /// The commit HEAD was on (None: no commit yet).
+    pub head: Option<String>,
+    /// The commit this click made first (Commit & push): on top of `head`, it is what goes.
+    pub commit: Option<String>,
+    pub remote: String,
+    /// The push URL shown.
+    pub url: Option<String>,
+    /// The remote branch the push goes to.
+    pub dst: String,
+    /// For a PR: the repository it opens in, its head and its base, as the sheet showed them.
+    pub pr_repo: Option<String>,
+    pub pr_head: Option<String>,
+    pub pr_base: Option<String>,
+}
+
+impl Seen {
+    /// What the buttons and the sheet show for `s` (the page builds the same from the state it shows: prRules.ts
+    /// `seenOf`).
+    pub fn of(s: &RepoState) -> Seen {
+        Seen {
+            branch: s.branch.clone().unwrap_or_default(),
+            head: s.head.clone(),
+            commit: None,
+            remote: s.remote.clone().unwrap_or_default(),
+            url: s.remote_url.clone(),
+            dst: s.push_branch().unwrap_or_default().to_string(),
+            pr_repo: s.pr_repo.clone(),
+            pr_head: s.pr_head.clone(),
+            pr_base: s.pr_base.clone(),
+        }
+    }
+}
+
+/// The sentence for a click on an offer that no longer holds (`what` changed from `was` to `now`).
+fn changed(what: &str, was: &str, now: &str) -> String {
+    format!("Nothing was sent: {what} changed since you looked ({was} then, {now} now). Look at the offer again.")
+}
+
+fn changed_commit(was: &str, now: &str) -> String {
+    changed("the branch's last commit", was, now)
+}
+
+/// The parts of `seen` that are plain values in `s` (the commits are checked against git in [`run::check_seen`]).
+/// `pr`: the click opens a pull request, so its repository, head and base count too.
+pub fn seen_mismatch(s: &RepoState, seen: &Seen, pr: bool) -> Option<String> {
+    let opt = |o: Option<&str>| o.unwrap_or("none").to_string();
+    let now_branch = opt(s.branch.as_deref());
+    if s.branch.as_deref() != Some(seen.branch.as_str()) {
+        return Some(changed("the branch", &seen.branch, &now_branch));
+    }
+    if s.remote.as_deref() != Some(seen.remote.as_str()) {
+        return Some(changed("the remote", &seen.remote, &opt(s.remote.as_deref())));
+    }
+    if s.remote_url != seen.url {
+        return Some(changed("where the remote pushes", &opt(seen.url.as_deref()), &opt(s.remote_url.as_deref())));
+    }
+    if s.push_branch() != Some(seen.dst.as_str()) {
+        return Some(changed("the remote branch", &seen.dst, &opt(s.push_branch())));
+    }
+    if pr {
+        if seen.pr_repo.is_none() || s.pr_repo != seen.pr_repo {
+            return Some(changed("the repository the pull request opens in", &opt(seen.pr_repo.as_deref()), &opt(s.pr_repo.as_deref())));
+        }
+        if s.pr_head != seen.pr_head {
+            return Some(changed("the pull request's head", &opt(seen.pr_head.as_deref()), &opt(s.pr_head.as_deref())));
+        }
+        if s.pr_base != seen.pr_base {
+            return Some(changed("the pull request's base branch", &opt(seen.pr_base.as_deref()), &opt(s.pr_base.as_deref())));
+        }
+    }
+    None
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionKind {
@@ -128,6 +267,13 @@ fn push_blocker(s: &RepoState) -> Option<String> {
     if s.remote.is_none() {
         return Some(if s.remotes == 0 { "This repository has no remote: add one with git remote add origin <url>".into() } else { "No `origin` remote and more than one other: set the branch's upstream with git branch -u".into() });
     }
+    if s.push_urls > 1 {
+        return Some(format!(
+            "A push to {} goes to {} places (several push URLs): coool pushes to one. Remove the extra ones with git remote set-url --delete --push",
+            s.remote.as_deref().unwrap_or("the remote"),
+            s.push_urls
+        ));
+    }
     None
 }
 
@@ -150,6 +296,12 @@ fn pr_blocker(s: &RepoState) -> Option<String> {
     if s.default_branch.is_none() {
         return Some("The remote's default branch isn't known: run git remote set-head origin --auto".into());
     }
+    if s.pr_repo.is_none() || s.pr_head.is_none() {
+        return Some("coool can't tell which GitHub repository the pull request would open in (the remote's URL isn't github.com/<owner>/<name>, or gh repo set-default names more than one): it won't let gh guess".into());
+    }
+    if s.pr_base.is_none() {
+        return Some(format!("The default branch of {} isn't known: fetch its remote, or run git remote set-head <remote> --auto", s.pr_repo.as_deref().unwrap_or("the target repository")));
+    }
     None
 }
 
@@ -158,7 +310,7 @@ pub fn offers(s: &RepoState) -> Vec<Offer> {
     let mut v = Vec::new();
     let dst = format!("{}/{}", s.remote.as_deref().unwrap_or("origin"), s.push_branch().unwrap_or("?"));
     let new_branch = if s.upstream_branch.is_none() { " (new branch)" } else { "" };
-    let into = s.default_branch.clone().unwrap_or_else(|| "main".into());
+    let into = s.pr_base.clone().or_else(|| s.default_branch.clone()).unwrap_or_else(|| "main".into());
     let has_pr = s.pr.as_ref().is_some_and(|p| p.state == "open");
     let to_default = s.pushes_to_default();
     if s.staged > 0 {
@@ -214,9 +366,12 @@ pub fn push_plan(s: &RepoState, confirmed_default: bool) -> Result<PushPlan, Str
     Ok(PushPlan { remote, branch, dst, set_upstream: s.upstream_branch.is_none(), to_default, commits: s.ahead })
 }
 
-/// `git push` arguments for a plan: never `--force`, never a `+` refspec, never tags.
+/// `git push` arguments for a plan: never `--force`, never a `+` refspec, never tags, never a submodule's commits
+/// (`--recurse-submodules=check` beats `push.recurseSubmodules=on-demand`: a branch whose submodule commits aren't
+/// on the submodule's remote is refused, and nothing is pushed). The explicit refspec also makes `push.default` and
+/// `remote.<name>.push` irrelevant; `remote.<name>.mirror` makes git refuse a refspec.
 pub fn push_args(p: &PushPlan) -> Vec<String> {
-    let mut a = vec!["push".to_string(), "--no-follow-tags".into()];
+    let mut a = vec!["push".to_string(), "--no-follow-tags".into(), "--recurse-submodules=check".into()];
     if p.set_upstream {
         a.push("-u".into());
     }
@@ -225,9 +380,15 @@ pub fn push_args(p: &PushPlan) -> Vec<String> {
     a
 }
 
-/// `gh pr create` arguments (the body through a file).
-pub fn create_args(base: &str, head: &str, title: &str, body_file: &str, draft: bool) -> Vec<String> {
-    let mut a = vec!["pr".to_string(), "create".into(), format!("--base={base}"), format!("--head={head}"), format!("--title={title}"), format!("--body-file={body_file}")];
+/// gh's `--repo` for "owner/name": github.com named, so neither `gh repo set-default`, the remotes' order, `GH_REPO`
+/// nor `GH_HOST` picks another.
+pub fn repo_arg(repo: &str) -> String {
+    format!("--repo=github.com/{repo}")
+}
+
+/// `gh pr create` arguments (the body through a file). `repo`: "owner/name"; `head`: the branch or "owner:branch".
+pub fn create_args(repo: &str, base: &str, head: &str, title: &str, body_file: &str, draft: bool) -> Vec<String> {
+    let mut a = vec!["pr".to_string(), "create".into(), repo_arg(repo), format!("--base={base}"), format!("--head={head}"), format!("--title={title}"), format!("--body-file={body_file}")];
     if draft {
         a.push("--draft".into());
     }
@@ -246,6 +407,9 @@ pub fn push_error(stderr: &str) -> String {
     }
     if e.contains("protected branch") || e.contains("gh006") {
         return format!("The remote refused: the branch is protected ({first}).");
+    }
+    if e.contains("submodule") && (e.contains("found on any remote") || e.contains("recurse-submodules")) {
+        return "This branch points at submodule commits that aren't on the submodule's remote. coool doesn't push submodules: push them yourself first (cd into the submodule, git push), then push here.".into();
     }
     if e.contains("hook declined") || e.contains("pre-push") {
         return format!("A pre-push hook stopped the push: {first}");
@@ -530,7 +694,7 @@ impl Notice {
 }
 
 #[derive(Clone, Debug, Default)]
-struct Seen {
+struct Baseline {
     failed: BTreeSet<String>,
     notes: BTreeSet<String>,
     conflicted: bool,
@@ -539,7 +703,7 @@ struct Seen {
 /// One chat's watch on one PR.
 #[derive(Clone, Debug, Default)]
 pub struct Watch {
-    seen: Option<Seen>,
+    seen: Option<Baseline>,
     pub fails: u32,
     pub wakes: u32,
     pub stopped: bool,
@@ -575,7 +739,7 @@ impl Watch {
             Ok(p) => p,
         };
         self.fails = 0;
-        let now = Seen {
+        let now = Baseline {
             failed: pr.failed().iter().map(|c| c.name.clone()).collect(),
             notes: pr.reviews.iter().chain(&pr.comments).map(|n| n.id.clone()).collect(),
             conflicted: pr.mergeable == "conflicting",

@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { canWake, checksSummary, chip, cleared, defaultBranchWarning, fold, isPrUrl, needsSheet, shortLabel, steps, type PrInfo, type WatchEvent } from "./prRules.ts";
+import { canWake, checksSummary, chip, cleared, defaultBranchWarning, fold, isPrUrl, needsSheet, prWhere, seenOf, shortLabel, steps, type PrInfo, type RepoState, type WatchEvent } from "./prRules.ts";
 
 const pr = (p: Partial<PrInfo> = {}): PrInfo => ({ number: 12, url: "https://github.com/o/r/pull/12", state: "open", draft: false, title: "Fix menu", head: "fix-march", base: "main", mergeable: "mergeable", checks: [], reviews: [], comments: [], ...p });
 
@@ -18,6 +18,42 @@ test("what one click runs", () => {
   assert.equal(shortLabel("push", 1), "Push 1 commit");
   assert.equal(shortLabel("push", 3), "Push 3 commits");
   assert.equal(shortLabel("open_pr", 2), "Push & open PR");
+});
+
+const repoState = (r: Partial<RepoState> = {}): RepoState => ({
+  root: "/r",
+  branch: "fix-march",
+  busy: null,
+  staged: 0,
+  remotes: 2,
+  remote: "origin",
+  remote_url: "git@github.com:me/proj.git",
+  push_urls: 1,
+  github: true,
+  head: "a41c2d9e8f7b6a5c4d3e2f1a0b9c8d7e6f5a4b3c",
+  repo: "me/proj",
+  pr_repo: "up/proj",
+  pr_head: "me:fix-march",
+  pr_base: "trunk",
+  pr_note: null,
+  upstream_branch: null,
+  upstream_known: false,
+  ahead: 2,
+  over_default: 2,
+  default_branch: "main",
+  gh: "ready",
+  pr: null,
+  ...r,
+});
+
+test("a click sends back what it showed", () => {
+  const r = repoState();
+  assert.deepEqual(seenOf(r), { branch: "fix-march", head: r.head, commit: null, remote: "origin", url: "git@github.com:me/proj.git", dst: "fix-march", pr_repo: "up/proj", pr_head: "me:fix-march", pr_base: "trunk" });
+  // A branch tracking another remote branch: that one is the destination; the click's own commit rides along.
+  assert.deepEqual(seenOf(repoState({ upstream_branch: "fix/march" }), "abc1234"), { ...seenOf(r), dst: "fix/march", commit: "abc1234" });
+  // The sheet names the repository, the head (with its owner from a fork) and the base; nothing when unknown.
+  assert.equal(prWhere(r), "me:fix-march into trunk on up/proj");
+  assert.equal(prWhere(repoState({ pr_repo: null })), null);
 });
 
 test("the default branch warning names the remote and branch", () => {

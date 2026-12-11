@@ -39,6 +39,23 @@ pub enum ResetSource {
     Unknown,
 }
 
+/// The CLI's own signal a limit was recognised from. Never the text of an answer or of a tool's output: words only
+/// count inside one of these (an agent quoting a limit notice from a file is not a limit).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LimitSignal {
+    /// Claude Code: a `rate_limit_event` whose `rate_limit_info.status` is `rejected`.
+    RateLimitEvent,
+    /// Claude Code: its API error message (`error: "rate_limit"`, `isApiErrorMessage`).
+    ApiError,
+    /// Claude Code: the turn's `result` with `is_error: true`.
+    FailedResult,
+    /// Codex: `codexErrorInfo: usageLimitExceeded` on a failed turn or an `error` notification.
+    CodexErrorInfo,
+    /// Codex: a failed turn's (or an `error` notification's) message in the limit's words.
+    CodexError,
+}
+
 /// What a backend found in the CLI's output: the turn failed on a usage limit.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LimitHit {
@@ -47,6 +64,8 @@ pub struct LimitHit {
     pub resets_ms: Option<u64>,
     /// The CLI's own words.
     pub text: String,
+    /// Which of the CLI's signals said so (None: none did; such a limit is never resumed by itself).
+    pub signal: Option<LimitSignal>,
 }
 
 impl LimitHit {
@@ -61,11 +80,14 @@ impl LimitHit {
         if self.text.is_empty() {
             self.text = other.text;
         }
+        if self.signal.is_none() {
+            self.signal = other.signal;
+        }
     }
 
     pub fn event(self, provider: Provider) -> ChatEventKind {
         let reset_source = if self.resets_ms.is_some() { ResetSource::Cli } else { ResetSource::Unknown };
-        ChatEventKind::Limit { provider, window: self.window, resets_ms: self.resets_ms, reset_source, text: self.text }
+        ChatEventKind::Limit { provider, window: self.window, resets_ms: self.resets_ms, reset_source, text: self.text, signal: self.signal }
     }
 }
 
@@ -97,6 +119,7 @@ pub fn claude_rate_limit_info(info: &Value) -> Option<LimitHit> {
         window: info["rateLimitType"].as_str().map(claude_window),
         resets_ms: info["resetsAt"].as_u64().or_else(|| info["resetsAt"].as_f64().map(|f| f as u64)).map(|s| s * 1000),
         text: String::new(),
+        signal: Some(LimitSignal::RateLimitEvent),
     })
 }
 
@@ -114,7 +137,7 @@ pub fn claude_text(text: &str, now_ms: u64, offset_s: i64) -> Option<LimitHit> {
     let first = text.lines().next().unwrap_or("");
     if let Some(c) = CLAUDE_OLD.captures(first) {
         let resets_ms = c.get(1).and_then(|m| m.as_str().parse::<u64>().ok()).map(|s| s * 1000);
-        return Some(LimitHit { window: None, resets_ms, text: "Claude AI usage limit reached".into() });
+        return Some(LimitHit { window: None, resets_ms, text: "Claude AI usage limit reached".into(), signal: None });
     }
     let c = CLAUDE_HIT.captures(first)?;
     let w = c[1].trim();
@@ -124,7 +147,7 @@ pub fn claude_text(text: &str, now_ms: u64, offset_s: i64) -> Option<LimitHit> {
         "5-hour" | "session" => Some("5-hour".to_string()),
         _ => Some(w.to_string()),
     };
-    Some(LimitHit { window, resets_ms: reset_clock(first, now_ms, offset_s), text: first.trim().to_string() })
+    Some(LimitHit { window, resets_ms: reset_clock(first, now_ms, offset_s), text: first.trim().to_string(), signal: None })
 }
 
 fn reset_clock(text: &str, now_ms: u64, offset_s: i64) -> Option<u64> {
@@ -152,7 +175,7 @@ pub fn codex_error_is_limit(info: &Value) -> bool {
     }
 }
 
-static CODEX_HIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)you(?:'|’)ve hit your usage limit").unwrap());
+static CODEX_HIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^\s*you(?:'|’)ve hit your usage limit").unwrap());
 /// "try again at 8:48 PM", "try again at Dec 13th, 2026 8:48 PM".
 static CODEX_AT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)try again at\s+(?:([a-z]{3})[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})?\s*)?(\d{1,2}):(\d{2})\s*([ap]m)\b").unwrap());
 
@@ -172,7 +195,8 @@ pub fn codex_error(err: &Value, windows: &[UsageWindow], now_ms: u64, offset_s: 
     };
     // The CLI's sentence without its upgrade advertising: "You've hit your usage limit."
     let text = msg.split(". ").next().map(|s| format!("{}.", s.trim_end_matches('.'))).unwrap_or_default();
-    Some(LimitHit { window, resets_ms, text })
+    let signal = Some(if codex_error_is_limit(info) { LimitSignal::CodexErrorInfo } else { LimitSignal::CodexError });
+    Some(LimitHit { window, resets_ms, text, signal })
 }
 
 fn codex_clock(msg: &str, now_ms: u64, offset_s: i64) -> Option<u64> {
@@ -315,6 +339,9 @@ pub struct LimitStatus {
     pub auto: bool,
     /// coool's own continue messages in a row before this limit (nothing typed by the person between).
     pub auto_count: u32,
+    /// The CLI's signal the limit came from; without one the setting never arms it (the person still may).
+    #[serde(default)]
+    pub signal: Option<LimitSignal>,
 }
 
 /// Folds a chat's events into its [`LimitStatus`]; kept in the chat's shared state and fed every event in order.
@@ -330,8 +357,9 @@ pub struct LimitTrack {
 impl LimitTrack {
     pub fn observe(&mut self, kind: &ChatEventKind, seq: u64, ts: u64) {
         match kind {
-            ChatEventKind::Limit { provider, window, resets_ms, reset_source, .. } => {
+            ChatEventKind::Limit { provider, window, resets_ms, reset_source, signal, .. } => {
                 self.current = Some(LimitStatus {
+                    signal: *signal,
                     seq,
                     ts,
                     provider: *provider,
@@ -406,10 +434,11 @@ pub fn overdue(s: &LimitStatus, now_ms: u64) -> bool {
     at.is_some_and(|t| now_ms > t + OVERDUE_MS)
 }
 
-/// The "Resume at reset automatically" setting may arm this limit: it is new, asks, isn't a day old, and coool
-/// hasn't already resumed [`MAX_AUTO`] times in a row without the person.
+/// The "Resume at reset automatically" setting may arm this limit: it came from one of the CLI's own limit signals
+/// ([`LimitSignal`]), it is new, asks, isn't a day old, and coool hasn't already resumed [`MAX_AUTO`] times in a row
+/// without the person.
 pub fn may_auto_arm(s: &LimitStatus, now_ms: u64) -> bool {
-    s.phase == LimitPhase::Ask && s.auto_count < MAX_AUTO && !overdue(s, now_ms) && now_ms < s.ts + OVERDUE_MS
+    s.signal.is_some() && s.phase == LimitPhase::Ask && s.auto_count < MAX_AUTO && !overdue(s, now_ms) && now_ms < s.ts + OVERDUE_MS
 }
 
 /// What a periodic check does with a chat's limit, comparing the wall clock with the stored time (so a Mac asleep at
@@ -585,7 +614,24 @@ mod tests {
     }
 
     fn limit_ev(resets: Option<u64>) -> ChatEventKind {
-        LimitHit { window: Some("5-hour".into()), resets_ms: resets, text: "x".into() }.event(Provider::Claude)
+        LimitHit { window: Some("5-hour".into()), resets_ms: resets, text: "x".into(), signal: Some(LimitSignal::RateLimitEvent) }.event(Provider::Claude)
+    }
+
+    #[test]
+    fn only_a_cli_signal_is_resumed_by_the_setting() {
+        // A limit with no CLI signal (an event from an earlier coool, replayed by its chat host): the setting doesn't
+        // arm it; the person's own click still does.
+        let mut t = LimitTrack::default();
+        let mut seq = 1;
+        t.observe(&LimitHit { window: None, resets_ms: Some(NOW + H), text: "x".into(), signal: None }.event(Provider::Claude), 1, NOW);
+        assert!(!may_auto_arm(t.current.as_ref().unwrap(), NOW));
+        assert!(act(&mut t, &mut seq, LimitAction::Arm { limit_seq: 1, resets_ms: None, auto: true }, NOW).is_err());
+        act(&mut t, &mut seq, LimitAction::Arm { limit_seq: 1, resets_ms: None, auto: false }, NOW).unwrap();
+        // An event without the field (as an earlier coool wrote it) reads as no signal.
+        let old: ChatEventKind = serde_json::from_value(json!({"type": "limit", "provider": "claude", "window": null, "resets_ms": 1, "reset_source": "cli", "text": "x"})).unwrap();
+        assert!(matches!(old, ChatEventKind::Limit { signal: None, .. }));
+        t.observe(&limit_ev(Some(NOW + H)), 5, NOW);
+        assert!(may_auto_arm(t.current.as_ref().unwrap(), NOW));
     }
     fn user(text: &str) -> ChatEventKind {
         ChatEventKind::UserMessage { id: "u".into(), text: text.into(), steer: false, note_id: None, attachments: vec![] }

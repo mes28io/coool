@@ -24,6 +24,8 @@ export interface RewindPlan {
   files: RewindFile[];
   files_blocked?: string;
   conversation_blocked?: string;
+  /** What the person confirms: Apply carries out this plan and nothing else. */
+  token?: string;
 }
 
 /** A rewind of the chat, as recorded (crates/core/src/changes Rewound). */
@@ -35,6 +37,12 @@ export interface Rewound {
   before?: string | null;
   target?: string | null;
   undone: boolean;
+  /** coool stopped in the middle of it: Undo still puts back what it changed. */
+  interrupted?: boolean;
+  /** The agent was asked to drop the turns and hasn't answered yet. */
+  pending?: boolean;
+  /** The agent didn't drop the turns (why): only the files went back. */
+  cut_refused?: string;
 }
 
 export interface CheckpointsState {
@@ -51,10 +59,14 @@ export interface RewindApplied {
   written: string[];
   trashed: string[];
   refused: [string, string][];
+  /** Tried and failed (an Undo then stays, to try again). */
+  failed?: [string, string][];
   conversation: boolean;
   turn: number;
   from: number;
   to: number;
+  /** The files changed since the plan was shown: nothing was done; this is the plan now, to confirm again. */
+  changed?: RewindPlan;
 }
 
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
@@ -66,7 +78,8 @@ export function planLines(p: RewindPlan): { leave: string; files: string; outsid
   const outside = moving.filter((f) => f.outside).length;
   const later = p.leaving - 1;
   return {
-    leave: later > 0 ? `Turn ${p.turn} and the ${plural(later, "turn")} after it leave the conversation.` : `Turn ${p.turn} leaves the conversation.`,
+    // A blocked conversation part (the first turn, an old thread): nothing leaves, so don't say it does.
+    leave: p.conversation_blocked ? "The conversation stays as it is." : later > 0 ? `Turn ${p.turn} and the ${plural(later, "turn")} after it leave the conversation.` : `Turn ${p.turn} leaves the conversation.`,
     files: p.files_blocked ? p.files_blocked : moving.length ? `${plural(moving.length, "file")} go${moving.length === 1 ? "es" : ""} back to how ${moving.length === 1 ? "it was" : "they were"} before it.` : "No files changed since then.",
     outside: outside ? `${plural(outside, "file")} changed outside the chat since then (by you, another tool or a branch switch): ${outside === 1 ? "it goes" : "they go"} back too.` : null,
     kept: left.length ? `${plural(left.length, "file")} ${left.length === 1 ? "is" : "are"} left as ${left.length === 1 ? "it is" : "they are"}.` : null,
@@ -134,8 +147,34 @@ export function foldRewound(items: ChatItem[], rewinds: Rewound[]): ChatItem[] {
   return out.length === items.length && out.every((x, i) => x === items[i]) ? items : out;
 }
 
-/** The latest rewind that "Undo rewind" can still take back. */
-export function undoable(rewinds: Rewound[]): Rewound | null {
-  const last = rewinds[rewinds.length - 1];
-  return last && !last.undone && last.before ? last : null;
+/**
+ * The timeline without the turns full rewinds took out (what the agent still remembers): what a handoff is written
+ * from, so the other agent isn't told about turns this one forgot. Files-only rewinds keep their turns.
+ */
+export function dropRewound(items: ChatItem[], rewinds: Rewound[]): ChatItem[] {
+  const full = rewinds.filter((r) => !r.files_only);
+  if (!full.length) return items;
+  return items.filter((it) => !full.some((r) => it.ts >= r.from && it.ts < r.to));
 }
+
+/** The rewind "Undo rewind" takes back: the latest one not undone yet (after two rewinds, the second, then the
+ *  first), while its files can still come back. */
+export function undoable(rewinds: Rewound[]): Rewound | null {
+  for (let i = rewinds.length - 1; i >= 0; i--) {
+    const r = rewinds[i];
+    if (r.undone) continue;
+    return r.before && r.target ? r : null;
+  }
+  return null;
+}
+
+/** A line about a rewind that isn't simply done: stopped part way, the agent still dropping the turns, or not. */
+export function rewindNote(r: Rewound): string | null {
+  if (r.interrupted) return "This rewind stopped part way. Undo rewind puts back the files it changed.";
+  if (r.pending) return "The agent is still dropping the later turns. This says so if it can't.";
+  if (r.cut_refused) return `Only the files went back: the agent couldn't drop the later turns (${r.cut_refused}), so it still remembers them.`;
+  return null;
+}
+
+/** What "Undo rewind" does, in a tooltip. */
+export const UNDO_TITLE = "Puts back the files this rewind changed, as they were before it. A file you changed since is left as it is.";

@@ -14,6 +14,8 @@ import { displayTitle } from "./format";
 import { buildHandoff, carryReady, filesFromTurns, otherProvider, planOf, PROVIDER_NAME, turnsFromActivity, turnsFromItems, waitingOf, type HandoffFile } from "./handoff";
 import { ladderStatusNow } from "./ladder";
 import { withSetupNote } from "./projectFileRules";
+import { useRewind } from "./rewind";
+import { dropRewound } from "./rewindRules";
 import { sessionKey, type Activity, type Provider, type Session } from "./types";
 
 type TurnItem = Extract<ChatItem, { kind: "turn" }>;
@@ -89,7 +91,9 @@ async function changesOf(src: CarrySource): Promise<{ files: HandoffFile[] | nul
 /** The handoff for `src`, up to and including `upTo` (a turn item of its chat) when given. */
 async function handoffOf(src: CarrySource, purpose: "continue" | "fork", opts: { upTo?: TurnItem; why?: string | null; newCwd?: string | null }) {
   const home = src.cwd.match(/^\/Users\/[^/]+/)?.[0] ?? null;
-  const items = src.chat ? (opts.upTo ? src.chat.items.slice(0, src.chat.items.indexOf(opts.upTo) + 1) : src.chat.items) : [];
+  const all = src.chat ? (opts.upTo ? src.chat.items.slice(0, src.chat.items.indexOf(opts.upTo) + 1) : src.chat.items) : [];
+  // Turns a rewind took out of the conversation stay out of the handoff (the agent forgot them; their files went back).
+  const items = src.chat ? dropRewound(all, useRewind.getState().states[src.chat.id]?.rewinds ?? []) : all;
   const turns = [...turnsFromActivity(src.earlier), ...turnsFromItems(items, src.cwd, home)];
   const ch = await changesOf(src);
   // A fork from an earlier turn: the chat's whole list of changes would describe later turns too.

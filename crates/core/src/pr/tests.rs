@@ -9,7 +9,12 @@ fn st() -> RepoState {
         remotes: 1,
         remote: Some("origin".into()),
         remote_url: Some("git@github.com:o/r.git".into()),
+        push_urls: 1,
         github: true,
+        repo: Some("o/r".into()),
+        pr_repo: Some("o/r".into()),
+        pr_head: Some("fix-march".into()),
+        pr_base: Some("main".into()),
         default_branch: Some("main".into()),
         gh: Gh::Ready,
         ..Default::default()
@@ -93,17 +98,17 @@ fn blockers_say_the_fix() {
 #[test]
 fn push_and_create_arguments() {
     let p = push_plan(&RepoState { ahead: 2, ..st() }, false).unwrap();
-    assert_eq!(push_args(&p), ["push", "--no-follow-tags", "-u", "origin", "refs/heads/fix-march:refs/heads/fix-march"]);
+    assert_eq!(push_args(&p), ["push", "--no-follow-tags", "--recurse-submodules=check", "-u", "origin", "refs/heads/fix-march:refs/heads/fix-march"]);
     let p = push_plan(&RepoState { ahead: 2, upstream_branch: Some("fix-march".into()), ..st() }, false).unwrap();
-    assert_eq!(push_args(&p), ["push", "--no-follow-tags", "origin", "refs/heads/fix-march:refs/heads/fix-march"]);
+    assert_eq!(push_args(&p), ["push", "--no-follow-tags", "--recurse-submodules=check", "origin", "refs/heads/fix-march:refs/heads/fix-march"]);
     assert!(push_args(&p).iter().all(|a| !a.contains("force") && !a.starts_with('+') && a != "--tags" && a != "--mirror"));
     // Odd names are refused rather than passed on.
     assert!(push_plan(&RepoState { branch: Some("-f".into()), ahead: 1, ..st() }, true).is_err());
     assert!(push_plan(&RepoState { upstream_branch: Some("+x".into()), ahead: 1, ..st() }, true).is_err());
     // A title that looks like an option stays the value of --title=.
-    let a = create_args("main", "fix-march", "--draft; rm -rf /", "/tmp/b.md", false);
-    assert_eq!(a, ["pr", "create", "--base=main", "--head=fix-march", "--title=--draft; rm -rf /", "--body-file=/tmp/b.md"]);
-    assert_eq!(create_args("main", "x", "t", "f", true).last().unwrap(), "--draft");
+    let a = create_args("o/r", "main", "fix-march", "--draft; rm -rf /", "/tmp/b.md", false);
+    assert_eq!(a, ["pr", "create", "--repo=github.com/o/r", "--base=main", "--head=fix-march", "--title=--draft; rm -rf /", "--body-file=/tmp/b.md"]);
+    assert_eq!(create_args("o/r", "main", "x", "t", "f", true).last().unwrap(), "--draft");
     assert_eq!(clean_title("  Fix\nthe   menu \t"), "Fix the menu");
 }
 
@@ -399,4 +404,268 @@ fn a_command_over_its_time_is_stopped() {
     let e = run::exec("sleep", &t.0, &["5".into()], &[], std::time::Duration::from_millis(200)).err().unwrap().to_string();
     assert!(e.contains("didn't finish"), "{e}");
     assert!(run::exec("coool-no-such-program", &t.0, &[], &[], std::time::Duration::from_secs(1)).err().unwrap().to_string().contains("isn't installed"));
+}
+
+#[test]
+fn github_repository_names() {
+    for (u, want) in [
+        ("git@github.com:o/r.git", Some("o/r")),
+        ("https://github.com/o/r", Some("o/r")),
+        ("https://github.com/o/r.git/", Some("o/r")),
+        ("ssh://git@github.com/Me/my.repo.git", Some("Me/my.repo")),
+        ("https://x-access-token:abc@github.com/o/r", Some("o/r")),
+        ("https://github.com/o", None),
+        ("https://github.com/o/r/extra", None),
+        ("https://github.com/-o/r", None),
+        ("git@gitlab.com:o/r.git", None),
+        ("/tmp/remote.git", None),
+    ] {
+        assert_eq!(github_repo(u).as_deref(), want, "{u}");
+    }
+    assert_eq!(repo_name("up/proj").as_deref(), Some("up/proj"));
+    assert_eq!(repo_name("base"), None);
+    // Same repository: the branch. A fork into its parent: owner:branch, so a same-named branch there can't stand in.
+    assert_eq!(pr_target(Some("me/proj"), None, "feat"), Some(("me/proj".into(), "feat".into())));
+    assert_eq!(pr_target(Some("me/proj"), Some("ME/proj"), "feat"), Some(("ME/proj".into(), "feat".into())));
+    assert_eq!(pr_target(Some("me/proj"), Some("up/proj"), "feat"), Some(("up/proj".into(), "me:feat".into())));
+    assert_eq!(pr_target(None, Some("up/proj"), "feat"), None, "no head repository: no PR");
+    // Without a repository coool won't let gh guess.
+    let o = offers(&RepoState { pr_repo: None, pr_head: None, over_default: 1, upstream_branch: Some("fix-march".into()), ..st() });
+    assert!(o[0].why.as_deref().unwrap().contains("can't tell which GitHub repository"), "{:?}", o);
+}
+
+/// Two branches pushed, `feature-a` one commit ahead: what its Push button showed.
+fn two_branches(t: &Tmp) -> (PathBuf, PathBuf) {
+    let (work, bare) = repo(t);
+    for b in ["feature-b", "feature-a"] {
+        g(&work, &["checkout", "-q", "-b", b, "main"]);
+        commit(&work, &format!("{b}.txt"), "1");
+        g(&work, &["push", "-q", "-u", "origin", b]);
+    }
+    commit(&work, "a2.txt", "2");
+    (work, bare)
+}
+
+#[test]
+fn a_click_on_an_offer_that_changed_sends_nothing() {
+    let t = tmp("seen");
+    let (work, bare) = two_branches(&t);
+    let s = run::read_state(&work).unwrap();
+    assert_eq!((s.branch.as_deref(), s.ahead), (Some("feature-a"), 1));
+    let seen = Seen::of(&s);
+    // In a terminal: another branch, with a commit of its own to push.
+    g(&work, &["checkout", "-q", "feature-b"]);
+    commit(&work, "b2.txt", "2");
+    let before = g(&bare, &["rev-parse", "refs/heads/feature-b"]);
+    let e = run::push_seen(&work, &seen, false).unwrap_err();
+    assert!(e.contains("the branch changed") && e.contains("(feature-a then, feature-b now)"), "{e}");
+    assert_eq!(g(&bare, &["rev-parse", "refs/heads/feature-b"]), before, "feature-b wasn't pushed");
+    // Back on feature-a, but a commit came in after the person looked: refused too (it would go with the push).
+    g(&work, &["checkout", "-q", "feature-a"]);
+    let pushed_a = g(&bare, &["rev-parse", "refs/heads/feature-a"]);
+    commit(&work, "a3.txt", "3");
+    let e = run::push_seen(&work, &seen, false).unwrap_err();
+    assert!(e.contains("last commit changed"), "{e}");
+    assert_eq!(g(&bare, &["rev-parse", "refs/heads/feature-a"]), pushed_a);
+    // Exactly what was shown: it goes.
+    let seen = Seen::of(&run::read_state(&work).unwrap());
+    let (_, plan) = run::push_seen(&work, &seen, false).unwrap();
+    assert_eq!((plan.branch.as_str(), plan.commits), ("feature-a", 2));
+    assert_eq!(g(&bare, &["rev-parse", "refs/heads/feature-a"]), g(&work, &["rev-parse", "HEAD"]));
+    // Commit & push: the click's own commit on top of the commit shown goes; one more in between doesn't.
+    let seen = Seen::of(&run::read_state(&work).unwrap());
+    commit(&work, "a4.txt", "4");
+    let made = g(&work, &["rev-parse", "--short", "HEAD"]);
+    run::push_seen(&work, &Seen { commit: Some(made), ..seen.clone() }, false).unwrap();
+    assert_eq!(g(&bare, &["rev-parse", "refs/heads/feature-a"]), g(&work, &["rev-parse", "HEAD"]));
+    let seen = Seen::of(&run::read_state(&work).unwrap());
+    commit(&work, "a5.txt", "5");
+    commit(&work, "a6.txt", "6");
+    let made = g(&work, &["rev-parse", "HEAD"]);
+    let e = run::push_seen(&work, &Seen { commit: Some(made), ..seen.clone() }, false).unwrap_err();
+    assert!(e.contains("a commit came in between"), "{e}");
+    // Something that isn't a commit id is refused, never handed to git as a revision.
+    let e = run::push_seen(&work, &Seen { head: Some("--all".into()), ..seen.clone() }, false).unwrap_err();
+    assert!(e.contains("isn't in this repository"), "{e}");
+    // Another remote branch or push URL than shown: refused.
+    let now = Seen::of(&run::read_state(&work).unwrap());
+    assert!(run::push_seen(&work, &Seen { dst: "main".into(), ..now.clone() }, true).unwrap_err().contains("the remote branch changed"));
+    assert!(run::push_seen(&work, &Seen { url: Some("/elsewhere.git".into()), ..now }, false).unwrap_err().contains("where the remote pushes"));
+}
+
+/// A fake gh: logs each call's arguments (one per line, `--` after each call) and answers `pr list` / `pr create` /
+/// `pr view` from files next to it. For this test's thread only.
+fn fake_gh(t: &Tmp, list: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let d = t.0.join("gh");
+    std::fs::create_dir_all(&d).unwrap();
+    let p = d.join("gh");
+    std::fs::write(&p, "#!/bin/sh\nd=\"$(dirname \"$0\")\"\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> \"$d/log\"; done\necho -- >> \"$d/log\"\ncase \"$1 $2\" in\n\"pr list\") cat \"$d/list.json\";;\n\"pr create\") cat \"$d/create.out\";;\n\"pr view\") cat \"$d/view.json\";;\nesac\n").unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(d.join("list.json"), list).unwrap();
+    std::fs::write(d.join("view.json"), VIEW).unwrap();
+    std::fs::write(d.join("create.out"), "https://github.com/o/r/pull/12\n").unwrap();
+    run::FAKE_GH.with(|f| *f.borrow_mut() = Some(p));
+}
+
+/// The fake gh's calls since the last look.
+fn gh_calls(t: &Tmp) -> Vec<Vec<String>> {
+    let log = std::fs::read_to_string(t.0.join("gh/log")).unwrap_or_default();
+    let _ = std::fs::remove_file(t.0.join("gh/log"));
+    log.split("--\n").filter(|c| !c.is_empty()).map(|c| c.lines().map(str::to_string).collect()).collect()
+}
+
+/// A fork checkout: `origin` is the person's fork, `upstream` its parent (GitHub URLs; nothing is fetched or pushed:
+/// the remote-tracking refs are made by hand). `feat` is pushed to the fork.
+fn fork(t: &Tmp) -> PathBuf {
+    let work = t.0.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    g(&work, &["init", "-q", "-b", "main"]);
+    g(&work, &["config", "commit.gpgsign", "false"]);
+    commit(&work, "a.txt", "1");
+    g(&work, &["remote", "add", "origin", "git@github.com:me/proj.git"]);
+    g(&work, &["remote", "add", "upstream", "https://github.com/up/proj.git"]);
+    g(&work, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    g(&work, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+    g(&work, &["update-ref", "refs/remotes/upstream/trunk", "HEAD"]);
+    g(&work, &["symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/trunk"]);
+    g(&work, &["checkout", "-q", "-b", "feat"]);
+    commit(&work, "f.txt", "2");
+    g(&work, &["update-ref", "refs/remotes/origin/feat", "HEAD"]);
+    g(&work, &["config", "branch.feat.remote", "origin"]);
+    g(&work, &["config", "branch.feat.merge", "refs/heads/feat"]);
+    work
+}
+
+#[test]
+fn the_pull_request_goes_to_the_repository_named() {
+    let t = tmp("prrepo");
+    let work = fork(&t);
+    // No gh default chosen: the repository pushed to, named to gh (gh alone, unable to prompt, takes the `upstream`
+    // remote and its own `feat` as the head). The sheet says how to aim at the parent instead.
+    let s = run::read_state(&work).unwrap();
+    assert_eq!((s.repo.as_deref(), s.pr_repo.as_deref(), s.pr_head.as_deref(), s.pr_base.as_deref()), (Some("me/proj"), Some("me/proj"), Some("feat"), Some("main")));
+    assert_eq!(s.pr_note.as_deref(), Some("To open it in up/proj instead, run gh repo set-default up/proj in this folder."));
+    assert!(offers(&s).iter().any(|o| o.kind == ActionKind::OpenPr && o.why.is_none()), "{:?}", offers(&s));
+    fake_gh(&t, "[]");
+    let url = run::pr_create(&work, s.pr_repo.as_deref().unwrap(), s.pr_base.as_deref().unwrap(), s.pr_head.as_deref().unwrap(), "T", "B", false).unwrap();
+    assert_eq!(url, "https://github.com/o/r/pull/12");
+    assert_eq!(gh_calls(&t)[0][..5], ["pr", "create", "--repo=github.com/me/proj", "--base=main", "--head=feat"]);
+    // `gh repo set-default up/proj` (it writes remote.upstream.gh-resolved=base): the parent, its default branch, and
+    // the head named with its owner.
+    g(&work, &["config", "remote.upstream.gh-resolved", "base"]);
+    let s = run::read_state(&work).unwrap();
+    assert_eq!((s.pr_repo.as_deref(), s.pr_head.as_deref(), s.pr_base.as_deref(), s.pr_note.as_deref()), (Some("up/proj"), Some("me:feat"), Some("trunk"), None));
+    run::pr_create(&work, "up/proj", "trunk", "me:feat", "T", "B", true).unwrap();
+    assert_eq!(gh_calls(&t)[0][..5], ["pr", "create", "--repo=github.com/up/proj", "--base=trunk", "--head=me:feat"]);
+    // The existing-PR lookup names the repository too, and a same-named branch of someone else's isn't this one.
+    fake_gh(&t, r#"[{"number":5,"headRefName":"feat","headRepositoryOwner":{"login":"someone"}}]"#);
+    assert_eq!(run::pr_for_branch(&work, "up/proj", "me", "feat").unwrap(), None);
+    let c = gh_calls(&t);
+    assert_eq!(c.len(), 1);
+    assert!(c[0].contains(&"--repo=github.com/up/proj".to_string()) && c[0].contains(&"--head=feat".to_string()), "{c:?}");
+    fake_gh(&t, r#"[{"number":5,"headRefName":"feat","headRepositoryOwner":{"login":"someone"}},{"number":12,"headRefName":"feat","headRepositoryOwner":{"login":"Me"}}]"#);
+    assert_eq!(run::pr_for_branch(&work, "up/proj", "me", "feat").unwrap().map(|p| p.number), Some(12));
+    assert_eq!(gh_calls(&t)[1][..4], ["pr", "view", "12", "--repo=github.com/up/proj"]);
+    // The sheet's offer names the repository; a different one at the click is refused.
+    let seen = Seen::of(&s);
+    assert_eq!(run::check_seen(&s, &seen, true), Ok(()));
+    g(&work, &["config", "--unset", "remote.upstream.gh-resolved"]);
+    let e = run::check_seen(&run::read_state(&work).unwrap(), &seen, true).unwrap_err();
+    assert!(e.contains("the repository the pull request opens in changed since you looked (up/proj then, me/proj now)"), "{e}");
+    // Two defaults, or a remote that isn't github.com/<owner>/<name>: no PR rather than gh's guess.
+    g(&work, &["config", "remote.upstream.gh-resolved", "base"]);
+    g(&work, &["config", "remote.origin.gh-resolved", "base"]);
+    let s = run::read_state(&work).unwrap();
+    assert_eq!(s.pr_repo, None);
+    assert!(offers(&s).iter().find(|o| o.kind == ActionKind::OpenPr).unwrap().why.as_deref().unwrap().contains("can't tell which GitHub repository"));
+    g(&work, &["config", "--unset", "remote.origin.gh-resolved"]);
+    g(&work, &["config", "--unset", "remote.upstream.gh-resolved"]);
+    g(&work, &["remote", "set-url", "origin", "https://github.com/me"]);
+    let s = run::read_state(&work).unwrap();
+    assert_eq!((s.github, s.pr_repo.clone()), (true, None));
+    run::FAKE_GH.with(|f| *f.borrow_mut() = None);
+}
+
+#[test]
+fn a_push_never_takes_unpublished_submodule_commits() {
+    let t = tmp("submodule");
+    let (work, bare) = repo(&t);
+    let subbare = t.0.join("sub.git");
+    g(&t.0, &["init", "-q", "--bare", "-b", "main", subbare.to_str().unwrap()]);
+    let src = t.0.join("subsrc");
+    std::fs::create_dir_all(&src).unwrap();
+    g(&src, &["init", "-q", "-b", "main"]);
+    g(&src, &["config", "commit.gpgsign", "false"]);
+    commit(&src, "s.txt", "1");
+    g(&src, &["remote", "add", "origin", subbare.to_str().unwrap()]);
+    g(&src, &["push", "-q", "origin", "main"]);
+    g(&work, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", subbare.to_str().unwrap(), "sub"]);
+    g(&work, &["commit", "-q", "-m", "Add sub"]);
+    g(&work, &["push", "-q", "origin", "main"]);
+    g(&work, &["checkout", "-q", "-b", "feat"]);
+    // A commit in the submodule, only local, and the branch pointing at it.
+    let sub = work.join("sub");
+    g(&sub, &["config", "commit.gpgsign", "false"]);
+    g(&sub, &["config", "protocol.file.allow", "always"]);
+    // (On a branch named like the superproject's: git passes the push's refspec on to the submodule.)
+    g(&sub, &["checkout", "-q", "-b", "feat"]);
+    commit(&sub, "s.txt", "2");
+    let sub_commit = g(&sub, &["rev-parse", "HEAD"]);
+    g(&work, &["add", "sub"]);
+    g(&work, &["commit", "-q", "-m", "Bump sub"]);
+    // The repository asks git to push submodules along.
+    g(&work, &["config", "push.recurseSubmodules", "on-demand"]);
+    g(&work, &["config", "protocol.file.allow", "always"]);
+    let s = run::read_state(&work).unwrap();
+    let e = run::push(&work, &push_plan(&s, false).unwrap()).unwrap_err().to_string();
+    assert!(e.contains("submodule commits that aren't on the submodule's remote"), "{e}");
+    let has = |repo: &Path, what: &str| Command::new("git").args(["cat-file", "-e", what]).current_dir(repo).status().unwrap().success();
+    assert!(!has(&subbare, &sub_commit), "the submodule's commit stayed local");
+    assert!(!has(&bare, "refs/heads/feat"), "and the branch wasn't pushed");
+    // Published by the person: then the branch goes, and only the branch.
+    g(&sub, &["push", "-q", "origin", "HEAD:main"]);
+    run::push(&work, &push_plan(&s, false).unwrap()).unwrap();
+    assert_eq!(g(&bare, &["rev-parse", "refs/heads/feat"]), g(&work, &["rev-parse", "HEAD"]));
+}
+
+#[test]
+fn push_settings_cant_widen_a_push() {
+    let t = tmp("widen");
+    let (work, bare) = repo(&t);
+    let other = t.0.join("other.git");
+    g(&t.0, &["init", "-q", "--bare", "-b", "main", other.to_str().unwrap()]);
+    g(&work, &["checkout", "-q", "-b", "secret"]);
+    commit(&work, "s.txt", "s");
+    g(&work, &["checkout", "-q", "-b", "feat", "main"]);
+    commit(&work, "f.txt", "f");
+    // Configured push refspecs and push.default=matching: the explicit refspec wins, `secret` stays here.
+    g(&work, &["config", "remote.origin.push", "refs/heads/*:refs/heads/*"]);
+    g(&work, &["config", "push.default", "matching"]);
+    let s = run::read_state(&work).unwrap();
+    assert_eq!((s.push_urls, s.remote_url.as_deref()), (1, bare.to_str()));
+    run::push(&work, &push_plan(&s, false).unwrap()).unwrap();
+    let has = |what: &str| Command::new("git").args(["rev-parse", "--verify", "-q", what]).current_dir(&bare).output().unwrap().status.success();
+    assert!(has("refs/heads/feat") && !has("refs/heads/secret"));
+    // Several push URLs: git would push to each; refused, nothing sent.
+    commit(&work, "f2.txt", "f2");
+    g(&work, &["remote", "set-url", "--add", "--push", "origin", bare.to_str().unwrap()]);
+    g(&work, &["remote", "set-url", "--add", "--push", "origin", other.to_str().unwrap()]);
+    let s = run::read_state(&work).unwrap();
+    assert_eq!(s.push_urls, 2);
+    assert!(push_plan(&s, false).unwrap_err().contains("goes to 2 places"));
+    assert!(offers(&s)[0].why.as_deref().unwrap().contains("several push URLs"));
+    g(&work, &["config", "--unset-all", "remote.origin.pushurl"]);
+    // pushInsteadOf: the push really goes elsewhere, and that is what the state (the button, the sheet) shows.
+    g(&work, &["config", &format!("url.{}.pushInsteadOf", other.to_str().unwrap()), bare.to_str().unwrap()]);
+    let s = run::read_state(&work).unwrap();
+    assert_eq!(s.remote_url.as_deref(), other.to_str());
+    g(&work, &["config", "--remove-section", &format!("url.{}", other.to_str().unwrap())]);
+    // A mirror remote: git refuses a refspec, nothing is pushed.
+    g(&work, &["config", "remote.origin.mirror", "true"]);
+    let before = g(&bare, &["rev-parse", "refs/heads/feat"]);
+    let s = run::read_state(&work).unwrap();
+    assert!(run::push(&work, &push_plan(&s, false).unwrap()).is_err());
+    assert_eq!(g(&bare, &["rev-parse", "refs/heads/feat"]), before);
+    assert!(!has("refs/heads/secret"));
 }

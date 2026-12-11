@@ -125,10 +125,11 @@ export interface Backend extends SettingsBackend, FoldersBackend, HistoryBackend
   checkpointsState(t: RewindTarget): Promise<CheckpointsState>;
   /** What rewinding to before the turn sent at `at` would do. */
   rewindPlan(t: RewindTarget, at: number): Promise<RewindPlan>;
-  /** Rewind (files and conversation), or `filesOnly`. */
-  rewindApply(t: RewindTarget, at: number, filesOnly: boolean): Promise<RewindApplied>;
-  /** The files back as they were before the last rewind. */
-  rewindUndo(t: RewindTarget): Promise<RewindApplied>;
+  /** Rewind (files and conversation), or `filesOnly`: only the plan the person confirmed (`token`, from the plan).
+   *  If the files changed since, nothing is done and `changed` holds the plan now. */
+  rewindApply(t: RewindTarget, at: number, filesOnly: boolean, token?: string): Promise<RewindApplied>;
+  /** The files the latest rewind not undone yet changed, back as they were before it (`to`: that rewind's time). */
+  rewindUndo(t: RewindTarget, to?: number): Promise<RewindApplied>;
   // ---- the Context panel (crates/core/src/chatctx: the lookup and the allow-list are there) ----
   /** What the chat's agent starts with: folder, instructions, memory, skills, what coool adds. */
   chatContext(target: CtxTarget): Promise<CtxOverview>;
@@ -876,8 +877,8 @@ async function tauriBackend(): Promise<Backend> {
     changesOpen: (cwd, path, line) => soft("changes_open", { cwd, path, line }),
     checkpointsState: (target) => soft("checkpoints_state", { target }),
     rewindPlan: (target, at) => soft("rewind_plan", { target, at }),
-    rewindApply: (target, at, filesOnly) => soft("rewind_apply", { target, at, filesOnly }),
-    rewindUndo: (target) => soft("rewind_undo", { target }),
+    rewindApply: (target, at, filesOnly, token) => soft("rewind_apply", { target, at, filesOnly, token: token ?? null }),
+    rewindUndo: (target, to) => soft("rewind_undo", { target, to: to ?? null }),
     chatContext: (target) => soft("chat_context", { target }),
     chatContextRead: (target, path) => soft("chat_context_read", { target, path }),
     chatContextSave: (target, path, text, stamp) => soft("chat_context_save", { target, path, text, stamp }),

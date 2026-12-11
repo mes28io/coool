@@ -11,7 +11,7 @@ import { chatTitle } from "../lib/chat";
 import type { Checkpoint, Checkpoints as Derived } from "../lib/checkpoints";
 import { IAlert, IBack, IBranch, IChevron, IFolder, ISpark, toolIcon } from "./icons";
 import { undoRewind, useRewind } from "../lib/rewind";
-import { undoable } from "../lib/rewindRules";
+import { rewindNote, UNDO_TITLE, undoable } from "../lib/rewindRules";
 import { cx, ease } from "./primitives";
 import { DOT, RAIL, Reveal, reducedMotion } from "./StepRail";
 
@@ -144,8 +144,11 @@ export function CheckpointsCard({ chat, cps, onJump, onFiles, onRewind, off }: {
       {undo && (
         <div className="flex items-center gap-2 border-t border-hairline px-3.5 py-1.5 text-small text-dim" data-checkpoints-undo>
           <IBack size={12} className="shrink-0" />
-          <span className="min-w-0 flex-1 truncate">{undo.files_only ? `Files restored to before turn ${undo.turn}` : `Rewound to before turn ${undo.turn}`}</span>
-          <button type="button" className="shrink-0 rounded-[6px] px-1.5 py-0.5 hover:bg-hover hover:text-fg" onClick={() => void undoRewind(chat.id)} title="Puts the files back as they were before the rewind">
+          <span className="min-w-0 flex-1 truncate" title={rewindNote(undo) ?? undefined}>
+            {undo.files_only ? `Files restored to before turn ${undo.turn}` : `Rewound to before turn ${undo.turn}`}
+            {rewindNote(undo) && <span className="text-faint"> · {rewindNote(undo)}</span>}
+          </span>
+          <button type="button" className="shrink-0 rounded-[6px] px-1.5 py-0.5 hover:bg-hover hover:text-fg" onClick={() => void undoRewind(chat.id)} title={UNDO_TITLE}>
             Undo rewind
           </button>
         </div>

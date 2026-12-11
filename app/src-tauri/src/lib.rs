@@ -2119,7 +2119,7 @@ fn spawn_pump(app: AppHandle, core: Arc<Core>) {
                         c.ask = notify::ask_of(&e.kind).or(c.ask.take());
                         // A turn starts or ends: its checkpoint (taken off this thread).
                         if e.seq > c.quiet_until {
-                            rewind::on_event(id, &e.kind, e.ts);
+                            rewind::on_event(id, &e.kind, e.ts, e.seq);
                         }
                         remote_changed |= remote::on_chat_event(id, &e.kind);
                         match e.kind {
