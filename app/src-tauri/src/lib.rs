@@ -386,12 +386,6 @@ struct Replay {
     offset: u64,
 }
 
-#[derive(Serialize)]
-struct ChatReplay {
-    events: Vec<ChatEvent>,
-    seq: u64,
-}
-
 type Res<T> = Result<T, String>;
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -1237,12 +1231,25 @@ fn chat_restarted(core: &Core, id: usize, provider: coool_core::model::Provider)
 }
 
 /// Everything the chat still holds, for a view that mounts late or a reloaded UI.
+///
+/// The page asks for every chat at once when it loads; a long chat's log is tens of MB of JSON, so the replays run one
+/// at a time, each written straight from the log (no copy of it). A hosted chat taken in at launch gets its history
+/// from the host only after it is listed: this waits (a little) for that, since the pump leaves the events from
+/// before the take-over to this replay (they would otherwise cross to the page twice).
 #[tauri::command(async)]
-fn chat_replay(core: State<'_, Arc<Core>>, id: usize) -> Res<ChatReplay> {
-    let chats = core.chats.lock().unwrap();
-    let c = chats.get(&id).ok_or("no such chat")?;
-    let (events, seq) = c.handle.events_since(0);
-    Ok(ChatReplay { events, seq })
+fn chat_replay(core: State<'_, Arc<Core>>, id: usize) -> Res<tauri::ipc::Response> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let (handle, before) = {
+        let chats = core.chats.lock().unwrap();
+        let c = chats.get(&id).ok_or("no such chat")?;
+        (c.handle.clone(), c.quiet_until)
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while handle.last_seq() < before && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    Ok(tauri::ipc::Response::new(handle.replay_json()))
 }
 
 #[tauri::command(async)]
@@ -2121,7 +2128,7 @@ fn spawn_pump(app: AppHandle, core: Arc<Core>) {
                         continue;
                     }
                     active = true;
-                    let (events, next) = c.handle.events_since(c.seq);
+                    let (mut events, next) = c.handle.events_since(c.seq);
                     c.seq = next;
                     if events.is_empty() {
                         continue;
@@ -2151,7 +2158,12 @@ fn spawn_pump(app: AppHandle, core: Arc<Core>) {
                             _ => {}
                         }
                     }
-                    batches.push(ChatBatch { id, events });
+                    // A hosted chat taken in after a relaunch: what happened before reaches the page through
+                    // `chat_replay` (it asks for every chat it is told of), not again through here.
+                    events.retain(|e| e.seq > c.quiet_until);
+                    if !events.is_empty() {
+                        batches.push(ChatBatch { id, events });
+                    }
                 }
             }
             perf::bump(&perf::CHAT_BATCHES, batches.len() as u64);

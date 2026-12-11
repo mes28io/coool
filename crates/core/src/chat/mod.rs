@@ -746,6 +746,13 @@ impl ChatHandle {
         events_since(&self.shared, seq)
     }
 
+    /// Everything the chat holds as the JSON `{"events": [...], "seq": n}` (the app's `chat_replay`), written straight
+    /// from the log: no copy of the events (a long chat's log is tens of MB; [`ChatHandle::events_since`] clones it).
+    pub fn replay_json(&self) -> String {
+        let sh = lock(&self.shared);
+        replay_json(sh.events.iter(), sh.next_seq)
+    }
+
     pub fn is_running(&self) -> bool {
         lock(&self.shared).running
     }
@@ -855,6 +862,42 @@ pub(crate) fn wait_exit(h: &ChatHandle, kill: impl FnOnce()) -> Result<()> {
         return Ok(());
     }
     bail!("the CLI didn't stop")
+}
+
+/// `{"events": [...], "seq": seq}` from `events` (see [`ChatHandle::replay_json`]).
+pub fn replay_json<'a>(events: impl Iterator<Item = &'a ChatEvent> + Clone, seq: u64) -> String {
+    /// Counts what would be written: the exact size first, so the JSON is one allocation (growing a buffer of tens of
+    /// MB by doubling holds the old and the new one at once).
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0 += b.len();
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut n = Count(32);
+    for e in events.clone() {
+        let _ = serde_json::to_writer(&mut n, e);
+        n.0 += 1;
+    }
+    let mut out: Vec<u8> = Vec::with_capacity(n.0);
+    out.extend_from_slice(b"{\"events\":[");
+    for (i, e) in events.enumerate() {
+        if i > 0 {
+            out.push(b',');
+        }
+        let at = out.len();
+        if serde_json::to_writer(&mut out, e).is_err() {
+            out.truncate(at);
+            out.extend_from_slice(b"null");
+        }
+    }
+    out.extend_from_slice(format!("],\"seq\":{seq}}}").as_bytes());
+    // serde_json writes UTF-8 only.
+    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 fn events_since(shared: &Mutex<Shared>, seq: u64) -> (Vec<ChatEvent>, u64) {
@@ -2317,6 +2360,10 @@ mod tests {
         let h = c.handle();
         assert_eq!(h.events_since(1).0.len(), evs.len() - 1);
         assert_eq!(h.events_since(1).0[0].seq, 2);
+        // The app's replay, written straight from the log: the same JSON as the copy serialized.
+        let want = serde_json::json!({"events": evs, "seq": seq});
+        assert_eq!(serde_json::from_str::<Value>(&h.replay_json()).unwrap(), want);
+        assert_eq!(serde_json::from_str::<Value>(&replay_json(std::iter::empty(), 0)).unwrap(), serde_json::json!({"events": [], "seq": 0}));
         assert!(!h.is_running());
         assert!(c.send("late").is_err());
         assert_eq!(c.info().id, 7);
