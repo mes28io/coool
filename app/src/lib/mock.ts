@@ -1393,6 +1393,25 @@ export function mockBackend(): Backend {
         st.touchSeen([APP_SEEN]);
       });
   }
+  // `?helperAsk=demo` (APP_SPEC "Ladder": "A helper that needs you"): a lead waiting on a helper that asks to delete a
+  // folder; its harmless copy was allowed by coool. The lead opens (`&open=helper`: the helper's own chat).
+  if (location.search.includes("helperAsk=demo")) {
+    const proj = `${HOME}/code/storefront`;
+    const lead = newChat("claude", proj, { mode: "acceptEdits" }, 0);
+    const help = newChat("claude", proj, { mode: "acceptEdits", model: "claude-sonnet-5-5" }, 0);
+    setTimeout(() => {
+      lead.helperAskDemo(help, "Product renders");
+      const open = location.search.includes("open=helper") ? help.id : lead.id;
+      const th = /[?&]theme=(light|dark)/.exec(location.search)?.[1] as "light" | "dark" | undefined;
+      void import("../store").then(({ useStore }) => {
+        if (th) useStore.getState().setThemePref(th);
+        setTimeout(() => useStore.getState().open({ kind: "chat", id: open }), 300);
+      });
+      // `&answer=allow|deny`: answered from the lead's card after a moment (both chats update, the wait returns).
+      const ans = /[?&]answer=(allow|deny)/.exec(location.search)?.[1];
+      if (ans) setTimeout(() => void import("./actions").then(({ answerPermission }) => answerPermission(help.id, "perm-helper-1", ans as "allow" | "deny")), 1500);
+    }, 50);
+  }
   // `?resume=fail`: a Codex chat resumed from a thread saved by a newer Codex than the installed one: it ends as not
   // opened, the prompt typed meanwhile not sent, the chips disabled (mockChat.ts `failOpen`). Opened on load.
   if (location.search.includes("resume=fail")) {
@@ -1459,11 +1478,11 @@ export function mockBackend(): Backend {
   if (location.search.includes("agents=chat")) void import("./mockAgents").then((m) => m.runAgentsChat(newChat("claude", `${HOME}/code/blender-addon`, {}, 0))); // see mockAgents.ts
   if (location.search.includes("context=")) void import("./mockChatContext").then((m) => m.ctxDemo() && m.runContextDemo((cwd) => newChat("claude", cwd, { model: "claude-opus-5-5" }, 0))); // see mockChatContext.ts
   // `?settings=ladder|usage` opens that Settings page; `?theme=light|dark` sets the theme (screenshots).
-  if (/[?&]settings=(ladder|usage)/.test(location.search)) {
+  if (/[?&]settings=(ladder|usage|general)/.test(location.search)) {
     void import("../store").then(({ useStore }) => {
       const th = /[?&]theme=(light|dark)/.exec(location.search)?.[1] as "light" | "dark" | undefined;
       if (th) useStore.getState().setThemePref(th);
-      const page = /[?&]settings=(ladder|usage)/.exec(location.search)?.[1] as "ladder" | "usage";
+      const page = /[?&]settings=(ladder|usage|general)/.exec(location.search)?.[1] as "ladder" | "usage" | "general";
       setTimeout(() => useStore.getState().openSettings(page), 400);
     });
   }

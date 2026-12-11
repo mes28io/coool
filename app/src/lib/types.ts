@@ -428,6 +428,8 @@ export type ChatEvent = Ev &
     | { type: "tool_start"; id: string; name: string; summary: string; input: unknown; parent_tool_id: string | null }
     | { type: "tool_end"; id: string; ok: boolean; output: string; artifact?: ArtifactInfo }
     | { type: "permission_request"; request_id: string; tool: string; summary: string; input: unknown; remember?: RememberOption[] }
+    /** CHAT_SPEC "Harmless file commands": coool's judge allowed this shell request once, in place of asking. */
+    | { type: "auto_allowed"; request_id: string; tool: string; command: string; reason: string }
     | { type: "usage"; model: string | null; tokens: Tokens; context_window: number | null }
     | { type: "live_output"; tokens: number }
     | { type: "agent_total"; tool_id: string; tokens: number }

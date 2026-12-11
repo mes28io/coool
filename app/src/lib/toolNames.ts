@@ -564,6 +564,8 @@ export function toolRow(t: ToolCallLike): ToolRow {
     return screenRow(t, tool, i, false);
   }
   if (isDavids(server)) return view3dRow(t, tool, i);
+  // Ladder's `wait` (the lead's own step names the helpers: components/Chat.tsx LadderWait).
+  if (/^coool[-_]ladder$/i.test(server) && tool === "wait") return { family: "mcp", label: t.running ? "Waiting for helpers" : "Waited for helpers", detail: "", group: "Ladder", raw: t.name, soft: true };
   const srv = serverLabel(server);
   const detail = Object.keys(i).length ? genericArg(i) : stripName(t.name, t.summary ?? "");
   return { family: "mcp", label: tool ? `${srv} · ${words(tool)}` : srv, detail, group: srv, raw: t.name };

@@ -72,6 +72,8 @@ export type ChatItem =
       remembered: RememberOption | null;
     }
   | { kind: "question"; key: string; requestId: string; questions: Question[]; ts: number; answer: QuestionAnswer | null; answeredTs: number | null }
+  /** CHAT_SPEC "Harmless file commands": a shell request coool's judge allowed once by itself (the trail line). */
+  | { kind: "auto"; key: string; requestId: string; tool: string; command: string; reason: string; ts: number }
   | { kind: "notice"; key: string; level: "info" | "warn" | "error"; text: string; needsTerminal: boolean; ts: number }
   /** `forkAt`: where a native fork of this turn starts (CHAT_SPEC "Carrying a chat on"; the turn's `fork_point`). */
   | { kind: "turn"; key: string; ts: number; durationMs: number; ok: boolean; failed: boolean; tools: number; tokens: number | null; forkAt?: string }
@@ -529,6 +531,9 @@ export function applyEvents(c0: Chat, events: ChatEvent[]): Chat {
         break;
       case "notice":
         its().push({ kind: "notice", key, level: e.level, text: e.text, needsTerminal: e.needs_terminal, ts: e.ts });
+        break;
+      case "auto_allowed":
+        its().push({ kind: "auto", key, requestId: e.request_id, tool: e.tool, command: e.command, reason: e.reason, ts: e.ts });
         break;
       case "limit":
         its().push({ kind: "limit", key, seq: e.seq, ts: e.ts, provider: e.provider, window: e.window ?? null, resetsMs: e.resets_ms ?? null, resetSource: e.reset_source ?? "unknown", text: e.text ?? "", phase: "ask", fireAtMs: null, auto: false });

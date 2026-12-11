@@ -13,6 +13,7 @@
 import { CONTINUE_TEXT, type LimitAction, type LimitStatus } from "./limitRules";
 import type { Attachment } from "./attachRules";
 import { whyScript } from "./mockWhy";
+import type { HelperInfo } from "./ladderHelpers";
 import type { Activity, Agent, ChatEvent, ChatInfo, ChatRunState, CommandInfo, ModelOption, ModelUse, Provider, Question, RememberOption, Session, SlashCommand, Tokens } from "./types";
 
 type DistOmit<T, K extends keyof any> = T extends unknown ? Omit<T, K> : never;
@@ -140,8 +141,62 @@ export class MockChat {
     this.sessionId = opts.resume ?? `${rid()}-${rid().slice(0, 4)}`;
   }
 
+  /** A Ladder helper started by another mock chat's `spawn` (`?helperAsk=demo`). */
+  helper: HelperInfo | null = null;
+
   info(): ChatInfo {
-    return { id: this.id, provider: this.provider, cwd: this.cwd, session_id: this.sessionId, model: this.model, permission_mode: this.mode, state: this.state, running: this.running, limit: this.limit };
+    return { id: this.id, provider: this.provider, cwd: this.cwd, session_id: this.sessionId, model: this.model, permission_mode: this.mode, state: this.state, running: this.running, limit: this.limit, ...(this.helper ? { helper: this.helper } : {}) };
+  }
+
+  /**
+   * `?helperAsk=demo` (APP_SPEC "Ladder": "A helper that needs you"): this chat leads; `h` is its helper. The lead
+   * spawned it and sits in `wait`; the helper's harmless copy was allowed by coool (the trail line), then it asks to
+   * delete a folder, which only the person can allow. Answering anywhere (the lead's inline card or the helper's own
+   * chat) answers the helper; the lead's wait then returns its result.
+   */
+  helperAskDemo(h: MockChat, title: string) {
+    const ladder = (t: string) => `mcp__coool-ladder__${t}`;
+    this.emit({ type: "user_message", id: "u1", text: "Make product renders for the store page and put them in renders/", steer: false });
+    this.setState("working");
+    this.emit({ type: "assistant_message", id: "a1", text: "I'll have a cheaper helper make the renders while I check the page layout.", model: this.model, parent_tool_id: null });
+    const brief = "Render the three product shots at 2x and copy them into renders/, replacing the old set.";
+    this.emit({ type: "tool_start", id: "t-spawn", name: ladder("spawn"), summary: "spawn", input: { model: "sonnet", brief, title }, parent_tool_id: null });
+    this.emit({ type: "tool_end", id: "t-spawn", ok: true, output: JSON.stringify({ helper: h.id, provider: "Claude Code", model: "sonnet", next: "collect its result with `wait`" }) });
+    this.emit({ type: "tool_start", id: "t-wait", name: ladder("wait"), summary: "wait", input: {}, parent_tool_id: null });
+    h.helper = { parent: this.id, depth: 1, model: "sonnet", title, worktree: null, done: false };
+    h.emit({ type: "user_message", id: "u1", text: brief, steer: false });
+    h.setState("working");
+    const shot = `/Users/you/.claude/projects/-Users-you-code-storefront/${h.sessionId}/tool-results/render-1.png`;
+    h.emit({ type: "tool_start", id: "h-cp", name: "Bash", summary: "Bash", input: { command: `cd ${this.cwd}; cp ${shot} renders/hero@2x.png` }, parent_tool_id: null });
+    h.emit({ type: "auto_allowed", request_id: "auto-1", tool: "Bash", command: `cd ${this.cwd}; cp ${shot} renders/hero@2x.png`, reason: "copies a file from this chat's tool results to renders/hero@2x.png" });
+    h.emit({ type: "tool_end", id: "h-cp", ok: true, output: "" });
+    const input = { command: `cd ${this.cwd} && rm -rf renders/old`, description: "Remove the old renders" };
+    h.emit({ type: "tool_start", id: "h-rm", name: "Bash", summary: "Bash", input, parent_tool_id: null });
+    const requestId = "perm-helper-1";
+    const remember = h.rememberFor("Bash", input);
+    h.emit({ type: "permission_request", request_id: requestId, tool: "Bash", summary: `Bash · ${input.command}`, input, remember });
+    h.setState("waiting_permission");
+    h.waitingTool = "Bash";
+    h.waiting = {
+      requestId,
+      remember,
+      resolve: (a) => {
+        const ok = a !== "deny";
+        h.emit({ type: "tool_end", id: "h-rm", ok, output: ok ? "" : "The user denied this tool call." });
+        h.setState("working");
+        const text = ok ? "Done: three renders in renders/, the old set removed." : "Done: three renders in renders/; I left renders/old alone as you asked.";
+        h.emit({ type: "assistant_message", id: "h-a2", text, model: h.model, parent_tool_id: null });
+        h.emit({ type: "turn_end", duration_ms: 48_000, ok: true });
+        h.setState("idle");
+        h.helper = h.helper ? { ...h.helper, done: true } : null;
+        this.emit({ type: "tool_end", id: "t-wait", ok: true, output: JSON.stringify([{ helper: h.id, state: "done", ok: true, model: "sonnet", result: text }], null, 2) });
+        this.emit({ type: "assistant_message", id: "a2", text: `The renders are in. ${ok ? "The old set is gone." : "The old set is still there."}`, model: this.model, parent_tool_id: null });
+        this.emit({ type: "turn_end", duration_ms: 95_000, ok: true });
+        this.setState("idle");
+        this.host.changed();
+      },
+    };
+    this.host.changed();
   }
 
   /** CHAT_SPEC "Usage limits": the chat's latest limit as the backend folds it (crates/core/src/chat/limit.rs). */
@@ -403,10 +458,10 @@ export class MockChat {
     else if (opt) this.always.add(this.waitingTool);
     w.resolve(!allow ? "deny" : opt ? "always" : "allow");
   }
-  private waitingTool = "";
+  waitingTool = "";
 
   /** What the real CLIs offer to remember (see CHAT_SPEC "Remember options"). */
-  private rememberFor(tool: string, input: unknown): RememberOption[] {
+  rememberFor(tool: string, input: unknown): RememberOption[] {
     const i = (input ?? {}) as Record<string, unknown>;
     const cmd = typeof i.command === "string" ? i.command : "";
     const first = cmd.split(/\s+/).slice(0, 2).join(" ");

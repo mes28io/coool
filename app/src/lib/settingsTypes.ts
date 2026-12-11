@@ -41,6 +41,8 @@ export interface AppPrefs {
   keep_chats?: boolean | null;
   /** "When a chat hits its usage limit" (CHAT_SPEC "Usage limits"): ask (default) or resume at reset automatically. Older backends: absent. */
   limit_resume?: "ask" | "auto" | null;
+  /** "Allow harmless file commands without asking" (on by default; CHAT_SPEC "Harmless file commands"). Older backends: absent. */
+  safe_commands?: boolean | null;
 }
 
 /** What the menu bar item shows beside its glyph (menubar/model.rs `Mode`). */
