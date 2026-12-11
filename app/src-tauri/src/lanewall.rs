@@ -9,6 +9,8 @@
 //!   device and inode; a name alone proves nothing), and that file picks the profile ([`resolve`]).
 //! - Its arguments must be exactly one of the shapes coool's lanes use ([`agy_args`], [`opencode_args`]); anything
 //!   else is refused, `--` included. Antigravity gets its no-commands rule first and stdin is `/dev/null`.
+//! - An OpenCode chat has one form of its own, read-only ([`opencode_acp_args`], APP_SPEC "Ladder 3.7"): stdin the
+//!   caller's pipe, its server password by name, the wall's own config ([`acp_env`]), its one port ([`acp_rules`]).
 //! - The environment is built from an allowlist ([`lane_env`]): `HOME` is the real home and `TMPDIR` a fresh private
 //!   folder of the lane's own (never the caller's `$TMPDIR`).
 //! - The folder must be a project: not `/`, the home folder or above it, nothing inside a dot-folder or `~/Library`,
