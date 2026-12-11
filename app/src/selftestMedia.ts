@@ -134,7 +134,9 @@ export function mediaScenarios(k: MediaKit): Record<string, () => Promise<void>>
 
       await k.step("media: an explainer runs sandboxed at its own height; Replay and Full size; arrows go across the chat", async () => {
         const tl = timeline(id);
-        const box = await k.waitFor("the explainer", () => $('[data-explainer="flow.html"]', tl), 10_000);
+        // A shown file loads only once it is near the view (useNear): bring its placeholder there first, or a
+        // smaller screen (the sandbox Mac's 1280 x 800) leaves it unloaded below the sound.
+        const box = await k.waitFor("the explainer", () => ($('[data-media-shown="flow.html"]', tl)?.scrollIntoView({ block: "center" }), $('[data-explainer="flow.html"]', tl)), 10_000);
         box.scrollIntoView({ block: "center" });
         const probe = await k.waitFor("its sandbox probe", () => probes[0], 15_000);
         const want = { fetch: "blocked", parent: "blocked", storage: "blocked", img: "blocked" } as Record<string, string>;
@@ -145,7 +147,8 @@ export function mediaScenarios(k: MediaKit): Record<string, () => Promise<void>>
           const v = Number(box.getAttribute("data-explainer-height"));
           return v !== 240 && v >= 120 && v;
         }, 10_000);
-        await k.waitFor("the SVG explainer", () => $('[data-explainer="loop.svg"]', tl), 10_000);
+        await k.waitFor("the SVG explainer", () => $('[data-explainer="loop.svg"]', tl) ?? ($('[data-media-shown="loop.svg"]', tl)?.scrollIntoView({ block: "nearest" }), null), 10_000);
+        box.scrollIntoView({ block: "center" });
         await k.sleep(1200);
         await k.shot("media-explainer");
         const f0 = $("iframe", box);
