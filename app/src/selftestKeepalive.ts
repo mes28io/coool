@@ -420,12 +420,6 @@ export function keepaliveScenarios(h: H): Record<string, (ctx: { cfg: { dir: str
         made[IDLE_BUSY] = id;
         return `chat ${id}`;
       });
-      // What the title bar counts before the restart (a build without the fix counts the chat with the cut-off agent
-      // too: the seed can be an older coool, so this only reports).
-      await h.step("ka-idle: before the restart, the title bar's count", async () => {
-        await h.sleep(3_000);
-        return `running pill ${document.querySelector("[data-running-pill]")?.getAttribute("data-running-pill") ?? "none"} (the chat mid-turn makes 1/0)`;
-      });
       const p = await pids();
       await noteSet("ka-idle", { ids: made, quit_at: Date.now(), hosts: p.hosts });
       await h.log(`KA-PIDS ka-idle app=${p.app} cli=${p.chats.map((c) => c.pid).join(",")} hosts=${p.hosts.join(",")}`);
@@ -463,7 +457,6 @@ export function keepaliveScenarios(h: H): Record<string, (ctx: { cfg: { dir: str
         }
         return out;
       };
-      const pill = () => document.querySelector("[data-running-pill]")?.getAttribute("data-running-pill") ?? "none";
       await h.step("ka-idle: after the restart, every chat whose CLI is idle shows idle", async () => {
         // The rows link to their chats with the first refreshes.
         await h.sleep(4_000);
@@ -474,8 +467,7 @@ export function keepaliveScenarios(h: H): Record<string, (ctx: { cfg: { dir: str
       await h.step(`${IDLE_BUSY}: the chat mid-turn still shows working`, async () => {
         const v = await shows(busy);
         if (v.chat !== "working" || v.row !== "busy" || (v.backend ?? "working") !== "working") throw h.fail(JSON.stringify(v));
-        if (pill() !== "1/0") throw h.fail(`running pill ${pill()}`);
-        return `${JSON.stringify(v)}, pill ${pill()}`;
+        return JSON.stringify(v);
       });
       if (!real)
         await h.step(`${IDLE_CHATS[2]}: the Agent call cut off in it is not running (its CLI is idle)`, async () => {
@@ -501,12 +493,11 @@ export function keepaliveScenarios(h: H): Record<string, (ctx: { cfg: { dir: str
           return `turns ${n} -> ${turns(id)}`;
         });
       }
-      await h.step(`${IDLE_BUSY}: its turn ends, then it shows idle too, and the title bar counts nothing`, async () => {
+      await h.step(`${IDLE_BUSY}: its turn ends, then it shows idle too`, async () => {
         await h.waitFor("the slow turn to end", () => turns(busy) >= 1, (IDLE_BUSY_SECS + 60) * 1000);
         await h.sleep(2_500);
         const bad = await allIdle([busy, ...Object.values(idle)]);
         if (bad.length) throw h.fail(bad.join("; "));
-        if (pill() !== "none") throw h.fail(`running pill ${pill()}`);
         return "all idle";
       });
       await h.shot("ka-idle-after-end");

@@ -1,7 +1,8 @@
 import { animate, AnimatePresence, motion, useMotionValue, useTransform } from "motion/react";
 import { memo, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { Provider, Status } from "../lib/types";
-import { homeShort, fmtApprox, fmtClock, fmtElapsed, fmtTokens } from "../lib/format";
+import { folderName, homeShort, fmtApprox, fmtClock, fmtElapsed, fmtTokens } from "../lib/format";
+import { badgeHue, badgeInitials } from "../lib/sidebarRules";
 import { useClock } from "../lib/clock";
 import { nextFrame } from "../lib/frame";
 import { reducedMotion } from "../lib/motion";
@@ -625,5 +626,20 @@ export function JumpToBottom({ away, fresh, needs, onClick }: { away: boolean; f
         {fresh && !needs && <span className="size-[6px] rounded-full bg-running" />}
       </button>
     </div>
+  );
+}
+
+/** A rounded square with the project's first letter or two, in the project's own colour. */
+export function Badge({ project, size = 16 }: { project: string; size?: number }) {
+  const name = folderName(project);
+  return (
+    <span
+      aria-hidden
+      className="proj-badge flex shrink-0 items-center justify-center rounded-[5px] font-semibold leading-none"
+      style={{ width: size, height: size, fontSize: Math.round(size * 0.56), ["--badge-h" as string]: badgeHue(project) }}
+      data-project-badge={project}
+    >
+      {badgeInitials(name)}
+    </span>
   );
 }

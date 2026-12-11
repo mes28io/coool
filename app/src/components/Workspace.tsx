@@ -1,16 +1,15 @@
 import { useShallow } from "zustand/react/shallow";
 import { AnimatePresence, motion, Reorder } from "motion/react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { chatTitle, needsAnswer, useChats } from "../lib/chat";
 import { displayTitle, folderName, previousTitles, projectOf } from "../lib/format";
-import { useAttention, useUnseen } from "../lib/live";
-import { reducedMotion } from "../lib/motion";
+import { attention, useAttention, useChatDigest, useUnseen } from "../lib/live";
 import type { Session } from "../lib/types";
 import { sessionKey } from "../lib/types";
 import { leaves, resolveTarget, useStore, type Leaf, type Node, type Tab } from "../store";
-import { IClose, ISearch, ISplitDown, ISplitRight } from "./icons";
+import { ICheck, IClose, ISearch, ISingle, ISplitDown, ISplitRight } from "./icons";
 import { MissionControl } from "./MissionControl";
-import { cx, ease, IconButton, Kbd, ProviderMark, spring, StatusDot } from "./primitives";
+import { Badge, cx, ease, IconButton, Kbd, Popover, ProviderMark, spring, StatusDot, type UiStatus } from "./primitives";
 import { SessionView } from "./SessionView";
 import { LaneHelperView } from "./LaneHelperView";
 import { laneIdOf } from "../lib/laneHelpers";
@@ -18,6 +17,8 @@ import { useLaneHelpers } from "../lib/laneHelpersLive";
 import { countRender } from "../lib/perfCount";
 import { useLayoutMode } from "../lib/layout";
 import { splitDir } from "../lib/layoutRules";
+import { layoutOf, mergeReorder, planTabs, type TabMode } from "../lib/tabStripRules";
+import { SHORTCUTS } from "../lib/shortcuts";
 import { onContext } from "../lib/contextMenu";
 import { tabMenu } from "../lib/menus/chatWired";
 
@@ -47,73 +48,158 @@ export function Workspace() {
   );
 }
 
-/** Rendered in the window title bar (see App.tsx). */
+/** Rendered in the window title bar (see App.tsx). The strip never scrolls: `planTabs` decides each tab's form from the room. */
 export function TabBar() {
   countRender("TabBar");
   const tabs = useStore((s) => s.tabs);
   const activeTab = useStore((s) => s.activeTab);
   const reorder = useStore((s) => s.reorder);
-  const split = useStore((s) => s.split);
   const ids = useMemo(() => tabs.map((t) => t.id), [tabs]);
-  const strip = useRef<HTMLUListElement | null>(null);
-  // Keep the active tab in view when there are more tabs than room.
+  const room = useRef<HTMLDivElement | null>(null);
+  const [avail, setAvail] = useState(10_000);
+  useLayoutEffect(() => {
+    const el = room.current;
+    if (!el) return;
+    const measure = () => setAvail(Math.floor(el.clientWidth));
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const pins = useTabPins(tabs);
+  const active = tabs.findIndex((t) => t.id === activeTab);
+  const plan = useMemo(() => planTabs(avail, tabs.length, active, pins), [avail, tabs.length, active, pins]);
+  const shown = useMemo(() => plan.slots.map((s) => ids[s.index]), [plan, ids]);
+  const onReorder = useCallback((next: string[]) => reorder(mergeReorder(ids, shown, next)), [reorder, ids, shown]);
+  const [more, setMore] = useState(false);
+  const closeMore = useCallback(() => setMore(false), []);
   useEffect(() => {
-    const el = strip.current?.querySelector<HTMLElement>("[data-tab-active]");
-    el?.scrollIntoView({ inline: "nearest", block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
-  }, [activeTab, tabs.length]);
+    if (!plan.folded.length) setMore(false);
+  }, [plan.folded.length]);
 
   return (
     <div data-tauri-drag-region className="flex h-full min-w-0 flex-1 items-center gap-1 pl-2">
       {/* No Home button here: the rail's Home is the one way back to Home (two looked like a duplicate). */}
-      <Reorder.Group ref={strip} axis="x" values={ids} onReorder={reorder} className="scroll-x flex min-w-0 flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden" data-tauri-drag-region>
-        <AnimatePresence initial={false}>
-          {tabs.map((t, i) => (
-            <TabChip key={t.id} tab={t} active={t.id === activeTab} index={i} />
-          ))}
-        </AnimatePresence>
-      </Reorder.Group>
-      <div className="ml-1 flex shrink-0 items-center gap-0.5">
-        <IconButton title="Split right (⌘\)" onClick={() => split("row")} disabled={!activeTab}>
-          <ISplitRight size={17} />
-        </IconButton>
-        <IconButton title="Split down (⌘⇧\)" onClick={() => split("col")} disabled={!activeTab}>
-          <ISplitDown size={17} />
-        </IconButton>
+      <div ref={room} data-tauri-drag-region className="flex h-full min-w-0 flex-1 items-center gap-1">
+        <Reorder.Group axis="x" values={shown} onReorder={onReorder} className="flex min-w-0 items-center gap-1" data-tauri-drag-region>
+          <AnimatePresence initial={false}>
+            {plan.slots.map((s) => (
+              <TabChip key={tabs[s.index].id} tab={tabs[s.index]} active={s.index === active} index={s.index} mode={s.mode} width={s.width} />
+            ))}
+          </AnimatePresence>
+        </Reorder.Group>
+        {plan.folded.length > 0 && (
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              data-pop-anchor
+              data-tab-more={plan.folded.length}
+              title={`${plan.folded.length} more tab${plan.folded.length === 1 ? "" : "s"}`}
+              aria-expanded={more}
+              aria-haspopup="menu"
+              onClick={() => setMore((o) => !o)}
+              className={cx(
+                "flex h-[28px] min-w-[32px] items-center justify-center rounded-[8px] px-1.5 text-small font-medium tnum transition-colors duration-150",
+                more ? "bg-hover text-fg" : "text-dim hover:bg-hover hover:text-fg",
+              )}
+            >
+              +{plan.folded.length}
+            </button>
+            <Popover open={more} onClose={closeMore} align="start" width={280} className="max-h-[min(420px,calc(100vh-80px))] overflow-y-auto">
+              <div className="p-1" data-tab-more-list>
+                {plan.folded.map((i) => (
+                  <FoldedRow key={tabs[i].id} tab={tabs[i]} index={i} onDone={closeMore} />
+                ))}
+              </div>
+            </Popover>
+          </div>
+        )}
       </div>
+      <SplitMenu />
     </div>
   );
 }
 
-/**
- * The draggable shell of a tab. It re-renders only when the tab itself changes: a draggable motion element
- * re-measures every motion element in the window each time it renders, so what changes with every sessions
- * payload (title, status) lives in `TabChipBody`.
- */
-function TabChip({ tab, active, index }: { tab: Tab; active: boolean; index: number }) {
-  const activate = useStore((s) => s.activate);
-  const closeTab = useStore((s) => s.closeTab);
+/** Which tabs are working or waiting on the person (those fold last), as one stable array per change. */
+function useTabPins(tabs: Tab[]): boolean[] {
+  const st = useStore(useShallow((s) => ({ allSessions: s.allSessions, ptyOwner: s.ptyOwner, sessionPty: s.sessionPty, ptys: s.ptys, chatOwner: s.chatOwner, chatInfos: s.chatInfos })));
+  const digest = useChatDigest();
+  const key = tabs
+    .map((t) =>
+      leaves(t.root).some((l) => {
+        const r = resolveTarget(l.target, st);
+        if (r.session) {
+          const a = attention(r.session, digest);
+          return !!a.needs && a.status !== "ended" ? true : a.status === "busy";
+        }
+        return r.chat !== null && (digest.status[r.chat] === "busy" || !!digest.needs[r.chat]);
+      })
+        ? "1"
+        : "0",
+    )
+    .join("");
+  return useMemo(() => [...key].map((c) => c === "1"), [key]);
+}
+
+/** The split menu: one icon button at the right end of the header; the current layout is checked. */
+function SplitMenu() {
+  const [open, setOpen] = useState(false);
+  const close = useCallback(() => setOpen(false), []);
+  const tab = useStore((s) => s.tabs.find((t) => t.id === s.activeTab) ?? null);
+  const split = useStore((s) => s.split);
+  const closePane = useStore((s) => s.closePane);
+  const layout = layoutOf(tab?.root);
+  const keys = (id: string) => SHORTCUTS.find((x) => x.id === id)?.keys ?? [];
+  const run = (f: () => void) => () => {
+    close();
+    f();
+  };
+  const items: { id: string; label: string; icon: ReactNode; keys: string[]; checked: boolean; enabled: boolean; act: () => void }[] = [
+    {
+      id: "single",
+      label: "Single view",
+      icon: <ISingle size={16} />,
+      keys: [],
+      checked: layout === "single",
+      enabled: layout !== "single",
+      act: () => {
+        const t = useStore.getState().tabs.find((x) => x.id === useStore.getState().activeTab);
+        if (t) for (const l of leaves(t.root)) if (l.id !== t.focus) closePane(l.id);
+      },
+    },
+    { id: "split-right", label: "Split right", icon: <ISplitRight size={16} />, keys: keys("split-right"), checked: layout === "row", enabled: !!tab, act: () => split("row") },
+    { id: "split-down", label: "Split down", icon: <ISplitDown size={16} />, keys: keys("split-down"), checked: layout === "col", enabled: !!tab, act: () => split("col") },
+  ];
   return (
-    <Reorder.Item
-      value={tab.id}
-      initial={{ opacity: 0, width: 0 }}
-      animate={{ opacity: 1, width: "auto" }}
-      exit={{ opacity: 0, width: 0, transition: { duration: 0.16 } }}
-      transition={spring}
-      whileDrag={{ scale: 1.03, zIndex: 5 }}
-      className="relative min-w-[96px] max-w-[230px] shrink"
-      onPointerDown={() => activate(tab.id)}
-      onAuxClick={(e) => e.button === 1 && closeTab(tab.id)}
-      onContextMenu={onContext(() => tabMenu(tab.id))}
-      data-tab-active={active ? "" : undefined}
-    >
-      {active && <motion.span layoutId="tab-active" transition={spring} className="absolute inset-0 rounded-[8px] border border-line bg-[var(--tab-active)] shadow-card" />}
-      <TabChipBody tab={tab} active={active} index={index} />
-    </Reorder.Item>
+    <div className="relative ml-1 shrink-0">
+      <IconButton title="Layout: split the view" onClick={() => setOpen((o) => !o)} disabled={!tab} active={open}>
+        <span data-pop-anchor className="flex">{layout === "col" ? <ISplitDown size={17} /> : layout === "row" ? <ISplitRight size={17} /> : <ISingle size={17} />}</span>
+      </IconButton>
+      <Popover open={open} onClose={close} align="end" width={220}>
+        <div className="p-1" data-split-menu>
+          {items.map((it) => (
+            <button
+              key={it.id}
+              type="button"
+              data-split-item={it.id}
+              disabled={!it.enabled}
+              onClick={run(it.act)}
+              className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-base text-fg hover:bg-hover disabled:text-faint disabled:hover:bg-transparent"
+            >
+              <span className="flex w-4 justify-center text-dim">{it.icon}</span>
+              <span className="min-w-0 flex-1 font-medium">{it.label}</span>
+              {it.keys.length > 0 && <span className="flex gap-0.5 text-small text-faint">{it.keys.join("")}</span>}
+              <span className="flex w-4 justify-center">{it.checked && <ICheck size={15} className="text-accent-text" />}</span>
+            </button>
+          ))}
+        </div>
+      </Popover>
+    </div>
   );
 }
 
-function TabChipBody({ tab, active, index }: { tab: Tab; active: boolean; index: number }) {
-  const closeTab = useStore((s) => s.closeTab);
+/** Everything a tab shows, from its focused pane: the title, the status mark, the project (for the badge). */
+function useTabInfo(tab: Tab) {
   const panes = leaves(tab.root);
   const leaf = panes.find((l) => l.id === tab.focus) ?? panes[0];
   const r = useStore(useShallow((st) => resolveTarget(leaf.target, st)));
@@ -122,7 +208,7 @@ function TabChipBody({ tab, active, index }: { tab: Tab; active: boolean; index:
   const chatBits = useChats(
     useShallow((st) => {
       const c = r.chat !== null ? st.chats[r.chat] : undefined;
-      return { title: c ? chatTitle(c) : null, needs: needsAnswer(c), state: c ? (c.running ? c.state : "ended") : null, provider: c?.provider };
+      return { title: c ? chatTitle(c) : null, needs: needsAnswer(c), state: c ? (c.running ? c.state : "ended") : null, provider: c?.provider, cwd: c?.cwd ?? "" };
     }),
   );
   // Any pane in this tab blocked on the person marks the whole tab.
@@ -144,7 +230,7 @@ function TabChipBody({ tab, active, index }: { tab: Tab; active: boolean; index:
             : "Empty pane";
   const exited = useStore((st) => (r.pty !== null ? !!st.exited[r.pty] : false));
   const needs = !!att?.needs || chatBits.needs || anyNeeds;
-  const status = lane
+  const status: UiStatus = lane
     ? lane.state === "running"
       ? "busy"
       : "ended"
@@ -161,32 +247,126 @@ function TabChipBody({ tab, active, index }: { tab: Tab; active: boolean; index:
         : r.starting?.running && !exited
           ? "starting"
           : "ended";
+  const project = r.session ? projectOf(r.session) : chatBits.cwd || r.startingChat?.cwd || r.starting?.cwd || "";
+  return { title, status, needs, project, panes: panes.length, session: r.session };
+}
+
+/** A tab folded behind "+N": its badge, status and title; a click brings it back (the oldest quiet tab folds instead). */
+function FoldedRow({ tab, index, onDone }: { tab: Tab; index: number; onDone: () => void }) {
+  const activate = useStore((s) => s.activate);
+  const closeTab = useStore((s) => s.closeTab);
+  const info = useTabInfo(tab);
+  return (
+    <div className="group flex items-center rounded-[8px] hover:bg-hover" data-tab-more-row={tab.id}>
+      <button
+        type="button"
+        title={`${info.title}${index < 9 ? `  (⌘${index + 1})` : ""}`}
+        onClick={() => {
+          activate(tab.id);
+          onDone();
+        }}
+        className="flex min-w-0 flex-1 items-center gap-2.5 px-2.5 py-1.5 text-left text-base text-fg"
+      >
+        <Badge project={info.project || "?"} size={18} />
+        <span className="min-w-0 flex-1 truncate font-medium">{info.title}</span>
+        {info.status !== "ended" && <StatusDot status={info.status} size={7} />}
+      </button>
+      <button type="button" title="Close tab" onClick={() => closeTab(tab.id)} className="mr-1 flex size-[24px] shrink-0 items-center justify-center rounded-[6px] text-faint opacity-0 hover:bg-press hover:text-fg group-hover:opacity-100">
+        <IClose size={13} />
+      </button>
+    </div>
+  );
+}
+
+/**
+ * The draggable shell of a tab. It re-renders only when the tab itself or its form changes: a draggable motion element
+ * re-measures every motion element in the window each time it renders, so what changes with every sessions
+ * payload (title, status) lives in `TabChipBody`.
+ */
+const TabChip = memo(function TabChip({ tab, active, index, mode, width }: { tab: Tab; active: boolean; index: number; mode: TabMode; width: number }) {
+  const activate = useStore((s) => s.activate);
+  const closeTab = useStore((s) => s.closeTab);
+  return (
+    <Reorder.Item
+      value={tab.id}
+      initial={{ opacity: 0, scale: 0.94 }}
+      animate={{ opacity: 1, scale: 1 }}
+      exit={{ opacity: 0, scale: 0.94, transition: { duration: 0.16 } }}
+      transition={spring}
+      whileDrag={{ scale: 1.03, zIndex: 5 }}
+      style={{ width }}
+      className="relative shrink-0"
+      onPointerDown={() => activate(tab.id)}
+      onAuxClick={(e) => e.button === 1 && closeTab(tab.id)}
+      onContextMenu={onContext(() => tabMenu(tab.id))}
+      data-tab-active={active ? "" : undefined}
+      data-tab-mode={mode}
+    >
+      {active && <motion.span layoutId="tab-active" transition={spring} className="absolute inset-0 rounded-[8px] border border-line bg-[var(--tab-active)] shadow-card" />}
+      <TabChipBody tab={tab} active={active} index={index} mode={mode} />
+    </Reorder.Item>
+  );
+});
+
+// The title's last stretch fades out under the close button (literal class names: Tailwind reads them from source).
+const TITLE_FADE = "[mask-image:linear-gradient(to_right,#000_calc(100%-24px),transparent_calc(100%-18px))]";
+const TITLE_FADE_HOVER = "group-hover:[mask-image:linear-gradient(to_right,#000_calc(100%-24px),transparent_calc(100%-18px))]";
+
+function TabChipBody({ tab, active, index, mode }: { tab: Tab; active: boolean; index: number; mode: TabMode }) {
+  const closeTab = useStore((s) => s.closeTab);
+  const { title, status, needs, project, panes, session } = useTabInfo(tab);
+  const tip = `${title}${index < 9 ? `  (⌘${index + 1})` : ""}`;
+  const close = (
+    <button
+      type="button"
+      title="Close tab (⌘W)"
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={() => closeTab(tab.id)}
+      className={cx(
+        "absolute flex items-center justify-center text-faint transition-[opacity,background-color,color] duration-150 hover:bg-press hover:text-fg",
+        mode === "compact" ? "-right-1 -top-1 size-[15px] rounded-full border border-line bg-raised" : "right-1 top-1/2 size-[24px] -translate-y-1/2 rounded-[6px]",
+        active && mode === "full" ? "opacity-100" : "opacity-0 group-hover:opacity-100",
+      )}
+    >
+      <IClose size={mode === "compact" ? 9 : 13} />
+    </button>
+  );
+
+  if (mode === "compact") {
+    // Too narrow for a title: the project's badge with the status on its corner; the title is in the tooltip.
+    return (
+      <div
+        title={tip}
+        data-tab-session={session ? sessionKey(session) : undefined}
+        className={cx("group relative flex h-[34px] w-full items-center justify-center rounded-[9px] transition-colors duration-150", "text-dim hover:bg-hover hover:text-fg")}
+      >
+        <Badge project={project || "?"} size={20} />
+        {status !== "ended" && (
+          <span className="absolute bottom-[4px] right-[2px] flex rounded-full bg-[var(--chrome)] p-[1.5px]">
+            <StatusDot status={status} size={7} />
+          </span>
+        )}
+        {needs && <span className="absolute inset-x-2 bottom-[2px] h-[2px] rounded-full bg-needs/70" />}
+        {close}
+      </div>
+    );
+  }
 
   return (
     <div
-      title={`${title}${index < 9 ? `  (⌘${index + 1})` : ""}`}
-      data-tab-session={r.session ? sessionKey(r.session) : undefined}
+      title={tip}
+      data-tab-session={session ? sessionKey(session) : undefined}
       className={cx(
-        "group relative flex h-[34px] w-full items-center gap-2 rounded-[9px] pl-2.5 pr-1 text-[13px] transition-colors duration-150",
+        "group relative flex h-[34px] w-full min-w-0 items-center gap-1.5 rounded-[9px] pl-2 pr-2 text-[13px] transition-colors duration-150",
         active ? "text-fg" : "text-dim hover:bg-hover hover:text-fg",
       )}
     >
       <StatusDot status={status} size={7} className="relative" />
       {needs && !active && <span className="absolute inset-x-2 bottom-[3px] h-[2px] rounded-full bg-needs/70" />}
-      <span className="relative truncate font-medium">{title}</span>
-      {panes.length > 1 && <span className="relative shrink-0 rounded-[4px] bg-hover px-1 text-small text-dim tnum">{panes.length}</span>}
-      <button
-        type="button"
-        title="Close tab (⌘W)"
-        onPointerDown={(e) => e.stopPropagation()}
-        onClick={() => closeTab(tab.id)}
-        className={cx(
-          "relative flex size-[24px] shrink-0 items-center justify-center rounded-[6px] text-faint transition-[opacity,background-color,color] duration-150 hover:bg-press hover:text-fg",
-          active ? "opacity-100" : "opacity-0 group-hover:opacity-100",
-        )}
-      >
-        <IClose size={13} />
-      </button>
+      {panes > 1 && <span className="relative shrink-0 rounded-[4px] bg-hover px-1 text-small text-dim tnum">{panes}</span>}
+      {/* The close button floats over the title's end (hover, or the active tab), so a quiet tab gives its whole width to the title. */}
+      <span className={cx("relative min-w-0 flex-1 truncate font-medium", active ? TITLE_FADE : TITLE_FADE_HOVER)}>{title}</span>
+      {close}
     </div>
   );
 }

@@ -129,8 +129,3 @@ export function blocksFromChat(items: readonly LaneItem[], from: number, now: nu
 
 /** Where `t` falls on a lane from `from` to `now`, 0..1. */
 export const laneX = (t: number, from: number, now: number) => (now <= from ? 1 : Math.min(1, Math.max(0, (t - from) / (now - from))));
-
-/** "3 working · 1 needs you" (the title bar's running-now pill); "" when nothing is live. */
-export function runningLabel(working: number, needs: number): string {
-  return [working > 0 && `${working} working`, needs > 0 && `${needs} need${needs === 1 ? "s" : ""} you`].filter(Boolean).join(" · ");
-}

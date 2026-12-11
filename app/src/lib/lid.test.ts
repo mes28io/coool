@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { askingChatsText, lidLine, lidModeFix, lidWouldHold, pausedBy, pausedText, pillText, spanText, stopText } from "./lid.ts";
+import { askingChatsText, lidLine, lidModeFix, lidWouldHold, pausedBy, pausedText, spanText, stopText } from "./lid.ts";
 import type { LidStatus } from "./settingsTypes.ts";
 
 const T = new Date(2026, 10, 19, 2, 14, 0).getTime();
@@ -55,14 +55,6 @@ test("idle states: ready, needs approval, closed-display mode, stale", () => {
 test("an automatic release reads like the notification", () => {
   assert.equal(stopText({ at: T, code: "low_battery", detail: "battery 20%" }), "Stopped holding the Mac awake at 02:14: battery 20%.");
   assert.equal(stopText({ at: T, code: "recovered", detail: "coool quit while holding the Mac awake; normal sleep was restored" }), "02:14: coool quit while holding the Mac awake; normal sleep was restored.");
-});
-
-test("the pill's footer", () => {
-  assert.equal(pillText(null, null), null);
-  assert.equal(pillText(base({ enabled: false }), { held: false }), null);
-  assert.equal(pillText(base({ via: "helper", working: 1 }), { held: false, covered: true }), "Keeping the Mac awake, lid closed too");
-  assert.equal(pillText(base({ working: 1, blocked: "on_battery" }), { held: true }), "Lid closed would sleep the Mac: on battery (idle sleep is held)");
-  assert.equal(pillText(base({ enabled: false }), { held: true }), "Keeping the Mac awake (lid open)");
 });
 
 // The menus as ChatComposer.tsx `PERMISSION_MODES` lists them (least permissive first).

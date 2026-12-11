@@ -6009,23 +6009,10 @@ const ideas: Record<string, (ctx: Ctx) => Promise<void>> = {
 
   async "ideas-live"(ctx) {
     let id = 0;
-    await step("ideas-live: the pill counts a chat waiting on a permission, from a tab and over Settings", async () => {
+    await step("ideas-live: a chat waiting on a permission shows its approval card", async () => {
       id = await startClaude(ctx, "Use the Bash tool to run exactly: echo hello > hello.txt . Then reply with one word.");
       await waitFor("the approval card", () => $("[data-approval]"), 90_000);
-      const pill = await waitFor("the running-now pill", () => $("[data-running-pill]"), 10_000);
-      if (!/need/.test(textOf(pill))) throw new Fail(`pill reads ${textOf(pill)}`);
-      pill.querySelector("button")!.click();
-      const row = await waitFor("its row in the list", () => $("[data-running-row]"), 3_000);
-      await shot("ideas-pill-popover");
-      key("Escape", document.body);
-      await sleep(300);
-      useStore.getState().openSettings("general");
-      await sleep(600);
-      const over = $("[data-running-pill]");
-      await shot("ideas-pill-settings");
-      useStore.getState().closeSettings();
-      if (!over) throw new Fail("no pill over Settings");
-      return `pill "${textOf(pill)}"; row "${textOf(row).slice(0, 60)}"`;
+      return "approval card up";
     });
     await step("ideas-live: Mission control's lanes draw the turn with its wait", async () => {
       const s = await waitFor("the chat's session", () => sessionOf(id), 30_000);
@@ -6683,19 +6670,6 @@ const combo: Record<string, (ctx: Ctx) => Promise<void>> = {
       if (st().needsPage) throw new Fail("Esc hid the tooltip but didn't close the page");
       if (back.isConnected && back.getAttribute("title") !== title) throw new Fail(`title not given back: ${back.getAttribute("title")}`);
       return `tooltip "${text}" and the page closed on one Esc; tab hover card over the page: ${card}`;
-    });
-    await step("combo-keys: the running-now pill's Open from the Needs you page lands on the chat", async () => {
-      st().openNeeds(needsKeyOf(id));
-      await waitFor("the Needs you page", () => $("[data-needs-page]"), 5_000);
-      const pill = await waitFor("the running-now pill", () => $("[data-running-pill]"), 5_000);
-      pill.querySelector("button")!.click();
-      const s = sessionOf(id)!;
-      const row = await waitFor("its row", () => $(`[data-running-row="${CSS.escape(sessionKey(s))}"]`), 3_000);
-      (row.querySelector("[data-running-open]") as HTMLElement).click();
-      await sleep(500);
-      if (st().needsPage) throw new Fail("the page stayed");
-      const card = await waitFor("the chat's card on screen", () => $(`[data-approval="${CSS.escape(req)}"]`), 5_000);
-      return `landed on the chat (${card ? "its card shows" : ""})`;
     });
     await step("combo-keys: with nothing over the chat, ⌘↵ allows and the turn goes on", async () => {
       await sleep(300);

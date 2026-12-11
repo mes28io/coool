@@ -16,7 +16,7 @@ import { openHistoryRow, type HistoryRow } from "../lib/history";
 import { attention, sameAttention, useChatDigest, useUnseen, type Attention, type ChatDigest } from "../lib/live";
 import { historyMenu } from "../lib/menus/misc";
 import { countRender } from "../lib/perfCount";
-import { appendRows, badgeHue, badgeInitials, hiddenFromRecent, historyNeeded, mergeRecent, RECENT_PAGE, recentCut, reuseRows, shortAge, shortPath, stampOrder, workingFor, workingOrder, type Entry, type Stamp } from "../lib/sidebarRules";
+import { appendRows, hiddenFromRecent, historyNeeded, mergeRecent, RECENT_PAGE, recentCut, reuseRows, shortAge, shortPath, stampOrder, workingFor, workingOrder, type Entry, type Stamp } from "../lib/sidebarRules";
 import { useMoveKeys, useStableOrder } from "../lib/stable";
 import type { ChatInfo, Provider, PtyInfo, Session } from "../lib/types";
 import { sessionKey } from "../lib/types";
@@ -47,7 +47,7 @@ import {
   type Place,
   type Subject,
 } from "../lib/triage";
-import { AutoTag, CompareTag, ModelTag, cx, ease, ProviderMark, StatusDot, type UiStatus } from "./primitives";
+import { AutoTag, Badge, CompareTag, ModelTag, cx, ease, ProviderMark, StatusDot, type UiStatus } from "./primitives";
 import { childItems, disclosure, OtherToolsLine, OverlapMark, Slot, useSelectedKey, type Item } from "./Sidebar";
 import { laneKey, lanesOf } from "../lib/laneHelpers";
 import { useLaneRows } from "../lib/laneHelpersLive";
@@ -454,21 +454,6 @@ function quickFor(place: Place, needs: boolean, sub: () => Subject): RowQuick | 
 }
 
 // ---------- rows ----------
-
-/** A rounded square with the project's first letter or two, in the project's own colour. */
-function Badge({ project, size = 16 }: { project: string; size?: number }) {
-  const name = folderName(project);
-  return (
-    <span
-      aria-hidden
-      className="proj-badge flex shrink-0 items-center justify-center rounded-[5px] font-semibold leading-none"
-      style={{ width: size, height: size, fontSize: Math.round(size * 0.56), ["--badge-h" as string]: badgeHue(project) }}
-      data-project-badge={project}
-    >
-      {badgeInitials(name)}
-    </span>
-  );
-}
 
 const rowBg = { background: "linear-gradient(var(--row-tint), var(--row-tint)), var(--bg)" };
 

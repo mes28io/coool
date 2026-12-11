@@ -78,17 +78,6 @@ export function stopText(s: LidStop): string {
   return `Stopped holding the Mac awake at ${clockText(s.at)}: ${s.detail}.`;
 }
 
-/** The running-now pill's quiet footer, or null when there's nothing to say. */
-export function pillText(s: LidStatus | null, keepAwake: { held: boolean; covered?: boolean } | null): string | null {
-  if (s?.via) return s.via === "helper" ? "Keeping the Mac awake, lid closed too" : "Keeping the Mac awake (closed-display mode)";
-  if (s?.enabled && s.blocked && s.blocked !== "no_lid" && s.blocked !== "already_disabled") {
-    const why: Partial<Record<LidCode, string>> = { on_battery: "on battery", low_battery: "battery low", hot: "the Mac got hot", max_duration: "time limit", needs_helper: "needs the helper", helper_error: "helper not answering" };
-    return `Lid closed would sleep the Mac: ${why[s.blocked] ?? "not holding"}${keepAwake?.held ? " (idle sleep is held)" : ""}`;
-  }
-  if (keepAwake?.held) return "Keeping the Mac awake (lid open)";
-  return null;
-}
-
 export const BATTERY_STEPS = [10, 15, 20, 25, 30, 40, 50];
 export const HOUR_STEPS = [1, 2, 4, 8, 12, 24, 0];
 export const GRACE_STEPS = [0, 1, 2, 5, 10];

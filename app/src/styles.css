@@ -1016,3 +1016,11 @@ html.page-hidden *::after {
     0 0 7px var(--bg),
     0 0 12px var(--bg);
 }
+
+/* A scroller with no visible bar at all (the title-bar tab strip: wheel/trackpad scrolling, edge fades instead). */
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

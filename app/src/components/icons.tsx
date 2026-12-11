@@ -62,6 +62,7 @@ export const IGrid = mk(
     <rect x="9.75" y="9.75" width="4.5" height="4.5" rx="1" />
   </>,
 );
+export const ISingle = mk(<rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5" />);
 export const ISplitRight = mk(
   <>
     <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5" />
