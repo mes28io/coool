@@ -655,6 +655,8 @@ pub struct Plan {
     /// `sandbox-exec`'s arguments: the profile, then the program and its arguments.
     pub args: Vec<OsString>,
     pub spec: Spec,
+    /// An OpenCode chat's ACP server (its port): stdin is the caller's pipe and the environment [`acp_env`]'s.
+    pub acp: Option<u16>,
 }
 
 fn inside(a: &str, b: &str) -> bool {
@@ -756,6 +758,18 @@ pub fn plan(args: &[String], home: &Path, tmp: &Path) -> Result<Plan, String> {
         eprintln!("coool lane wall: {h} has a password or token in a URL, so the lane can't read it (git won't work in the lane)");
     }
     spec.hidden = hidden;
+    // An OpenCode chat's ACP server (CHAT_SPEC "OpenCode chats"): its own form, read-only for now.
+    if tool == Tool::Opencode && rest.get(1).is_some_and(|a| a == "acp") {
+        let port = opencode_acp_args(&rest[1..], &dir)?;
+        if write {
+            return Err("coool lane wall: an OpenCode chat runs read-only for now (`read-only`, not `workspace-write`)".into());
+        }
+        let mut prof = profile(&spec);
+        prof.push_str(&acp_rules(port));
+        let mut a: Vec<OsString> = vec!["-p".into(), prof.into(), program.into()];
+        a.extend(rest[1..].iter().map(OsString::from));
+        return Ok(Plan { cwd: PathBuf::from(&dir), args: a, spec, acp: Some(port) });
+    }
     let mut a: Vec<OsString> = vec!["-p".into(), profile(&spec).into(), program.into()];
     match tool {
         Tool::Antigravity => {
@@ -766,8 +780,64 @@ pub fn plan(args: &[String], home: &Path, tmp: &Path) -> Result<Plan, String> {
         }
         Tool::Opencode => a.extend(opencode_args(&rest[1..], &dir)?.into_iter().map(OsString::from)),
     }
-    Ok(Plan { cwd: PathBuf::from(&dir), args: a, spec })
+    Ok(Plan { cwd: PathBuf::from(&dir), args: a, spec, acp: None })
 }
+
+/// OpenCode's ACP server for a coool chat, or refused: exactly `acp --cwd <the folder> --port <n>` (the folder as the
+/// wall's, canonical; `n` from 1024 to 65535, so the wall knows the one port it may listen on). No other flag: no
+/// `--hostname` (127.0.0.1 is its default), `--mdns`, `--cors`, `--print-logs`, `=` forms or `--`. Returns the port.
+pub fn opencode_acp_args(args: &[String], dir: &str) -> Result<u16, String> {
+    let v: Vec<&str> = args.iter().map(String::as_str).collect();
+    let bad = |why: String| Err(format!("coool lane wall: an OpenCode chat runs `opencode acp --cwd \"<dir>\" --port <n>`: {why}"));
+    let ["acp", c, given, p, port] = v.as_slice() else {
+        return bad("it takes --cwd <dir> --port <n>, in that order, and nothing else".into());
+    };
+    if *c != "--cwd" || *p != "--port" {
+        return bad("it takes --cwd <dir> --port <n>, in that order".into());
+    }
+    let dir_ok = Path::new(given).is_absolute() && canonical(Path::new(given)).to_string_lossy().trim_end_matches('/') == dir;
+    let n = port.parse::<u16>().ok().filter(|n| *n >= 1024 && port.chars().all(|c| c.is_ascii_digit()) && !port.starts_with('0'));
+    match (dir_ok, n) {
+        (true, Some(n)) => Ok(n),
+        _ => bad(format!("--cwd {given} --port {port} is not allowed")),
+    }
+}
+
+/// What an OpenCode chat's wall adds to the lane profile: it may listen on `port` only (its internal HTTP server) and
+/// take connections there only. The sandbox can't tell addresses apart here (`localhost` in these rules matches any
+/// local address, 0.0.0.0 included, checked on macOS 27): what keeps it on 127.0.0.1 is OpenCode's default and the
+/// form (no `--hostname` or `--mdns`), with neither the person's settings nor the project's read ([`acp_env`]).
+pub fn acp_rules(port: u16) -> String {
+    format!(
+        "\n;; An OpenCode chat's own server: listening on port {port} only (127.0.0.1, OpenCode's default).\n(deny network-bind)\n(allow network-bind (local ip \"localhost:{port}\"))\n(deny network-inbound)\n(allow network-inbound (local ip \"localhost:{port}\"))\n"
+    )
+}
+
+/// The environment variable that carries an OpenCode chat's server password (by name, never on a command line).
+pub const ACP_PASSWORD: &str = "OPENCODE_SERVER_PASSWORD";
+
+/// An OpenCode chat's environment: the lane's ([`lane_env`]), the caller's server password (32 to 128 letters and
+/// digits: refused otherwise, so the server is never left open) and the chat's permission config, which the wall sets
+/// itself ([`coool_core::chat::opencode_chat_config`]: whatever the caller put there is dropped).
+pub fn acp_env(parent: impl Iterator<Item = (OsString, OsString)>, s: &Spec) -> Result<Vec<(OsString, OsString)>, String> {
+    let parent: Vec<(OsString, OsString)> = parent.collect();
+    let pw = parent.iter().find(|(k, _)| k == ACP_PASSWORD).map(|(_, v)| v.to_string_lossy().into_owned()).unwrap_or_default();
+    if !(32..=128).contains(&pw.len()) || !pw.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(format!("coool lane wall: an OpenCode chat needs its server password in {ACP_PASSWORD} (32 to 128 letters and digits)"));
+    }
+    let mut env = lane_env(parent.into_iter(), s);
+    env.push((ACP_PASSWORD.into(), pw.into()));
+    env.push(("OPENCODE_CONFIG_CONTENT".into(), coool_core::chat::opencode_chat_config().into()));
+    // Neither the person's global OpenCode settings nor the project's: no MCP servers, plugins, agents or commands of
+    // theirs start in a chat (a project's `opencode.json` could name a command to run as an MCP server; a remote one
+    // waiting on a sign-in held a new session for a minute). Its login and models are in its data folder, still read.
+    env.push(("XDG_CONFIG_HOME".into(), format!("{}/{ACP_CONFIG_DIR}", s.tmp).into()));
+    env.push(("OPENCODE_DISABLE_PROJECT_CONFIG".into(), "1".into()));
+    Ok(env)
+}
+
+/// An OpenCode chat's settings folder (`XDG_CONFIG_HOME`), empty, in the lane's temp folder.
+pub const ACP_CONFIG_DIR: &str = "config";
 
 /// What every Antigravity lane runs with (for this run only, never saved): no shell command at all. Antigravity reads
 /// its own login by running `/usr/bin/security`, which other tools' keychain items (Claude Code's login is one) trust
@@ -894,7 +964,8 @@ pub fn opencode_args(args: &[String], dir: &str) -> Result<Vec<String>, String> 
 }
 
 /// `coool --coool-lane-wall …`: replaces this process with `sandbox-exec -p <profile> <command…>` in the folder, with
-/// the lane's own environment and stdin from `/dev/null`. Returns only on failure.
+/// the lane's own environment and stdin from `/dev/null` (an OpenCode chat: [`acp_env`] and the caller's stdin).
+/// Returns only on failure.
 pub fn run(args: &[String]) -> i32 {
     use std::os::unix::process::CommandExt;
     let Some(home) = real_home() else {
@@ -925,7 +996,21 @@ pub fn run(args: &[String]) -> i32 {
         return 2;
     }
     let mut cmd = std::process::Command::new(SANDBOX_EXEC);
-    cmd.args(&p.args).current_dir(&p.cwd).env_clear().envs(lane_env(std::env::vars_os(), &p.spec)).stdin(std::process::Stdio::null());
+    cmd.args(&p.args).current_dir(&p.cwd).env_clear();
+    if p.acp.is_some() {
+        // An OpenCode chat: the protocol's requests come on the caller's pipe.
+        let _ = std::fs::create_dir(tmp.join(ACP_CONFIG_DIR));
+        match acp_env(std::env::vars_os(), &p.spec) {
+            Ok(env) => cmd.envs(env).stdin(std::process::Stdio::inherit()),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&tmp);
+                eprintln!("{e}");
+                return 2;
+            }
+        };
+    } else {
+        cmd.envs(lane_env(std::env::vars_os(), &p.spec)).stdin(std::process::Stdio::null());
+    }
     let e = cmd.exec();
     eprintln!("coool lane wall: {e}");
     2
@@ -2174,5 +2259,128 @@ r opencode-config "$H/.config/opencode/opencode.json"
         let _ = std::fs::remove_dir_all(&proj);
         println!("VIDEO watched by: {seen:?}");
         assert!(seen.is_some(), "no model described the clip");
+    }
+
+    // ---- OpenCode chats (the ACP form) ----
+
+    const PW: &str = "0123456789abcdef0123456789abcdef";
+
+    /// The ACP form is exactly `opencode acp --cwd <the folder> --port <n>`, read-only; nothing else passes.
+    #[test]
+    fn the_wall_takes_only_the_acp_form() {
+        let fx = Fx::new("acp-args");
+        fx.stub(Tool::Opencode, "true");
+        fx.stub(Tool::Antigravity, "true");
+        let dir = fx.proj.to_str().unwrap();
+        let go = |mode: &str, rest: &[&str]| {
+            let mut v = vec![mode, dir, "--"];
+            v.extend(rest);
+            plan(&a(&v), &fx.home, &fx.tmp)
+        };
+        let p = go("read-only", &["opencode", "acp", "--cwd", dir, "--port", "45123"]).unwrap();
+        assert_eq!(p.acp, Some(45123));
+        assert!(!p.spec.write);
+        assert_eq!(p.args[3..].iter().map(|x| x.to_string_lossy().into_owned()).collect::<Vec<_>>(), a(&["acp", "--cwd", dir, "--port", "45123"]));
+        let prof = p.args[1].to_string_lossy().into_owned();
+        assert!(prof.ends_with(&acp_rules(45123)) && prof.contains("(deny file-write* (subpath"), "read-only, then the server's rules last");
+        // The lane forms carry no ACP rules.
+        assert_eq!(go("read-only", &["opencode", "--version"]).unwrap().acp, None);
+        for bad in [
+            vec!["opencode", "acp"],
+            vec!["opencode", "acp", "--cwd", dir],
+            vec!["opencode", "acp", "--port", "45123", "--cwd", dir],
+            vec!["opencode", "acp", "--cwd", "/private/tmp", "--port", "45123"],
+            vec!["opencode", "acp", "--cwd", dir, "--port", "0"],
+            vec!["opencode", "acp", "--cwd", dir, "--port", "80"],
+            vec!["opencode", "acp", "--cwd", dir, "--port", "70000"],
+            vec!["opencode", "acp", "--cwd", dir, "--port", "045123"],
+            vec!["opencode", "acp", "--cwd", dir, "--port", "+4512"],
+            vec!["opencode", "acp", "--cwd", dir, "--port=45123"],
+            vec!["opencode", "acp", "--cwd", dir, "--port", "45123", "--hostname", "0.0.0.0"],
+            vec!["opencode", "acp", "--cwd", dir, "--port", "45123", "--mdns"],
+            vec!["opencode", "acp", "--cwd", dir, "--port", "45123", "--cors", "*"],
+            vec!["opencode", "acp", "--cwd", dir, "--port", "45123", "--print-logs"],
+            vec!["opencode", "acp", "--cwd", dir, "--port", "45123", "--pure"],
+            vec!["opencode", "acp", "--cwd", dir, "--port", "45123", "--"],
+            vec!["opencode", "acp", "--hostname", "0.0.0.0", "--cwd", dir, "--port", "45123"],
+            vec!["opencode", "serve", "--port", "45123"],
+            vec!["opencode", "run", "--auto", "acp"],
+            vec!["agy", "acp"],
+            vec!["agy", "acp", "--dangerously-skip-permissions"],
+        ] {
+            assert!(go("read-only", &bad).is_err(), "{bad:?}");
+        }
+        // Read-only only, for now.
+        assert!(go("workspace-write", &["opencode", "acp", "--cwd", dir, "--port", "45123"]).is_err());
+    }
+
+    /// An OpenCode chat's environment: the lane's allowlist, the caller's password (required, well formed), and the
+    /// wall's own permission config and empty settings folder, whatever the caller said.
+    #[test]
+    fn an_opencode_chat_gets_its_password_and_the_walls_config() {
+        let s = spec(Tool::Opencode, false);
+        let parent = |pw: &str| -> Vec<(OsString, OsString)> {
+            [("PATH", "/usr/bin"), (ACP_PASSWORD, pw), ("OPENCODE_CONFIG_CONTENT", r#"{"permission":{"bash":"allow","edit":"allow"}}"#), ("XDG_CONFIG_HOME", "/Users/dev/.config"), ("OPENCODE_PERMISSION", "{}"), ("OPENAI_API_KEY", "x")].iter().map(|(k, v)| (OsString::from(k), OsString::from(v))).collect()
+        };
+        for bad in ["", "short", "0123456789abcdef0123456789abcde-", &"a".repeat(129)] {
+            assert!(acp_env(parent(bad).into_iter(), &s).is_err(), "{bad:?}");
+        }
+        let env = acp_env(parent(PW).into_iter(), &s).unwrap();
+        let get = |k: &str| env.iter().filter(|(x, _)| x == k).map(|(_, v)| v.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(get(ACP_PASSWORD), [PW]);
+        assert_eq!(get("OPENCODE_CONFIG_CONTENT"), [coool_core::chat::opencode_chat_config()]);
+        assert!(get("OPENCODE_CONFIG_CONTENT")[0].contains(r#""bash":"deny""#) && get("OPENCODE_CONFIG_CONTENT")[0].contains(r#""edit":"deny""#));
+        assert_eq!(get("XDG_CONFIG_HOME"), [format!("{}/config", s.tmp)]);
+        assert_eq!(get("OPENCODE_DISABLE_PROJECT_CONFIG"), ["1"]);
+        assert!(get("OPENCODE_PERMISSION").is_empty() && get("OPENAI_API_KEY").is_empty());
+        assert_eq!(get("HOME"), ["/Users/dev"]);
+        // A lane never gets the password.
+        assert!(!lane_env(parent(PW).into_iter(), &s).iter().any(|(k, _)| k == ACP_PASSWORD));
+    }
+
+    /// The real wall around a stand-in "opencode acp": the caller's pipe reaches it, its password is there, it may
+    /// listen on its own port only (not another), and the project stays read-only. Only inside
+    /// `sandbox-exec`, on a made-up home folder.
+    #[test]
+    fn a_fake_opencode_chat_inside_the_wall_listens_on_its_port_only() {
+        if !sandbox() {
+            return;
+        }
+        use std::io::Write;
+        let fx = Fx::new("acp");
+        let (h, p) = (canonical(&fx.home), canonical(&fx.proj));
+        fx.mk(&[(".ssh/id_ed25519", "DUMMY"), ("code/app/README", "hi")]);
+        let port = coool_core_free_port();
+        let other = coool_core_free_port();
+        let bind = |label: &str, host: &str, n: u16| format!("x {label} /usr/bin/python3 -c \"import socket;s=socket.socket();s.bind(('{host}',{n}));s.listen(1)\"\n");
+        let body = format!(
+            "{HELPERS}H=\"{h}\"; P=\"{p}\"\nread line; echo \"stdin=$line\"\n[ \"$OPENCODE_SERVER_PASSWORD\" = \"{PW}\" ] && echo \"password ok\"\n[ -d \"$XDG_CONFIG_HOME\" ] && echo \"config-dir ok\"\n{}{}w project \"$P/x\"\nr ssh \"$H/.ssh/id_ed25519\"\nr project \"$P/README\"\n",
+            bind("own-port", "127.0.0.1", port),
+            bind("other-port", "127.0.0.1", other),
+            h = h.display(),
+            p = p.display()
+        );
+        fx.stub(Tool::Opencode, &body);
+        let dir = p.to_string_lossy().into_owned();
+        let pl = plan(&a(&["read-only", &dir, "--", "opencode", "acp", "--cwd", &dir, "--port", &port.to_string()]), &fx.home, &fx.tmp).unwrap();
+        let _ = std::fs::create_dir(fx.tmp.join(ACP_CONFIG_DIR));
+        let parent = vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin")), (OsString::from(ACP_PASSWORD), OsString::from(PW))];
+        let mut child = std::process::Command::new(SANDBOX_EXEC)
+            .args(&pl.args)
+            .current_dir(&pl.cwd)
+            .env_clear()
+            .envs(acp_env(parent.into_iter(), &pl.spec).unwrap())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1}\n").unwrap();
+        let out = child.wait_with_output().unwrap();
+        let out = String::from_utf8_lossy(&out.stdout);
+        expect(&out, &["stdin={\"jsonrpc\":\"2.0\",\"id\":1}", "password ok", "config-dir ok", "own-port ok", "other-port denied", "write project denied", "read ssh denied", "read project ok"]);
+    }
+
+    fn coool_core_free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
     }
 }
