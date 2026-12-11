@@ -148,3 +148,18 @@ test("a streamed token rebuilds only the last turn", () => {
   for (let i = 0; i < b.blocks.length - 1; i++) assert.equal(b.blocks[i], prev.blocks[i]);
   assert.notEqual(b.blocks[b.blocks.length - 1], prev.blocks[prev.blocks.length - 1]);
 });
+
+test("a lone-emoji reply becomes a reaction on its prompt, without its turn row", () => {
+  const p = { kind: "prompt", key: "p", id: "p", text: "thanks", ts: 1 } as ChatItem;
+  const say = (text: string, streaming = false) => ({ kind: "text", key: "x", id: "x", text, ts: 2, streaming, parent: null, model: null }) as ChatItem;
+  const end = { kind: "turn", key: "t", ts: 3, durationMs: 1000, ok: true, failed: false, tools: 0, tokens: null } as ChatItem;
+  const tool = { kind: "tool", key: "k", id: "k", name: "Bash", summary: "ls", input: {}, ts: 2, endTs: 2, ok: true, output: "", parent: null, agent: false } as ChatItem;
+  const r = buildBlocks([p, say(" 👍\n"), end]);
+  assert.deepEqual(r.blocks.map((b) => [b.key, b.type === "item" ? b.reaction : undefined]), [["p", "👍"]]);
+  // Words, a second emoji, a tool call or a still-streaming reply: an ordinary turn.
+  for (const items of [[p, say("👍 thanks"), end], [p, say("👍"), say("👍"), end], [p, tool, say("👍"), end], [p, say("👍", true)]]) {
+    const b = buildBlocks(items).blocks;
+    assert.ok(b.every((x) => x.type !== "item" || !x.reaction));
+    assert.ok(b.length >= 2);
+  }
+});

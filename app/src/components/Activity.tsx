@@ -492,7 +492,7 @@ function PromptBlock({ a }: { a: Activity }) {
 }
 
 /** `unsent`: shown as sent but it never reached the agent (the chat couldn't be opened): drawn dashed and dimmed. */
-export function PromptBubble({ text: sent, stamp, shortened, unsent, attachments, scope, onRewind }: { text: string; stamp?: string; shortened?: boolean; unsent?: boolean; attachments?: Attachment[]; scope?: string; onRewind?: () => void }) {
+export function PromptBubble({ text: sent, stamp, shortened, unsent, reaction, attachments, scope, onRewind }: { text: string; stamp?: string; shortened?: boolean; unsent?: boolean; /** The agent's one-emoji reply, shown as a badge on the bubble (lib/reaction.ts). */ reaction?: string; attachments?: Attachment[]; scope?: string; onRewind?: () => void }) {
   // What the person picked in the 3D panel rode along as a `<view3d …/>` line: shown as its chips, not as text.
   const { text, chips } = useMemo(() => splitContext(sent), [sent]);
   return (
@@ -510,13 +510,19 @@ export function PromptBubble({ text: sent, stamp, shortened, unsent, attachments
       )}
       {(text.trim() || (!attachments?.length && !chips.length)) && <div
         className={cx(
-          "selectable max-w-[86%] whitespace-pre-wrap break-words rounded-[18px] rounded-br-[6px] border px-4 py-3 text-prose",
+          "selectable relative max-w-[86%] whitespace-pre-wrap break-words rounded-[18px] rounded-br-[6px] border px-4 py-3 text-prose",
+          reaction && "mt-2.5",
           unsent ? "border-dashed border-line bg-transparent text-dim" : "border-hairline bg-raised text-fg shadow-card",
         )}
         onContextMenu={onContext((e) => (onRewind ? [...messageMenu(e.currentTarget, text), "-", { label: "Rewind to here…", action: onRewind }] : messageMenu(e.currentTarget, text)))}
       >
         {text}
         {shortened && <div className="mt-1 text-small text-faint">… shortened</div>}
+        {reaction && (
+          <span className="reaction-pop pointer-events-none absolute -left-2.5 -top-3 flex size-[26px] select-none items-center justify-center rounded-full border border-hairline bg-raised text-[14px] leading-none shadow-[0_1px_3px_rgb(0_0_0/0.16)]" data-reaction={reaction} title="Reaction">
+            {reaction}
+          </span>
+        )}
       </div>}
       {(stamp || onRewind) && (
         <span className="flex items-center gap-2 pr-1">

@@ -1340,7 +1340,7 @@ export function mockBackend(): Backend {
 
   // A chat with history that is about to ask for permission to run its tests.
   const chNotes = newChat("claude", notes, {}, 0);
-  void chNotes.seed(["Implement the offline sync queue"], now - 6 * 60_000).then(() => {
+  void chNotes.seed(["Implement the offline sync queue", "thank you"], now - 6 * 60_000).then(() => {
     setTimeout(() => chNotes.send("Retry failed mutations with exponential backoff, keep the order"), 1200);
   });
   // A chat that starts working right away (Bash already allowed), so streaming is visible on load.
