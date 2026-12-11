@@ -115,7 +115,14 @@ async function shot(name: string, window?: string, settle = 700) {
   } catch (e) {
     await log(`WARN shot ${name}: ${e}`);
   }
+  // `hold-<seconds>` (a pseudo-scenario listed first): the run stops this long at each shot, the window as it is, so a
+  // picture can be taken from outside (the sandbox Mac's screen from its host, where the guest can't capture itself).
+  if (holdMs > 0 && name !== "start") {
+    await log(`HOLD ${name}`);
+    await sleep(holdMs);
+  }
 }
+let holdMs = 0;
 
 class Fail extends Error {}
 
@@ -7926,7 +7933,10 @@ export async function maybeRunSelfTest() {
   // A test's chats start the way it says, never with the person's Settings > General defaults.
   ignoreChatDefaults();
   tap();
-  const names = cfg.scenario === "all" ? ALL : cfg.scenario.split(",").map((s) => s.trim());
+  const all = cfg.scenario === "all" ? ALL : cfg.scenario.split(",").map((s) => s.trim());
+  const hold = all.find((n) => /^hold-\d+$/.test(n));
+  if (hold) holdMs = Number(hold.slice(5)) * 1000;
+  const names = all.filter((n) => !/^hold-\d+$/.test(n));
   await log(`START ${names.join(",")} in ${cfg.dir}`);
   // The launch-time update scenarios watch the window from its first moments: no settling first.
   if (!names.every((n) => n.startsWith("update-launch"))) {

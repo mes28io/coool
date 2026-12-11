@@ -10,6 +10,10 @@
 # person would. Afterwards it checks the repository with git: the commit, what is staged, the files undone.
 # One side effect outside the folder: the undone new file goes to the Trash (NSFileManager), as it would for the person.
 set -eu
+# SHOW_HOLD=<seconds>: the window on screen (not BACKGROUND) and the run stopping that long at each shot (`hold-<s>`),
+# so a picture can be taken from outside (the sandbox Mac's screen from its host).
+BG=1; HOLD=""
+if [ -n "${SHOW_HOLD:-}" ]; then BG=0; HOLD="hold-$SHOW_HOLD,"; fi
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 REPO=$(cd "$HERE/../.." && pwd -P)
 ROOT=${CHANGES_ROOT:-/private/tmp/coool-changes-e2e}
@@ -42,14 +46,14 @@ rm -rf "$HOME/Library/WebKit/$NAME" "$HOME/Library/Caches/$NAME"
 LOG="$ROOT/logs/selftest.log"
 env -i HOME="$H" USER="${USER:-demo}" LOGNAME="${LOGNAME:-demo}" TMPDIR="${TMPDIR:-/tmp/}" LANG=en_US.UTF-8 SHELL=/bin/zsh \
   PATH="$ROOT/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin" \
-  COOOL_SELFTEST="${CHANGES_SCENARIOS:-changes,changes-codex}" COOOL_SELFTEST_DIR="$W" COOOL_SELFTEST_SHOTS="$ROOT/shots" COOOL_SELFTEST_LOG="$LOG" \
-  COOOL_SELFTEST_BACKGROUND=1 \
+  COOOL_SELFTEST="$HOLD${CHANGES_SCENARIOS:-changes,changes-codex}" COOOL_SELFTEST_DIR="$W" COOOL_SELFTEST_SHOTS="$ROOT/shots" COOOL_SELFTEST_LOG="$LOG" \
+  COOOL_SELFTEST_BACKGROUND="$BG" ${SHOW_HOLD:+COOOL_SELFTEST_SIZE=1260x740} \
   "$ROOT/app/$NAME" > "$ROOT/logs/app.out" 2>&1 &
 APP=$!
 
 edited=0
 i=0
-while [ $i -lt 240 ] && ! grep -q ' END$' "$LOG" 2>/dev/null; do
+while [ $i -lt $((240 + ${SHOW_HOLD:-0} * 20)) ] && ! grep -q ' END$' "$LOG" 2>/dev/null; do
   if ! kill -0 $APP 2>/dev/null; then echo "the app exited early (see $ROOT/logs/app.out)"; break; fi
   if [ $edited = 0 ] && grep -q 'HAND-EDIT a.txt' "$LOG" 2>/dev/null; then
     # The person's own edit, in the agent's line.
