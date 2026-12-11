@@ -12,6 +12,7 @@ import { SessionsMerge } from "./sessionsMerge";
 import { mockHints } from "./motion";
 import { mockSettings } from "./mockSettings";
 import { mockUpdate } from "./mockUpdate";
+import { mockLadderCaps } from "./mockLadderCaps";
 import { mockSim } from "./mockSim";
 import { onMockBrowserActivity, presenceDemo, runPresenceDemo } from "./mockPresence";
 
@@ -1429,6 +1430,14 @@ export function mockBackend(): Backend {
   }
   if (location.search.includes("agents=chat")) void import("./mockAgents").then((m) => m.runAgentsChat(newChat("claude", `${HOME}/code/blender-addon`, {}, 0))); // see mockAgents.ts
   if (location.search.includes("context=")) void import("./mockChatContext").then((m) => m.ctxDemo() && m.runContextDemo((cwd) => newChat("claude", cwd, { model: "claude-opus-5-5" }, 0))); // see mockChatContext.ts
+  // `?settings=ladder` opens Settings > Ladder; `?theme=light|dark` sets the theme (screenshots).
+  if (/[?&]settings=ladder/.test(location.search)) {
+    void import("../store").then(({ useStore }) => {
+      const th = /[?&]theme=(light|dark)/.exec(location.search)?.[1] as "light" | "dark" | undefined;
+      if (th) useStore.getState().setThemePref(th);
+      setTimeout(() => useStore.getState().openSettings("ladder"), 400);
+    });
+  }
   if (location.search.includes("ladder=demo")) void import("./mockLadder").then((m) => m.runLadderChat(newChat("claude", `${HOME}/code/blender-addon`, { model: "claude-opus-5-5" }, 0))); // see mockLadder.ts
   // `?tools=demo`: a chat that drives the Browser, iPhone and Mac through coool-device (readable step rows, where the
   // turn went, a subagent near its context limit): one finished turn, then a live one (`?tools=demo&live=0`: no live turn).
@@ -1666,6 +1675,7 @@ export function mockBackend(): Backend {
   }
 
   const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const ladderCaps = mockLadderCaps(delay);
 
   const linkAfter = (p: (typeof ptys)[number], ms: number, existing?: Live, firstPrompt?: string) => {
     setTimeout(() => {
@@ -1907,6 +1917,9 @@ export function mockBackend(): Backend {
         antigravity_checked_ms: Date.now() - 3 * 60_000,
       };
     },
+    ladderCaps: () => ladderCaps.caps(),
+    ladderCapsSet: (key, field, value) => ladderCaps.set(key, field, value),
+    ladderCapsTest: (cli) => ladderCaps.test(cli),
     // A usage view's refresh button: that one CLI read again (the others as they were), after a moment.
     async ladderRefresh(cli) {
       await delay(900);

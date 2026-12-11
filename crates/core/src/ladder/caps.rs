@@ -145,7 +145,7 @@ pub struct ModelProfile {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LaneProfile {
     pub cli: LaneCli,
-    /// The form, in words ("claude -p, default permission mode").
+    /// The form, short ("claude -p", "agy -p (wall)").
     pub form: String,
     pub shell: Fact<bool>,
     pub file_search: Fact<bool>,
@@ -317,10 +317,17 @@ fn has(m: &str, words: &[&str]) -> bool {
     words.iter().any(|w| m.contains(w))
 }
 
+/// The parts of a model id (`opencode-go/qwen3.8-max` → `opencode`, `go`, `qwen3.8`, `max`).
+fn parts(m: &str) -> Vec<String> {
+    m.to_lowercase().split(['-', '/', '_', ' ']).map(String::from).collect()
+}
+
 fn default_speed(c: LaneCli, m: &str) -> Speed {
-    if has(m, &["flash", "luna", "haiku", "hydrogen", "-low", "nano", "mini", "lite"]) {
+    let p = parts(m);
+    let any = |w: &[&str]| p.iter().any(|x| w.contains(&x.as_str()));
+    if any(&["flash", "luna", "haiku", "hydrogen", "low", "nano", "mini", "lite"]) {
         Speed::Fast
-    } else if has(m, &["fable", "opus", "xhigh", "max", "-pro", "ultra"]) || (c == LaneCli::Codex && has(m, &["astra"])) {
+    } else if any(&["fable", "opus", "xhigh", "max", "pro", "ultra"]) || (c == LaneCli::Codex && any(&["astra"])) {
         Speed::Slow
     } else {
         Speed::Medium
@@ -388,10 +395,10 @@ fn base_model(c: LaneCli, model: &str, label: &str, l: Option<&Listed>) -> Model
 fn base_lane(c: LaneCli) -> LaneProfile {
     let d = Fact::default;
     match c {
-        LaneCli::Claude => LaneProfile { cli: c, form: "claude -p (default permission mode; acceptEdits to edit)".into(), shell: d(false), file_search: d(true), edit: d(true), network: d(false), names_files_only: d(false), video_max_mb: None },
-        LaneCli::Codex => LaneProfile { cli: c, form: "codex exec (its sandbox: read-only or workspace-write)".into(), shell: d(true), file_search: d(true), edit: d(true), network: d(false), names_files_only: d(false), video_max_mb: None },
-        LaneCli::Opencode => LaneProfile { cli: c, form: "opencode run inside coool's wall (plan read-only, build to edit)".into(), shell: d(true), file_search: d(true), edit: d(true), network: d(true), names_files_only: d(false), video_max_mb: None },
-        LaneCli::Antigravity => LaneProfile { cli: c, form: "agy -p inside coool's wall (no shell command at all)".into(), shell: d(false), file_search: d(false), edit: d(true), network: d(false), names_files_only: d(true), video_max_mb: Some(Fact::default(100)) },
+        LaneCli::Claude => LaneProfile { cli: c, form: "claude -p".into(), shell: d(false), file_search: d(true), edit: d(true), network: d(false), names_files_only: d(false), video_max_mb: None },
+        LaneCli::Codex => LaneProfile { cli: c, form: "codex exec".into(), shell: d(true), file_search: d(true), edit: d(true), network: d(false), names_files_only: d(false), video_max_mb: None },
+        LaneCli::Opencode => LaneProfile { cli: c, form: "opencode run (wall)".into(), shell: d(true), file_search: d(true), edit: d(true), network: d(true), names_files_only: d(false), video_max_mb: None },
+        LaneCli::Antigravity => LaneProfile { cli: c, form: "agy -p (wall)".into(), shell: d(false), file_search: d(false), edit: d(true), network: d(false), names_files_only: d(true), video_max_mb: Some(Fact::default(100)) },
     }
 }
 
@@ -404,6 +411,9 @@ pub struct Listed {
     pub pdf: Option<bool>,
     /// Context window in tokens.
     pub context: Option<u64>,
+    /// Price per million tokens, input plus output, in US dollars (OpenCode's list).
+    #[serde(default)]
+    pub price: Option<f64>,
 }
 
 /// A model a CLI offers, with what its list says.
@@ -621,9 +631,9 @@ mod tests {
         vec![
             Offered { cli: LaneCli::Claude, model: "haiku".into(), label: String::new(), listed: None },
             Offered { cli: LaneCli::Claude, model: "sonnet".into(), label: String::new(), listed: None },
-            Offered { cli: LaneCli::Codex, model: "gpt-6-luna".into(), label: String::new(), listed: Some(Listed { image: Some(true), video: Some(false), audio: Some(false), pdf: Some(false), context: Some(272_000) }) },
+            Offered { cli: LaneCli::Codex, model: "gpt-6-luna".into(), label: String::new(), listed: Some(Listed { image: Some(true), video: Some(false), audio: Some(false), pdf: Some(false), context: Some(272_000), ..Default::default() }) },
             Offered { cli: LaneCli::Antigravity, model: "gemini-4-hydrogen-low".into(), label: String::new(), listed: None },
-            Offered { cli: LaneCli::Opencode, model: "opencode-go/deepseek-v4-pro".into(), label: String::new(), listed: Some(Listed { image: Some(false), video: Some(false), audio: Some(false), pdf: Some(false), context: Some(1_000_000) }) },
+            Offered { cli: LaneCli::Opencode, model: "opencode-go/deepseek-v4-pro".into(), label: String::new(), listed: Some(Listed { image: Some(false), video: Some(false), audio: Some(false), pdf: Some(false), context: Some(1_000_000), ..Default::default() }) },
         ]
     }
     fn versions() -> BTreeMap<LaneCli, String> {
@@ -694,6 +704,17 @@ mod tests {
         let b2 = Book::build(&offered(), &probes, &v2, None, &BTreeMap::new());
         assert_eq!(b2.video_limit_mb().src, Source::Default);
         assert_eq!(b2.lane(LaneCli::Antigravity).shell.src, Source::Default);
+    }
+
+    #[test]
+    fn speed_reads_whole_name_parts() {
+        assert_eq!(default_speed(LaneCli::Antigravity, "gemini-4-neon-xhigh"), Speed::Slow, "gemini is not a mini");
+        assert_eq!(default_speed(LaneCli::Antigravity, "gemini-4-carbon-medium"), Speed::Medium);
+        assert_eq!(default_speed(LaneCli::Antigravity, "gemini-4-hydrogen-high"), Speed::Fast);
+        assert_eq!(default_speed(LaneCli::Opencode, "opencode-go/minimax-m4"), Speed::Medium, "minimax is not a mini");
+        assert_eq!(default_speed(LaneCli::Opencode, "opencode-go/qwen3.8-max"), Speed::Slow);
+        assert_eq!(default_speed(LaneCli::Opencode, "opencode-go/deepseek-v4-pro"), Speed::Slow);
+        assert_eq!(default_speed(LaneCli::Codex, "gpt-6-luna"), Speed::Fast);
     }
 
     #[test]

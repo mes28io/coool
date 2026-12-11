@@ -1502,7 +1502,7 @@ mod tests {
             ProbeRun { cli: LaneCli::Antigravity, version: Some("0.171.0".into()), model: "gemini-4-hydrogen-medium".into(), ran_ms: 1, error: None, results: vec![r(Probe::Shell, false), r(Probe::ListFiles, false), r(Probe::Video, true), r(Probe::VideoLimit, true)] },
             ProbeRun { cli: LaneCli::Codex, version: Some("0.171.0".into()), model: "gpt-6-luna".into(), ran_ms: 1, error: None, results: vec![r(Probe::Shell, true), r(Probe::Image, true)] },
         ];
-        let codex = Listed { image: Some(true), video: Some(false), audio: Some(false), pdf: Some(false), context: Some(272_000) };
+        let codex = Listed { image: Some(true), video: Some(false), audio: Some(false), pdf: Some(false), context: Some(272_000), ..Default::default() };
         let mut offered: Vec<Offered> = ["opus", "sonnet", "haiku"].iter().map(|m| Offered { cli: LaneCli::Claude, model: m.to_string(), label: String::new(), listed: None }).collect();
         offered.extend(["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-luna"].iter().map(|m| Offered { cli: LaneCli::Codex, model: m.to_string(), label: String::new(), listed: Some(codex.clone()) }));
         offered.extend(["gemini-4-neon-xhigh", "gemini-4-hydrogen-medium"].iter().map(|m| Offered { cli: LaneCli::Antigravity, model: m.to_string(), label: String::new(), listed: None }));

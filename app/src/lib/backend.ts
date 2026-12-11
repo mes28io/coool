@@ -259,6 +259,12 @@ export interface Backend extends SettingsBackend, FoldersBackend, HistoryBackend
   /** A usage view's refresh button: reads that helper-only CLI again now (ignored within a few seconds of its last read). */
   ladderRefresh(cli: "opencode" | "antigravity"): Promise<import("./ladder").LadderStatus>;
   onMotionHints(cb: (h: MotionHints) => void): Unlisten;
+  /** Ladder's capability profiles: the book (probed / listed / default / set facts) and the last probe runs. */
+  ladderCaps(): Promise<import("./ladderCaps").CapsView>;
+  /** Changes a default fact (key `<cli>/<model>` or `<cli>`); value null resets it. */
+  ladderCapsSet(key: string, field: string, value: unknown): Promise<import("./ladderCaps").CapsView>;
+  /** Runs the real probes now (one CLI, or every ready one): minutes. */
+  ladderCapsTest(cli?: import("./ladderCaps").CapCli): Promise<import("./ladderCaps").CapsView>;
 
   /** Whether each artifact's local page is still on disk (by claude.ai URL). */
   artifactStatus(urls: string[]): Promise<Record<string, boolean>>;
@@ -911,6 +917,9 @@ async function tauriBackend(): Promise<Backend> {
     motionHints: () => soft<MotionHints>("motion_hints").catch(() => null),
     ladderStatus: () => soft<import("./ladder").LadderStatus>("ladder_status").catch(() => null),
     ladderRefresh: (cli) => soft<import("./ladder").LadderStatus>("ladder_refresh", { cli }),
+    ladderCaps: () => soft<import("./ladderCaps").CapsView>("ladder_caps"),
+    ladderCapsSet: (key, field, value) => soft<import("./ladderCaps").CapsView>("ladder_caps_set", { key, field, value }),
+    ladderCapsTest: (cli) => soft<import("./ladderCaps").CapsView>("ladder_caps_test", { cli }),
     onMotionHints: (cb) => sub<MotionHints>("motion-hints", cb),
     artifactStatus: (urls) => invoke("artifact_status", { urls }),
     artifactWindow: (url) => invoke("artifact_window", { url }),

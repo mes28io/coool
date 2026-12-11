@@ -557,6 +557,9 @@ fn budget_lines(l: &Ladder) -> String {
         s.push_str(&format!(
             "\n- Before planning a job of several parts, call `budget` ({SERVER}: plans, usage, resets, load, route) and adapt to it. Before any image or cross-provider request, call `can`. If it says no, don't send the request: tell the person why and offer the alternative it names."
         ));
+        if has_lanes(l) {
+            s.push_str("\n- A piece that needs a shell (tests), image, video or PDF input, file search or image output: call `route` with its role and `needs`; never give it to a lane that can't.");
+        }
         if l.depth > l.helper.map(|h| h.depth).unwrap_or(0) + 1 {
             s.push_str(" `spawn` starts a helper as a visible coool chat (its own worktree), and `wait` returns its result.");
         }
@@ -779,6 +782,7 @@ mod tests {
         assert!(p.contains("call `budget` (coool-ladder"));
         assert!(p.contains("call `can`. If it says no, don't send the request"));
         assert!(p.contains("`spawn` starts a helper"));
+        assert!(p.contains("A piece that needs a shell (tests), image, video or PDF input, file search or image output: call `route` with its role and `needs`; never give it to a lane that can't."), "{p}");
         assert!(p.contains("run a usage limit out mid-way"));
         assert!(p.contains("coool-ladder:playbook"));
         assert!(p.contains("Ask the person before anything destructive"));
@@ -800,7 +804,7 @@ mod tests {
     fn tools_off_means_no_tool_names() {
         let l = Ladder { tools: false, ..full() };
         let p = policy(Cli::Claude, &l, Path::new("/nope"), Playbook::Skill);
-        assert!(!p.contains("`budget`") && !p.contains("`can`") && !p.contains("`spawn`"), "{p}");
+        assert!(!p.contains("`budget`") && !p.contains("`can`") && !p.contains("`spawn`") && !p.contains("`route`"), "{p}");
         assert!(p.contains("run a usage limit out mid-way"), "still warned: it has cross lanes");
     }
 
@@ -1025,7 +1029,7 @@ mod tests {
         assert_eq!(h.video_model(), Some("gemini-4-hydrogen-medium"));
         // The playbook has the section, with the command and the checks.
         let pb = playbook_text();
-        for want in ["## 6b. Watching a video", "--print-timeout 240s", "strongest Gemini", "Ask for timestamps", "check its account against a few frames"] {
+        for want in ["## 6b. Watching a video", "--print-timeout 240s", "strongest Gemini", "Ask for timestamps", "check its account against a few frames", "call `can` with `video` and its `path`", "`video_parts`", "timestamps shifted to the original", "**Shrink**", "## 6c. Capabilities", "`route` with role and needs", "| Antigravity (wall) | never | no |", "never goes to a lane without `shell`"] {
             assert!(pb.contains(want), "{want}");
         }
         let sec = &pb[pb.find("## 6b.").unwrap()..pb.find("## 7.").unwrap()];
