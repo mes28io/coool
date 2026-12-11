@@ -13,6 +13,8 @@ pub struct Tail {
     partial: Vec<u8>,
     /// (dev, inode) of the file the offset refers to.
     ident: Option<(u64, u64)>,
+    /// A Codex rollout: read from its start, it gives its logical transcript (see [`crate::rollout`]).
+    rollout: bool,
 }
 
 #[cfg(unix)]
@@ -28,14 +30,21 @@ fn ident(_: &Metadata) -> Option<(u64, u64)> {
 
 impl Tail {
     pub fn new(path: impl AsRef<Path>) -> Self {
-        Self { path: path.as_ref().to_path_buf(), offset: 0, partial: Vec::new(), ident: None }
+        Self { path: path.as_ref().to_path_buf(), offset: 0, partial: Vec::new(), ident: None, rollout: false }
     }
 
     /// Resumes at `offset` (the end of a complete line) of the file whose
     /// identity is `ident`, e.g. from a persisted parse. The first read rewinds
     /// to the start if the file at `path` is no longer that file or is shorter.
     pub fn resume(path: impl AsRef<Path>, offset: u64, ident: Option<(u64, u64)>) -> Self {
-        Self { path: path.as_ref().to_path_buf(), offset, partial: Vec::new(), ident }
+        Self { path: path.as_ref().to_path_buf(), offset, partial: Vec::new(), ident, rollout: false }
+    }
+
+    /// Reads a Codex rollout as its whole history: from the start, the lines of the earlier files it continues come
+    /// first (once per read from the start; [`crate::rollout::head`]), then its own after its `session_meta`.
+    pub fn rollout(mut self) -> Self {
+        self.rollout = true;
+        self
     }
 
     /// Bytes fully consumed as complete lines (excludes a held-back partial line).
@@ -94,6 +103,16 @@ impl Tail {
         let Ok(mut file) = File::open(&self.path) else { return true };
         let Ok(m) = file.metadata() else { return true };
         self.check(&m);
+        if self.rollout
+            && self.offset == 0
+            && self.partial.is_empty()
+            && let Some(h) = crate::rollout::head(&self.path)
+        {
+            for l in h.bytes.split(|&b| b == b'\n') {
+                emit(l, &mut f);
+            }
+            self.offset = h.own_from;
+        }
         if m.len() == self.offset {
             return true;
         }
