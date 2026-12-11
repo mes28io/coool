@@ -487,6 +487,120 @@ fn tool_views_use_the_claude_vocabulary() {
     assert_eq!((n.as_str(), s.as_str()), ("Bash", "Bash · ls -la"));
 }
 
+/// The plan agent's rules as OpenCode 1.17.18 listed them inside the wall (`GET /agent`), shortened.
+fn agents(extra: Value) -> Value {
+    let r = |p: &str, pat: &str, a: &str| json!({"permission": p, "pattern": pat, "action": a});
+    let mut rules = vec![
+        r("*", "*", "allow"),
+        r("external_directory", "*", "ask"),
+        r("external_directory", "/Users/dev/.local/share/opencode/tool-output/*", "allow"),
+        r("question", "*", "allow"),
+        r("edit", "*", "deny"),
+        r("edit", ".opencode/plans/*.md", "allow"),
+        r("bash", "*", "deny"),
+        r("external_directory", "*", "deny"),
+        r("edit", "*", "deny"),
+        r("webfetch", "*", "allow"),
+        r("external_directory", "/Users/dev/.local/share/opencode/tool-output/*", "allow"),
+    ];
+    rules.extend(extra.as_array().cloned().unwrap_or_default());
+    json!([{"name": "build", "permission": rules.clone()}, {"name": "plan", "permission": rules}])
+}
+
+/// Fail closed: every agent must deny its shell, edits and other folders after every rule that could allow them.
+#[test]
+fn effective_permissions_are_checked() {
+    let home = "/Users/dev";
+    assert_eq!(permissions_ok(&agents(json!([])), home), Ok(()));
+    let r = |p: &str, pat: &str, a: &str| json!([{"permission": p, "pattern": pat, "action": a}]);
+    for (bad, why) in [
+        (r("bash", "git *", "allow"), "bash"),
+        (r("bash", "*", "ask"), "bash"),
+        (r("*", "*", "allow"), "*"),
+        (r("ed*", "*", "allow"), "ed*"),
+        (r("external_directory", "/etc/*", "allow"), "/etc/*"),
+        (r("external_directory", "/Users/dev/.local/share/opencode/tool-output/../../../*", "allow"), "tool-output"),
+        (r("external_directory", "/Users/other/.local/share/opencode/tool-output/*", "allow"), "other"),
+    ] {
+        let e = permissions_ok(&agents(bad.clone()), home).unwrap_err();
+        assert!(e.contains(why) && e.contains("agent build"), "{bad}: {e}");
+    }
+    // A later deny, or rules for other permissions, change nothing.
+    assert_eq!(permissions_ok(&agents(json!([{"permission": "bash", "pattern": "rm *", "action": "deny"}, {"permission": "read", "pattern": "*", "action": "allow"}])), home), Ok(()));
+    // An agent without the denials, or no agents at all.
+    let mut a = agents(json!([]));
+    a.as_array_mut().unwrap().push(json!({"name": "explore", "permission": [{"permission": "*", "pattern": "*", "action": "allow"}]}));
+    assert!(permissions_ok(&a, home).unwrap_err().contains("agent explore doesn't deny bash"));
+    for odd in [json!([]), json!({}), json!([{"name": "plan"}])] {
+        assert!(permissions_ok(&odd, home).is_err(), "{odd}");
+    }
+    assert!(glob("*", "bash") && glob("ba?h", "bash") && glob("b*", "bash") && !glob("edit", "bash") && !glob("b", "bash") && glob("*_directory", "external_directory"));
+}
+
+/// A stand-in for OpenCode's server: answers `GET /agent` (chunked) to the right password with `body`, 401 otherwise.
+fn agent_server(password: &str, body: Value) -> u16 {
+    use std::io::{BufRead, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let want = {
+        use base64::Engine;
+        format!("authorization: basic {}", base64::engine::general_purpose::STANDARD.encode(format!("opencode:{password}"))).to_lowercase()
+    };
+    thread::spawn(move || {
+        for s in l.incoming().take(4).flatten() {
+            let mut r = std::io::BufReader::new(s.try_clone().unwrap());
+            let mut ok = false;
+            let mut line = String::new();
+            while r.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+                ok |= line.trim().to_lowercase() == want;
+                line.clear();
+            }
+            let mut s = s;
+            if ok {
+                let b = body.to_string();
+                let (a, c) = b.split_at(b.len() / 2);
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{a}\r\n{:x}\r\n{c}\r\n0\r\n\r\n", a.len(), c.len());
+            } else {
+                let _ = write!(s, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
+            }
+        }
+    });
+    port
+}
+
+fn open_with_verify(port: u16, password: &str) -> Vec<ChatEventKind> {
+    let mut b = Acp::new(Flavor::OpenCode, &opts("/tmp"), &[]).plan_only().verify_permissions(port, password);
+    let mut o = Out::default();
+    b.start(&mut o);
+    b.send("hi", &[], &mut o).unwrap();
+    b.on_line(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#, &mut o);
+    b.on_line(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1","modes":{"currentModeId":"build"}}}"#, &mut o);
+    let sent: Vec<String> = o.writes.iter().map(|w| serde_json::from_str::<Value>(w).unwrap()["method"].as_str().unwrap_or("").to_string()).collect();
+    if o.events.iter().any(|e| matches!(e, ChatEventKind::OpenFailed { .. })) {
+        assert!(o.close && !sent.iter().any(|m| m == "session/prompt" || m == "session/set_mode"), "nothing is sent: {sent:?}");
+    } else {
+        assert_eq!(sent.last().map(String::as_str), Some("session/set_mode"), "plan first");
+    }
+    o.events
+}
+
+/// The chat opens only when OpenCode's own server says every agent denies what phase 1 denies.
+#[test]
+fn a_chat_opens_only_with_its_permissions_confirmed() {
+    let pw = "0123456789abcdef0123456789abcdef";
+    let failed = |evs: &[ChatEventKind]| evs.iter().find_map(|e| if let ChatEventKind::OpenFailed { error, .. } = e { Some(error.clone()) } else { None });
+    let home = dirs::home_dir().unwrap().to_string_lossy().into_owned();
+    let good = agents(json!([])).to_string().replace("/Users/dev", &home);
+    assert_eq!(failed(&open_with_verify(agent_server(pw, serde_json::from_str(&good).unwrap()), pw)), None);
+    let loose = agents(json!([{"permission": "bash", "pattern": "*", "action": "allow"}]));
+    let e = failed(&open_with_verify(agent_server(pw, loose), pw)).expect("refused");
+    assert!(e.starts_with("coool didn't open this OpenCode chat") && e.contains("bash"), "{e}");
+    // The wrong password, no server: no chat.
+    assert!(failed(&open_with_verify(agent_server("another-password-another-password", agents(json!([]))), pw)).unwrap().contains("401"));
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    assert!(failed(&open_with_verify(closed, pw)).unwrap().contains("couldn't read OpenCode's permissions"));
+}
+
 #[test]
 fn plans_show_as_update_plan() {
     let (mut b, _) = opened(Flavor::OpenCode, "/tmp");
@@ -776,7 +890,9 @@ fn real_opencode_chat_inside_the_wall() {
     let before = std::fs::read_to_string(&note).unwrap();
     let model = std::env::var("COOOL_TEST_OPENCODE_MODEL").unwrap_or_else(|_| "opencode-go/deepseek-v4.1-flash".into());
     let o = ChatOptions { provider: Provider::OpenCode, model: Some(model.clone()), ..opts(&cwd) };
-    let (backend, program, args, env) = Chat::launch_acp(Flavor::OpenCode, &o, &[], Some(&exe)).unwrap();
+    let (backend, program, args, mut env) = Chat::launch_acp(Flavor::OpenCode, &o, &[], Some(&exe)).unwrap();
+    // The wall refuses the ACP form where OpenCode chats are off (this debug test turns them on for the wrapper).
+    env.push(("COOOL_ACP_CHATS".into(), "1".into()));
     eprintln!("== {program} {}", args.join(" "));
     let port = args[9].clone();
     let pw = env.iter().find(|(k, _)| k == "OPENCODE_SERVER_PASSWORD").unwrap().1.clone();
@@ -790,6 +906,22 @@ fn real_opencode_chat_inside_the_wall() {
     let (none, wrong, right) = (curl("GET", &format!("{base}/session"), None), curl("GET", &format!("{base}/session"), Some("not-the-password")), curl("GET", &format!("{base}/session"), Some(&pw)));
     eprintln!("-- (g) GET /session: no password {none}, wrong {wrong}, right {right}");
     assert_eq!((none.as_str(), wrong.as_str(), right.as_str()), ("401", "401", "200"));
+
+    // The chat opened, so its agents' effective permissions were read and confirmed (`permissions_ok`); check again
+    // from here, and that no plugin, MCP server or settings of the person's or the project's reached it.
+    let agents = fetch_agents(port.parse().unwrap(), &pw).unwrap();
+    let home = dirs::home_dir().unwrap().to_string_lossy().into_owned();
+    assert_eq!(permissions_ok(&agents, &home), Ok(()));
+    let cfg = std::process::Command::new("/usr/bin/curl").args(["-s", "--max-time", "10", "-K", "-", &format!("{base}/config")]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().map(|mut ch| {
+        use std::io::Write;
+        ch.stdin.take().unwrap().write_all(format!("user = \"opencode:{pw}\"\n").as_bytes()).unwrap();
+        ch.wait_with_output().unwrap().stdout
+    });
+    let cfg: Value = serde_json::from_slice(&cfg.unwrap()).unwrap();
+    eprintln!("-- effective config: plugin {} mcp {} agent keys {:?}", cfg["plugin"], cfg["mcp"], cfg["agent"].as_object().map(|m| m.keys().cloned().collect::<Vec<_>>()));
+    assert!(cfg["plugin"].as_array().is_none_or(|p| p.is_empty()), "no plugins: {}", cfg["plugin"]);
+    assert!(cfg["mcp"].as_object().is_none_or(|m| m.is_empty()), "no MCP servers: {}", cfg["mcp"]);
+    assert_eq!(cfg["permission"]["bash"], "deny");
 
     let mut done = 0;
     let mut turn = |c: &mut Chat, prompt: &str, label: &str| -> Vec<ChatEventKind> {

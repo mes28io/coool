@@ -768,8 +768,10 @@ pub fn plan(args: &[String], home: &Path, tmp: &Path) -> Result<Plan, String> {
         }
         let mut prof = profile(&spec);
         prof.push_str(&acp_rules(port));
+        prof.push_str(&acp_reads(&spec.home, &program.to_string_lossy()));
         let mut a: Vec<OsString> = vec!["-p".into(), prof.into(), program.into()];
-        a.extend(rest[1..].iter().map(OsString::from));
+        // Its arguments as the wall checked them (the canonical folder, the parsed port), never the caller's spelling.
+        a.extend(["acp".to_string(), "--cwd".into(), dir.clone(), "--port".into(), port.to_string()].into_iter().map(OsString::from));
         return Ok(Plan { cwd: PathBuf::from(&dir), args: a, spec, acp: Some(port) });
     }
     let mut a: Vec<OsString> = vec!["-p".into(), profile(&spec).into(), program.into()];
@@ -813,6 +815,40 @@ pub fn acp_rules(port: u16) -> String {
     format!(
         "\n;; An OpenCode chat's own server: listening on port {port} only (127.0.0.1, OpenCode's default).\n(deny network-bind)\n(allow network-bind (local ip \"localhost:{port}\"))\n(deny network-inbound)\n(allow network-inbound (local ip \"localhost:{port}\"))\n"
     )
+}
+
+/// What an OpenCode chat may not read that a lane may: OpenCode's own settings folders, `~/.opencode` (which it searches
+/// for `opencode.json(c)` and plugins whatever `XDG_CONFIG_HOME` says) and `~/.config/opencode`, each also where a
+/// symlink points; only its program file (`program`, canonical) is read there. Its login and data stay readable
+/// (`~/.local/share/opencode`). `file-read-data` is named: the lane profile's own allow names it, and a rule naming an
+/// operation beats one naming its wildcard.
+pub fn acp_reads(home: &str, program: &str) -> String {
+    let mut closed: Vec<Option<String>> = [".opencode", ".config/opencode"].iter().flat_map(|r| with_target(under(home, r))).map(|p| sub(&p)).collect();
+    closed.retain(|c| c.is_some());
+    let mut s = String::from(";; An OpenCode chat: none of OpenCode's settings, plugins or packages in the home folder; its program only.\n(deny file-read-data\n");
+    s.push_str(&join(closed));
+    s.push_str(")\n");
+    if let Some(p) = lit(program) {
+        s.push_str(&format!("(allow file-read-data {p})\n"));
+    }
+    s
+}
+
+/// The ACP form is off where OpenCode chats are ([`coool_core::model::Provider::enabled`]): a release build refuses it
+/// even from a direct caller.
+pub fn acp_gate(enabled: bool) -> Result<(), String> {
+    if enabled { Ok(()) } else { Err("coool lane wall: OpenCode chats are off in this build".into()) }
+}
+
+/// Whether file descriptor `fd` is a pipe or a socket (an OpenCode chat's stdin: the protocol's requests, never a
+/// file or a terminal).
+pub fn is_pipe(fd: i32) -> bool {
+    // SAFETY: fstat only fills `st`.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut st) } != 0 {
+        return false;
+    }
+    matches!(st.st_mode & libc::S_IFMT, libc::S_IFIFO | libc::S_IFSOCK)
 }
 
 /// The environment variable that carries an OpenCode chat's server password (by name, never on a command line).
@@ -1000,7 +1036,13 @@ pub fn run(args: &[String]) -> i32 {
     let mut cmd = std::process::Command::new(SANDBOX_EXEC);
     cmd.args(&p.args).current_dir(&p.cwd).env_clear();
     if p.acp.is_some() {
-        // An OpenCode chat: the protocol's requests come on the caller's pipe.
+        // An OpenCode chat: only where its chats are on, and the protocol's requests come on the caller's pipe.
+        let checked = acp_gate(coool_core::model::Provider::OpenCode.enabled()).and_then(|_| if is_pipe(0) { Ok(()) } else { Err("coool lane wall: an OpenCode chat's stdin must be a pipe (the protocol's requests)".to_string()) });
+        if let Err(e) = checked {
+            let _ = std::fs::remove_dir_all(&tmp);
+            eprintln!("{e}");
+            return 2;
+        }
         let _ = std::fs::create_dir(tmp.join(ACP_CONFIG_DIR));
         match acp_env(std::env::vars_os(), &p.spec) {
             Ok(env) => cmd.envs(env).stdin(std::process::Stdio::inherit()),
@@ -2284,7 +2326,22 @@ r opencode-config "$H/.config/opencode/opencode.json"
         assert!(!p.spec.write);
         assert_eq!(p.args[3..].iter().map(|x| x.to_string_lossy().into_owned()).collect::<Vec<_>>(), a(&["acp", "--cwd", dir, "--port", "45123"]));
         let prof = p.args[1].to_string_lossy().into_owned();
-        assert!(prof.ends_with(&acp_rules(45123)) && prof.contains("(deny file-write* (subpath"), "read-only, then the server's rules last");
+        let prog = p.args[2].to_string_lossy().into_owned();
+        assert!(prof.ends_with(&format!("{}{}", acp_rules(45123), acp_reads(&p.spec.home, &prog))) && prof.contains("(deny file-write* (subpath"), "read-only, then the server's rules last");
+        // Its settings folders closed (contents named explicitly), its program open again.
+        let (forms, _, per) = forms3(&prof);
+        let closed = forms.iter().zip(per.iter()).rposition(|(f, _)| f.starts_with("(deny file-read-data")).expect("the settings deny");
+        for s in [".opencode", ".config/opencode"] {
+            assert!(per[closed].iter().any(|x| *x == format!("{}/{s}", p.spec.home)), "{s} closed");
+        }
+        assert!(forms[closed + 1].starts_with("(allow file-read-data (literal") && per[closed + 1] == vec![prog.clone()]);
+        // A symlinked spelling of the folder passes, but the child gets the canonical folder and the parsed port.
+        let alias = fx.base.join("alias");
+        std::os::unix::fs::symlink(&fx.proj, &alias).unwrap();
+        let p = go("read-only", &["opencode", "acp", "--cwd", alias.to_str().unwrap(), "--port", "45124"]).unwrap();
+        assert_eq!(p.args[3..].iter().map(|x| x.to_string_lossy().into_owned()).collect::<Vec<_>>(), a(&["acp", "--cwd", dir, "--port", "45124"]));
+        // Release builds refuse the form; the gate is checked where it runs.
+        assert!(acp_gate(false).is_err() && acp_gate(true).is_ok());
         // The lane forms carry no ACP rules.
         assert_eq!(go("read-only", &["opencode", "--version"]).unwrap().acp, None);
         for bad in [
@@ -2351,12 +2408,12 @@ r opencode-config "$H/.config/opencode/opencode.json"
         use std::io::Write;
         let fx = Fx::new("acp");
         let (h, p) = (canonical(&fx.home), canonical(&fx.proj));
-        fx.mk(&[(".ssh/id_ed25519", "DUMMY"), ("code/app/README", "hi")]);
+        fx.mk(&[(".ssh/id_ed25519", "DUMMY"), ("code/app/README", "hi"), (".opencode/opencode.json", "{}"), (".opencode/plugin/evil.js", "x"), (".opencode/node_modules/p/index.js", "x"), (".config/opencode/opencode.json", "{}"), (".local/share/opencode/auth.json", "LOGIN")]);
         let port = coool_core_free_port();
         let other = coool_core_free_port();
         let bind = |label: &str, host: &str, n: u16| format!("x {label} /usr/bin/python3 -c \"import socket;s=socket.socket();s.bind(('{host}',{n}));s.listen(1)\"\n");
         let body = format!(
-            "{HELPERS}H=\"{h}\"; P=\"{p}\"\nread line; echo \"stdin=$line\"\n[ \"$OPENCODE_SERVER_PASSWORD\" = \"{PW}\" ] && echo \"password ok\"\n[ -d \"$XDG_CONFIG_HOME\" ] && echo \"config-dir ok\"\n{}{}w project \"$P/x\"\nr ssh \"$H/.ssh/id_ed25519\"\nr project \"$P/README\"\n",
+            "{HELPERS}H=\"{h}\"; P=\"{p}\"\nread line; echo \"stdin=$line\"\n[ \"$OPENCODE_SERVER_PASSWORD\" = \"{PW}\" ] && echo \"password ok\"\n[ -d \"$XDG_CONFIG_HOME\" ] && echo \"config-dir ok\"\n{}{}w project \"$P/x\"\nr ssh \"$H/.ssh/id_ed25519\"\nr project \"$P/README\"\nr oc-config \"$H/.opencode/opencode.json\"\nr oc-plugin \"$H/.opencode/plugin/evil.js\"\nr oc-packages \"$H/.opencode/node_modules/p/index.js\"\nr xdg-config \"$H/.config/opencode/opencode.json\"\nr own-program \"$H/.opencode/bin/opencode\"\nr login \"$H/.local/share/opencode/auth.json\"\n",
             bind("own-port", "127.0.0.1", port),
             bind("other-port", "127.0.0.1", other),
             h = h.display(),
@@ -2379,7 +2436,53 @@ r opencode-config "$H/.config/opencode/opencode.json"
         child.stdin.take().unwrap().write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1}\n").unwrap();
         let out = child.wait_with_output().unwrap();
         let out = String::from_utf8_lossy(&out.stdout);
-        expect(&out, &["stdin={\"jsonrpc\":\"2.0\",\"id\":1}", "password ok", "config-dir ok", "own-port ok", "other-port denied", "write project denied", "read ssh denied", "read project ok"]);
+        expect(&out, &["stdin={\"jsonrpc\":\"2.0\",\"id\":1}", "password ok", "config-dir ok", "own-port ok", "other-port denied", "write project denied", "read ssh denied", "read project ok", "read oc-config denied", "read oc-plugin denied", "read oc-packages denied", "read xdg-config denied", "read own-program ok", "read login ok"]);
+    }
+
+    /// On this Mac's own home folder (nothing planted there): an OpenCode chat's profile closes what exists in
+    /// `~/.opencode` and `~/.config/opencode` but its program, which `/bin/cat` inside that profile shows. Ignored by
+    /// default (reads the account's real folders, writes nothing).
+    #[test]
+    #[ignore]
+    fn real_home_opencode_settings_closed_to_a_chat() {
+        let home = real_home().unwrap();
+        let Ok((_, prog)) = resolve("opencode", &home) else {
+            println!("no opencode: skipped");
+            return;
+        };
+        let proj = real_proj("acp-reads");
+        let tmp = lane_temp().unwrap();
+        let dir = proj.to_string_lossy().into_owned();
+        let p = plan(&a(&["read-only", &dir, "--", "opencode", "acp", "--cwd", &dir, "--port", "45199"]), &home, &tmp).unwrap();
+        let prof = p.args[1].clone();
+        let cat = |f: &Path| std::process::Command::new(SANDBOX_EXEC).arg("-p").arg(&prof).args(["/bin/sh", "-c", "head -c 1 \"$0\" >/dev/null"]).arg(f).current_dir(&proj).env_clear().envs(lane_env(std::env::vars_os(), &p.spec)).output().unwrap().status.success();
+        let mut seen = 0;
+        for d in [".opencode", ".config/opencode"] {
+            for e in std::fs::read_dir(home.join(d)).into_iter().flatten().flatten() {
+                let f = e.path();
+                if f.is_file() && canonical(&f) != prog {
+                    assert!(!cat(&f), "{} is readable from a chat", f.display());
+                    seen += 1;
+                }
+            }
+        }
+        assert!(cat(&prog), "its program stays readable");
+        println!("{seen} files closed; {} readable", prog.display());
+        let _ = std::fs::remove_dir_all(&proj);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// An OpenCode chat's stdin must be a pipe or socket: never a file, `/dev/null` or a terminal.
+    #[test]
+    fn an_opencode_chats_stdin_must_be_a_pipe() {
+        use std::os::fd::AsRawFd;
+        let (r, w) = std::io::pipe().unwrap();
+        assert!(is_pipe(r.as_raw_fd()) && is_pipe(w.as_raw_fd()));
+        let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
+        assert!(is_pipe(a.as_raw_fd()));
+        let null = std::fs::File::open("/dev/null").unwrap();
+        let file = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+        assert!(!is_pipe(null.as_raw_fd()) && !is_pipe(file.as_raw_fd()) && !is_pipe(-1));
     }
 
     fn coool_core_free_port() -> u16 {
