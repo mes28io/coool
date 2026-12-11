@@ -17,6 +17,7 @@ pub mod history;
 pub mod claude;
 pub mod codex;
 pub mod hub;
+pub mod hublock;
 pub mod insights;
 pub mod pyjudge;
 pub mod agent_context;

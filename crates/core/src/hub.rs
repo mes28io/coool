@@ -8,6 +8,7 @@
 //! running (poll more often meanwhile to see it stream in).
 
 use crate::cache::Cache;
+use crate::hublock::HubMutex;
 use crate::chat::{Chat, ChatInfo, ChatOptions, ChatState};
 use crate::claude::ClaudeSource;
 use crate::codex::CodexSource;
@@ -55,8 +56,8 @@ pub struct Hub {
     ladder_root: Option<PathBuf>,
     /// Live child run pid -> pid of the session above it (see [`crate::lineage`]).
     ancestors: crate::lineage::AncestorCache,
-    /// Background shells under live sessions (see [`crate::shells`]).
-    shells: crate::shells::Shells,
+    /// Background shells under live sessions (see [`crate::shells`]); walked without the hub held ([`ShellPass`]).
+    shells: Arc<crate::shells::Scanner>,
     /// Live sessions as of the last refresh (id, pid, cwd, provider, background tasks), for [`Hub::stop_shell`].
     shell_targets: Vec<(String, u32, String, Provider, bool)>,
     /// Chats the person typed into before they had a session id (recorded as typed once they have one).
@@ -151,29 +152,41 @@ impl Hub {
 
     /// Takes in every chat host `c` runs that this hub doesn't hold yet (after a relaunch): their ids here, with what
     /// the host knows of them (options, MCP servers with their tokens, the app's record).
-    pub fn adopt(&mut self, c: &Arc<crate::chat::host::Client>) -> Result<Vec<(usize, crate::chat::host::Entry)>> {
-        let mut out = Vec::new();
-        for e in c.list()? {
-            if self.chats.iter().flatten().any(|x| x.host_key() == Some(e.key.as_str())) {
-                continue;
+    /// The host's round trips (its list, then one attach per chat) run with the hub let go.
+    pub fn adopt_in(hub: &HubMutex, c: &Arc<crate::chat::host::Client>) -> Result<Vec<(usize, crate::chat::host::Entry)>> {
+        let lock = || hub.lock().unwrap_or_else(|e| e.into_inner());
+        let entries = c.list()?;
+        let picked: Vec<(usize, crate::chat::host::Entry)> = {
+            let mut h = lock();
+            let mut out = Vec::new();
+            for e in entries {
+                if h.chats.iter().flatten().any(|x| x.host_key() == Some(e.key.as_str())) {
+                    continue;
+                }
+                // The id it had in the app that started it, when that slot is free here: what an agent was told about
+                // its helpers (Ladder's `spawn` returns the id) stays true.
+                let id = match e.meta["app_id"].as_u64().map(|i| i as usize) {
+                    Some(i) if h.chats.get(i).is_none_or(|s| s.is_none()) && !h.reserved.contains(&i) => i,
+                    _ => h.next_id(),
+                };
+                h.reserved.insert(id);
+                out.push((id, e));
             }
-            // The id it had in the app that started it, when that slot is free here: what an agent was told about
-            // its helpers (Ladder's `spawn` returns the id) stays true.
-            let id = match e.meta["app_id"].as_u64().map(|i| i as usize) {
-                Some(i) if self.chats.get(i).is_none_or(|s| s.is_none()) && !self.reserved.contains(&i) => i,
-                _ => self.next_id(),
-            };
-            let chat = Chat::hosted(id, c.clone(), &e);
+            out
+        };
+        let chats: Vec<Chat> = picked.iter().map(|(id, e)| Chat::hosted(*id, c.clone(), e)).collect();
+        let mut h = lock();
+        for (chat, (id, _)) in chats.into_iter().zip(&picked) {
+            h.reserved.remove(id);
             if let Some(sid) = chat.session_id() {
-                self.own.record(chat.provider, &sid);
+                h.own.record(chat.provider, &sid);
             }
-            if self.chats.len() <= id {
-                self.chats.resize_with(id + 1, || None);
+            if h.chats.len() <= *id {
+                h.chats.resize_with(id + 1, || None);
             }
-            self.chats[id] = Some(chat);
-            out.push((id, e));
+            h.chats[*id] = Some(chat);
         }
-        Ok(out)
+        Ok(picked)
     }
 
     /// Where the list of coool's own sessions is kept (default:
@@ -202,6 +215,22 @@ impl Hub {
     /// Re-scan disk (cheaply) and return all sessions as known now, busiest first.
     /// Parsing happens in the background; see [`Session::loaded`] and [`Hub::loading`].
     pub fn refresh(&mut self, live_only: bool) -> Vec<Session> {
+        let (mut all, pass) = self.refresh_deferred(live_only);
+        pass.attach(&mut all);
+        all
+    }
+
+    /// [`Hub::refresh`] with the hub held only for the bookkeeping: the process walk for background shells runs after
+    /// it is let go (on a machine busy with hundreds of processes the walk is the slow part).
+    pub fn refresh_in(hub: &HubMutex, live_only: bool) -> Vec<Session> {
+        let (mut all, pass) = hub.lock().unwrap_or_else(|e| e.into_inner()).refresh_deferred(live_only);
+        pass.attach(&mut all);
+        all
+    }
+
+    /// [`Hub::refresh`] without the sessions' shells: the returned [`ShellPass`] adds them, and is meant to run
+    /// once the hub is let go.
+    pub fn refresh_deferred(&mut self, live_only: bool) -> (Vec<Session>, ShellPass) {
         let mut budget = INLINE_BUDGET;
         self.pool.set_fresh_inline(!self.loading);
         self.claude.scan(&self.pool, &mut budget);
@@ -349,7 +378,7 @@ impl Hub {
             }
         }
         self.link_children(&mut all);
-        self.attach_shells(&mut all);
+        let pass = self.shell_pass(&all);
 
         if live_only {
             all.retain(|s| s.status != Status::Ended || s.managed.is_some() || s.chat.is_some());
@@ -358,7 +387,7 @@ impl Hub {
             s.project = crate::project::project_root(&s.cwd);
         }
         all.sort_by(|a, b| a.status.cmp(&b.status).then(b.updated.cmp(&a.updated)));
-        all
+        (all, pass)
     }
 
     /// Child runs: programmatic sessions started from inside another session
@@ -471,40 +500,32 @@ impl Hub {
         }
     }
 
-    /// `Session::shells` for every live session with a process.
-    fn attach_shells(&mut self, all: &mut [Session]) {
+    /// What `Session::shells` needs for every live session with a process, taken now; the walk is [`ShellPass::attach`].
+    fn shell_pass(&mut self, all: &[Session]) -> ShellPass {
         self.shell_targets = all
             .iter()
             .filter(|s| s.status != Status::Ended)
             .filter_map(|s| Some((s.id.clone(), s.pid?, s.cwd.clone(), s.provider, s.background_tasks)))
             .collect();
-        let found = if self.shells.due() {
-            // Bash calls only for the sessions walked this time.
-            let shells = &self.shells;
-            let targets = shell_scan_targets(&self.shell_targets, &self.claude, |id, pid, bg| shells.wants(id, pid, bg));
-            self.shells.scan(&targets, false)
-        } else {
-            self.shells.scan(&[], false)
+        // Bash calls only for the sessions walked this time; nothing when a walk is under way (its answer is used).
+        let targets = match self.shells.try_state() {
+            Some(st) if st.due() => Some(shell_scan_targets(&self.shell_targets, &self.claude, |id, pid, bg| st.wants(id, pid, bg))),
+            _ => None,
         };
-        for s in all.iter_mut() {
-            s.shells = match (s.status, s.pid) {
-                (Status::Ended, _) | (_, None) => Vec::new(),
-                (_, Some(pid)) => found.get(&pid).cloned().unwrap_or_default(),
-            };
-            for sh in &mut s.shells {
-                sh.lane = crate::lanes::shell_lane(&sh.command);
-            }
-            if !s.shells.is_empty() && !s.lanes.is_empty() {
-                let lanes = match s.provider {
+        // The helper lanes of sessions that may show shells, for the shells' labels.
+        let lanes = all
+            .iter()
+            .filter(|s| s.status != Status::Ended && s.pid.is_some() && !s.lanes.is_empty())
+            .map(|s| {
+                let l = match s.provider {
                     Provider::Claude => self.claude.lanes(&s.id),
                     Provider::Codex => self.codex.views().get(&s.id).map(|v| v.lanes.clone()).unwrap_or_default(),
                     Provider::OpenCode | Provider::Antigravity => Vec::new(),
                 };
-                for sh in &mut s.shells {
-                    sh.label = crate::lanes::shell_label(&sh.command, &lanes);
-                }
-            }
-        }
+                ((s.provider, s.id.clone()), l)
+            })
+            .collect();
+        ShellPass { scanner: self.shells.clone(), targets, lanes }
     }
 
     /// Sessions on screen (ids): only their shells get output tails.
@@ -516,10 +537,12 @@ impl Hub {
     /// a shell of a live session. SIGTERM to its process group (when it leads
     /// its own) or to the pid, SIGKILL after 3 s if it is still there.
     pub fn stop_shell(&mut self, pid: u32) -> Result<()> {
-        let targets = shell_scan_targets(&self.shell_targets, &self.claude, |_, _, _| true);
-        let t = self.shells.verify(&targets, pid).context("that process is not a background shell of a live session")?;
-        crate::shells::stop(t, Duration::from_secs(3)).context("couldn't signal the shell")?;
-        Ok(())
+        self.shell_stop().stop(pid)
+    }
+
+    /// [`Hub::stop_shell`] in two steps: this one with the hub held, then [`ShellStop::stop`] (the rescan) without.
+    pub fn shell_stop(&self) -> ShellStop {
+        ShellStop { scanner: self.shells.clone(), targets: shell_scan_targets(&self.shell_targets, &self.claude, |_, _, _| true) }
     }
 
     /// True until every session found at startup has been fully parsed (as of
@@ -582,29 +605,31 @@ impl Hub {
     /// Starts a chat with `hub` locked only for the bookkeeping: a start in the chat host waits for the host (and its
     /// CLI) with the lock let go, so nothing else that needs the hub (the refresher, the window's quit counts, other
     /// chats' calls) waits behind a slow or stuck host.
-    pub fn start_chat_in(hub: &std::sync::Mutex<Hub>, opts: ChatOptions) -> Result<usize> {
+    pub fn start_chat_in(hub: &HubMutex, opts: ChatOptions) -> Result<usize> {
         let (id, opts, mcp, host, client_name, ladder_root) = {
             let mut h = hub.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(host) = h.host.clone().filter(|x| x.is_alive()) else { return h.start_chat(opts) };
+            let host = h.host.clone().filter(|x| x.is_alive());
             let id = h.next_id();
             h.reserved.insert(id);
             let (opts, mcp) = h.chat_setup(id, opts);
             (id, opts, mcp, host, h.client_name.clone(), h.ladder_root.clone())
         };
-        let req = crate::chat::host::StartReq { opts: opts.clone(), client_name: client_name.clone(), mcp: mcp.clone(), ladder_root: ladder_root.clone(), meta: serde_json::json!({ "app_id": id }) };
-        let hosted = host.start(&req).map(|e| Chat::hosted(id, host.clone(), &e));
-        let mut h = hub.lock().unwrap_or_else(|e| e.into_inner());
-        h.reserved.remove(&id);
-        let c = match hosted {
-            Ok(c) => c,
-            // The host can't take it (or didn't answer in time): the chat still starts, inside this process.
-            Err(e) => {
-                let c = Chat::start(id, opts, &client_name, &mcp, ladder_root.as_deref())?;
-                c.handle().note(&format!("This chat runs inside coool and stops if coool quits (the chat host couldn't take it: {e:#})."));
-                c
+        // Starting a CLI here is slow too (its process, a Keychain read, `claude --help` the first time): no hub held.
+        let local = |opts| Chat::start(id, opts, &client_name, &mcp, ladder_root.as_deref());
+        let c = match host {
+            None => local(opts),
+            Some(host) => {
+                let req = crate::chat::host::StartReq { opts: opts.clone(), client_name: client_name.clone(), mcp: mcp.clone(), ladder_root: ladder_root.clone(), meta: serde_json::json!({ "app_id": id }) };
+                match host.start(&req).map(|e| Chat::hosted(id, host.clone(), &e)) {
+                    Ok(c) => Ok(c),
+                    // The host can't take it (or didn't answer in time): the chat still starts, inside this process.
+                    Err(e) => local(opts).inspect(|c| c.handle().note(&format!("This chat runs inside coool and stops if coool quits (the chat host couldn't take it: {e:#})."))),
+                }
             }
         };
-        Ok(h.place_chat(id, c))
+        let mut h = hub.lock().unwrap_or_else(|e| e.into_inner());
+        h.reserved.remove(&id);
+        Ok(h.place_chat(id, c?))
     }
 
     /// Restart chat `id` (CHAT_SPEC "Restart"): stop its CLI and start it again resuming the same conversation, with
@@ -612,14 +637,14 @@ impl Hub {
     /// events and tab stay. A hosted chat restarts in its host while new chats go to a host (the keep-alive setting);
     /// otherwise, or when its host is from before restarts, it restarts inside this process. Its Ladder helpers are
     /// left alone (see [`Hub::is_restarting`]). The hub is held only for the bookkeeping, never while the CLI exits.
-    pub fn restart_chat_in(hub: &std::sync::Mutex<Hub>, id: usize) -> Result<()> {
+    pub fn restart_chat_in(hub: &HubMutex, id: usize) -> Result<()> {
         Self::restart_chat_with(hub, id, None, None)
     }
 
     /// The same, with the chat's Ladder renewed (APP_SPEC "Ladder 3.1"): `ladder` (built by the app as for a new chat
     /// now, [`crate::ladder::renewed`]) replaces the one it started with, when it has one on; a chat with Ladder off
     /// keeps it off. A host from before renewals restarts it with the old one, and the chat says so.
-    pub fn restart_chat_renewed(hub: &std::sync::Mutex<Hub>, id: usize, ladder: Option<crate::ladder::Ladder>) -> Result<()> {
+    pub fn restart_chat_renewed(hub: &HubMutex, id: usize, ladder: Option<crate::ladder::Ladder>) -> Result<()> {
         Self::restart_chat_with(hub, id, None, ladder)
     }
 
@@ -628,17 +653,17 @@ impl Hub {
     /// and dropping turn `at` and every later one in place (`thread/revert`, same thread id; the outcome:
     /// [`crate::chat::take_revert_outcome`] with the ticket this returns for Codex). Always in this process (a chat
     /// host restarts with the options it has), so a hosted chat now runs inside coool.
-    pub fn rewind_chat_in(hub: &std::sync::Mutex<Hub>, id: usize, at: &str) -> Result<Option<u64>> {
+    pub fn rewind_chat_in(hub: &HubMutex, id: usize, at: &str) -> Result<Option<u64>> {
         let ticket = std::sync::Mutex::new(None);
         Self::restart_chat_cut(hub, id, Some(at), None, &ticket)?;
         Ok(ticket.into_inner().unwrap_or(None))
     }
 
-    fn restart_chat_with(hub: &std::sync::Mutex<Hub>, id: usize, at: Option<&str>, ladder: Option<crate::ladder::Ladder>) -> Result<()> {
+    fn restart_chat_with(hub: &HubMutex, id: usize, at: Option<&str>, ladder: Option<crate::ladder::Ladder>) -> Result<()> {
         Self::restart_chat_cut(hub, id, at, ladder, &std::sync::Mutex::new(None))
     }
 
-    fn restart_chat_cut(hub: &std::sync::Mutex<Hub>, id: usize, at: Option<&str>, ladder: Option<crate::ladder::Ladder>, ticket: &std::sync::Mutex<Option<u64>>) -> Result<()> {
+    fn restart_chat_cut(hub: &HubMutex, id: usize, at: Option<&str>, ladder: Option<crate::ladder::Ladder>, ticket: &std::sync::Mutex<Option<u64>>) -> Result<()> {
         let lock = || hub.lock().unwrap_or_else(|e| e.into_inner());
         let (hosted, keep, handle, cut) = {
             let mut h = lock();
@@ -674,7 +699,7 @@ impl Hub {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn restart_steps(hub: &std::sync::Mutex<Hub>, id: usize, hosted: Option<Chat>, keep: bool, handle: &crate::chat::ChatHandle, why: Option<&str>, ladder: Option<crate::ladder::Ladder>) -> Result<()> {
+    fn restart_steps(hub: &HubMutex, id: usize, hosted: Option<Chat>, keep: bool, handle: &crate::chat::ChatHandle, why: Option<&str>, ladder: Option<crate::ladder::Ladder>) -> Result<()> {
         let lock = || hub.lock().unwrap_or_else(|e| e.into_inner());
         let mut moved: Option<String> = None;
         if let Some(mut proxy) = hosted {
@@ -876,6 +901,57 @@ impl Hub {
         Ok(pty)
     }
 
+    /// [`Hub::open_chat_in_terminal`] with the hub held only for the bookkeeping: the Keychain read for the chat's
+    /// account, its Stop (a host round trip for a hosted chat), the wait for it to exit and the terminal's start all
+    /// run with the hub let go.
+    pub fn open_chat_in_terminal_in(hub: &HubMutex, id: usize, rows: u16, cols: u16) -> Result<usize> {
+        let lock = || hub.lock().unwrap_or_else(|e| e.into_inner());
+        let (sid, provider, cwd, account) = {
+            let h = lock();
+            let c = h.chat(id).context("no such chat")?;
+            if !c.provider.caps().terminal {
+                return Err(Unsupported { provider: c.provider, what: "continuing in a terminal" }.into());
+            }
+            let sid = c.session_id().context("the chat has no session yet")?;
+            (sid, c.provider, c.cwd.clone(), c.info().account.filter(|_| c.provider == Provider::Claude))
+        };
+        // Claude Platform: the terminal goes on billing the chat's key, through the same helper as the chat.
+        let account_args = match account {
+            Some(a) => crate::platform::cli_args(&a)?,
+            None => Vec::new(),
+        };
+        let proxy = {
+            let mut h = lock();
+            let c = h.chat_mut(id).context("no such chat")?;
+            let p = c.host_proxy();
+            if p.is_none() {
+                c.stop();
+            }
+            p
+        };
+        if let Some(mut p) = proxy {
+            p.stop();
+        }
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        while lock().chat(id).is_some_and(|c| c.is_running()) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let mut args = match provider {
+            Provider::Claude => vec!["--resume".to_string(), sid.clone()],
+            Provider::Codex => vec!["resume".to_string(), sid.clone()],
+            p @ (Provider::OpenCode | Provider::Antigravity) => return Err(Unsupported { provider: p, what: "continuing in a terminal" }.into()),
+        };
+        args.extend(account_args);
+        let m = Managed::spawn_env(provider, &args, &cwd, rows, cols, &[])?;
+        let mut h = lock();
+        h.managed.push(Some(m));
+        let pty = h.managed.len() - 1;
+        // The session id is known exactly: link the terminal to it now instead
+        // of waiting for the CLI to register (the row never reads "Ended").
+        h.links.insert(pty, sid);
+        Ok(pty)
+    }
+
     /// Managed PTYs that are running but not yet matched to a transcript.
     pub fn pending(&self, sessions: &[Session]) -> Vec<usize> {
         let linked: Vec<usize> = sessions.iter().filter_map(|s| s.managed).collect();
@@ -943,6 +1019,55 @@ impl Hub {
         self.kill_where(|_| true);
     }
 
+    /// [`Hub::kill_all`] with the hub held only in moments: hosted chats' Stops (host round trips) and the wait for
+    /// everything to exit run with it let go.
+    pub fn kill_all_in(hub: &HubMutex) {
+        Self::kill_where_in(hub, |_| true)
+    }
+
+    /// [`Hub::kill_local`], the same way.
+    pub fn kill_local_in(hub: &HubMutex) {
+        Self::kill_where_in(hub, |c| !c.is_hosted())
+    }
+
+    fn kill_where_in(hub: &HubMutex, which: impl Fn(&Chat) -> bool) {
+        let lock = || hub.lock().unwrap_or_else(|e| e.into_inner());
+        let hosted: Vec<Chat> = {
+            let mut h = lock();
+            for m in h.managed.iter_mut().flatten() {
+                m.kill();
+            }
+            let mut hosted = Vec::new();
+            for c in h.chats.iter_mut().flatten() {
+                if which(c) {
+                    match c.host_proxy() {
+                        Some(p) => hosted.push(p),
+                        None => c.stop(),
+                    }
+                }
+            }
+            hosted
+        };
+        for mut p in hosted {
+            p.stop();
+        }
+        let chats_running = |h: &Self| h.chats.iter().flatten().any(|c| which(c) && c.is_running());
+        let deadline = Instant::now() + Duration::from_millis(1000);
+        while Instant::now() < deadline && {
+            let h = lock();
+            h.running_count() > 0 || chats_running(&h)
+        } {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let mut h = lock();
+        for m in h.managed.iter_mut().flatten() {
+            m.escalate_kill(Some(Duration::ZERO));
+        }
+        for c in h.chats.iter_mut().flatten() {
+            c.escalate_kill(Some(Duration::ZERO));
+        }
+    }
+
     fn kill_where(&mut self, which: impl Fn(&Chat) -> bool) {
         for m in self.managed.iter_mut().flatten() {
             m.kill();
@@ -966,13 +1091,63 @@ impl Hub {
     }
 }
 
+/// The slow part of a refresh ([`Hub::refresh_deferred`]): the process walk for the sessions' background shells, run
+/// with the hub let go.
+pub struct ShellPass {
+    scanner: Arc<crate::shells::Scanner>,
+    /// The sessions to walk; None: no walk this time (the last answer is used).
+    targets: Option<Vec<crate::shells::Target>>,
+    /// Helper lanes per session (provider, id), for the shells' labels.
+    lanes: HashMap<(Provider, String), Vec<crate::lanes::Lane>>,
+}
+
+impl ShellPass {
+    /// Walks (when due) and sets `Session::shells` for every live session with a process. A session that ended or
+    /// went away meanwhile just finds nothing.
+    pub fn attach(self, all: &mut [Session]) {
+        let found = match &self.targets {
+            Some(t) => self.scanner.scan(t),
+            None => self.scanner.current(),
+        };
+        for s in all.iter_mut() {
+            s.shells = match (s.status, s.pid) {
+                (Status::Ended, _) | (_, None) => Vec::new(),
+                (_, Some(pid)) => found.get(&pid).cloned().unwrap_or_default(),
+            };
+            for sh in &mut s.shells {
+                sh.lane = crate::lanes::shell_lane(&sh.command);
+            }
+            if !s.shells.is_empty() && !s.lanes.is_empty() {
+                let lanes = self.lanes.get(&(s.provider, s.id.clone())).map_or(&[][..], Vec::as_slice);
+                for sh in &mut s.shells {
+                    sh.label = crate::lanes::shell_label(&sh.command, lanes);
+                }
+            }
+        }
+    }
+}
+
+/// A background shell's Stop, its rescan done without the hub held ([`Hub::shell_stop`]).
+pub struct ShellStop {
+    scanner: Arc<crate::shells::Scanner>,
+    targets: Vec<crate::shells::Target>,
+}
+
+impl ShellStop {
+    pub fn stop(self, pid: u32) -> Result<()> {
+        let t = self.scanner.verify(&self.targets, pid).context("that process is not a background shell of a live session")?;
+        crate::shells::stop(t, Duration::from_secs(3)).context("couldn't signal the shell")?;
+        Ok(())
+    }
+}
+
 /// What the shell scan needs per live session; Claude sessions bring their recent Bash calls.
 /// `gather(id, pid, background)`: whether to collect that session's calls (else it isn't walked this time).
-fn shell_scan_targets<'a>(live: &'a [(String, u32, String, Provider, bool)], claude: &ClaudeSource, gather: impl Fn(&str, u32, bool) -> bool) -> Vec<crate::shells::Target<'a>> {
+fn shell_scan_targets(live: &[(String, u32, String, Provider, bool)], claude: &ClaudeSource, gather: impl Fn(&str, u32, bool) -> bool) -> Vec<crate::shells::Target> {
     live.iter()
         .map(|(id, pid, cwd, p, bg)| {
             let calls = gather(id, *pid, *bg).then(|| if *p == Provider::Claude { claude.bash_calls(id) } else { Vec::new() });
-            crate::shells::Target { id, pid: *pid, cwd, background: *bg, calls }
+            crate::shells::Target { id: id.clone(), pid: *pid, cwd: cwd.clone(), background: *bg, calls }
         })
         .collect()
 }
@@ -1382,6 +1557,30 @@ mod tests {
         let t = Instant::now();
         drop(h);
         assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// The process walk for background shells (slow on a machine busy with hundreds of processes) runs with the hub
+    /// let go: listing the sessions or chats meanwhile answers at once.
+    #[test]
+    fn a_slow_process_walk_never_holds_the_hub() {
+        let d = tmpdir("hub-slow-walk");
+        let hub = Arc::new(HubMutex::new(Hub::for_test(&d)));
+        hub.lock().unwrap().refresh(false);
+        let slow = Duration::from_millis(1500);
+        hub.lock().unwrap().shells.set_slow_listing(slow);
+        hub.lock().unwrap().shells.set_focus(["new".to_string()]);
+        let h2 = hub.clone();
+        let t0 = Instant::now();
+        let r = std::thread::spawn(move || Hub::refresh_in(&h2, false));
+        std::thread::sleep(Duration::from_millis(300));
+        let t = Instant::now();
+        let n = hub.lock().unwrap().chats().len();
+        let refreshed = Hub::refresh_in(&hub, false).len();
+        assert!(t.elapsed() < Duration::from_millis(200), "a hub command waited {:?} behind the walk", t.elapsed());
+        assert_eq!((n, refreshed), (0, 0));
+        r.join().unwrap();
+        assert!(t0.elapsed() >= slow, "the walk did run ({:?})", t0.elapsed());
         let _ = fs::remove_dir_all(&d);
     }
 

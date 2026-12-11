@@ -101,7 +101,7 @@ struct ChatStream {
 }
 
 struct Core {
-    hub: Mutex<Hub>,
+    hub: coool_core::hublock::HubMutex,
     /// What the UI was last sent (see [`Published`]).
     published: Mutex<Published>,
     /// Wakes the output pump when a PTY or chat is registered (it naps while there is none).
@@ -400,9 +400,10 @@ fn none_if_empty(s: String) -> Option<String> {
 impl Core {
     /// One refresh: every session (keyed, in display order) and the rest of the payload.
     fn collect(&self) -> (Vec<(String, Session, Option<Insight>)>, Rest) {
-        let (mut sessions, pending, ptys, loading, chats) = {
+        let (mut sessions, pending, ptys, loading, chats, shells, stops) = {
             let mut hub = self.hub.lock().unwrap();
-            let s = hub.refresh(false);
+            // The process walk for background shells (`shells`) runs below, with the hub let go.
+            let (s, shells) = hub.refresh_deferred(false);
             let p = hub.pending(&s);
             let ptys = hub
                 .managed
@@ -414,8 +415,8 @@ impl Core {
                     Some(PtyInfo { id, provider: m.provider, project: coool_core::project::project_root(&m.cwd), cwd: m.cwd.clone(), running: m.is_running(), started })
                 })
                 .collect();
-            // Helpers whose caller is gone stop (no orphan keeps spending).
-            self.ladder.reap(&mut hub);
+            // Helpers whose caller is gone stop (no orphan keeps spending); a hosted one's stop goes out below.
+            let stops = self.ladder.reap(&mut hub);
             // Usage limits: armed resumes of this process's chats fire by the wall clock; new limits the setting arms.
             let arm = hub.limit_tick(lid::now_ms(), self.limit_auto.load(Ordering::Relaxed));
             if !arm.is_empty() {
@@ -443,18 +444,6 @@ impl Core {
                     limit: c.limit.map(|l| self.limit_filled(l)),
                 })
                 .collect();
-            // Claude Platform: remember which account each chat's session runs on (a resume keeps it).
-            {
-                let mut pf = self.platform.lock().unwrap();
-                for c in &chats {
-                    if c.provider == Provider::Claude
-                        && let Some(sid) = &c.session_id
-                        && pf.session_account(sid) != c.account.as_deref()
-                    {
-                        pf.note_session(sid, c.account.as_deref());
-                    }
-                }
-            }
             // A Ladder helper's session is its caller's (History and the lists say so after both ended).
             for c in &chats {
                 if let Some(h) = &c.helper {
@@ -463,8 +452,23 @@ impl Core {
             }
             // Chats the Hub no longer holds: stop pumping them once their exit went out.
             self.chats.lock().unwrap().retain(|id, c| !c.exit_sent || hub.chat(*id).is_some());
-            (s, p, ptys, hub.loading(), chats)
+            (s, p, ptys, hub.loading(), chats, shells, stops)
         };
+        shells.attach(&mut sessions);
+        self.ladder.stop_orphans(stops);
+        // Claude Platform: remember which account each chat's session runs on (a resume keeps it). After the hub is let
+        // go: `platform` is also held across Keychain reads.
+        {
+            let mut pf = self.platform.lock().unwrap();
+            for c in &chats {
+                if c.provider == Provider::Claude
+                    && let Some(sid) = &c.session_id
+                    && pf.session_account(sid) != c.account.as_deref()
+                {
+                    pf.note_session(sid, c.account.as_deref());
+                }
+            }
+        }
         if let Some(t) = &self.selftest {
             sessions.retain(|s| t.owns(&s.cwd));
         }
@@ -989,7 +993,9 @@ fn stop_session(core: State<'_, Arc<Core>>, managed: Option<usize>, pid: Option<
 /// group (or the pid), SIGKILL after 3 s.
 #[tauri::command(async)]
 fn stop_shell(core: State<'_, Arc<Core>>, pid: u32) -> Res<()> {
-    core.hub.lock().unwrap().stop_shell(pid).map_err(|e| format!("{e:#}"))?;
+    // The rescan runs with the hub let go.
+    let stop = core.hub.lock().unwrap().shell_stop();
+    stop.stop(pid).map_err(|e| format!("{e:#}"))?;
     core.kick();
     Ok(())
 }
@@ -1258,13 +1264,10 @@ fn chat_replay(core: State<'_, Arc<Core>>, id: usize) -> Res<tauri::ipc::Respons
 
 #[tauri::command(async)]
 fn open_in_terminal(app: AppHandle, core: State<'_, Arc<Core>>, id: usize) -> Res<usize> {
-    let pty = {
-        let mut hub = core.hub.lock().unwrap();
-        // The terminal view fits itself (and resizes the PTY) as soon as it mounts.
-        let pty = hub.open_chat_in_terminal(id, 40, 120).map_err(|e| format!("{e:#}"))?;
-        core.register_pty(&hub, pty);
-        pty
-    };
+    // The terminal view fits itself (and resizes the PTY) as soon as it mounts. The chat's stop and the terminal's
+    // start run with the hub let go.
+    let pty = Hub::open_chat_in_terminal_in(&core.hub, id, 40, 120).map_err(|e| format!("{e:#}"))?;
+    core.register_pty(&core.hub.lock().unwrap(), pty);
     core.publish(&app);
     Ok(pty)
 }
@@ -1557,7 +1560,7 @@ fn quit_app(app: AppHandle, core: State<'_, Arc<Core>>) {
 /// "Stop all chats": every chat and terminal session, hosted ones too, without quitting.
 #[tauri::command(async)]
 fn stop_all_chats(core: State<'_, Arc<Core>>) {
-    core.hub.lock().unwrap().kill_all();
+    Hub::kill_all_in(&core.hub);
     core.kick();
 }
 
@@ -2292,7 +2295,7 @@ fn stop_all_from_menubar(app: &AppHandle) {
     // Off the main thread: stopping waits for the CLIs and the chat host (the menu would freeze the app meanwhile).
     let core = app.state::<Arc<Core>>().inner().clone();
     thread::spawn(move || {
-        core.hub.lock().unwrap().kill_all();
+        Hub::kill_all_in(&core.hub);
         core.kick();
     });
 }
@@ -2470,7 +2473,7 @@ pub fn run() {
     });
     hub.set_pinned(&history_state.pins_for_hub());
     let core = Arc::new(Core {
-        hub: Mutex::new(hub),
+        hub: coool_core::hublock::HubMutex::new(hub),
         published: Mutex::new(Published::new()),
         pump_waker: Waker::new(),
         emit_order: Mutex::new(()),

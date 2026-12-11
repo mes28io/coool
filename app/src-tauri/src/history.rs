@@ -164,7 +164,8 @@ pub fn history_open(core: State<'_, Arc<Core>>, history: State<'_, Arc<HistorySt
         }
     }
     history.pin(Pin { provider, id, path });
-    core.hub.lock().unwrap().set_pinned(&history.pins_for_hub());
+    let pins = history.pins_for_hub();
+    core.hub.lock().unwrap().set_pinned(&pins);
     core.kick();
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
@@ -206,7 +207,9 @@ fn anchor(full: &[Activity], guess: usize, first: Option<&FirstEntry>) -> usize 
 #[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
 pub fn history_earlier(core: State<'_, Arc<Core>>, history: State<'_, Arc<HistoryState>>, provider: Provider, session_id: String, keep: usize, before: Option<usize>, first: Option<FirstEntry>, limit: usize) -> Result<Earlier, String> {
-    let path = core.hub.lock().unwrap().transcript_path(provider, &session_id, None).or_else(|| history.index.lock().unwrap().path_of(provider, &session_id)).ok_or("no transcript for that session")?;
+    // Not with the hub held: the index is held by a low-priority thread across its steps.
+    let known = core.hub.lock().unwrap().transcript_path(provider, &session_id, None);
+    let path = known.or_else(|| history.index.lock().unwrap().path_of(provider, &session_id)).ok_or("no transcript for that session")?;
     let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
     let stamp = (meta.len(), meta.modified().unwrap_or(std::time::UNIX_EPOCH));
     let cached = history.earlier.lock().unwrap().as_ref().filter(|(p, l, m, _)| *p == path && (*l, *m) == stamp).map(|c| c.3.clone());
