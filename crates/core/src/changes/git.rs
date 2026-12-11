@@ -39,7 +39,8 @@ fn run(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Result<(bool, String,
         ch.stdin.take().unwrap().write_all(i)?;
     }
     let o = ch.wait_with_output()?;
-    Ok((o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).trim().to_string()))
+    // stderr goes into errors the page shows (a hook's output, a remote URL in it): its credentials out.
+    Ok((o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned(), crate::util::redact(String::from_utf8_lossy(&o.stderr).trim())))
 }
 
 fn ok(dir: &Path, args: &[&str]) -> Result<String> {
