@@ -1,0 +1,969 @@
+//! ACP (Agent Client Protocol: JSON-RPC 2.0, one object per line over stdio) chats: OpenCode (`opencode acp`) and
+//! Antigravity (`agy acp`) as chat providers next to Claude Code and Codex.
+//!
+//! Observed protocol (OpenCode 1.17.18, agy 1.5.29; fixtures in acp/fixtures):
+//! - client -> agent: `initialize` (protocol 1; coool declares no `fs` and no `terminal`: the agent uses its own tools,
+//!   which the wall contains; it declares form `elicitation`, which agy uses for its `ask_question` tool), then
+//!   `session/new {cwd, mcpServers}` or `session/load {sessionId, cwd, mcpServers}` (the agent replays the conversation
+//!   as `session/update`s before it answers), `session/prompt {sessionId, prompt: [ContentBlock]}` (answered when the
+//!   turn ends, with its `stopReason`), the `session/cancel` notification, `session/set_model {modelId}`,
+//!   `session/set_mode {modeId}`.
+//! - agent -> client notifications: `session/update` with `sessionUpdate` = `agent_message_chunk`,
+//!   `agent_thought_chunk`, `user_message_chunk` (replay), `tool_call`, `tool_call_update`, `plan`,
+//!   `available_commands_update`, `current_mode_update`, `config_option_update`, `session_info_update`,
+//!   `usage_update {used, size, cost?}`.
+//! - agent -> client requests: `session/request_permission {toolCall, options}` (answered by coool's policy:
+//!   [`policy::decide`]), `elicitation/create` (a question to the person), and the client `fs/*` / `terminal/*`
+//!   methods coool does not offer (refused).
+//!
+//! Where the two differ ([`Flavor`]): OpenCode lists models and modes (`build | plan`) in `configOptions`; agy in
+//! `models.availableModels` (ids with the effort: `gemini-4-hydrogen-low`) and `modes` (`default | accept-edits | auto
+//! | plan`), and its `configOptions` name the base model only. OpenCode's permission options are `once / always /
+//! reject`, agy's `allow / deny`; a command is `rawInput.command` vs `rawInput.CommandLine`; agy's request ids are
+//! strings and its message chunks carry no `messageId`.
+
+use super::*;
+use std::collections::HashMap;
+
+mod launch;
+pub(crate) mod policy;
+#[cfg(test)]
+mod tests;
+
+#[allow(unused_imports)]
+pub(crate) use launch::{Launch, free_port, launch, opencode_config, password};
+use policy::{Policy, Verdict};
+
+/// Which ACP agent a chat runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Flavor {
+    OpenCode,
+    Antigravity,
+}
+
+impl Flavor {
+    pub fn name(self) -> &'static str {
+        match self {
+            Flavor::OpenCode => "OpenCode",
+            Flavor::Antigravity => "Antigravity",
+        }
+    }
+
+    /// The modes a chat may be put in. agy's `auto` (it approves commands itself) is never one of them.
+    pub fn modes(self) -> &'static [&'static str] {
+        match self {
+            Flavor::OpenCode => &["build", "plan"],
+            Flavor::Antigravity => &["default", "accept-edits", "plan"],
+        }
+    }
+
+    fn login_hint(self) -> &'static str {
+        match self {
+            Flavor::OpenCode => "Sign in to OpenCode in the terminal: `opencode auth login`.",
+            Flavor::Antigravity => "Sign in to Antigravity in the terminal: `agy login`.",
+        }
+    }
+}
+
+enum Req {
+    Init,
+    /// `session/new` or `session/load`.
+    Open,
+    /// A model or mode set while opening, before queued prompts go.
+    Setup(&'static str),
+    Prompt,
+    SetModel(String),
+    SetMode(String),
+}
+
+/// A request of the agent's waiting for the person.
+struct Ask {
+    /// The JSON-RPC id as the agent sent it (agy: a string).
+    id: Value,
+    /// The elicitation's properties in question order: (key, schema).
+    props: Vec<(String, Value)>,
+}
+
+/// One tool call as merged from `tool_call` / `tool_call_update` (null fields leave the earlier value).
+#[derive(Default)]
+struct Tool {
+    call: Value,
+    started: bool,
+    ended: bool,
+}
+
+pub(crate) struct Acp {
+    flavor: Flavor,
+    cwd: String,
+    resume: Option<String>,
+    mcp: Vec<McpServer>,
+    policy: Policy,
+    /// What coool tells the agent (agy: `_meta.antigravity.systemPrompt.append`); None: nothing.
+    pub(crate) context: Option<String>,
+    /// The model and mode asked for at launch, set once the session is open.
+    want_model: Option<String>,
+    want_mode: Option<String>,
+    session: Option<String>,
+    model: String,
+    mode: String,
+    models: Vec<ModelOption>,
+    commands: Vec<CommandInfo>,
+    context_window: Option<u64>,
+    cli_version: Option<String>,
+    last_ready: Option<ChatEventKind>,
+    next_id: u64,
+    pending: HashMap<u64, Req>,
+    /// Setup requests still out while opening; prompts wait for them.
+    setup: usize,
+    /// Prompts waiting for the session (or for the running turn): (`user_message` id, text, prompt blocks).
+    queue: Vec<(String, String, Value)>,
+    open_failed: bool,
+    /// `session/load` is replaying the conversation: its updates are history.
+    loading: bool,
+    in_turn: bool,
+    turn_started: Option<Instant>,
+    turns: u64,
+    /// Text of the assistant message streaming now: (id, text).
+    text: Option<(String, String)>,
+    /// A replayed user message being gathered: (id, text).
+    hist_user: Option<(String, String)>,
+    segment: u64,
+    tools: HashMap<String, Tool>,
+    asks: HashMap<String, Ask>,
+    user_n: u64,
+    plans: u64,
+    /// Token totals across the chat's turns (from each `session/prompt` result) and the latest context fill.
+    totals: Tokens,
+    /// OpenCode's session cost (`usage_update.cost`, a running total) now and as last reported.
+    cost_now: f64,
+    cost_shown: f64,
+    /// A loaded session's first cost reading is its earlier turns' total: a baseline, not this turn's cost.
+    cost_baseline: bool,
+}
+
+impl Acp {
+    pub fn new(flavor: Flavor, opts: &ChatOptions, mcp: &[McpServer]) -> Self {
+        let names: Vec<String> = mcp.iter().map(|m| m.name.clone()).collect();
+        Acp {
+            flavor,
+            cwd: opts.cwd.clone(),
+            resume: opts.resume.clone(),
+            mcp: mcp.to_vec(),
+            policy: Policy::new(&opts.cwd, &names),
+            context: None,
+            want_model: opts.model.clone().filter(|m| !m.trim().is_empty()),
+            want_mode: opts.permission_mode.clone().filter(|m| flavor.modes().contains(&m.as_str())),
+            session: None,
+            model: String::new(),
+            mode: String::new(),
+            models: Vec::new(),
+            commands: Vec::new(),
+            context_window: None,
+            cli_version: None,
+            last_ready: None,
+            next_id: 0,
+            pending: HashMap::new(),
+            setup: 0,
+            queue: Vec::new(),
+            open_failed: false,
+            loading: false,
+            in_turn: false,
+            turn_started: None,
+            turns: 0,
+            text: None,
+            hist_user: None,
+            segment: 0,
+            tools: HashMap::new(),
+            asks: HashMap::new(),
+            user_n: 0,
+            plans: 0,
+            totals: Tokens::default(),
+            cost_now: 0.0,
+            cost_shown: 0.0,
+            cost_baseline: opts.resume.is_some(),
+        }
+    }
+
+    fn request(&mut self, method: &str, params: Value, kind: Req, o: &mut Out) {
+        self.next_id += 1;
+        o.write(&json!({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params}));
+        self.pending.insert(self.next_id, kind);
+    }
+
+    fn state(&self) -> ChatState {
+        if !self.asks.is_empty() {
+            ChatState::WaitingPermission
+        } else if self.in_turn || !self.queue.is_empty() {
+            ChatState::Working
+        } else {
+            ChatState::Idle
+        }
+    }
+
+    fn ready(&mut self, o: &mut Out) {
+        let Some(sid) = self.session.clone() else { return };
+        let r = ChatEventKind::Ready {
+            session_id: sid,
+            model: self.model.clone(),
+            cwd: self.cwd.clone(),
+            permission_mode: self.mode.clone(),
+            slash_commands: self.commands.iter().map(|c| SlashCommand { name: c.name.clone(), description: c.description.clone() }).collect(),
+            models: self.models.clone(),
+            agents: Vec::new(),
+            context_window: self.context_window,
+        };
+        if self.last_ready.as_ref() != Some(&r) {
+            self.last_ready = Some(r.clone());
+            o.ev(r);
+        }
+    }
+
+    fn mcp_servers(&self) -> Value {
+        Value::Array(
+            self.mcp
+                .iter()
+                .map(|m| json!({"name": m.name, "command": m.command, "args": m.args, "env": m.env.iter().map(|(k, v)| json!({"name": k, "value": v})).collect::<Vec<_>>()}))
+                .collect(),
+        )
+    }
+
+    fn open(&mut self, o: &mut Out) {
+        let mut p = json!({"cwd": self.cwd, "mcpServers": self.mcp_servers()});
+        if self.flavor == Flavor::Antigravity {
+            // agy's permission replies carry no message: what the policy refuses, and why, goes in its system prompt.
+            let text = crate::agent_context::join_prompts(Some(policy::AGENT_NOTE), self.context.as_deref()).unwrap_or_default();
+            p["_meta"] = json!({"antigravity": {"systemPrompt": {"append": text}}});
+        }
+        match self.resume.clone() {
+            Some(id) => {
+                p["sessionId"] = json!(id);
+                self.loading = true;
+                self.request("session/load", p, Req::Open, o);
+            }
+            None => self.request("session/new", p, Req::Open, o),
+        }
+    }
+
+    /// The session's models and mode from a `session/new` / `session/load` result or a `config_option_update`.
+    fn read_settings(&mut self, r: &Value) {
+        let opts = r["configOptions"].as_array();
+        let opt = |id: &str| opts.and_then(|a| a.iter().find(|c| c["id"] == id || c["category"] == id)).cloned();
+        if let Some(ms) = r["models"]["availableModels"].as_array() {
+            self.models = ms.iter().filter_map(|m| Some(ModelOption { id: m["modelId"].as_str()?.to_string(), label: m["name"].as_str().or(m["modelId"].as_str())?.to_string() })).collect();
+            if let Some(c) = r["models"]["currentModelId"].as_str() {
+                self.model = c.to_string();
+            }
+        } else if self.flavor == Flavor::OpenCode
+            && let Some(m) = opt("model")
+        {
+            // agy's config option names the base model only; its model ids are `models.availableModels`'.
+            let list: Vec<ModelOption> = m["options"].as_array().into_iter().flatten().filter_map(|x| Some(ModelOption { id: x["value"].as_str()?.to_string(), label: x["name"].as_str().or(x["value"].as_str())?.to_string() })).collect();
+            if !list.is_empty() {
+                self.models = list;
+            }
+            if let Some(c) = m["currentValue"].as_str() {
+                self.model = c.to_string();
+            }
+        }
+        if let Some(c) = r["modes"]["currentModeId"].as_str() {
+            self.mode = c.to_string();
+        } else if let Some(c) = opt("mode").and_then(|m| m["currentValue"].as_str().map(str::to_string)) {
+            self.mode = c;
+        }
+    }
+
+    /// The session is open: ready, then the launch's model and mode, then the prompts that waited.
+    fn opened(&mut self, o: &mut Out) {
+        self.ready(o);
+        let sid = self.session.clone().unwrap_or_default();
+        if let Some(m) = self.want_model.take().filter(|m| *m != self.model) {
+            self.setup += 1;
+            self.request("session/set_model", json!({"sessionId": sid, "modelId": m}), Req::Setup("set the model"), o);
+            self.model = m;
+            self.ready(o);
+        }
+        if let Some(m) = self.want_mode.take().filter(|m| *m != self.mode) {
+            self.setup += 1;
+            self.request("session/set_mode", json!({"sessionId": sid, "modeId": m}), Req::Setup("set the mode"), o);
+            self.mode = m;
+            self.ready(o);
+        }
+        self.next_prompt(o);
+        o.ev(ChatEventKind::State { state: self.state() });
+    }
+
+    /// Sends the next held prompt when the session is open, set up and idle.
+    fn next_prompt(&mut self, o: &mut Out) {
+        if self.session.is_none() || self.setup > 0 || self.in_turn || self.queue.is_empty() {
+            return;
+        }
+        let (_, _, blocks) = self.queue.remove(0);
+        let sid = self.session.clone().unwrap_or_default();
+        self.in_turn = true;
+        self.turns += 1;
+        self.segment = 0;
+        self.turn_started = Some(Instant::now());
+        self.request("session/prompt", json!({"sessionId": sid, "prompt": blocks}), Req::Prompt, o);
+    }
+
+    fn fail_open(&mut self, error: &str, o: &mut Out) {
+        if self.open_failed {
+            return;
+        }
+        self.open_failed = true;
+        self.loading = false;
+        let unsent = std::mem::take(&mut self.queue).into_iter().map(|(id, text, _)| UnsentPrompt { id, text }).collect();
+        let e = error.to_lowercase();
+        let reason = if e.contains("not found") || e.contains("no session") || e.contains("does not exist") { OpenFailure::NotFound } else { OpenFailure::Other };
+        if e.contains("auth") || e.contains("login") || e.contains("sign in") || e.contains("credential") {
+            o.ev(ChatEventKind::needs_terminal(self.flavor.login_hint()));
+        }
+        o.ev(ChatEventKind::OpenFailed { error: error.to_string(), reason, cli_version: self.cli_version.clone(), resumed: self.resume.is_some(), unsent });
+        self.in_turn = false;
+        o.ev(ChatEventKind::State { state: self.state() });
+        o.close = true;
+    }
+
+    /// The streaming assistant message is complete (a tool call, the other kind of chunk or the turn's end).
+    fn flush_text(&mut self, o: &mut Out) {
+        if let Some((id, text)) = self.text.take()
+            && !text.trim().is_empty()
+        {
+            o.ev(ChatEventKind::AssistantMessage { id, text, model: self.model.clone(), parent_tool_id: None });
+        }
+    }
+
+    fn flush_user(&mut self, o: &mut Out) {
+        if let Some((id, text)) = self.hist_user.take() {
+            let (t, attachments) = crate::attach::split_markers(&text);
+            o.ev(ChatEventKind::UserMessage { id, text: t, steer: false, note_id: None, attachments });
+        }
+    }
+
+    fn message_id(&mut self, u: &Value) -> String {
+        match u["messageId"].as_str() {
+            Some(m) => m.to_string(),
+            None => format!("{}-t{}-m{}", if self.loading { "h" } else { "a" }, self.turns, self.segment),
+        }
+    }
+
+    fn on_update(&mut self, u: &Value, o: &mut Out) {
+        let kind = u["sessionUpdate"].as_str().unwrap_or("");
+        if kind != "user_message_chunk" {
+            self.flush_user(o);
+        }
+        match kind {
+            "agent_message_chunk" => {
+                let text = chunk_text(&u["content"]);
+                if text.is_empty() {
+                    return;
+                }
+                let id = self.message_id(u);
+                if self.text.as_ref().is_some_and(|(t, _)| *t != id) {
+                    self.flush_text(o);
+                }
+                self.text.get_or_insert_with(|| (id.clone(), String::new())).1.push_str(&text);
+                if !self.loading {
+                    o.ev(ChatEventKind::TextDelta { message_id: id, text, parent_tool_id: None });
+                }
+            }
+            "agent_thought_chunk" => {
+                let text = chunk_text(&u["content"]);
+                if text.is_empty() || self.loading {
+                    return;
+                }
+                let id = format!("{}-thinking", self.message_id(u));
+                o.ev(ChatEventKind::ThinkingDelta { message_id: id, text, parent_tool_id: None });
+            }
+            "user_message_chunk" => {
+                // Live, the prompt was echoed when it was sent; replayed, it is the conversation's.
+                if !self.loading {
+                    return;
+                }
+                let text = chunk_text(&u["content"]);
+                let id = u["messageId"].as_str().map(str::to_string);
+                match &mut self.hist_user {
+                    Some((hid, t)) if id.as_ref().is_none_or(|i| i == hid) => t.push_str(&text),
+                    _ => {
+                        self.flush_text(o);
+                        self.flush_user(o);
+                        self.user_n += 1;
+                        self.hist_user = Some((id.unwrap_or_else(|| format!("h{}", self.user_n)), text));
+                    }
+                }
+            }
+            "tool_call" | "tool_call_update" => self.on_tool(u, o),
+            "plan" => {
+                self.flush_text(o);
+                self.plans += 1;
+                let id = format!("plan-{}-{}", self.turns, self.plans);
+                let plan: Vec<Value> = u["entries"].as_array().into_iter().flatten().map(|e| json!({"step": e["content"].as_str().unwrap_or(""), "status": e["status"].as_str().unwrap_or("pending")})).collect();
+                let n = plan.len();
+                o.ev(ChatEventKind::ToolStart { id: id.clone(), name: "update_plan".into(), summary: format!("update_plan · {n} steps"), input: json!({"plan": plan}), parent_tool_id: None });
+                o.ev(ChatEventKind::ToolEnd { id, ok: true, output: String::new(), artifact: None });
+            }
+            "available_commands_update" => {
+                self.commands = u["availableCommands"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| {
+                        Some(CommandInfo {
+                            name: c["name"].as_str()?.to_string(),
+                            description: c["description"].as_str().unwrap_or("").to_string(),
+                            argument_hint: c["input"]["hint"].as_str().unwrap_or("").to_string(),
+                            aliases: Vec::new(),
+                            kind: CommandKind::Command,
+                        })
+                    })
+                    .collect();
+                let before = self.last_ready.clone();
+                self.ready(o);
+                if self.last_ready != before {
+                    o.ev(ChatEventKind::Commands { commands: self.commands.clone() });
+                }
+            }
+            "current_mode_update" => {
+                if let Some(m) = u["currentModeId"].as_str() {
+                    self.mode = m.to_string();
+                    self.ready(o);
+                }
+            }
+            "config_option_update" => {
+                self.read_settings(&json!({"configOptions": u["configOptions"]}));
+                self.ready(o);
+            }
+            "usage_update" => {
+                if let Some(s) = u["size"].as_u64().filter(|s| *s > 0) {
+                    self.context_window = Some(s);
+                }
+                // OpenCode says 0 right after a cancel: not a context fill.
+                if let Some(used) = u["used"].as_u64().filter(|u| *u > 0) {
+                    self.totals.context = used;
+                    o.ev(ChatEventKind::Usage { model: self.model.clone(), tokens: self.totals.clone(), context_window: self.context_window });
+                }
+                if let Some(c) = u["cost"]["amount"].as_f64() {
+                    self.cost_now = c;
+                    if !self.in_turn || std::mem::take(&mut self.cost_baseline) {
+                        self.cost_shown = c;
+                    }
+                }
+                self.ready(o);
+            }
+            // `session_info_update` (a title), compaction and anything newer: nothing to show yet.
+            _ => {}
+        }
+    }
+
+    fn on_tool(&mut self, u: &Value, o: &mut Out) {
+        let Some(id) = u["toolCallId"].as_str().map(str::to_string) else { return };
+        self.flush_text(o);
+        self.segment += 1;
+        let t = self.tools.entry(id.clone()).or_default();
+        merge(&mut t.call, u);
+        let status = t.call["status"].as_str().unwrap_or("pending").to_string();
+        let done = matches!(status.as_str(), "completed" | "failed");
+        // OpenCode announces a call `pending` before its input is known: it is shown once it runs (or is asked about).
+        if !t.started && (status != "pending" || done || self.loading) {
+            self.start_tool(&id, o);
+        }
+        if done {
+            self.end_tool(&id, o);
+        }
+    }
+
+    fn start_tool(&mut self, id: &str, o: &mut Out) {
+        let flavor = self.flavor;
+        let Some(t) = self.tools.get_mut(id) else { return };
+        if t.started {
+            return;
+        }
+        t.started = true;
+        let (name, summary, input) = tool_view(flavor, &t.call);
+        o.ev(ChatEventKind::ToolStart { id: id.to_string(), name, summary, input, parent_tool_id: None });
+    }
+
+    fn end_tool(&mut self, id: &str, o: &mut Out) {
+        let Some(t) = self.tools.get_mut(id) else { return };
+        if t.ended {
+            return;
+        }
+        t.ended = true;
+        let ok = t.call["status"] == "completed";
+        o.ev(ChatEventKind::ToolEnd { id: id.to_string(), ok, output: clip(&tool_output(&t.call), MAX_OUTPUT), artifact: None });
+    }
+
+    fn on_response(&mut self, v: &Value, o: &mut Out) {
+        let Some(kind) = rpc_id(&v["id"]).and_then(|id| self.pending.remove(&id)) else { return };
+        if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
+            let msg = error_text(err);
+            match kind {
+                Req::Init | Req::Open => self.fail_open(&msg, o),
+                Req::Setup(what) => {
+                    o.ev(ChatEventKind::notice(NoticeLevel::Error, format!("{} couldn't {what}: {msg}", self.flavor.name())));
+                    self.setup = self.setup.saturating_sub(1);
+                    self.next_prompt(o);
+                }
+                Req::Prompt => {
+                    self.flush_text(o);
+                    o.ev(ChatEventKind::notice(NoticeLevel::Error, msg));
+                    self.end_turn(false, o);
+                }
+                Req::SetModel(m) => o.ev(ChatEventKind::notice(NoticeLevel::Error, format!("Could not switch to {m}: {msg}"))),
+                Req::SetMode(m) => o.ev(ChatEventKind::notice(NoticeLevel::Error, format!("Could not switch to {m} mode: {msg}"))),
+            }
+            o.ev(ChatEventKind::State { state: self.state() });
+            return;
+        }
+        let r = &v["result"];
+        match kind {
+            Req::Init => {
+                self.cli_version = r["agentInfo"]["version"].as_str().map(str::to_string);
+                self.open(o);
+            }
+            Req::Open => {
+                self.flush_user(o);
+                self.flush_text(o);
+                self.loading = false;
+                self.session = r["sessionId"].as_str().map(str::to_string).or(self.resume.clone());
+                self.read_settings(r);
+                self.opened(o);
+            }
+            Req::Setup(_) => {
+                self.setup = self.setup.saturating_sub(1);
+                self.next_prompt(o);
+            }
+            Req::Prompt => {
+                self.flush_text(o);
+                let u = &r["usage"];
+                if u.is_object() {
+                    let g = |k: &str| u[k].as_u64().unwrap_or(0);
+                    self.totals.input += g("inputTokens");
+                    self.totals.cached += g("cachedReadTokens");
+                    self.totals.output += g("outputTokens") + g("thoughtTokens");
+                    self.totals.turn_output = g("outputTokens") + g("thoughtTokens");
+                    if g("totalTokens") > 0 {
+                        o.ev(ChatEventKind::Usage { model: self.model.clone(), tokens: self.totals.clone(), context_window: self.context_window });
+                    }
+                }
+                let stop = r["stopReason"].as_str().unwrap_or("end_turn");
+                let note = match stop {
+                    "end_turn" | "cancelled" => None,
+                    "max_tokens" => Some("The model stopped: it reached its output token limit."),
+                    "max_turn_requests" => Some("The agent stopped: it reached its limit of model requests for one turn."),
+                    "refusal" => Some("The model refused to continue."),
+                    _ => Some("The turn ended for a reason coool doesn't know."),
+                };
+                if let Some(n) = note {
+                    o.ev(ChatEventKind::notice(NoticeLevel::Warn, n));
+                }
+                self.end_turn(stop == "end_turn", o);
+            }
+            Req::SetModel(m) => {
+                self.model = m;
+                self.context_window = None;
+                self.ready(o);
+            }
+            Req::SetMode(m) => {
+                self.mode = m;
+                self.ready(o);
+            }
+        }
+    }
+
+    fn end_turn(&mut self, ok: bool, o: &mut Out) {
+        self.in_turn = false;
+        // Calls the agent never closed (cancelled mid-step).
+        let open: Vec<String> = self.tools.iter().filter(|(_, t)| t.started && !t.ended).map(|(id, _)| id.clone()).collect();
+        for id in open {
+            if let Some(t) = self.tools.get_mut(&id) {
+                t.ended = true;
+            }
+            o.ev(ChatEventKind::ToolEnd { id, ok: false, output: "stopped".into(), artifact: None });
+        }
+        self.tools.clear();
+        self.cancel_asks(o);
+        let ms = self.turn_started.take().map(|t| t.elapsed().as_millis() as u64).unwrap_or(0);
+        o.ev(ChatEventKind::TurnEnd { duration_ms: ms, ok });
+        if self.cost_now > self.cost_shown + 1e-9 {
+            o.ev(ChatEventKind::Cost { usd: self.cost_now - self.cost_shown });
+        }
+        self.cost_shown = self.cost_now;
+        self.next_prompt(o);
+        o.ev(ChatEventKind::State { state: self.state() });
+    }
+
+    /// Questions still waiting are withdrawn (the turn ended or was stopped).
+    fn cancel_asks(&mut self, o: &mut Out) {
+        for (_, a) in self.asks.drain() {
+            o.write(&json!({"jsonrpc": "2.0", "id": a.id, "result": {"action": "cancel"}}));
+        }
+    }
+
+    fn on_server_request(&mut self, v: &Value, o: &mut Out) {
+        let id = v["id"].clone();
+        let p = &v["params"];
+        match v["method"].as_str().unwrap_or("") {
+            "session/request_permission" => {
+                // The call it is about is shown first (OpenCode asks while the call is still `pending`).
+                if let Some(tid) = p["toolCall"]["toolCallId"].as_str() {
+                    let tid = tid.to_string();
+                    self.flush_text(o);
+                    let t = self.tools.entry(tid.clone()).or_default();
+                    let mut tc = p["toolCall"].clone();
+                    if let Some(m) = tc.as_object_mut() {
+                        m.remove("status");
+                    }
+                    merge(&mut t.call, &tc);
+                    self.start_tool(&tid, o);
+                }
+                let d = policy::decide(self.flavor, p, &self.policy);
+                let outcome = match &d.option_id {
+                    Some(opt) => json!({"outcome": "selected", "optionId": opt}),
+                    None => json!({"outcome": "cancelled"}),
+                };
+                o.write(&json!({"jsonrpc": "2.0", "id": id, "result": {"outcome": outcome}}));
+                let level = if d.verdict == Verdict::Allow { NoticeLevel::Info } else { NoticeLevel::Warn };
+                o.ev(ChatEventKind::notice(level, d.line));
+            }
+            "elicitation/create" if p["mode"].as_str().is_none_or(|m| m == "form") => {
+                let (questions, props) = elicitation_questions(p);
+                let rid = match &id {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                self.flush_text(o);
+                self.asks.insert(rid.clone(), Ask { id, props });
+                o.ev(ChatEventKind::Question { request_id: rid, questions });
+                o.ev(ChatEventKind::State { state: self.state() });
+            }
+            "elicitation/create" => {
+                o.write(&json!({"jsonrpc": "2.0", "id": id, "result": {"action": "decline"}}));
+                let url = p["url"].as_str().unwrap_or("");
+                o.ev(ChatEventKind::needs_terminal(format!("{} asked to open a page this chat can't show ({url}); continue in the terminal", self.flavor.name())));
+            }
+            m => {
+                // `fs/*` and `terminal/*`: coool declared neither, so the agent uses its own tools; anything else is new.
+                o.write(&json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("{m} is not offered by coool")}}));
+            }
+        }
+    }
+
+    fn prompt_blocks(text: &str, atts: &[crate::attach::Attachment]) -> Result<Value> {
+        if atts.is_empty() {
+            return Ok(json!([{"type": "text", "text": text}]));
+        }
+        // Claude's blocks (images, then the text with its attachment markers) in ACP's shape.
+        let dir = crate::attach::store_dir().context("no folder for attachments")?;
+        let blocks = crate::attach::claude_content(&dir, text, atts)?;
+        Ok(Value::Array(
+            blocks
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|b| if b["type"] == "image" { json!({"type": "image", "mimeType": b["source"]["media_type"], "data": b["source"]["data"]}) } else { b.clone() })
+                .collect(),
+        ))
+    }
+}
+
+/// A JSON-RPC id coool sent (a number; echoed as a string by some agents).
+fn rpc_id(v: &Value) -> Option<u64> {
+    v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+}
+
+fn error_text(err: &Value) -> String {
+    let msg = err["message"].as_str().unwrap_or("unknown error").to_string();
+    // OpenCode puts the provider's own words in `data` (`{message}` or a string).
+    let detail = err["data"]["message"].as_str().or(err["data"]["safeMessage"].as_str()).or(err["data"].as_str()).filter(|d| !d.is_empty() && !msg.contains(*d));
+    match detail {
+        Some(d) => format!("{msg}: {d}"),
+        None => msg,
+    }
+}
+
+/// The text of a content chunk (`{type: text, text}`; a resource link or image is named).
+fn chunk_text(c: &Value) -> String {
+    match c["type"].as_str() {
+        Some("text") => c["text"].as_str().unwrap_or("").to_string(),
+        Some("resource_link") => format!("[{}]", c["name"].as_str().or(c["uri"].as_str()).unwrap_or("link")),
+        Some("resource") => c["resource"]["text"].as_str().unwrap_or("").to_string(),
+        Some("image") => "[image]".into(),
+        _ => String::new(),
+    }
+}
+
+/// `update`'s non-null fields over `into` (ACP: an omitted or null field keeps the earlier value).
+fn merge(into: &mut Value, update: &Value) {
+    if !into.is_object() {
+        *into = json!({});
+    }
+    let (Some(dst), Some(src)) = (into.as_object_mut(), update.as_object()) else { return };
+    for (k, v) in src {
+        if !v.is_null() && k != "sessionUpdate" {
+            dst.insert(k.clone(), v.clone());
+        }
+    }
+}
+
+/// (name, summary, input) for a tool call, in the vocabulary the UI renders for Claude Code: `Read {file_path}`,
+/// `Edit {file_path, old_string, new_string}`, `Write {file_path, content}`, `Bash {command}`, `Grep {pattern}`,
+/// `WebFetch {url}`, `WebSearch {query}`, `Task {description}`; anything else by its own name.
+fn tool_view(flavor: Flavor, tc: &Value) -> (String, String, Value) {
+    let raw = &tc["rawInput"];
+    let title = tc["title"].as_str().unwrap_or("");
+    let name = tc["name"].as_str().unwrap_or("");
+    let kind = tc["kind"].as_str().unwrap_or("other");
+    let first_path = || policy::call_paths(tc, true).into_iter().next();
+    let pick = |ks: &[&str]| ks.iter().find_map(|k| raw[*k].as_str().filter(|s| !s.is_empty()).map(str::to_string));
+    let (n, input) = match kind {
+        "read" => ("Read", json!({"file_path": first_path().unwrap_or_else(|| title.to_string())})),
+        "edit" | "delete" | "move" => {
+            let diff = tc["content"].as_array().and_then(|a| a.iter().find(|c| c["type"] == "diff")).cloned();
+            let path = diff.as_ref().and_then(|d| d["path"].as_str().map(str::to_string)).or_else(first_path).unwrap_or_else(|| title.to_string());
+            match diff {
+                Some(d) if d["oldText"].as_str().is_none_or(str::is_empty) => ("Write", json!({"file_path": path, "content": d["newText"]})),
+                Some(d) => ("Edit", json!({"file_path": path, "old_string": d["oldText"], "new_string": d["newText"]})),
+                None => {
+                    let content = pick(&["content", "Content", "CodeContent"]);
+                    match content {
+                        Some(c) if matches!(name, "write_file" | "write_to_file" | "write") => ("Write", json!({"file_path": path, "content": c})),
+                        _ => ("Edit", json!({"file_path": path})),
+                    }
+                }
+            }
+        }
+        "execute" => ("Bash", json!({"command": policy::call_command(flavor, tc).unwrap_or_else(|| title.to_string())})),
+        "search" => ("Grep", json!({"pattern": pick(&["pattern", "Pattern", "query", "Query"]).unwrap_or_else(|| title.to_string()), "path": first_path()})),
+        "fetch" => match pick(&["url", "Url", "URL"]) {
+            Some(u) => ("WebFetch", json!({"url": u})),
+            None => ("WebSearch", json!({"query": pick(&["query", "Query"]).unwrap_or_else(|| title.to_string())})),
+        },
+        "think" if title.eq_ignore_ascii_case("task") || name.is_empty() => ("Task", json!({"description": pick(&["description", "prompt"]).unwrap_or_else(|| title.to_string())})),
+        _ => {
+            let n = if name.is_empty() { title } else { name };
+            let n = if n.is_empty() { "tool" } else { n };
+            let summary = if !title.is_empty() && title != n { format!("{n} · {}", crate::util::one_line(title, 140)) } else { crate::util::tool_summary(n, raw) };
+            return (n.to_string(), summary, if raw.is_null() { json!({}) } else { raw.clone() });
+        }
+    };
+    (n.to_string(), crate::util::tool_summary(n, &input), input)
+}
+
+/// What a finished call printed: its text content, else `rawOutput` (a string, `{output}` or `{error}`), else the
+/// files its diffs changed.
+fn tool_output(tc: &Value) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut diffs: Vec<String> = Vec::new();
+    for c in tc["content"].as_array().into_iter().flatten() {
+        match c["type"].as_str() {
+            Some("content") => {
+                let t = chunk_text(&c["content"]);
+                if !t.is_empty() {
+                    parts.push(t);
+                }
+            }
+            Some("diff") => diffs.push(c["path"].as_str().unwrap_or("").to_string()),
+            _ => {}
+        }
+    }
+    if parts.is_empty() {
+        let r = &tc["rawOutput"];
+        if let Some(s) = r.as_str().or(r["output"].as_str()).or(r["error"].as_str()) {
+            parts.push(s.to_string());
+        }
+    }
+    if parts.is_empty() {
+        parts = diffs;
+    }
+    parts.join("\n")
+}
+
+/// An `elicitation/create` form as questions: one per property, in order (choices from `enum` / `oneOf` / a
+/// multi-select's items; yes/no for a boolean; free text otherwise). Returns the questions and (key, schema) pairs.
+fn elicitation_questions(p: &Value) -> (Vec<Question>, Vec<(String, Value)>) {
+    let message = p["message"].as_str().unwrap_or("").to_string();
+    let props: Vec<(String, Value)> = p["requestedSchema"]["properties"].as_object().map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
+    if props.is_empty() {
+        let q = Question { id: "_".into(), header: String::new(), question: message, options: Vec::new(), multi_select: false, allow_other: true, secret: false };
+        return (vec![q], Vec::new());
+    }
+    let single = props.len() == 1;
+    let qs = props
+        .iter()
+        .map(|(k, s)| {
+            let (options, multi) = choices(s);
+            let desc = s["description"].as_str().unwrap_or("");
+            let question = if single && !message.is_empty() {
+                if desc.is_empty() { message.clone() } else { format!("{message}\n\n{desc}") }
+            } else if !desc.is_empty() {
+                desc.to_string()
+            } else {
+                s["title"].as_str().unwrap_or(k).to_string()
+            };
+            Question {
+                id: k.clone(),
+                header: s["title"].as_str().unwrap_or(k).to_string(),
+                question,
+                allow_other: options.is_empty(),
+                options,
+                multi_select: multi,
+                secret: false,
+            }
+        })
+        .collect();
+    (qs, props)
+}
+
+/// A property's choices as options (label = the title, else the value) and whether several may be picked.
+fn choices(s: &Value) -> (Vec<QuestionOption>, bool) {
+    let titled = |a: &Value| -> Vec<QuestionOption> { a.as_array().into_iter().flatten().filter_map(|o| Some(QuestionOption { label: o["title"].as_str().or(o["const"].as_str())?.to_string(), description: String::new() })).collect() };
+    let plain = |a: &Value| -> Vec<QuestionOption> { a.as_array().into_iter().flatten().filter_map(|o| Some(QuestionOption { label: o.as_str()?.to_string(), description: String::new() })).collect() };
+    match s["type"].as_str() {
+        Some("array") => {
+            let it = &s["items"];
+            (if it["enum"].is_array() { plain(&it["enum"]) } else { titled(&it["anyOf"]) }, true)
+        }
+        Some("boolean") => (vec![QuestionOption { label: "Yes".into(), description: String::new() }, QuestionOption { label: "No".into(), description: String::new() }], false),
+        _ if s["enum"].is_array() => (plain(&s["enum"]), false),
+        _ if s["oneOf"].is_array() => (titled(&s["oneOf"]), false),
+        _ => (Vec::new(), false),
+    }
+}
+
+/// One answer as the property's value (a choice's label back to its `const`; numbers parsed).
+fn answer_value(s: &Value, picked: &[String]) -> Option<Value> {
+    let unlabel = |list: &Value, label: &str| -> Value {
+        list.as_array().into_iter().flatten().find(|o| o["title"].as_str() == Some(label)).map(|o| o["const"].clone()).unwrap_or_else(|| json!(label))
+    };
+    let first = picked.first()?.clone();
+    Some(match s["type"].as_str() {
+        Some("array") => Value::Array(picked.iter().map(|p| unlabel(&s["items"]["anyOf"], p)).collect()),
+        Some("boolean") => json!(matches!(first.to_lowercase().as_str(), "yes" | "true" | "y")),
+        Some("integer") => json!(first.trim().parse::<i64>().ok()?),
+        Some("number") => json!(first.trim().parse::<f64>().ok()?),
+        _ if s["oneOf"].is_array() => unlabel(&s["oneOf"], &first),
+        _ => json!(picked.join(", ")),
+    })
+}
+
+impl Backend for Acp {
+    fn start(&mut self, o: &mut Out) {
+        let caps = json!({"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false, "elicitation": {"form": {}}});
+        let info = json!({"name": crate::origin::CLIENT_NAME, "title": "coool", "version": env!("CARGO_PKG_VERSION")});
+        self.request("initialize", json!({"protocolVersion": 1, "clientCapabilities": caps, "clientInfo": info}), Req::Init, o);
+    }
+
+    fn on_line(&mut self, line: &str, o: &mut Out) {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { return };
+        let has_id = v.get("id").is_some_and(|i| !i.is_null());
+        let method = v.get("method").and_then(|m| m.as_str());
+        match (has_id, method) {
+            (true, Some(_)) => self.on_server_request(&v, o),
+            (true, None) => self.on_response(&v, o),
+            (false, Some("session/update")) => {
+                let p = &v["params"];
+                if self.session.as_deref().is_none_or(|s| p["sessionId"].as_str().is_none_or(|x| x == s)) {
+                    self.on_update(&p["update"], o);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn send(&mut self, text: &str, atts: &[crate::attach::Attachment], o: &mut Out) -> Result<()> {
+        if self.open_failed {
+            bail!(OPEN_FAILED_SEND);
+        }
+        let blocks = Self::prompt_blocks(text, atts)?;
+        self.user_n += 1;
+        let id = format!("u{}", self.user_n);
+        o.ev(ChatEventKind::UserMessage { id: id.clone(), text: text.to_string(), steer: false, note_id: None, attachments: atts.to_vec() });
+        // ACP runs one prompt at a time: a prompt sent mid-turn goes when the turn ends.
+        self.queue.push((id, crate::attach::with_markers(text, atts), blocks));
+        self.next_prompt(o);
+        o.ev(ChatEventKind::State { state: self.state() });
+        Ok(())
+    }
+
+    fn interrupt(&mut self, o: &mut Out) -> Result<()> {
+        self.queue.clear();
+        if self.in_turn
+            && let Some(sid) = self.session.clone()
+        {
+            // The spec: questions pending when the turn is cancelled are answered `cancel`; the prompt's answer
+            // (stopReason `cancelled`) then ends the turn.
+            self.cancel_asks(o);
+            o.write(&json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}}));
+        }
+        o.ev(ChatEventKind::State { state: self.state() });
+        Ok(())
+    }
+
+    fn set_model(&mut self, model: &str, o: &mut Out) -> Result<()> {
+        let model = model.trim();
+        if model.is_empty() {
+            bail!("empty model");
+        }
+        match self.session.clone() {
+            Some(sid) => self.request("session/set_model", json!({"sessionId": sid, "modelId": model}), Req::SetModel(model.to_string()), o),
+            None => self.want_model = Some(model.to_string()),
+        }
+        Ok(())
+    }
+
+    fn set_permission_mode(&mut self, mode: &str, o: &mut Out) -> Result<()> {
+        if !self.flavor.modes().contains(&mode) {
+            bail!("unknown {} mode `{mode}` ({})", self.flavor.name(), self.flavor.modes().join(", "));
+        }
+        match self.session.clone() {
+            Some(sid) => self.request("session/set_mode", json!({"sessionId": sid, "modeId": mode}), Req::SetMode(mode.to_string()), o),
+            None => self.want_mode = Some(mode.to_string()),
+        }
+        Ok(())
+    }
+
+    /// Only questions wait for the person (approvals are coool's policy): `allow: false` declines one.
+    fn respond_permission(&mut self, request_id: &str, allow: bool, _always: bool, o: &mut Out) -> Result<()> {
+        let Some(a) = self.asks.remove(request_id) else { bail!("no pending request {request_id}") };
+        let result = if allow { json!({"action": "accept", "content": {}}) } else { json!({"action": "decline"}) };
+        o.write(&json!({"jsonrpc": "2.0", "id": a.id, "result": result}));
+        o.ev(ChatEventKind::State { state: self.state() });
+        Ok(())
+    }
+
+    fn respond_question(&mut self, request_id: &str, answers: &[Vec<String>], o: &mut Out) -> Result<()> {
+        let Some(a) = self.asks.get(request_id) else { bail!("no pending question {request_id}") };
+        let mut content = serde_json::Map::new();
+        for ((key, schema), ans) in a.props.iter().zip(answers) {
+            let picked: Vec<String> = ans.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            if let Some(v) = answer_value(schema, &picked) {
+                content.insert(key.clone(), v);
+            }
+        }
+        let freeform = a.props.is_empty() && answers.first().is_some_and(|x| x.iter().any(|s| !s.trim().is_empty()));
+        if content.is_empty() && !freeform {
+            bail!("answer at least one question, or decline");
+        }
+        let a = self.asks.remove(request_id).expect("checked");
+        o.write(&json!({"jsonrpc": "2.0", "id": a.id, "result": {"action": "accept", "content": content}}));
+        o.ev(ChatEventKind::State { state: self.state() });
+        Ok(())
+    }
+
+    fn on_exit(&mut self, o: &mut Out) {
+        if self.session.is_none() && !self.open_failed {
+            self.open_failed = true;
+            let unsent = std::mem::take(&mut self.queue).into_iter().map(|(id, text, _)| UnsentPrompt { id, text }).collect();
+            o.ev(ChatEventKind::OpenFailed { error: String::new(), reason: OpenFailure::Exited, cli_version: self.cli_version.clone(), resumed: self.resume.is_some(), unsent });
+        }
+        self.flush_text(o);
+        self.asks.clear();
+        self.queue.clear();
+        self.pending.clear();
+        if self.in_turn {
+            self.in_turn = false;
+            o.ev(ChatEventKind::TurnEnd { duration_ms: 0, ok: false });
+        }
+    }
+}

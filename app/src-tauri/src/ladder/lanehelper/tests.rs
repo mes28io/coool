@@ -42,6 +42,7 @@ fn inputs() -> Inputs {
         load: budget::Load { cores: 10, load1: 1.0, ..Default::default() },
         running: 0,
         reserve: 10.0,
+        caps: Default::default(),
     }
 }
 

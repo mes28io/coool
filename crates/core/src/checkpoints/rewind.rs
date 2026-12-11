@@ -18,17 +18,25 @@
 //! cut); [`apply`] plans again from a fresh snapshot and does nothing unless the token is the same (else it hands
 //! back the new plan to confirm). Each path is touched only while it still holds what the plan saw: checked when it is
 //! reached, and again right before the new file replaces it (the same file, the same bytes), the replacement
-//! itself an atomic swap that is put back if the file changed in between ([`Step`]).
+//! itself an atomic swap that is put back if the file changed in between ([`Step`]). Every look and write goes through
+//! the file's folder held open ([`Dir`]: never through a link, wherever that folder is moved), a file is moved to the
+//! Trash only after it was renamed to its held name and checked there, and a file coool didn't make is never removed
+//! (a save caught by a swap-back is kept beside it as `<name>.coool-recovered-<time>`). A file put back keeps its
+//! owner, mode bits, extended attributes and ACL.
 //!
 //! **Undo.** The caller snapshots the folder first (kind `rewind`) and records the paths it is about to change before
 //! the first one is touched, then what it really did to each ([`Restored::outcome`]). [`undo`] puts back only the
 //! paths the rewind wrote or moved to the Trash, each only while it still holds what the rewind left there; a path
 //! changed since is left and named.
 
-use super::{Delta, GitErr, Kind, Repo, Snap, blob, diff_trees, entries, git, list, match_turns, omitted_of, repo_of, tree_of};
+use super::{Delta, GitErr, Kind, Repo, Sandbox, Snap, TurnAt, blob, diff_trees, entries, list, match_turns, omitted_of, repo_of, tree_of};
 use crate::changes::{self, FileChange, HunkView, RewoundPath, Trash, diff};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -53,6 +61,10 @@ pub struct PlanFile {
     /// Its (mode, blob) in the now-snapshot (None: not there): what the path must still hold when it is touched.
     #[serde(skip)]
     pub now_id: Option<(String, String)>,
+    /// How it would be written: its conversion attributes (`text`, `eol`, `crlf`, `working-tree-encoding`, `ident`,
+    /// `filter`) and the line-ending settings, as the plan read them. In the token: a change asks again.
+    #[serde(skip)]
+    pub conv: String,
 }
 
 /// What to do with a path, before looking at its content.
@@ -142,38 +154,6 @@ fn in_other_repo(repo: &Repo, git_path: &str) -> bool {
 
 // ------------------------------------------------------------------------------------------------ the sandbox
 
-/// Git LFS's filter, as coool runs it (never the repository's own `filter.lfs.*` settings).
-const LFS_CONFIG: &[(&str, &str)] = &[("filter.lfs.process", "git-lfs filter-process"), ("filter.lfs.smudge", "git-lfs smudge -- %f"), ("filter.lfs.clean", "git-lfs clean -- %f"), ("filter.lfs.required", "true")];
-
-/// A git folder of coool's own for a rewind's content conversions (removed when dropped): the repository's objects
-/// through `objects/info/alternates`, a copy of its `info/attributes` and of the person's attributes file taken when
-/// it is made, no hooks, and of the repository's settings only the line-ending ones (values, never commands). Every
-/// call names the tree whose `.gitattributes` apply (`--attr-source`), so what a path is converted with is fixed by
-/// that tree and the copies, and can't change between the check ([`Sandbox::filter`]) and the conversion.
-pub struct Sandbox {
-    dir: PathBuf,
-    /// `-c` settings for every call.
-    config: Vec<String>,
-    /// `git-lfs` is installed (on the PATH).
-    lfs: bool,
-}
-
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
-/// `program` is an executable file on the PATH (looked up, never run).
-fn on_path(program: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|p| {
-        std::env::split_paths(&p).any(|d| {
-            let f = d.join(program);
-            std::fs::metadata(&f).is_ok_and(|m| m.is_file() && std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0)
-        })
-    })
-}
-
 /// What a path's attributes say about converting it ([`Sandbox::filter`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Filter {
@@ -186,61 +166,12 @@ pub enum Filter {
 }
 
 impl Sandbox {
-    pub fn new(repo: &Repo) -> Result<Sandbox, String> {
-        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("coool-rewind-{}-{}-{n}.git", std::process::id(), changes::now_ms()));
-        let sb = Sandbox { dir, config: Vec::new(), lfs: on_path("git-lfs") };
-        let fail = |e: std::io::Error| format!("coool couldn't prepare its own git folder for the rewind ({e})");
-        for d in ["objects/info", "refs", "info"] {
-            std::fs::create_dir_all(sb.dir.join(d)).map_err(fail)?;
-        }
-        std::fs::write(sb.dir.join("HEAD"), "ref: refs/heads/coool\n").map_err(fail)?;
-        // Read once, as values: the object format, and the line-ending settings a checkout would use.
-        let get = |k: &str| git(&repo.top, &["config", "--get", k], &[], None, soon()).ok().map(|o| String::from_utf8_lossy(&o).trim().to_string()).filter(|v| !v.is_empty());
-        let mut cfg = String::from("[core]\n\trepositoryformatversion = 1\n\tbare = true\n");
-        if let Some(f) = get("extensions.objectformat").filter(|f| f.chars().all(|c| c.is_ascii_alphanumeric())) {
-            cfg.push_str(&format!("[extensions]\n\tobjectformat = {f}\n"));
-        }
-        std::fs::write(sb.dir.join("config"), cfg).map_err(fail)?;
-        let objects = repo.common.join("objects");
-        std::fs::write(sb.dir.join("objects/info/alternates"), format!("{}\n", objects.display())).map_err(fail)?;
-        if let Ok(a) = std::fs::read(repo.common.join("info/attributes")) {
-            std::fs::write(sb.dir.join("info/attributes"), a).map_err(fail)?;
-        }
-        let mut sb = sb;
-        let global = git(&repo.top, &["config", "--path", "--get", "core.attributesFile"], &[], None, soon())
-            .ok()
-            .map(|o| PathBuf::from(String::from_utf8_lossy(&o).trim()))
-            .filter(|p| !p.as_os_str().is_empty())
-            .or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| dirs::home_dir().map(|h| h.join(".config"))).map(|c| c.join("git/attributes")));
-        let attrs = sb.dir.join("global-attributes");
-        let _ = std::fs::write(&attrs, global.and_then(|g| std::fs::read(g).ok()).unwrap_or_default());
-        sb.config.push(format!("core.attributesFile={}", attrs.display()));
-        for k in ["core.autocrlf", "core.eol", "core.checkRoundtripEncoding"] {
-            if let Some(v) = get(k).filter(|v| v.len() < 200 && !v.contains(['\n', '\0'])) {
-                sb.config.push(format!("{k}={v}"));
-            }
-        }
-        for (k, v) in LFS_CONFIG {
-            sb.config.push(format!("{k}={v}"));
-        }
-        sb.config.push(format!("lfs.storage={}", repo.common.join("lfs").display()));
-        Ok(sb)
-    }
-
     /// git in the sandbox, attributes from `tree`.
     fn git(&self, tree: &str, args: &[&str], input: Option<Vec<u8>>) -> Result<Vec<u8>, GitErr> {
-        let mut a: Vec<String> = Vec::new();
-        for c in &self.config {
-            a.push("-c".into());
-            a.push(c.clone());
-        }
-        a.push(format!("--attr-source={tree}"));
+        let mut a = vec![format!("--attr-source={tree}")];
         a.extend(args.iter().map(|s| s.to_string()));
         let a: Vec<&str> = a.iter().map(String::as_str).collect();
-        let d = self.dir.to_string_lossy().into_owned();
-        git(&self.dir, &a, &[("GIT_DIR", d.as_str()), ("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_ATTR_NOSYSTEM", "1"), ("GIT_LITERAL_PATHSPECS", "1")], input, soon())
+        self.run(&self.dir, &[], &a, &[("GIT_LITERAL_PATHSPECS", "1")], input, soon())
     }
 
     /// The `filter` attribute of each of `paths` as `tree`'s `.gitattributes` (and the copies) give it.
@@ -267,6 +198,30 @@ impl Sandbox {
                     )),
                 };
                 out.insert(p.to_string(), f);
+            }
+        }
+        Ok(out)
+    }
+
+    /// How each of `paths` would be converted, as one string per path: its conversion attributes from `tree` (and
+    /// the copies) and the line-ending settings.
+    pub fn conversions(&self, tree: &str, paths: &[&str]) -> Result<HashMap<String, String>, GitErr> {
+        let settings: Vec<&str> = self.config.iter().filter(|c| c.starts_with("core.autocrlf=") || c.starts_with("core.eol=") || c.starts_with("core.checkroundtripencoding=")).map(String::as_str).collect();
+        let settings = settings.join(",");
+        let mut out: HashMap<String, String> = HashMap::new();
+        for chunk in paths.chunks(500) {
+            let mut input = Vec::new();
+            for p in chunk {
+                input.extend_from_slice(p.as_bytes());
+                input.push(0);
+            }
+            let o = self.git(tree, &["check-attr", "-z", "--stdin", "text", "eol", "crlf", "working-tree-encoding", "ident", "filter"], Some(input))?;
+            let parts: Vec<&[u8]> = o.split(|&b| b == 0).collect();
+            for t in parts.chunks(3) {
+                let [p, a, v] = t else { continue };
+                let Ok(p) = std::str::from_utf8(p) else { continue };
+                let e = out.entry(p.to_string()).or_insert_with(|| settings.clone());
+                e.push_str(&format!("|{}={}", String::from_utf8_lossy(a), String::from_utf8_lossy(v)));
             }
         }
         Ok(out)
@@ -335,6 +290,7 @@ pub fn plan(repo: &Repo, then: &str, now_tree: &str, later: &[&str], outside: &[
     let now_modes = entries(repo, now_tree, &paths)?;
     let sb = Sandbox::new(repo).map_err(GitErr::Failed)?;
     let filters = sb.filters(then_tree, &paths)?;
+    let convs = sb.conversions(then_tree, &paths)?;
     let mut files = Vec::new();
     for d in &deltas {
         let abs = repo.abs(&d.path);
@@ -377,7 +333,7 @@ pub fn plan(repo: &Repo, then: &str, now_tree: &str, later: &[&str], outside: &[
             Act::Leave(w) => ("leave", Some(w)),
         };
         let now_id = now_modes.get(&d.path).filter(|_| good).cloned();
-        files.push(PlanFile { rel: rel_to(repo, &d.path), git_path: d.path.clone(), action, added, removed, binary, outside: good && out_set.contains(&d.path), why, now_id });
+        files.push(PlanFile { rel: rel_to(repo, &d.path), git_path: d.path.clone(), action, added, removed, binary, outside: good && out_set.contains(&d.path), why, now_id, conv: convs.get(&d.path).cloned().unwrap_or_default() });
     }
     files.sort_by(|a, b| (a.action == "leave").cmp(&(b.action == "leave")).then(a.rel.cmp(&b.rel)));
     Ok(files)
@@ -388,16 +344,39 @@ pub fn plan(repo: &Repo, then: &str, now_tree: &str, later: &[&str], outside: &[
 /// cut, whether only the files go back). Keyed with this launch's secret ([`crate::util::keyed_hash`]): only this run
 /// of coool can make one, and two plans with the same token do the same thing to the same contents.
 pub fn plan_token(then: &str, files: &[PlanFile], context: &str) -> String {
-    let mut lines: Vec<String> = files
+    // Every field is length-prefixed: no two different plans give the same bytes, whatever a name holds (a tab, a line
+    // break).
+    fn field(out: &mut Vec<u8>, b: &[u8]) {
+        out.extend_from_slice(format!("{}:", b.len()).as_bytes());
+        out.extend_from_slice(b);
+        out.push(b';');
+    }
+    let mut records: Vec<Vec<u8>> = files
         .iter()
         .map(|f| {
-            let mark = if f.outside { "outside" } else { "-" };
-            if f.action == "leave" { format!("leave\t{}\t{mark}", f.git_path) } else { format!("{}\t{}\t{}\t{mark}", f.action, f.git_path, f.now_id.as_ref().map_or("-".to_string(), |(m, id)| format!("{m} {id}"))) }
+            let mut r = Vec::new();
+            field(&mut r, f.action.as_bytes());
+            field(&mut r, f.git_path.as_bytes());
+            field(&mut r, if f.outside { b"outside" } else { b"-" });
+            if f.action != "leave" {
+                let (m, id) = f.now_id.as_ref().map_or(("-", "-"), |(m, id)| (m.as_str(), id.as_str()));
+                field(&mut r, m.as_bytes());
+                field(&mut r, id.as_bytes());
+                field(&mut r, f.conv.as_bytes());
+            }
+            r
         })
         .collect();
-    lines.sort();
-    let msg = format!("coool rewind plan\0{then}\0{context}\0{}\0{}", files.len(), lines.join("\n"));
-    crate::util::keyed_hash(msg.as_bytes())
+    records.sort();
+    let mut msg = Vec::new();
+    field(&mut msg, b"coool rewind plan v2");
+    field(&mut msg, then.as_bytes());
+    field(&mut msg, context.as_bytes());
+    field(&mut msg, files.len().to_string().as_bytes());
+    for r in &records {
+        field(&mut msg, r);
+    }
+    crate::util::keyed_hash(&msg)
 }
 
 fn soon() -> Instant {
@@ -417,6 +396,8 @@ pub(super) struct Seen {
     bytes: Vec<u8>,
     exec: bool,
     mode: u32,
+    uid: u32,
+    gid: u32,
 }
 
 /// What a path holds on disk.
@@ -428,36 +409,345 @@ pub(super) enum Disk {
     Other,
 }
 
-fn stamp(m: &std::fs::Metadata) -> (u64, u64, u64, (i64, i64), (i64, i64)) {
-    use std::os::unix::fs::MetadataExt;
-    (m.dev(), m.ino(), m.size(), (m.mtime(), m.mtime_nsec()), (m.ctime(), m.ctime_nsec()))
+fn cstr(name: &OsStr) -> std::io::Result<std::ffi::CString> {
+    std::ffi::CString::new(name.as_bytes()).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))
 }
 
-/// Reads `p`: a regular file's bytes, with its metadata unchanged across the read (else it is being written: Other).
-pub(super) fn read_disk(p: &Path) -> Disk {
-    use std::os::unix::fs::PermissionsExt;
-    let m0 = match std::fs::symlink_metadata(p) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Disk::Absent,
-        Ok(m) if m.file_type().is_file() => m,
-        _ => return Disk::Other,
-    };
-    let Ok(bytes) = std::fs::read(p) else { return Disk::Other };
-    let Ok(m1) = std::fs::symlink_metadata(p) else { return Disk::Other };
-    let (s0, s1) = (stamp(&m0), stamp(&m1));
-    if s0 != s1 || s0.2 != bytes.len() as u64 {
-        return Disk::Other;
+fn errno<T: Default + PartialEq>(r: T, bad: T) -> std::io::Result<T> {
+    if r == bad { Err(std::io::Error::last_os_error()) } else { Ok(r) }
+}
+
+fn fstat(fd: RawFd) -> std::io::Result<libc::stat> {
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: a live descriptor and a stat buffer of the right size.
+    errno(unsafe { libc::fstat(fd, &mut st) }, -1)?;
+    Ok(st)
+}
+
+/// A folder of the chat's held open: every look and write in it goes through this descriptor (`openat`,
+/// `renameatx_np`…), so a folder on the way replaced by a link after it was opened can't send a write elsewhere.
+pub(super) struct Dir {
+    fd: OwnedFd,
+}
+
+/// The name a file waits under, in its own folder, while it goes to the Trash (fixed, so coool can find it after a
+/// crash: [`undo`] looks for it).
+pub(super) fn held_name(name: &OsStr) -> std::ffi::OsString {
+    use sha2::Digest;
+    let h = sha2::Sha256::digest(name.as_bytes());
+    let hex: String = h.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    std::ffi::OsString::from(format!(".coool-held-{hex}"))
+}
+
+impl Dir {
+    /// `root` (the chat's folder), then each folder of `rel` below it, never through a link. `create`: makes the
+    /// missing ones (with the person's umask).
+    pub(super) fn open(root: &Path, rel: &Path, create: bool) -> std::io::Result<Dir> {
+        let r = cstr(root.as_os_str())?;
+        // SAFETY: a NUL-terminated path.
+        let fd = errno(unsafe { libc::open(r.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) }, -1)?;
+        // SAFETY: a descriptor just opened, owned from here.
+        let mut dir = Dir { fd: unsafe { OwnedFd::from_raw_fd(fd) } };
+        for c in rel.components() {
+            let std::path::Component::Normal(c) = c else { return Err(std::io::Error::other("the path has '..' or a root in it")) };
+            dir = match dir.sub(c) {
+                Err(e) if create && e.kind() == std::io::ErrorKind::NotFound => {
+                    let n = cstr(c)?;
+                    // SAFETY: a live descriptor and a NUL-terminated name.
+                    let r = unsafe { libc::mkdirat(dir.fd.as_raw_fd(), n.as_ptr(), 0o777) };
+                    if r != 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::AlreadyExists {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    dir.sub(c)?
+                }
+                r => r?,
+            };
+        }
+        Ok(dir)
     }
-    let mode = m1.permissions().mode();
-    Disk::File(Box::new(Seen { dev: s1.0, ino: s1.1, size: s1.2, mtime: s1.3, ctime: s1.4, bytes, exec: mode & 0o111 != 0, mode }))
+
+    fn sub(&self, c: &OsStr) -> std::io::Result<Dir> {
+        let n = cstr(c)?;
+        // SAFETY: a live descriptor and a NUL-terminated name.
+        let fd = unsafe { libc::openat(self.fd.as_raw_fd(), n.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+        if fd < 0 {
+            let e = std::io::Error::last_os_error();
+            return Err(if e.raw_os_error() == Some(libc::ELOOP) || e.raw_os_error() == Some(libc::ENOTDIR) { std::io::Error::other(format!("{} is a link or a file, not a folder", c.to_string_lossy())) } else { e });
+        }
+        // SAFETY: a descriptor just opened.
+        Ok(Dir { fd: unsafe { OwnedFd::from_raw_fd(fd) } })
+    }
+
+    /// `name` opened for reading, never through a link. None: absent; Err: a link, or it can't be opened.
+    fn open_file(&self, name: &OsStr) -> std::io::Result<Option<std::fs::File>> {
+        let n = cstr(name)?;
+        // SAFETY: a live descriptor and a NUL-terminated name.
+        let fd = unsafe { libc::openat(self.fd.as_raw_fd(), n.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC) };
+        if fd < 0 {
+            let e = std::io::Error::last_os_error();
+            return if e.kind() == std::io::ErrorKind::NotFound { Ok(None) } else { Err(e) };
+        }
+        // SAFETY: a descriptor just opened.
+        Ok(Some(unsafe { std::fs::File::from_raw_fd(fd) }))
+    }
+
+    /// The (device, inode, size) under `name` now, never through a link. None: nothing there.
+    fn ident(&self, name: &OsStr) -> Option<(u64, u64, u64)> {
+        let n = cstr(name).ok()?;
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: a live descriptor, a NUL-terminated name and a stat buffer.
+        (unsafe { libc::fstatat(self.fd.as_raw_fd(), n.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } == 0).then_some((st.st_dev as u64, st.st_ino as u64, st.st_size as u64))
+    }
+
+    pub(super) fn exists(&self, name: &OsStr) -> bool {
+        self.ident(name).is_some()
+    }
+
+    /// What `name` holds: a regular file's bytes, with its metadata unchanged across the read (else it is being
+    /// written: Other).
+    pub(super) fn read(&self, name: &OsStr) -> Disk {
+        let mut f = match self.open_file(name) {
+            Ok(None) => return Disk::Absent,
+            Ok(Some(f)) => f,
+            Err(_) => return Disk::Other,
+        };
+        let Ok(s0) = fstat(f.as_raw_fd()) else { return Disk::Other };
+        if s0.st_mode & libc::S_IFMT != libc::S_IFREG {
+            return Disk::Other;
+        }
+        let mut bytes = Vec::new();
+        if f.read_to_end(&mut bytes).is_err() {
+            return Disk::Other;
+        }
+        let Ok(s1) = fstat(f.as_raw_fd()) else { return Disk::Other };
+        let stamp = |s: &libc::stat| (s.st_dev, s.st_ino, s.st_size, s.st_mtime, s.st_mtime_nsec, s.st_ctime, s.st_ctime_nsec);
+        if stamp(&s0) != stamp(&s1) || s1.st_size as u64 != bytes.len() as u64 || self.ident(name).map(|i| (i.0, i.1)) != Some((s1.st_dev as u64, s1.st_ino as u64)) {
+            return Disk::Other;
+        }
+        let mode = s1.st_mode as u32 & 0o7777;
+        Disk::File(Box::new(Seen {
+            dev: s1.st_dev as u64,
+            ino: s1.st_ino as u64,
+            size: s1.st_size as u64,
+            mtime: (s1.st_mtime, s1.st_mtime_nsec),
+            ctime: (s1.st_ctime, s1.st_ctime_nsec),
+            bytes,
+            exec: mode & 0o111 != 0,
+            mode,
+            uid: s1.st_uid,
+            gid: s1.st_gid,
+        }))
+    }
+
+    /// `name` is still exactly `s`: the same file (device, inode), size, times and bytes. `moved`: it was just renamed
+    /// by coool (which changes its inode-change time, nothing else).
+    fn still(&self, name: &OsStr, s: &Seen, moved: bool) -> bool {
+        match self.read(name) {
+            Disk::File(n) if moved => Seen { ctime: s.ctime, ..*n } == *s,
+            Disk::File(n) => *n == *s,
+            _ => false,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn rename(&self, from: &OsStr, to: &OsStr, flags: libc::c_uint) -> std::io::Result<()> {
+        let (f, t) = (cstr(from)?, cstr(to)?);
+        // SAFETY: one live descriptor for both sides and two NUL-terminated names.
+        errno(unsafe { libc::renameatx_np(self.fd.as_raw_fd(), f.as_ptr(), self.fd.as_raw_fd(), t.as_ptr(), flags) }, -1).map(|_| ())
+    }
+
+    /// The folder's path now (where it is, even if it was moved since it was opened).
+    #[cfg(target_os = "macos")]
+    fn path_now(&self) -> std::io::Result<PathBuf> {
+        let mut b = vec![0u8; libc::PATH_MAX as usize + 1];
+        // SAFETY: a live descriptor and a buffer of PATH_MAX bytes, as F_GETPATH needs.
+        errno(unsafe { libc::fcntl(self.fd.as_raw_fd(), libc::F_GETPATH, b.as_mut_ptr()) }, -1)?;
+        let n = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+        Ok(PathBuf::from(OsStr::from_bytes(&b[..n])))
+    }
+
+    fn unlink_if(&self, name: &OsStr, ident: (u64, u64, u64)) {
+        if self.ident(name) == Some(ident)
+            && let Ok(n) = cstr(name)
+        {
+            // SAFETY: a live descriptor and a NUL-terminated name.
+            unsafe { libc::unlinkat(self.fd.as_raw_fd(), n.as_ptr(), 0) };
+        }
+    }
 }
 
-/// `p` is still exactly `s`: the same file (device, inode), size, times and bytes. `moved`: it was just renamed by
-/// coool (which changes its inode-change time, nothing else).
-fn still(p: &Path, s: &Seen, moved: bool) -> bool {
-    match read_disk(p) {
-        Disk::File(n) if moved => Seen { ctime: s.ctime, ..*n } == *s,
-        Disk::File(n) => *n == *s,
-        _ => false,
+/// A temporary file of coool's in a [`Dir`]: removed when dropped, but only while the name still holds the file it
+/// expects there (its own new content, or, after a swap, the very file that was checked), never anything else.
+pub(super) struct Tmp<'a> {
+    dir: &'a Dir,
+    name: std::ffi::OsString,
+    /// (device, inode, size) of what may be removed under `name`; None: nothing (it is kept).
+    expect: Option<(u64, u64, u64)>,
+    bytes: Vec<u8>,
+}
+
+impl Drop for Tmp<'_> {
+    fn drop(&mut self) {
+        if let Some(i) = self.expect.take() {
+            self.dir.unlink_if(&self.name, i);
+        }
+    }
+}
+
+/// A new file in `dir` with `bytes`: created with `mode` (the umask applies), then given `like`'s owner, mode bits,
+/// extended attributes (Finder tags…) and ACL when it replaces that file (the executable bit only changes when `exec`
+/// says so: an executable file keeps its own bits, an owner-only 0744 stays 0744).
+pub(super) fn tmp_in<'a>(dir: &'a Dir, name: &OsStr, bytes: &[u8], exec: bool, like: Option<&Seen>) -> Result<Tmp<'a>, String> {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let short: String = name.to_string_lossy().chars().take(100).collect();
+    let tname = std::ffi::OsString::from(format!(".{short}.coool-{}-{n}.tmp", std::process::id()));
+    let c = cstr(&tname).map_err(|e| e.to_string())?;
+    let create = if like.is_some() { 0o600 } else if exec { 0o777 } else { 0o666 };
+    // SAFETY: a live descriptor and a NUL-terminated name.
+    let fd = unsafe { libc::openat(dir.fd.as_raw_fd(), c.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, create as libc::c_uint) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    // SAFETY: a descriptor just opened.
+    let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
+    let st = fstat(fd).map_err(|e| e.to_string())?;
+    let mut t = Tmp { dir, name: tname, expect: Some((st.st_dev as u64, st.st_ino as u64, 0)), bytes: bytes.to_vec() };
+    f.write_all(bytes).map_err(|e| e.to_string())?;
+    t.expect = Some((st.st_dev as u64, st.st_ino as u64, bytes.len() as u64));
+    if let Some(s) = like {
+        // The replaced file's extended attributes and ACL, from the file itself (checked to be the same one).
+        let orig = dir.open_file(name).ok().flatten().filter(|o| fstat(o.as_raw_fd()).is_ok_and(|x| x.st_ino as u64 == s.ino && x.st_dev as u64 == s.dev)).ok_or_else(|| "it changed while coool was putting it back".to_string())?;
+        #[cfg(target_os = "macos")]
+        {
+            // SAFETY: two live descriptors; no state.
+            if unsafe { libc::fcopyfile(orig.as_raw_fd(), fd, std::ptr::null_mut(), libc::COPYFILE_XATTR | libc::COPYFILE_ACL) } != 0 {
+                return Err(format!("coool couldn't carry over its attributes ({})", std::io::Error::last_os_error()));
+            }
+        }
+        let _ = &orig;
+        // SAFETY: getuid can't fail.
+        if (s.uid, s.gid) != (st.st_uid, st.st_gid) && unsafe { libc::fchown(fd, s.uid, s.gid) } != 0 {
+            // A file of another owner can't be put back as theirs: left.
+            return Err(format!("it belongs to another user (or group) and coool can't put it back as theirs ({})", std::io::Error::last_os_error()));
+        }
+        // Its own bits stay; the executable bit only changes when git's mode says so: already executable, as it is
+        // (an owner-only 0744 stays 0744); made executable, for whoever may read it (as git checks it out).
+        let base = s.mode & 0o777;
+        let m = match (exec, base & 0o111 != 0) {
+            (true, true) => base,
+            (true, false) => base | ((base & 0o444) >> 2),
+            (false, _) => base & !0o111,
+        };
+        // SAFETY: a live descriptor.
+        errno(unsafe { libc::fchmod(fd, m as libc::mode_t) }, -1).map_err(|e| e.to_string())?;
+    }
+    f.sync_all().map_err(|e| e.to_string())?;
+    Ok(t)
+}
+
+const CHANGED_NOW: &str = "it changed while coool was putting it back, so it was left as it is";
+
+/// Puts `tmp` at `name` only while it still holds `cur` (absent, or exactly that file): checked right before, and the
+/// replacement is an atomic swap (macOS `renameatx_np`) after which the file swapped out is checked once more and, if
+/// it isn't the one checked, swapped back. What comes back from that second swap is removed only when it is coool's own
+/// new file, unchanged; anything else (a save at that very moment) is kept beside it as `<name>.coool-recovered-<time>`.
+pub(super) fn swap_in(dir: &Dir, name: &OsStr, tmp: &mut Tmp, cur: &Disk) -> Step {
+    #[cfg(target_os = "macos")]
+    {
+        match cur {
+            Disk::Absent => match dir.rename(&tmp.name, name, libc::RENAME_EXCL) {
+                Ok(()) => {
+                    tmp.expect = None;
+                    Step::Done
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Step::Left(CHANGED_NOW.into()),
+                Err(e) => Step::Failed(e.to_string()),
+            },
+            Disk::File(s) => {
+                if !dir.still(name, s, false) {
+                    return Step::Left(CHANGED_NOW.into());
+                }
+                super::phase("checked");
+                let ours = tmp.expect;
+                if let Err(e) = dir.rename(&tmp.name, name, libc::RENAME_SWAP) {
+                    return Step::Failed(e.to_string());
+                }
+                // `tmp.name` now holds what was at `name`: the file checked, or one saved in the instant since.
+                if dir.still(&tmp.name, s, true) {
+                    tmp.expect = Some((s.dev, s.ino, s.size));
+                    return Step::Done;
+                }
+                super::phase("swap-back");
+                if let Err(e) = dir.rename(&tmp.name, name, libc::RENAME_SWAP) {
+                    // Couldn't swap back: keep both, say where the other is.
+                    tmp.expect = None;
+                    return Step::Failed(format!("it changed while coool was putting it back; what was there is kept as {} ({e})", tmp.name.to_string_lossy()));
+                }
+                // What came back is removed only if it is coool's new file, untouched.
+                let back_is_ours = ours.is_some() && dir.ident(&tmp.name) == ours && matches!(dir.read(&tmp.name), Disk::File(b) if b.bytes == tmp.bytes);
+                if back_is_ours {
+                    return Step::Left(CHANGED_NOW.into());
+                }
+                tmp.expect = None;
+                let keep = std::ffi::OsString::from(format!("{}.coool-recovered-{}", name.to_string_lossy(), changes::now_ms()));
+                match dir.rename(&tmp.name, &keep, libc::RENAME_EXCL) {
+                    Ok(()) => Step::Left(format!("{CHANGED_NOW}; what was saved at that very moment is kept beside it as {}", keep.to_string_lossy())),
+                    Err(_) => Step::Left(format!("{CHANGED_NOW}; what was saved at that very moment is kept beside it as {}", tmp.name.to_string_lossy())),
+                }
+            }
+            Disk::Other => Step::Left("it is a folder or a link now: left alone".into()),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        // No atomic swap or exclusive rename here: coool doesn't replace or create files on this system.
+        let _ = (dir, name, tmp, cur);
+        Step::Held("coool can put files back only on macOS".into())
+    }
+}
+
+/// Moves `name` to the Trash only while it is exactly the file `cur` read: it is first renamed (exclusively, in its own
+/// folder) to its held name ([`held_name`]), checked there again, and only that held file goes to the Trash; if it
+/// isn't the one checked it is renamed back.
+pub(super) fn trash_if_still(dir: &Dir, name: &OsStr, cur: &Disk, trash: Trash) -> Step {
+    let Disk::File(s) = cur else { return Step::Already };
+    if !dir.still(name, s, false) {
+        return Step::Left(CHANGED_NOW.into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let held = held_name(name);
+        super::phase("checked");
+        match dir.rename(name, &held, libc::RENAME_EXCL) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Step::Held(format!("a file coool keeps while moving files to the Trash ({}) is in its folder: left as it is", held.to_string_lossy())),
+            Err(e) => return Step::Failed(e.to_string()),
+        }
+        let back = |why: Step| -> Step {
+            match dir.rename(&held, name, libc::RENAME_EXCL) {
+                Ok(()) => why,
+                Err(_) => Step::Left(format!("{CHANGED_NOW}; it is kept as {} in its folder", held.to_string_lossy())),
+            }
+        };
+        if !dir.still(&held, s, true) {
+            return back(Step::Left(CHANGED_NOW.into()));
+        }
+        super::phase("held");
+        let p = match dir.path_now() {
+            Ok(d) => d.join(&held),
+            Err(e) => return back(Step::Failed(e.to_string())),
+        };
+        match trash(&p) {
+            Ok(()) if !dir.exists(&held) => Step::Done,
+            Ok(()) => back(Step::Failed("the Trash didn't take it".into())),
+            Err(e) => back(Step::Failed(format!("{e:#}"))),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = trash;
+        Step::Held("coool moves files to the Trash only on macOS".into())
     }
 }
 
@@ -484,103 +774,9 @@ struct Side<'a> {
     tree: &'a str,
 }
 
-/// A temporary file beside `p` (removed when dropped unless taken).
-pub(super) struct Tmp(Option<PathBuf>);
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        if let Some(p) = self.0.take() {
-            let _ = std::fs::remove_file(p);
-        }
-    }
-}
-
-pub(super) fn tmp_beside(p: &Path, bytes: &[u8], mode: u32) -> Result<Tmp, String> {
-    use std::io::Write;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let dir = p.parent().ok_or("no folder")?;
-    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let t = dir.join(format!(".{name}.coool-{}-{n}.tmp", std::process::id()));
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&t).map_err(|e| e.to_string())?;
-    let guard = Tmp(Some(t.clone()));
-    f.write_all(bytes).map_err(|e| e.to_string())?;
-    f.sync_all().map_err(|e| e.to_string())?;
-    std::fs::set_permissions(&t, std::fs::Permissions::from_mode(mode & 0o7777)).map_err(|e| e.to_string())?;
-    Ok(guard)
-}
-
-#[cfg(target_os = "macos")]
-fn renamex(from: &Path, to: &Path, flags: libc::c_uint) -> std::io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-    let f = std::ffi::CString::new(from.as_os_str().as_bytes())?;
-    let t = std::ffi::CString::new(to.as_os_str().as_bytes())?;
-    // SAFETY: two NUL-terminated paths that live through the call.
-    if unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), flags) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
-}
-
-const CHANGED_NOW: &str = "it changed while coool was putting it back, so it was left as it is";
-
-/// Puts `tmp` at `p` only while `p` still holds `cur` (absent, or exactly that file): checked right before, and the
-/// replacement is an atomic swap (macOS `renamex_np`) after which the file swapped out is checked once more and, if
-/// it isn't the one checked, swapped back.
-pub(super) fn swap_in(p: &Path, tmp: &mut Tmp, cur: &Disk) -> Step {
-    let Some(t) = tmp.0.clone() else { return Step::Failed("no temporary file".into()) };
-    match cur {
-        Disk::Absent => {
-            #[cfg(target_os = "macos")]
-            let r = renamex(&t, p, libc::RENAME_EXCL);
-            #[cfg(not(target_os = "macos"))]
-            let r = std::fs::hard_link(&t, p);
-            match r {
-                Ok(()) => {
-                    #[cfg(target_os = "macos")]
-                    {
-                        tmp.0 = None;
-                    }
-                    Step::Done
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Step::Left(CHANGED_NOW.into()),
-                Err(e) => Step::Failed(e.to_string()),
-            }
-        }
-        Disk::File(s) => {
-            if !still(p, s, false) {
-                return Step::Left(CHANGED_NOW.into());
-            }
-            #[cfg(target_os = "macos")]
-            {
-                if let Err(e) = renamex(&t, p, libc::RENAME_SWAP) {
-                    return Step::Failed(e.to_string());
-                }
-                // `t` now holds what was at `p`: the file checked, or one saved in the instant since.
-                if !still(&t, s, true) {
-                    return match renamex(&t, p, libc::RENAME_SWAP) {
-                        Ok(()) => Step::Left(CHANGED_NOW.into()),
-                        Err(e) => {
-                            // Couldn't swap back: keep both, say where the other is.
-                            tmp.0 = None;
-                            Step::Failed(format!("it changed while coool was putting it back; what was there is kept as {} ({e})", t.display()))
-                        }
-                    };
-                }
-                Step::Done
-            }
-            #[cfg(not(target_os = "macos"))]
-            match std::fs::rename(&t, p) {
-                Ok(()) => {
-                    tmp.0 = None;
-                    Step::Done
-                }
-                Err(e) => Step::Failed(e.to_string()),
-            }
-        }
-        Disk::Other => Step::Left("it is a folder or a link now: left alone".into()),
-    }
-}
-
 /// Sets `git_path` to `to` (None: to the Trash), only while it holds `expect` (likewise; None: absent). `changed`:
-/// what to say when it holds something else.
+/// what to say when it holds something else. "Already" only when the bytes on disk are exactly what would be written
+/// (or the path is absent and stays so), never by a cleaned blob id.
 fn step(sb: &Sandbox, repo: &Repo, root: &Path, git_path: &str, expect: Side, to: Side, changed: &str, trash: Trash) -> Step {
     if to.entry.is_some_and(|(m, _)| m == LINK || m == SUBMODULE) {
         return Step::Held("a link or a submodule: coool leaves it to git".into());
@@ -588,67 +784,84 @@ fn step(sb: &Sandbox, repo: &Repo, root: &Path, git_path: &str, expect: Side, to
     if in_other_repo(repo, git_path) {
         return Step::Held("it is inside another git repository: coool leaves it to git".into());
     }
-    let p = match changes::safe_target(root, &repo.abs(git_path)) {
-        Ok(p) => p,
-        Err(e) => return Step::Held(format!("{e:#}")),
+    let abs = repo.abs(git_path);
+    let Some(rel) = abs.strip_prefix(root).ok().filter(|r| r.components().all(|c| matches!(c, std::path::Component::Normal(_)))) else {
+        return Step::Held(format!("{} is outside this chat's folder", abs.display()));
     };
-    let cur = read_disk(&p);
-    let holds = |side: Side| -> Result<bool, Step> {
-        match (&cur, side.entry) {
-            (Disk::Absent, None) => Ok(true),
-            (Disk::File(s), Some((m, w))) => Ok(s.exec == (m == "100755") && sb.hash(side.tree, git_path, &s.bytes)? == *w),
-            _ => Ok(false),
-        }
+    let (Some(name), parent) = (rel.file_name(), rel.parent().unwrap_or(Path::new(""))) else { return Step::Held("no file name".into()) };
+    let dir = match Dir::open(root, parent, false) {
+        Ok(d) => Some(d),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Step::Held(format!("coool doesn't write through it ({e})")),
     };
+    let cur = dir.as_ref().map_or(Disk::Absent, |d| d.read(name));
     if cur == Disk::Other {
         return Step::Held("it is a folder or a link now (or was being written): left alone".into());
     }
-    match holds(to) {
-        Ok(true) => return Step::Already,
-        Ok(false) => {}
-        Err(s) => return s,
+    // A file on its way to the Trash when coool stopped is still under its held name: left (it is there, whole).
+    if cur == Disk::Absent
+        && let Some(d) = &dir
+        && d.exists(&held_name(name))
+    {
+        return Step::Left(format!("coool stopped while moving it to the Trash: it is kept as {} in its folder", held_name(name).to_string_lossy()));
     }
-    match holds(expect) {
+    let exec_of = |m: &str| m == "100755";
+    // What would be written, as git would check it out (computed once).
+    let mut want: Option<Vec<u8>> = None;
+    if let (Some((mode, id)), Disk::File(s)) = (to.entry, &cur)
+        && s.exec == exec_of(mode)
+    {
+        match sb.checkout(to.tree, git_path, id) {
+            Ok(b) if b == s.bytes => return Step::Already,
+            Ok(b) => want = Some(b),
+            Err(st) => return st,
+        }
+    }
+    if to.entry.is_none() && cur == Disk::Absent {
+        return Step::Already;
+    }
+    let holds_expect = match (&cur, expect.entry) {
+        (Disk::Absent, None) => Ok(true),
+        (Disk::File(s), Some((m, w))) => sb.hash(expect.tree, git_path, &s.bytes).map(|h| s.exec == exec_of(m) && h == *w),
+        _ => Ok(false),
+    };
+    match holds_expect {
         Ok(true) => {}
         Ok(false) => return Step::Left(changed.to_string()),
         Err(s) => return s,
     }
     match to.entry {
         Some((mode, id)) => {
-            let bytes = match sb.checkout(to.tree, git_path, id) {
-                Ok(b) => b,
-                Err(s) => return s,
+            let bytes = match want {
+                Some(b) => b,
+                None => match sb.checkout(to.tree, git_path, id) {
+                    Ok(b) => b,
+                    Err(s) => return s,
+                },
             };
-            if let Some(d) = p.parent()
-                && let Err(e) = std::fs::create_dir_all(d)
-            {
-                return Step::Failed(e.to_string());
-            }
-            let exec = mode == "100755";
-            let base = match &cur {
-                Disk::File(s) => s.mode & 0o7666,
-                _ => 0o644,
+            let dir = match dir {
+                Some(d) => d,
+                None => match Dir::open(root, parent, true) {
+                    Ok(d) => d,
+                    Err(e) => return Step::Failed(e.to_string()),
+                },
             };
-            let m = if exec { base | ((base & 0o444) >> 2) | 0o100 } else { base & !0o111 };
-            let mut tmp = match tmp_beside(&p, &bytes, m) {
+            let like = match &cur {
+                Disk::File(s) => Some(&**s),
+                _ => None,
+            };
+            super::phase("writing");
+            let mut tmp = match tmp_in(&dir, name, &bytes, exec_of(mode), like) {
                 Ok(t) => t,
+                Err(e) if e.starts_with("it ") => return Step::Left(e),
                 Err(e) => return Step::Failed(e),
             };
-            swap_in(&p, &mut tmp, &cur)
+            swap_in(&dir, name, &mut tmp, &cur)
         }
-        None => trash_if_still(&p, &cur, trash),
-    }
-}
-
-/// Moves `p` to the Trash only while it is still exactly the file `cur` read (checked right before).
-pub(super) fn trash_if_still(p: &Path, cur: &Disk, trash: Trash) -> Step {
-    let Disk::File(s) = cur else { return Step::Already };
-    if !still(p, s, false) {
-        return Step::Left(CHANGED_NOW.into());
-    }
-    match trash(p) {
-        Ok(()) => Step::Done,
-        Err(e) => Step::Failed(format!("{e:#}")),
+        None => match &dir {
+            Some(d) => trash_if_still(d, name, &cur, trash),
+            None => Step::Already,
+        },
     }
 }
 
@@ -714,8 +927,16 @@ impl Restored {
     }
 }
 
-/// Told before a path is touched (`started`) and after (its outcome word).
-pub type Progress<'a> = &'a mut dyn FnMut(&str, &str);
+/// Told before a path is touched (`started`) and after (its outcome word), and must have recorded it (durably): an
+/// Err stops the run before the next path is touched.
+pub type Progress<'a> = &'a mut dyn FnMut(&str, &str) -> Result<(), String>;
+
+/// The paths of `rest` left untouched because coool couldn't record its progress.
+fn stopped<'a>(r: &mut Restored, rest: impl Iterator<Item = (&'a str, String)>, why: &str) {
+    for (path, rel) in rest {
+        r.add(path, rel, false, Step::Failed(format!("coool couldn't record what it was doing ({why}), so it stopped before changing this file")));
+    }
+}
 
 /// Carries out `files` (from [`plan`]) against the target tree `then`: writes and Trash only, inside `root`, each
 /// path only while it still holds what the plan saw (as `now_tree`, the snapshot the plan was made from, records it).
@@ -741,23 +962,33 @@ pub fn restore(repo: &Repo, root: &Path, then: &str, now_tree: &str, files: &[Pl
             return r;
         }
     };
-    for f in files {
+    let acting: Vec<&PlanFile> = files.iter().filter(|f| f.action != "leave").collect();
+    for (i, f) in acting.iter().enumerate() {
+        let rest = || acting[i + 1..].iter().map(|f| (f.git_path.as_str(), f.rel.clone()));
         let to = match f.action {
             "restore" | "recreate" => match modes.get(&f.git_path) {
                 Some(m) => Some(m),
                 None => {
                     r.add(&f.git_path, f.rel.clone(), false, Step::Failed("it isn't in the checkpoint".into()));
-                    progress(&f.git_path, "failed");
+                    if let Err(e) = progress(&f.git_path, "failed") {
+                        stopped(&mut r, rest(), &e);
+                        return r;
+                    }
                     continue;
                 }
             },
-            "delete" => None,
-            _ => continue,
+            _ => None,
         };
-        progress(&f.git_path, "started");
+        if let Err(e) = progress(&f.git_path, "started") {
+            stopped(&mut r, acting[i..].iter().map(|f| (f.git_path.as_str(), f.rel.clone())), &e);
+            return r;
+        }
         let s = step(&sb, repo, root, &f.git_path, Side { entry: f.now_id.as_ref(), tree: now_tree }, Side { entry: to, tree: then }, "it changed while the rewind was running, so it was left as it is", trash);
         r.add(&f.git_path, f.rel.clone(), to.is_none(), s);
-        progress(&f.git_path, r.outcome.last().map_or("failed", |o| o.1));
+        if let Err(e) = progress(&f.git_path, r.outcome.last().map_or("failed", |o| o.1)) {
+            stopped(&mut r, rest(), &e);
+            return r;
+        }
     }
     r
 }
@@ -767,7 +998,7 @@ pub fn to_record(files: &[PlanFile]) -> Vec<RewoundPath> {
     files
         .iter()
         .filter(|f| f.action != "leave")
-        .map(|f| RewoundPath { path: f.git_path.clone(), action: if f.action == "delete" { "trash".into() } else { "write".into() }, done: None })
+        .map(|f| RewoundPath { path: f.git_path.clone(), action: if f.action == "delete" { "trash".into() } else { "write".into() }, ..Default::default() })
         .collect()
 }
 
@@ -809,10 +1040,12 @@ pub fn apply(
 
 /// "Undo rewind": the paths a rewind changed back to how they were in `before` (the snapshot right before it), each
 /// only while it still holds what the rewind left there (its content in `target`, or absent). `paths`: the rewind's
-/// record. With `outcomes` (a record from coool 0.8.2 on), only the paths it wrote or moved to the Trash; a path it
-/// had begun on when it stopped ("started") is left and named (what it held is in `before`). A record without
-/// outcomes: every path it lists, each checked; None (before 0.8.2): every path that differs between the two
-/// snapshots. Err: git couldn't read the checkpoints (nothing touched).
+/// record. With `outcomes` (a record from coool 0.8.2 on), only the paths it wrote or moved to the Trash, and those it
+/// had begun on when it stopped ("started"): such a path is put back only when it holds exactly what the rewind would
+/// have left there (for a Trash: it is gone, and not waiting under its held name), else left and named. A record
+/// without outcomes: every path it lists, each checked; None (before 0.8.2): every path that differs between the two
+/// snapshots. A path an earlier Undo already put back (its `undone`) is skipped: a retry acts only on the rest. Err:
+/// git couldn't read the checkpoints (nothing touched).
 pub fn undo(repo: &Repo, root: &Path, before: &str, target: &str, paths: Option<&[RewoundPath]>, outcomes: bool, progress: Progress, trash: Trash) -> Result<Restored, String> {
     let derived: Vec<RewoundPath>;
     let paths = if let Some(p) = paths {
@@ -822,42 +1055,38 @@ pub fn undo(repo: &Repo, root: &Path, before: &str, target: &str, paths: Option<
             .map_err(|e| format!("git couldn't compare the checkpoints ({e})"))?
             .into_iter()
             .filter(|d| d.status != '?')
-            .map(|d| RewoundPath { action: if d.status == 'A' { "trash".into() } else { "write".into() }, path: d.path, done: None })
+            .map(|d| RewoundPath { action: if d.status == 'A' { "trash".into() } else { "write".into() }, path: d.path, ..Default::default() })
             .collect();
         &derived
     };
     let mut r = Restored::default();
     let todo: Vec<&RewoundPath> = paths
         .iter()
-        .filter(|p| {
-            if !outcomes {
-                return true;
-            }
-            match p.done.as_deref() {
-                Some("written" | "trashed") => true,
-                Some("started") => {
-                    r.add(&p.path, rel_to(repo, &p.path), false, Step::Left("coool stopped while the rewind was changing it, so it can't tell what it left there: left as it is (how it was before the rewind is in the checkpoint)".into()));
-                    false
-                }
-                _ => false,
-            }
-        })
+        .filter(|p| !matches!(p.undone.as_deref(), Some("written" | "trashed" | "already")))
+        .filter(|p| !outcomes || matches!(p.done.as_deref(), Some("written" | "trashed" | "started")))
         .collect();
     let names: Vec<&str> = todo.iter().map(|p| p.path.as_str()).collect();
     let was = entries(repo, before, &names).map_err(|e| format!("git couldn't read the checkpoint from before the rewind ({e})"))?;
     let left = entries(repo, target, &names).map_err(|e| format!("git couldn't read the checkpoint the rewind went back to ({e})"))?;
     let sb = Sandbox::new(repo)?;
-    for p in todo {
+    for (i, p) in todo.iter().enumerate() {
+        let rest = |from: usize| todo[from..].iter().map(|p| (p.path.as_str(), rel_to(repo, &p.path)));
         let rel = rel_to(repo, &p.path);
         if left.get(&p.path).is_some_and(|(m, _)| m == LINK || m == SUBMODULE) {
             r.add(&p.path, rel, false, Step::Left("a link or a submodule: coool leaves it to git".into()));
             continue;
         }
         let to = was.get(&p.path);
-        progress(&p.path, "started");
-        let s = step(&sb, repo, root, &p.path, Side { entry: left.get(&p.path), tree: target }, Side { entry: to, tree: before }, "it changed after the rewind, so it was left as it is", trash);
+        if let Err(e) = progress(&p.path, "started") {
+            stopped(&mut r, rest(i), &e);
+            return Ok(r);
+        }
+        let s = step(&sb, repo, root, &p.path, Side { entry: left.get(&p.path), tree: target }, Side { entry: to, tree: before }, "it was changed after the rewind, so it was left as it is", trash);
         r.add(&p.path, rel, to.is_none(), s);
-        progress(&p.path, r.outcome.last().map_or("failed", |o| o.1));
+        if let Err(e) = progress(&p.path, r.outcome.last().map_or("failed", |o| o.1)) {
+            stopped(&mut r, rest(i + 1), &e);
+            return Ok(r);
+        }
     }
     Ok(r)
 }
@@ -876,7 +1105,7 @@ pub fn checkout_bytes(repo: &Repo, tree: &str, git_path: &str, id: &str) -> Resu
 
 /// The snapshot to go back to for "before turn `n`" (1-based) and the snapshots after it; Err: why there is none
 /// (said in the confirmation).
-pub fn target_for(turns: &[u64], snaps: &[Snap], n: usize) -> Result<(Snap, Vec<Snap>), String> {
+pub fn target_for(turns: &[TurnAt], snaps: &[Snap], n: usize) -> Result<(Snap, Vec<Snap>), String> {
     let m = match_turns(turns, snaps);
     let ts = n.checked_sub(1).and_then(|i| m.get(i)).cloned().unwrap_or_default();
     let Some(t) = ts.start else {
@@ -892,7 +1121,7 @@ pub fn target_for(turns: &[u64], snaps: &[Snap], n: usize) -> Result<(Snap, Vec<
 
 /// Pairs of snapshots between which no turn of the chat ran after `from` (a turn's end and the next one's start),
 /// as trees; the newest snapshot pairs with `now_tree`.
-pub fn outside_pairs(turns: &[u64], snaps: &[Snap], from: u64, now_tree: &str) -> Vec<(String, String)> {
+pub fn outside_pairs(turns: &[TurnAt], snaps: &[Snap], from: u64, now_tree: &str) -> Vec<(String, String)> {
     let m = match_turns(turns, snaps);
     let mut v = Vec::new();
     for w in m.windows(2) {
@@ -918,7 +1147,7 @@ pub fn outside_pairs(turns: &[u64], snaps: &[Snap], from: u64, now_tree: &str) -
 /// explains (`edited`: the resolved paths the turn's edits touched): what its commands changed. Paths that only
 /// changed because HEAD moved (a branch switch or a pull: the file is the old HEAD's before and the new HEAD's after)
 /// are left out.
-pub fn command_changes(root: &Path, key: &str, turns: &[u64], t: usize, edited: &HashSet<PathBuf>) -> Vec<(FileChange, Option<Vec<u8>>)> {
+pub fn command_changes(root: &Path, key: &str, turns: &[TurnAt], t: usize, edited: &HashSet<PathBuf>) -> Vec<(FileChange, Option<Vec<u8>>)> {
     let Some(repo) = repo_of(root) else { return Vec::new() };
     let snaps = list(root, key);
     let m = match_turns(turns, &snaps);
@@ -1046,7 +1275,7 @@ fn command_file(repo: &Repo, root: &Path, d: &Delta, a: &Option<Vec<u8>>, b: &Op
 
 /// Undoes a command's change to `path` in turn `t`: back to the turn's start, only while the file is still what
 /// the turn left.
-pub fn undo_command(root: &Path, key: &str, turns: &[u64], t: usize, path: &Path, trash: Trash) -> Result<String, String> {
+pub fn undo_command(root: &Path, key: &str, turns: &[TurnAt], t: usize, path: &Path, trash: Trash) -> Result<String, String> {
     let repo = repo_of(root).ok_or("this folder isn't a git repository")?;
     let snaps = list(root, key);
     let m = match_turns(turns, &snaps);
@@ -1198,6 +1427,9 @@ pub struct CodexCut {
     /// The thread keeps a paginated history (`session_meta.history_mode`): the only kind `thread/revert` takes
     /// (Codex 0.175: "thread/revert only supports paginated threads"). Absent: an older, legacy thread.
     pub paginated: bool,
+    /// The turn before it (the last one the cut keeps), when the rollout records its id: after the cut the thread's
+    /// history must still have it (else what was read is short, and tells nothing).
+    pub prev: Option<String>,
 }
 
 /// Finds the person's prompt nearest `at` (within 2 minutes) in a Codex rollout and the id of the turn it started.
@@ -1213,6 +1445,7 @@ pub fn codex_cut(rollout: &[u8], at: u64) -> Option<CodexCut> {
     let mut current: Option<String> = None;
     let mut prompted: HashSet<String> = HashSet::new();
     let mut best: Option<(u64, CodexCut)> = None;
+    let mut last_turn: Option<String> = None;
     for line in rollout.split(|&c| c == b'\n') {
         if line.is_empty() {
             continue;
@@ -1249,8 +1482,9 @@ pub fn codex_cut(rollout: &[u8], at: u64) -> Option<CodexCut> {
         let Some(turn) = found else { continue };
         let ts = v["timestamp"].as_str().and_then(crate::util::parse_rfc3339_ms).unwrap_or(0);
         let d = ts.abs_diff(at);
+        let prev = std::mem::replace(&mut last_turn, turn.clone());
         if d <= 120_000 && best.as_ref().is_none_or(|(bd, _)| d <= *bd) {
-            best = Some((d, CodexCut { turn, ts, paginated: false }));
+            best = Some((d, CodexCut { turn, ts, paginated: false, prev }));
         }
     }
     best.map(|(_, c)| CodexCut { paginated, ..c })

@@ -171,7 +171,7 @@ Unread green dot: the store keeps `seen` (`coool.seen` in localStorage): a basel
 
 Sidebar views: two words under "New session", **Recent** (the default) and **Projects**, switch the list (`sidebarView`, `coool.sidebarView` in localStorage).
 
-Recent (`components/SidebarRecent.tsx`, rules in `lib/sidebarRules.ts`): one flat list of sessions, newest activity first, no folders. Each row is three short lines: a project badge (a rounded square with the project's first letter or two, its colour a hue derived from the project path, so a project keeps its colour) and the project's name, with the status dot at the right (working, needs you, waiting and unread) or else a short age ("7m", "2h", "3d", "5w"); the session's title; dim, the session's folder as its last two parts (`conqr-android-wt/build14`; the sessions payload has no git branch, so no branch is shown) and the CLI's mark. Child runs sit under their parent's row as in Projects ("Show N more jobs"). Order: a session's place changes only when its status, its "needs you" or its last prompt changes (then it takes its current activity time and moves up), never on a transcript write alone, and rows hold still while the pointer is over the list. Nothing recent leaves the list without a trace: after the store's sessions the list continues with older sessions from History (`historyQuery`, the person's sessions, any age), each at its place in time in the same row, a History row dropped when the store knows that session (hidden runs too). About 30 rows show at first (every session the store lists always shows); "Show older" at the end adds 30 more in place, loading History pages of 40 as needed. The History part is asked again from the top when the sidebar opens and a moment after a session ends or leaves the store; the old rows stay until the answer is in, so nothing flickers or jumps. A History row whose folder is gone shows "folder gone"; opening one (click, or middle-click for a new tab; right-click for History's menu) does what History does. Middle-click on a row opens it in a new tab. A pinned **Working** strip at the bottom (above the "runs started by agents" line, which is pinned there too) lists the sessions that work or need the person, needs you first, each as one compact line (badge, title, "Needs you" or "Working 18s" from the turn's start); it folds to its header (`coool.workingFolded`) and is hidden when nothing works. Those sessions stay in the list too. The browser mock shows all of it (its History has older sessions and a project whose folder is gone).
+Recent (`components/SidebarRecent.tsx`, rules in `lib/sidebarRules.ts`): one flat list of sessions, newest activity first, no folders. Each row is three short lines: a project badge (a rounded square with the project's first letter or two, its colour a hue derived from the project path, so a project keeps its colour) and the project's name, with the status dot at the right (working, needs you, waiting and unread) or else a short age ("7m", "2h", "3d", "5w"); the session's title; dim, the session's folder as its last two parts (`conqr-android-wt/build14`; the sessions payload has no git branch, so no branch is shown) and the CLI's mark. Child runs sit under their parent's row as in Projects ("Show N more jobs"). Order: a session's place changes only when its status, its "needs you" or its last prompt changes (then it takes its current activity time and moves up), never on a transcript write alone, and rows hold still while the pointer is over the list. Nothing recent leaves the list without a trace: after the store's sessions the list continues with older sessions from History (`historyQuery`, the person's sessions, any age), each at its place in time in the same row, a History row dropped when the store knows that session (hidden runs too). About 30 rows show at first (every session the store lists always shows); "Show older" at the end adds 30 more in place, loading History pages of 40 as needed. The History part is asked again from the top when the sidebar opens and a moment after a session ends or leaves the store; the old rows stay until the answer is in, so nothing flickers or jumps. A History row whose project folder is under a temporary location (`/tmp`, `/private/tmp`, `/var/folders`, `/private/var/folders`) or is gone is left out of Recent (only listing; nothing is deleted, History still lists it with "folder gone"), unless the store has that session open (`hiddenFromRecent` in `lib/sidebarRules.ts`); opening one (click, or middle-click for a new tab; right-click for History's menu) does what History does. Middle-click on a row opens it in a new tab. A pinned **Working** strip at the bottom (above the "runs started by agents" line, which is pinned there too) lists the sessions that work or need the person, needs you first, each as one compact line (badge, title, "Needs you" or "Working 18s" from the turn's start); it folds to its header (`coool.workingFolded`) and is hidden when nothing works. Those sessions stay in the list too. The browser mock shows all of it (its History has older sessions and a project whose folder is gone, which Recent leaves out).
 
 Clearing Recent (`lib/triage.ts`, pure rules in `lib/triageRules.ts`, unit-tested): three verbs, in the spirit of an inbox. Nothing is deleted from disk; History always lists every chat.
 - **Settle** (done with this chat): the row leaves Recent for a folded **Settled** line at the end of the list (the `disclosure` style; its count, opening in place, 20 rows a page with "Show more settled"; newest first). A settled chat comes back by itself when it needs the person (an approval, a question), a turn fails after it was settled, or the person starts a new turn (a new last prompt; for a History row, activity more than 10 minutes past the mark's).
@@ -604,7 +604,7 @@ The content area is a `Surface`, so a second kind can come: the engine drawing w
 
 **Ladder** (the name is one constant: `LADDER` in `app/src/lib/ladderTiers.ts`, `NAME` in `crates/core/src/ladder/mod.rs`): the chat's own model leads and checks; cheaper models do the pieces, several at once, and results are checked before they are reported. coool hands every chat it starts a short delegation policy and a tier table at launch, through the CLI's own per-launch mechanisms (CHAT_SPEC "Ladder (launch)"); nothing in `~/.claude`, `~/.codex` or the project changes, and sessions run in the person's own terminal are never touched. On by default for new chats.
 
-### Ladder 3.5 (2026-12-11): `spawn` on OpenCode and Antigravity
+### Ladder 3.6 (2026-12-11): `spawn` on OpenCode and Antigravity
 
 A lead can `spawn` an OpenCode or Antigravity helper the person can watch. These are not chats: they take no follow-ups, keep no session list and can't be resumed. coool runs the lane once inside its wall and shows it as the lead's child (`app/src-tauri/src/ladder/lanehelper.rs`).
 
@@ -630,12 +630,81 @@ A lead can `spawn` an OpenCode or Antigravity helper the person can watch. These
   - Both open a read-only pane (`lane:<id>`, `components/LaneHelperView.tsx`). The pane shows the title, the CLI, model and access, a state pill and Stop. Below that are the line "This helper runs once and reports back to <lead>.", the brief, the streamed transcript, and once it ends the exit, duration, changed files and log path. It has no composer.
   - The backend commands are `lane_helpers`, `lane_helper_log(id, from)` (a byte offset) and `lane_helper_stop(id)`.
 - **Shell lanes in Jobs.** A lane the lead runs from its own shell shows on the shell's card as the CLI's mark, its model, and the Bash call's description (else the brief). The raw command sits behind "Command". `lanes.rs` reads here-documents as text, and a brief read from a file shows as "prompt from <file>".
-- **The policy.** The spawn sentence names both kinds and says to prefer `spawn` for OpenCode/Antigravity when the piece edits files. The playbook adds the same advice, with the person watching as a second reason, and says the shell form stays valid.
+- **The policy.** The spawn sentence only names both kinds; the policy's token limit leaves no room for more. The playbook says to prefer `spawn` for OpenCode/Antigravity when the piece edits files or the person should watch, and that the shell form stays valid.
 - **Tests.**
   - `cargo test -p coool-app --lib lanehelper` covers the command and the wall check, the checks, colour stripping, the caps, the run and `wait`'s shape, failure, stop and the time limit, and a write run's changed files.
   - Ignored real runs `real_lane_helper_opencode` and `real_lane_helper_antigravity` check the answer, the first output before exit, and that Stop leaves no process behind.
   - `app/src/lib/laneHelpers.test.ts` covers the pure UI rules.
   - The self-test `lane-helper` runs through `app/scripts/lanehelper-e2e.sh` with the stand-in CLIs, in the sandbox Mac only.
+
+### Ladder 3.5 (2026-12-11): capability profiles; videos over the size limit
+
+Owner: "the orchestrator of ladder gonna have the knowledge of the models plan, their current usage, and in the ladder we are gonna make sure their capabilities too". Plans and usage were there; capabilities were not. And a video over Antigravity's 100 MB reader limit must be split ("yes also it should split tho").
+
+- **Profiles** (`crates/core/src/ladder/caps.rs`, `Book`). Every model a lane can use has a profile:
+  - Inputs beyond text: image, video, audio, PDF.
+  - Image output.
+  - Context in thousands of tokens.
+  - Speed class: fast, medium or slow.
+  - Best-at tags from a fixed vocabulary: multi-file-reasoning, careful-review, small-self-contained-code, ui-visual-check, long-document-reading, bulk-mechanical, second-opinion-other-family, image-generation, video-watching.
+
+  Each lane form has its own profile, because these belong to the lane and not the model: shell, file search, edits (with write access), network, "names files only", and for Antigravity the video reader's limit. Relative cost stays where it was.
+- **Every fact says where it comes from:**
+  - `probed`: tested on this Mac.
+  - `listed`: the CLI's own list says so, without a request. Sources: `codex debug models`' `input_modalities` and `context_window`, `opencode models opencode-go --verbose`' `capabilities.input`, `limit.context` and `cost`, and `codex features list`'s image tool.
+  - `default`: a shipped guess, "default, not tested".
+  - `set`: a default the person changed in Settings.
+
+  Precedence, lowest first: default, listed, probed (on the CLI's current version), then the person's change, which applies to a default only. A probe on another version no longer counts. The person's changes are kept in `ladder-capabilities.json` in coool's data folder.
+- **Probes** (`app/src-tauri/src/capprobe.rs`). Each probe is one tiny request on the CLI's cheapest model, run exactly as a lead runs that lane:
+  - Claude: `claude -p --permission-mode default` with `haiku`.
+  - Codex: `codex exec -s read-only` with the lowest-ranked listed model.
+  - OpenCode: `opencode run --agent plan` with the cheapest priced, non-free, non-contributor model, inside the wall, read-only.
+  - Antigravity: `agy -p` with a Hydrogen `-low` model, inside the wall, read-only, using the wall's own argument shapes (a test checks them with `agy_args` and `opencode_args`).
+
+  The folder is fresh and is removed afterwards. Each answer is graded on something the model can't guess:
+  - Image: `probe.png` (a red circle and OTTER).
+  - Shell: the first 12 characters of `shasum -a 256 secret.txt` (random content).
+  - Listing: a file with a random name the prompt never says.
+  - PDF: `probe.pdf` (LANTERN; built by hand).
+  - Video (Antigravity): `probe.mp4` (MAPLE on green, then ORBIT on purple).
+  - Video limit (Antigravity): a sparse `big.mp4` just over 100 MiB. It takes no disk space, and the reader's refusal names its limit.
+
+  "No answer" (timed out, refused by the wall) learns nothing. Results are kept in `ladder-capability-check.json` with the CLI version. They run by themselves at most once per CLI version, in the background, never in a self-test. "Test capabilities" in Settings runs them on demand (`ladder_caps_test`).
+- **What the probes found on the owner's Mac** (2026-12-11; claude 2.1.341, codex 0.177.1, opencode 1.17.18, agy 1.5.29; 18 requests, about a minute):
+  - `haiku`: read the image and the PDF. The shell command "was held for approval and did not run": a `-p` lane in default mode has no shell. It listed the files.
+  - `gpt-6-luna`: ran the shell and listed the files, but "can't open the image file" and has "no tool available to open the PDF" in `codex exec` read-only. This holds even though `codex debug models` lists image input; the probe wins.
+  - `opencode-go/hy4-flash`: image, shell, listing and PDF all worked. For the PDF its read tool "returned no visible text", so it extracted the text with a command.
+  - `gemini-4-hydrogen-low`: image, PDF and video worked. Shell and listing were denied by the wall's rule ("a user-configured deny rule"). The 101 MiB file was refused: "file size (105906176 bytes / 101.0 MB) exceeds the 100 MB limit". The limit is 100 MiB; coool counts it as 100,000,000 bytes, which is safer.
+- **Routing by needs.**
+  - The needs vocabulary: `shell` (also "tests"), `file-search`, `edit`, `network`, `image-input`, `video-input`, `audio-input`, `pdf-input`, `image-output`.
+  - A new `route` tool takes `{role?, needs[], detail?}` (`budget::route_for`). It returns the lanes that can do every need, ranked tested-first and then by room, as `budget`'s `route` ranks them, with each need that is only a default listed as `untested`. It also lists under `cannot` the lanes that can't, with why ("claude `haiku`: no shell (probed)"), and under `instead` the alternative when none can. A lane that can't do a need is never listed.
+  - `can` takes a need word ("shell can: codex `gpt-6.2-astra`, …").
+  - `budget`'s `models` carry a compact `caps` string, with a `?` after each untested default. For example: "in image pdf; lane files edit?; ctx 200k?; fast?; best bulk-mechanical small-self-contained-code?". A `caps_key` line explains it. The full profile is in `route`'s `detail`.
+- **Videos over the limit** (`crates/core/src/ladder/video.rs`, `budget::video_plan`).
+  - `can` with `video` and a `path` inside the chat's folder measures the file with ffprobe and answers with a plan:
+    - Under the limit: watch it as is, with the exact command.
+    - Over the limit: split. The plan gives `mkdir` plus `ffmpeg … -c copy -f segment -segment_time <s> -reset_timestamps 1 -segment_list parts.csv`. The part length is the limit × 0.75 ÷ bytes per second (from the bitrate, else size over duration), because keyframe cuts overshoot and the bitrate varies. Shrinking is offered as the cheaper alternative, and first when there would be more than 12 parts.
+    - Shrink first: when the part length would be under 10 s, or the file's length and bitrate are unknown. The command is 720p and a bitrate that fits the limit (`shrink_kbps`), else `-crf 28`.
+    - No ffmpeg: no, with `brew install ffmpeg`.
+  - The new `video_parts` tool takes `{list, question}`. It reads ffmpeg's real cut points, so each offset is where its part really starts, and returns each part's file, offset, size and exact lane command. A part still over the limit gets its re-encode command.
+  - Call `video_parts` again with `answers: true` to join the parts' answer files. Every `m:ss` / `h:mm:ss` in each answer is shifted by its part's offset.
+  - The original is never touched. Parts go in `coool-video-<stem>` next to it, and the plan ends with its `rm -r`.
+  - A Claude lead's own models are its sub-agents, not `claude -p` lanes, so they have the chat's own tools (`route` and `can` treat them that way).
+  - The real run (`ladder::tests::real_split_video`, through the installed app's wall, `gemini-4-hydrogen-low`):
+    - The input was a 157.5 MB, 3:30 test pattern whose top band changes colour every 30 s: red, green, blue, yellow, magenta, cyan, white.
+    - The whole file was refused: "file size (157537972 bytes / 150.2 MB) exceeds the 100 MB limit".
+    - The plan was 3 parts of about 99 s. The split took 0.4 s; ffmpeg's real cuts were at 0, 100.08 and 198.08 s, giving parts of 75.0, 73.5 and 9.0 MB.
+    - The three lanes ran in parallel in 114 s, 112 s and 25 s.
+    - After joining, every change came back at its true time: 0:00 red, 0:30 green, 1:00 blue, 1:30 yellow, 2:00 magenta, 2:30 cyan, 3:00 white. Part 2's answer said "0:20 magenta", which shifted to 2:00.
+    - Each part also reports the colour it opens on (1:40 yellow, 3:18 white). These are not changes.
+- **Launch text.** One line when the chat has the tools and lanes: "A piece that needs a shell (tests), image, video or PDF input, file search or image output: call `route` with its role and `needs`; never give it to a lane that can't." With every lane the text is 1,449 tokens (1,407 before). The playbook's 6b now covers the plan, `video_parts` and shrinking. A new 6c covers needs, `route`, the lane table and examples. Section 5 and 7 prose was tightened, so the playbook is 3,997 tokens (3,836 before).
+- **Settings > Ladder.** The top group has "Capabilities" with "Test capabilities". Each provider group ends with a "Capabilities" row:
+  - The last probe's line ("Tested gpt-6-luna on 0.177.1, 5 min ago: image no · shell yes · list files yes · pdf no", "outdated" when the CLI changed, "Testing…"), and a Test button.
+  - The lane's facts.
+  - One line per model (the tier models and the probed ones first, then "Show all N").
+  - How each source looks: probed has a check mark, listed is plain, default is faint and dotted-underlined, set has a "set" badge and a reset. Probed and listed facts can't be edited; defaults toggle or pick from a small menu (`ladder_caps_set`).
+  - The browser preview's data is the real book from the owner's Mac (`mockLadderCapsBook.json`, written by `ladder::tests::real_caps_book`).
 
 ### Ladder 3.4 (2026-12-11): the walls, second round
 

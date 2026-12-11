@@ -28,6 +28,8 @@
 //! single-agent discipline instead (plan, do, check, say what was checked).
 
 pub mod budget;
+pub mod caps;
+pub mod video;
 
 use crate::model::Provider;
 use serde::{Deserialize, Serialize};
@@ -244,7 +246,7 @@ impl Ladder {
 /// Which CLI runs a lane. Claude Code and Codex also lead chats; OpenCode and Antigravity (Google's `agy`, which
 /// replaced Gemini CLI for personal Google accounts) are helper-only lanes a lead runs from its shell, inside coool's
 /// wall (never a chat's [`Provider`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LaneCli {
     Claude,
@@ -555,8 +557,11 @@ fn budget_lines(l: &Ladder) -> String {
         s.push_str(&format!(
             "\n- Before planning a job of several parts, call `budget` ({SERVER}: plans, usage, resets, load, route) and adapt to it. Before any image or cross-provider request, call `can`. If it says no, don't send the request: tell the person why and offer the alternative it names."
         ));
+        if has_lanes(l) {
+            s.push_str("\n- A piece that needs a shell (tests), image, video or PDF input, file search or image output: call `route` with its role and `needs`; never give it to a lane that can't.");
+        }
         if l.depth > l.helper.map(|h| h.depth).unwrap_or(0) + 1 {
-            s.push_str(" `spawn` starts a helper the person can watch: a coool chat on Claude or Codex (its own worktree), or a one-shot OpenCode or Antigravity lane coool runs in its wall (prefer it to the shell form when the piece edits files); `wait` returns its result.");
+            s.push_str(" `spawn` starts a helper you see (coool chat, OpenCode or Antigravity lane); `wait` gets it.");
         }
     }
     if has_lanes(l) || l.image.is_some() || l.tools {
@@ -777,8 +782,9 @@ mod tests {
         assert!(p.contains("call `budget` (coool-ladder"));
         assert!(p.contains("call `can`. If it says no, don't send the request"));
         assert!(p.contains("`spawn` starts a helper"));
-        // OpenCode and Antigravity go through `spawn` too: preferred when the piece edits files; the shell form stays.
-        assert!(p.contains("a one-shot OpenCode or Antigravity lane coool runs in its wall (prefer it to the shell form when the piece edits files)"), "{p}");
+        // OpenCode and Antigravity go through `spawn` too (when to prefer it is in the playbook).
+        assert!(p.contains("(coool chat, OpenCode or Antigravity lane)"), "{p}");
+        assert!(p.contains("A piece that needs a shell (tests), image, video or PDF input, file search or image output: call `route` with its role and `needs`; never give it to a lane that can't."), "{p}");
         assert!(p.contains("run a usage limit out mid-way"));
         assert!(p.contains("coool-ladder:playbook"));
         assert!(p.contains("Ask the person before anything destructive"));
@@ -800,7 +806,7 @@ mod tests {
     fn tools_off_means_no_tool_names() {
         let l = Ladder { tools: false, ..full() };
         let p = policy(Cli::Claude, &l, Path::new("/nope"), Playbook::Skill);
-        assert!(!p.contains("`budget`") && !p.contains("`can`") && !p.contains("`spawn`"), "{p}");
+        assert!(!p.contains("`budget`") && !p.contains("`can`") && !p.contains("`spawn`") && !p.contains("`route`"), "{p}");
         assert!(p.contains("run a usage limit out mid-way"), "still warned: it has cross lanes");
     }
 
@@ -994,7 +1000,7 @@ mod tests {
             assert!(pb.contains(form), "{form}");
         }
         // `spawn` on OpenCode / Antigravity: preferred when the person should watch or the piece edits files.
-        assert!(pb.contains("`spawn` with `provider: \"opencode\"` or `\"antigravity\"`"), "spawn lanes in the playbook");
+        assert!(pb.contains("a one-shot OpenCode/Antigravity lane in coool's wall"), "spawn lanes in the playbook");
         assert!(pb.contains("the shell form above stays valid"));
         assert!(!pb.contains("--auto ") && !pb.contains("--dangerously") && !pb.contains("gemini -m") && !pb.contains("Gemini CLI"));
     }
@@ -1028,7 +1034,7 @@ mod tests {
         assert_eq!(h.video_model(), Some("gemini-4-hydrogen-medium"));
         // The playbook has the section, with the command and the checks.
         let pb = playbook_text();
-        for want in ["## 6b. Watching a video", "--print-timeout 240s", "strongest Gemini", "Ask for timestamps", "check its account against a few frames"] {
+        for want in ["## 6b. Watching a video", "--print-timeout 240s", "strongest Gemini", "Ask for timestamps", "check its account against a few frames", "call `can` with `video` and its `path`", "`video_parts`", "timestamps shifted to the original", "**Shrink**", "## 6c. Capabilities", "`route` with role and needs", "| Antigravity (wall) | never | no |", "never goes to a lane without `shell`"] {
             assert!(pb.contains(want), "{want}");
         }
         let sec = &pb[pb.find("## 6b.").unwrap()..pb.find("## 7.").unwrap()];

@@ -33,6 +33,8 @@ struct Job {
     ts: u64,
     /// The event's seq: the chat's events after it tell whether a start snapshot came too late.
     seq: u64,
+    /// A start's prompt (its identity goes into the snapshot: which turn it belongs to).
+    prompt: Option<String>,
 }
 
 static TX: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
@@ -42,13 +44,13 @@ static STATUS: Mutex<Option<HashMap<PathBuf, Option<String>>>> = Mutex::new(None
 /// A chat event from the pump: a prompt sent (a turn starts) or a turn ended. Never blocks.
 pub fn on_event(id: usize, e: &coool_core::chat::ChatEventKind, ts: u64, seq: u64) {
     use coool_core::chat::ChatEventKind as E;
-    let kind = match e {
-        E::UserMessage { steer: false, .. } => Kind::Start,
-        E::TurnEnd { .. } => Kind::End,
+    let (kind, prompt) = match e {
+        E::UserMessage { steer: false, text, .. } => (Kind::Start, Some(text.clone())),
+        E::TurnEnd { .. } => (Kind::End, None),
         _ => return,
     };
     if let Some(tx) = TX.get() {
-        let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(Job { id, kind, ts, seq });
+        let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(Job { id, kind, ts, seq, prompt });
     }
 }
 
@@ -81,7 +83,7 @@ pub fn start(core: Arc<Core>) {
                     }
                     let folder = PathBuf::from(&cwd);
                     let key = sid.as_deref().map(|s| key_of(provider, s));
-                    match cp::snapshot(&folder, key.as_deref().unwrap_or("pending"), j.kind, j.ts, &Limits::default(), false) {
+                    match cp::snapshot_for(&folder, key.as_deref().unwrap_or("pending"), j.kind, j.ts, &Limits::default(), false, j.prompt.as_deref()) {
                         Ok((mut snap, _)) => {
                             set_status(&folder, None);
                             // A start snapshot finished after the agent began a tool may hold some of the turn's
@@ -254,6 +256,9 @@ pub struct Plan {
     /// The same for "Restore files only".
     #[serde(skip_serializing_if = "Option::is_none")]
     token_files: Option<String>,
+    /// The chat (provider and session id) the plan is for: in the token.
+    #[serde(skip)]
+    session: String,
 }
 
 impl Plan {
@@ -261,8 +266,9 @@ impl Plan {
     /// can't be), and whether only the files go back.
     fn context(&self, files_only: bool, cut: Option<&str>) -> String {
         format!(
-            "{}\nturn={}\nleaving={}\nts={}\ncut={}\nblocked={}",
+            "{}\nsession={}\nturn={}\nleaving={}\nts={}\ncut={}\nblocked={}",
             if files_only { "files" } else { "full" },
+            self.session,
             self.turn,
             self.leaving,
             self.ts,
@@ -283,8 +289,8 @@ struct Ctx {
     repo: Option<cp::Repo>,
     target: Option<Snap>,
     later: Vec<Snap>,
-    /// The turns' times and the chat's snapshots (for the pairs outside the turns).
-    turns: Vec<u64>,
+    /// The turns (times, prompts) and the chat's snapshots (for the pairs outside the turns).
+    turns: Vec<cp::TurnAt>,
     snaps: Vec<Snap>,
     /// Where the conversation is cut, and (Claude Code) the prompt it drops.
     keep_at: Option<(String, Option<String>)>,
@@ -295,11 +301,11 @@ fn prepare(core: &Core, t: &Target, at: u64) -> Res<Ctx> {
     let list = turns(core, t)?;
     let (i, _) = list.iter().enumerate().min_by_key(|(_, (ts, _))| ts.abs_diff(at)).filter(|(_, (ts, _))| ts.abs_diff(at) <= 120_000).ok_or("That turn isn't in this chat's transcript (or was rewound already).")?;
     let n = i + 1;
-    let tts: Vec<u64> = list.iter().map(|(ts, _)| *ts).collect();
+    let tts: Vec<cp::TurnAt> = list.iter().map(|(ts, p)| cp::TurnAt::new(*ts, p)).collect();
     let key = t.key();
     let snaps = cp::list(&folder, &key);
     let repo = cp::repo_of(&folder);
-    let mut plan = Plan { turn: n, leaving: list.len() - i, prompt: list[i].1.clone(), ts: list[i].0, files: Vec::new(), files_blocked: None, conversation_blocked: None, token: None, token_files: None };
+    let mut plan = Plan { turn: n, leaving: list.len() - i, prompt: list[i].1.clone(), ts: list[i].0, files: Vec::new(), files_blocked: None, conversation_blocked: None, token: None, token_files: None, session: key.clone() };
     let mut target = None;
     let mut later = Vec::new();
     match (&repo, rw::target_for(&tts, &snaps, n)) {
@@ -368,9 +374,28 @@ fn conversation_cut(provider: Provider, transcript: &[u8], ts: u64) -> Result<(S
             if !cut.paginated {
                 return Err("Codex keeps this conversation in its older format, whose turns can't be dropped (only threads with a paginated history can be reverted).");
             }
-            Ok((cut.turn.ok_or("Codex's history doesn't record that turn's id, so the conversation can't be cut there.")?, None))
+            Ok((cut.turn.ok_or("Codex's history doesn't record that turn's id, so the conversation can't be cut there.")?, cut.prev))
         }
     }
+}
+
+/// Whether the conversation still ends where the plan saw it, right before its cut is sent: as many turns, the same
+/// place to cut, and the agent idle.
+fn same_boundary(core: &Core, t: &Target, ctx: &Ctx) -> bool {
+    let Ok(list) = turns(core, t) else { return false };
+    if list.len() != ctx.plan.turn + ctx.plan.leaving - 1 {
+        return false;
+    }
+    let idle = t.chat.and_then(|id| core.hub.lock().unwrap().chat(id).map(|c| c.is_running() && c.state() == ChatState::Idle)).unwrap_or(false);
+    if !idle {
+        return false;
+    }
+    let Some(path) = core.hub.lock().unwrap().transcript_path(t.provider, &t.session_id, None) else { return false };
+    let bytes = match t.provider {
+        Provider::Claude => std::fs::read(path),
+        Provider::Codex => coool_core::rollout::read(&path),
+    };
+    bytes.ok().and_then(|b| conversation_cut(t.provider, &b, ctx.plan.ts).ok()) == ctx.keep_at
 }
 
 /// After a Codex chat's rewind restart: waits for Codex's answer to `thread/revert` (sent before the chat takes
@@ -429,15 +454,30 @@ fn settled_from_history(core: &Core, key: &str, w: &coool_core::changes::Rewound
         _ => return None,
     };
     let path = core.hub.lock().unwrap().transcript_path(provider, sid, None)?;
-    let bytes = std::fs::read(path).ok()?;
     let cut = w.cut.as_deref()?;
     match provider {
-        Provider::Claude => match rw::claude_cut_taken(&bytes, cut, w.cut_prompt.as_deref()?, w.to)? {
-            true => Some(Ok(())),
-            false => Some(Err("Claude Code went on with the whole conversation".into())),
-        },
-        Provider::Codex => Some(if rw::codex_has_turn(&bytes, cut) { Err("coool stopped before Codex answered, and the turns are still in its history".into()) } else { Ok(()) }),
+        Provider::Claude => {
+            let bytes = std::fs::read(path).ok()?;
+            match rw::claude_cut_taken(&bytes, cut, w.cut_prompt.as_deref()?, w.to)? {
+                true => Some(Ok(())),
+                false => Some(Err("Claude Code went on with the whole conversation".into())),
+            }
+        }
+        Provider::Codex => codex_settled(&coool_core::rollout::read(&path).ok()?, cut, w.cut_keep.as_deref()),
     }
+}
+
+/// A pending Codex cut from the thread's whole (logical) history (`coool_core::rollout`, never its newest file alone):
+/// the reverted turn still there: refused; gone while the turn before it (`keep`) is there: taken. Anything else (an
+/// empty, short or unreadable history, or a record that doesn't name the turn kept): not known, so still pending.
+fn codex_settled(history: &[u8], cut: &str, keep: Option<&str>) -> Option<Result<(), String>> {
+    if history.is_empty() {
+        return None;
+    }
+    if rw::codex_has_turn(history, cut) {
+        return Some(Err("coool stopped before Codex answered, and the turns are still in its history".into()));
+    }
+    keep.filter(|k| rw::codex_has_turn(history, k)).map(|_| Ok(()))
 }
 
 /// Settles the chat's pending cuts that no watcher of this run is waiting on, from the agents' own histories.
@@ -575,12 +615,14 @@ pub fn rewind_apply(app: tauri::AppHandle, core: tauri::State<'_, Arc<Core>>, ta
         core.changes.add_rewound(&key, w).map_err(|e| format!("coool couldn't record the rewind, so it changed nothing: {e:#}"))
     };
     // What was really done to each path, written as it goes (a path begun on is "started" until its end is noted).
-    let mut progress = |path: &str, word: &str| {
-        let _ = core.changes.update_rewound(&key, to, |w| {
-            if let Some(p) = w.paths.as_mut().and_then(|v| v.iter_mut().find(|p| p.path == path)) {
-                p.done = Some(word.to_string());
-            }
-        });
+    let mut progress = |path: &str, word: &str| -> Result<(), String> {
+        core.changes
+            .update_rewound(&key, to, |w| {
+                if let Some(p) = w.paths.as_mut().and_then(|v| v.iter_mut().find(|p| p.path == path)) {
+                    p.done = Some(word.to_string());
+                }
+            })
+            .map_err(|e| format!("{e:#}"))
     };
     let done = match rw::apply(repo, &root, &then.commit, &before, &lt, &pairs, token.as_deref(), &context, &mut record, &mut progress, &crate::changes::trash)? {
         Applying::Changed(files) => {
@@ -599,7 +641,7 @@ pub fn rewind_apply(app: tauri::AppHandle, core: tauri::State<'_, Arc<Core>>, ta
         }
         Applying::Done(d) => d,
     };
-    let _ = core.changes.update_rewound(&key, to, |w| {
+    let recorded = core.changes.update_rewound(&key, to, |w| {
         w.interrupted = false;
         for (path, word) in &done.outcome {
             if let Some(p) = w.paths.as_mut().and_then(|v| v.iter_mut().find(|p| p.path == *path)) {
@@ -610,6 +652,13 @@ pub fn rewind_apply(app: tauri::AppHandle, core: tauri::State<'_, Arc<Core>>, ta
     let mut out = Applied { ok: done.not_done() == 0, turn, from, to, ..Default::default() };
     let back = plural(done.written.len() + done.trashed.len(), "file");
     out.message = format!("{back} back to before turn {turn}");
+    if let Err(e) = recorded {
+        // What was done can't be written down: no cut (Undo must know every file first), and said.
+        out.ok = false;
+        out.message = format!("{back} back to before turn {turn}{}. coool couldn't record what it did ({e:#}), so the conversation was left as it is; the files as they were before are kept in a checkpoint.", not_done_words(&done));
+        out.files = done;
+        return Ok(out);
+    }
     if !files_only && done.not_done() > 0 {
         // A file-level refusal never cuts the conversation: the agent keeps the turns whose files are still there.
         out.message = format!(
@@ -624,11 +673,37 @@ pub fn rewind_apply(app: tauri::AppHandle, core: tauri::State<'_, Arc<Core>>, ta
         let (at, dropped) = ctx.keep_at.clone().ok_or("no place to cut the conversation")?;
         let provider = target.provider;
         let agent = if provider == Provider::Codex { "Codex" } else { "Claude Code" };
-        // Where it is cut, kept with the record (what settles the cut later, from the agent's own history).
-        let _ = core.changes.update_rewound(&key, to, |w| {
+        // The conversation as it is right now: a turn that finished while the files were going back would be dropped
+        // with the cut, unseen.
+        if !same_boundary(&core, &target, &ctx) {
+            out.message = format!(
+                "{back} back to before turn {turn}{}. Another turn finished while the files were going back: the files are restored, the conversation was left as it is (the agent still remembers the later turns). Undo rewind puts back the files this rewind changed.",
+                not_done_words(&done)
+            );
+            out.files = done;
+            return Ok(out);
+        }
+        // Where it is cut, recorded as pending before the request goes (what settles it later, from the agent's own
+        // history, even if coool stops right after sending it). The watch is marked first, so a look meanwhile
+        // doesn't settle it from a history the agent hasn't written yet.
+        let k = (key.clone(), to);
+        watched(&k, true);
+        let pending = core.changes.update_rewound(&key, to, |w| {
             w.cut = Some(at.clone());
-            w.cut_prompt = dropped.clone();
+            if provider == Provider::Codex {
+                w.cut_keep = dropped.clone();
+            } else {
+                w.cut_prompt = dropped.clone();
+            }
+            w.pending = true;
         });
+        if let Err(e) = pending {
+            watched(&k, false);
+            out.ok = false;
+            out.message = format!("{back} back to before turn {turn}{}. coool couldn't record the conversation's cut ({e:#}), so it left the conversation as it is: the agent still remembers the later turns.", not_done_words(&done));
+            out.files = done;
+            return Ok(out);
+        }
         core.notifier.user_stopped(id);
         crate::update::hold(&app, provider);
         let mut ticket = None;
@@ -655,9 +730,12 @@ pub fn rewind_apply(app: tauri::AppHandle, core: tauri::State<'_, Arc<Core>>, ta
                 if !answered {
                     out.message.push_str(&format!(" ({agent} hasn't confirmed it dropped the turns yet: coool says so here once it has, or if it didn't)"));
                     watch_cut(core.inner().clone(), app.clone(), key.clone(), to, id, provider, ticket);
+                } else {
+                    watched(&k, false);
                 }
             }
             Err(e) => {
+                watched(&k, false);
                 let _ = core.changes.update_rewound(&key, to, |w| w.settle_cut(Err(e.clone())));
                 out.ok = false;
                 out.message = format!("{back} restored, but {agent} couldn't be rewound ({e}). The agent still remembers the later turns; Undo rewind brings the files back.");
@@ -689,7 +767,17 @@ pub fn rewind_undo(core: tauri::State<'_, Arc<Core>>, target: Target, to: Option
     let (now, _) = cp::snapshot(&folder, &key, Kind::Rewind, now_ms(), &Limits::default(), true).map_err(|s| format!("coool couldn't keep the files as they are now, so it didn't undo anything: {}", s.reason()))?;
     let _ = core.changes.update_rewound(&key, w.to, |x| x.undo_before = Some(now.commit.clone()));
     let root = coool_core::changes::canonical_root(&folder);
-    let done = rw::undo(&repo, &root, &before, &then, w.paths.as_deref(), w.outcomes, &mut |_, _| {}, &crate::changes::trash)?;
+    // What Undo does to each path, written as it goes: a retry acts only on the paths not put back yet.
+    let mut progress = |path: &str, word: &str| -> Result<(), String> {
+        core.changes
+            .update_rewound(&key, w.to, |x| {
+                if let Some(p) = x.paths.as_mut().and_then(|v| v.iter_mut().find(|p| p.path == path)) {
+                    p.undone = Some(word.to_string());
+                }
+            })
+            .map_err(|e| format!("{e:#}"))
+    };
+    let done = rw::undo(&repo, &root, &before, &then, w.paths.as_deref(), w.outcomes, &mut progress, &crate::changes::trash)?;
     // Undone unless some of it may still go through (a failure, or a file coool won't do now): then Undo stays, to
     // try again (what went back already is skipped then).
     if !done.retry {
@@ -729,5 +817,35 @@ mod tests {
         let bare = format!("{}\n{}\n", meta("paginated"), r#"{"timestamp":"2026-12-10T10:02:00Z","type":"event_msg","payload":{"type":"user_message","message":"again"}}"#);
         assert!(conversation_cut(Provider::Codex, bare.as_bytes(), at).unwrap_err().contains("turn's id"));
         assert!(conversation_cut(Provider::Codex, b"", at).is_err());
+    }
+
+    /// Peer review 3 #6: a pending Codex cut is settled from the thread's whole history (the files earlier reverts
+    /// left), never from its newest file alone; an empty or short history settles nothing.
+    #[test]
+    fn a_pending_codex_cut_is_read_from_the_whole_history() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/core/src/codex_fixtures/segments");
+        let home = std::env::temp_dir().join(format!("coool-app-rollout-{}", std::process::id()));
+        let day = home.join("sessions/2026/12/11");
+        std::fs::create_dir_all(&day).unwrap();
+        for e in std::fs::read_dir(&src).unwrap() {
+            let e = e.unwrap();
+            std::fs::copy(e.path(), day.join(e.file_name())).unwrap();
+        }
+        let newest = day.join("rollout-2026-12-11T11-07-20-01a26424-2922-71e1-a2c3-beb9e9a546a7_01a26424-72eb-7b30-bea0-bebc51b4dfc9.jsonl");
+        let logical = coool_core::rollout::read(&newest).unwrap();
+        let physical = std::fs::read(&newest).unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+        let ids = |b: &[u8]| -> Vec<String> { String::from_utf8_lossy(b).split("\"turn_id\":\"").skip(1).filter_map(|x| x.split('"').next()).map(str::to_string).collect() };
+        // A turn the thread still has (an inherited part of its history) that its newest file doesn't hold.
+        let inherited = ids(&logical).into_iter().find(|t| !rw::codex_has_turn(&physical, t)).expect("an inherited turn");
+        let last = ids(&physical).pop().expect("a turn in the newest file");
+        assert!(!rw::codex_has_turn(&physical, &inherited), "the newest file alone would have said the cut was taken");
+        assert!(codex_settled(&logical, &inherited, Some(&last)).unwrap().is_err(), "the turn is still in the thread's history");
+        // Gone, and the turn before it there: taken.
+        assert_eq!(codex_settled(&logical, "turn-not-there", Some(&inherited)), Some(Ok(())));
+        // Nothing read, or a history short of the turn the cut keeps: not known.
+        assert_eq!(codex_settled(b"", "turn-not-there", Some(&inherited)), None);
+        assert_eq!(codex_settled(&physical, "turn-not-there", Some(&inherited)), None);
+        assert_eq!(codex_settled(&logical, "turn-not-there", None), None);
     }
 }

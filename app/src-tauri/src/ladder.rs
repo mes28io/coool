@@ -34,7 +34,8 @@
 use crate::Core;
 use coool_core::chat::{ChatEventKind, ChatOptions, ChatState, McpServer, ModelOption};
 use coool_core::ladder::budget::{self, Caller, ImageCap, Inputs, Lane, Load, SpawnReq};
-use coool_core::ladder::{HelperOf, Ladder};
+use coool_core::ladder::caps::{self, Book, Overrides, ProbeRun};
+use coool_core::ladder::{HelperOf, LaneCli, Ladder};
 use coool_core::model::Provider;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -128,6 +129,12 @@ pub struct Status {
     pub opencode_limits: bool,
     /// `ffmpeg` is on the login PATH (`can video`'s alternative when no Antigravity lane can watch it).
     pub ffmpeg: bool,
+    /// What `codex debug models` says of each listed model (input modalities, context window).
+    #[serde(default)]
+    pub codex_listed: Vec<(String, caps::Listed)>,
+    /// What `opencode models opencode-go --verbose` says of each model (inputs, context, price).
+    #[serde(default)]
+    pub opencode_listed: Vec<(String, caps::Listed)>,
     pub checked_ms: u64,
     /// When OpenCode's and Antigravity's own readings were last taken (the full read, or the usage views' refresh
     /// button, [`State::refresh_cli`]).
@@ -188,6 +195,40 @@ pub struct State {
     spawning: Mutex<()>,
     /// Lane helpers: `spawn` on OpenCode or Antigravity ([`lanehelper`]).
     pub lanes: lanehelper::Lanes,
+    /// The capability probes' cache and the person's changes to defaults ([`Caps`]); read from the data folder once.
+    caps: Mutex<Option<Caps>>,
+    /// The CLIs whose probes run now.
+    probing: Mutex<Vec<LaneCli>>,
+    /// Probes may run by themselves once per CLI version (off until the app says so, and always in a self-test).
+    auto_probe: std::sync::atomic::AtomicBool,
+}
+
+/// What coool keeps of the capability probes (`ladder-capability-check.json`) and of the person's changes to the
+/// defaults (`ladder-capabilities.json`).
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct Caps {
+    /// The last run per CLI.
+    #[serde(default)]
+    pub runs: Vec<ProbeRun>,
+    /// The CLI version an automatic run was last started on (never more than once per version).
+    #[serde(default)]
+    pub attempted: std::collections::BTreeMap<LaneCli, String>,
+    #[serde(skip)]
+    pub overrides: Overrides,
+}
+
+/// What Settings > Ladder shows of the capabilities.
+#[derive(Clone, Debug, Serialize)]
+pub struct CapsView {
+    pub book: Book,
+    pub runs: Vec<ProbeRun>,
+    /// The CLIs whose probes run now.
+    pub probing: Vec<LaneCli>,
+    /// The CLI versions now (a run on another version no longer counts).
+    pub versions: std::collections::BTreeMap<LaneCli, String>,
+    pub overrides: Overrides,
+    pub best: Vec<&'static str>,
+    pub needs: Vec<&'static str>,
 }
 
 fn now_ms() -> u64 {
@@ -329,9 +370,9 @@ impl State {
         let claude = cli_status(Provider::Claude);
         let codex = cli_status(Provider::Codex);
         let image = self.image_cap(&codex);
-        let codex_models = if codex.installed { codex_models() } else { Vec::new() };
+        let (codex_models, codex_listed) = if codex.installed { codex_models() } else { Default::default() };
         let opencode = opencode_status();
-        let opencode_models = if opencode.installed { opencode_models() } else { Vec::new() };
+        let (opencode_models, opencode_listed) = if opencode.installed { opencode_models_listed() } else { Default::default() };
         let opencode_spend = if opencode.installed { opencode_spend() } else { None };
         let go = self.go_limits(&opencode, OPENCODE_LIMITS_GAP_MS);
         let (antigravity, antigravity_models, antigravity_usage) = agy_status();
@@ -342,10 +383,11 @@ impl State {
             // Kept unless this read asked again (a read within the gap keeps the last one).
             let (opencode_usage, opencode_usage_error) = (s.opencode_usage.take(), s.opencode_usage_error.take());
             let opencode_limits = !self.opencode_limits_off.load(std::sync::atomic::Ordering::Relaxed);
-            *s = Status { claude, codex, opencode, antigravity, image, codex_models, opencode_models, opencode_spend, antigravity_models, antigravity_usage, opencode_usage, opencode_usage_error, opencode_limits, ffmpeg, checked_ms: now, opencode_checked_ms: now, antigravity_checked_ms: now };
+            *s = Status { claude, codex, opencode, antigravity, image, codex_models, opencode_models, opencode_spend, antigravity_models, antigravity_usage, opencode_usage, opencode_usage_error, opencode_limits, ffmpeg, codex_listed, opencode_listed, checked_ms: now, opencode_checked_ms: now, antigravity_checked_ms: now };
             Self::apply_go_limits(&mut s, go);
         }
         *self.refreshing.lock().unwrap() = false;
+        self.auto_probes();
     }
 
     /// The usage views' refresh button for OpenCode or Antigravity: reads that one CLI again now (OpenCode: its
@@ -461,6 +503,145 @@ impl State {
         cap
     }
 
+    /// The probes' cache and the person's changes, read from the data folder the first time.
+    fn caps_mut<R>(&self, f: impl FnOnce(&mut Caps) -> R) -> R {
+        let mut g = self.caps.lock().unwrap();
+        if g.is_none() {
+            let dir = self.dir.get();
+            let mut c: Caps = dir.and_then(|d| std::fs::read(d.join("ladder-capability-check.json")).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            c.overrides = dir.and_then(|d| std::fs::read(d.join("ladder-capabilities.json")).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            *g = Some(c);
+        }
+        f(g.as_mut().expect("just set"))
+    }
+
+    fn save_caps(&self) {
+        let Some(d) = self.dir.get() else { return };
+        let c = self.caps_mut(|c| c.clone());
+        let _ = std::fs::write(d.join("ladder-capability-check.json"), serde_json::to_vec_pretty(&c).unwrap_or_default());
+        let _ = std::fs::write(d.join("ladder-capabilities.json"), serde_json::to_vec_pretty(&c.overrides).unwrap_or_default());
+    }
+
+    /// Every profile now, from the CLIs' lists, the probes on their current versions and the person's changes.
+    pub fn book(&self, st: &Status) -> Book {
+        let c = self.caps_mut(|c| c.clone());
+        let image = st.image.available.filter(|_| st.image.version.is_some() && st.image.version == st.codex.version);
+        Book::build(&offered(st), &c.runs, &versions(st), image, &c.overrides)
+    }
+
+    /// Settings > Ladder's capability view.
+    pub fn caps_view(&self) -> CapsView {
+        let st = self.status(false);
+        let c = self.caps_mut(|c| c.clone());
+        CapsView { book: self.book(&st), runs: c.runs, probing: self.probing.lock().unwrap().clone(), versions: versions(&st), overrides: c.overrides, best: caps::BEST.to_vec(), needs: caps::Need::ALL.iter().map(|n| n.word()).collect() }
+    }
+
+    /// A change to a default in Settings (`key`: `<cli>/<model>` or `<cli>`; `value` None: back to the default).
+    pub fn caps_set(&self, key: &str, field: &str, value: Option<Value>) -> Result<(), String> {
+        let lane = !key.contains('/');
+        if !(if lane { caps::LANE_FIELDS.contains(&field) } else { caps::MODEL_FIELDS.contains(&field) }) {
+            return Err(format!("{field} can't be set here"));
+        }
+        if !LaneCli::ALL.iter().any(|c| key.split('/').next() == Some(c.word())) {
+            return Err(format!("unknown lane {key:?}"));
+        }
+        self.caps_mut(|c| {
+            let e = c.overrides.entry(key.to_string()).or_default();
+            match value {
+                Some(v) => {
+                    e.insert(field.to_string(), v);
+                }
+                None => {
+                    e.remove(field);
+                }
+            }
+            if e.is_empty() {
+                c.overrides.remove(key);
+            }
+        });
+        self.save_caps();
+        Ok(())
+    }
+
+    /// Runs the probes of the CLIs given (all ready ones when empty) now, in parallel, and keeps the results.
+    /// A CLI whose probes already run is skipped.
+    pub fn run_probes(&self, which: &[LaneCli]) -> Vec<ProbeRun> {
+        let st = self.status(true);
+        let wall = wall_args();
+        let mut todo = Vec::new();
+        for (cli, version, listed) in probe_targets(&st) {
+            if !which.is_empty() && !which.contains(&cli) {
+                continue;
+            }
+            {
+                let mut p = self.probing.lock().unwrap();
+                if p.contains(&cli) {
+                    continue;
+                }
+                p.push(cli);
+            }
+            todo.push((cli, version, listed));
+        }
+        let handles: Vec<_> = todo
+            .into_iter()
+            .map(|(cli, version, listed)| {
+                let wall = wall.clone();
+                std::thread::spawn(move || match crate::capprobe::cheapest(cli, &listed) {
+                    Some(m) => crate::capprobe::run_cli(cli, version, &m, &wall, &crate::capprobe::base(), now_ms()),
+                    None => ProbeRun { cli, version, model: String::new(), ran_ms: now_ms(), results: Vec::new(), error: Some("no model listed to probe".into()) },
+                })
+            })
+            .collect();
+        let runs: Vec<ProbeRun> = handles.into_iter().filter_map(|h| h.join().ok()).collect();
+        self.caps_mut(|c| {
+            for r in &runs {
+                c.runs.retain(|x| x.cli != r.cli);
+                c.runs.push(r.clone());
+            }
+        });
+        self.probing.lock().unwrap().retain(|c| !runs.iter().any(|r| r.cli == *c));
+        self.save_caps();
+        runs
+    }
+
+    /// Probes run by themselves at most once per CLI version: for each ready CLI whose version has no attempt yet,
+    /// in the background. Never in a self-test (off until the app turns it on).
+    fn auto_probes(&self) {
+        if !self.auto_probe.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let st = self.status.lock().unwrap().clone();
+        let due: Vec<LaneCli> = probe_targets(&st)
+            .into_iter()
+            .filter_map(|(cli, v, _)| {
+                let v = v?;
+                self.caps_mut(|c| {
+                    if c.attempted.get(&cli) == Some(&v) {
+                        None
+                    } else {
+                        c.attempted.insert(cli, v);
+                        Some(cli)
+                    }
+                })
+            })
+            .collect();
+        if due.is_empty() {
+            return;
+        }
+        self.save_caps();
+        if let Some(app) = self.app.get().cloned() {
+            std::thread::spawn(move || {
+                let st = app.state::<Arc<Core>>().ladder.clone();
+                st.run_probes(&due);
+            });
+        }
+    }
+
+    /// Probes may run by themselves (the app, never a self-test).
+    pub fn set_auto_probe(&self, on: bool) {
+        self.auto_probe.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
     fn inputs(&self, core: &Core, chat: usize) -> Result<(Inputs, Launched, String), String> {
         let l = self.chats.lock().unwrap().get(&chat).cloned().ok_or("coool-ladder: this chat has no Ladder")?;
         let (model, mode) = {
@@ -493,7 +674,10 @@ impl State {
             load: load(),
             running,
             reserve: l.ladder.reserve,
+            caps: Book::default(),
         };
+        let mut i = i;
+        i.caps = self.book(&self.status.lock().unwrap().clone());
         Ok((i, l, mode))
     }
 }
@@ -616,14 +800,137 @@ fn agy_status() -> (budget::Cli, Vec<ModelOption>, Option<Vec<coool_core::usage:
     (budget::Cli { installed: true, version: version_of(&v), logged_in, plan: None }, list, windows)
 }
 
-/// Codex's listed models (no turn, no usage).
-fn codex_models() -> Vec<ModelOption> {
-    let Some(out) = run(Command::new("codex").args(["debug", "models"]), Duration::from_secs(20)) else { return Vec::new() };
-    let v: Value = serde_json::from_str(&out).unwrap_or_default();
-    v["models"]
-        .as_array()
-        .map(|a| a.iter().filter(|m| m["visibility"] == "list").filter_map(|m| Some(ModelOption { id: m["slug"].as_str()?.to_string(), label: m["display_name"].as_str().unwrap_or("").to_string() })).collect())
-        .unwrap_or_default()
+/// Codex's listed models (no turn, no usage), with what the list says of each (input modalities, context window).
+fn codex_models() -> (Vec<ModelOption>, Vec<(String, caps::Listed)>) {
+    let Some(out) = run(Command::new("codex").args(["debug", "models"]), Duration::from_secs(20)) else { return Default::default() };
+    parse_codex_models(&out)
+}
+
+/// `codex debug models`' JSON: the models with visibility "list", and their modalities and context.
+pub fn parse_codex_models(out: &str) -> (Vec<ModelOption>, Vec<(String, caps::Listed)>) {
+    let v: Value = serde_json::from_str(out).unwrap_or_default();
+    let list: Vec<&Value> = v["models"].as_array().map(|a| a.iter().filter(|m| m["visibility"] == "list").collect()).unwrap_or_default();
+    let models = list.iter().filter_map(|m| Some(ModelOption { id: m["slug"].as_str()?.to_string(), label: m["display_name"].as_str().unwrap_or("").to_string() })).collect();
+    let listed = list
+        .iter()
+        .filter_map(|m| {
+            let id = m["slug"].as_str()?.to_string();
+            let mods: Option<Vec<&str>> = m["input_modalities"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect());
+            let has = |w: &str| mods.as_ref().map(|v| v.contains(&w));
+            Some((id, caps::Listed { image: has("image"), video: has("video"), audio: has("audio"), pdf: None, context: m["context_window"].as_u64(), price: None }))
+        })
+        .collect();
+    (models, listed)
+}
+
+/// `opencode models opencode-go --verbose`: each id on its own line, then its JSON (capabilities, limits, cost).
+pub fn parse_opencode_verbose(out: &str) -> Vec<(String, caps::Listed)> {
+    let text = plain(out);
+    let mut v = Vec::new();
+    let mut cur: Option<(String, String)> = None;
+    let flush = |c: Option<(String, String)>, v: &mut Vec<(String, caps::Listed)>| {
+        let Some((id, body)) = c else { return };
+        let j: Value = serde_json::from_str(&body).unwrap_or_default();
+        let i = &j["capabilities"]["input"];
+        let b = |k: &str| i[k].as_bool();
+        let price = match (j["cost"]["input"].as_f64(), j["cost"]["output"].as_f64()) {
+            (Some(a), Some(o)) => Some(a + o),
+            _ => None,
+        };
+        v.push((id, caps::Listed { image: b("image"), video: b("video"), audio: b("audio"), pdf: b("pdf"), context: j["limit"]["context"].as_u64(), price }));
+    };
+    for l in text.lines() {
+        if l.starts_with("opencode-go/") && !l.contains(char::is_whitespace) {
+            flush(cur.take(), &mut v);
+            cur = Some((l.to_string(), String::new()));
+        } else if let Some((_, b)) = cur.as_mut() {
+            b.push_str(l);
+            b.push('\n');
+        }
+    }
+    flush(cur.take(), &mut v);
+    v
+}
+
+/// OpenCode Go's models and what its list says of them (one call); the plain list when `--verbose` fails.
+fn opencode_models_listed() -> (Vec<ModelOption>, Vec<(String, caps::Listed)>) {
+    match run(Command::new("opencode").args(["models", "opencode-go", "--verbose"]), Duration::from_secs(30)) {
+        Some(o) => {
+            let listed: Vec<(String, caps::Listed)> = parse_opencode_verbose(&o).into_iter().filter(|(id, _)| !id.to_lowercase().contains("contributor")).collect();
+            if listed.is_empty() {
+                return (opencode_models(), Vec::new());
+            }
+            (listed.iter().map(|(id, _)| ModelOption { id: id.clone(), label: String::new() }).collect(), listed)
+        }
+        None => (opencode_models(), Vec::new()),
+    }
+}
+
+/// The wall's program and flag for a lane started from here (empty when this executable can't be named).
+fn wall_args() -> Vec<String> {
+    std::env::current_exe().map(|e| vec![e.to_string_lossy().into_owned(), crate::lanewall::FLAG.to_string()]).unwrap_or_default()
+}
+
+/// The Claude Code aliases a lane takes.
+const CLAUDE_MODELS: [(&str, &str); 4] = [("fable", "Fable"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")];
+
+/// Every model the lanes may use, with what its CLI lists of it.
+pub fn offered(st: &Status) -> Vec<caps::Offered> {
+    let mut v = Vec::new();
+    if st.claude.installed {
+        v.extend(CLAUDE_MODELS.iter().map(|(m, l)| caps::Offered { cli: LaneCli::Claude, model: m.to_string(), label: l.to_string(), listed: None }));
+    }
+    for m in &st.codex_models {
+        v.push(caps::Offered { cli: LaneCli::Codex, model: m.id.clone(), label: m.label.clone(), listed: st.codex_listed.iter().find(|(id, _)| *id == m.id).map(|x| x.1.clone()) });
+    }
+    for m in &st.opencode_models {
+        v.push(caps::Offered { cli: LaneCli::Opencode, model: m.id.clone(), label: m.label.clone(), listed: st.opencode_listed.iter().find(|(id, _)| *id == m.id).map(|x| x.1.clone()) });
+    }
+    v.extend(st.antigravity_models.iter().map(|m| caps::Offered { cli: LaneCli::Antigravity, model: m.id.clone(), label: m.label.clone(), listed: None }));
+    v
+}
+
+/// Each installed CLI's version now.
+pub fn versions(st: &Status) -> std::collections::BTreeMap<LaneCli, String> {
+    [(LaneCli::Claude, &st.claude), (LaneCli::Codex, &st.codex), (LaneCli::Opencode, &st.opencode), (LaneCli::Antigravity, &st.antigravity)].into_iter().filter(|(_, c)| c.installed).filter_map(|(l, c)| Some((l, c.version.clone()?))).collect()
+}
+
+/// The CLIs probes can run on now (installed and signed in), each with its version and its models (with prices).
+pub fn probe_targets(st: &Status) -> Vec<(LaneCli, Option<String>, Vec<(String, Option<f64>)>)> {
+    let ready = |c: &budget::Cli| c.installed && c.logged_in == Some(true);
+    let mut v = Vec::new();
+    if ready(&st.claude) {
+        v.push((LaneCli::Claude, st.claude.version.clone(), vec![("haiku".to_string(), None)]));
+    }
+    if ready(&st.codex) {
+        v.push((LaneCli::Codex, st.codex.version.clone(), st.codex_models.iter().map(|m| (m.id.clone(), None)).collect()));
+    }
+    if ready(&st.opencode) {
+        v.push((LaneCli::Opencode, st.opencode.version.clone(), st.opencode_models.iter().map(|m| (m.id.clone(), st.opencode_listed.iter().find(|(id, _)| *id == m.id).and_then(|x| x.1.price))).collect()));
+    }
+    if ready(&st.antigravity) {
+        v.push((LaneCli::Antigravity, st.antigravity.version.clone(), st.antigravity_models.iter().map(|m| (m.id.clone(), None)).collect()));
+    }
+    v
+}
+
+/// The CLIs read fresh (no app), for the real tests.
+#[cfg(test)]
+pub fn read_status_now() -> Status {
+    let codex = cli_status(Provider::Codex);
+    let (codex_models, codex_listed) = codex_models();
+    let opencode = opencode_status();
+    let (opencode_models, opencode_listed) = opencode_models_listed();
+    let (antigravity, antigravity_models, _) = agy_status();
+    let features = run(Command::new("codex").args(["features", "list"]), Duration::from_secs(20)).unwrap_or_default();
+    let image = ImageCap { version: codex.version.clone(), available: budget::parse_image_feature(&features) };
+    Status { claude: cli_status(Provider::Claude), codex, opencode, antigravity, image, codex_models, codex_listed, opencode_models, opencode_listed, antigravity_models, ffmpeg: crate::env::which("ffmpeg").is_some(), ..Default::default() }
+}
+
+/// The CLIs probes can run on, read fresh, for the real probe test.
+#[cfg(test)]
+pub fn read_for_probes() -> Vec<(LaneCli, Option<String>, Vec<(String, Option<f64>)>)> {
+    probe_targets(&read_status_now())
 }
 
 /// Runs a command with a time limit; its stdout when it exits 0.
@@ -708,6 +1015,7 @@ pub fn first_choices(core: &Core, provider: Provider, model: Option<&str>, l: &L
         load: load(),
         running: 0,
         reserve: l.reserve,
+        caps: Book::default(),
     };
     budget::first_choices(&i)
 }
@@ -816,7 +1124,9 @@ const INSTRUCTIONS: &str = "Ladder's planning tools (coool). Call `budget` befor
 fn tools() -> Value {
     json!([
         { "name": "budget", "description": "Plans, usage per limit window with reset times (Claude, Codex, OpenCode, Antigravity; \"usage unknown\" when a CLI can't say), models per provider with relative cost, `route`: per role the lanes ranked by room (use the first), image generation and video understanding availability, machine load, helpers running and the parallel cap now. Read it before planning a multi-part job.", "inputSchema": { "type": "object", "properties": {} } },
-        { "name": "can", "description": "Preflight before a request: `image` (image generation through Codex), `video` (watching a video file through an Antigravity lane), `codex`, `claude`, `opencode` or `antigravity` (a cross-provider lane or helper). Returns ok, the reason (with the exact lane form when it names one), and what to do instead. Never send the request when ok is false.", "inputSchema": { "type": "object", "properties": { "what": { "type": "string", "enum": ["image", "video", "codex", "claude", "opencode", "antigravity"] } }, "required": ["what"] } },
+        { "name": "can", "description": "Preflight before a request: `image` (image generation through Codex), `video` (watching a video file through an Antigravity lane; give `path` for the exact plan: watch, split into parts under the reader's size limit, or shrink), `codex`, `claude`, `opencode` or `antigravity` (a cross-provider lane or helper), or a capability (`shell`, `image-input`, `video-input`, `audio-input`, `pdf-input`, `file-search`, `edit`, `network`, `image-output`: which lanes have it). Returns ok, the reason (with the exact lane form when it names one), and what to do instead. Never send the request when ok is false.", "inputSchema": { "type": "object", "properties": { "what": { "type": "string" }, "path": { "type": "string", "description": "with `video`: the video file, inside this chat's folder" } }, "required": ["what"] } },
+        { "name": "route", "description": "The lanes for one piece by what it needs: `role` (mid, peer, exec, small, bulk; omit for every lane) and `needs` (shell, image-input, video-input, audio-input, pdf-input, file-search, edit, network, image-output). Returns the lanes that can do all of it, tested ones first then by room, with any need that is only a default (`untested`); the lanes that can't and why; and what to do when none can. Give the piece to the first.", "inputSchema": { "type": "object", "properties": { "role": { "type": "string" }, "needs": { "type": "array", "items": { "type": "string" } }, "detail": { "type": "boolean", "description": "also the full profile of each lane listed" } } } },
+        { "name": "video_parts", "description": "After `can video` said to split a file and you ran its ffmpeg command: give `list` (the parts.csv it named) and your `question`. Returns each part's file, offset in the original and exact lane command, and the re-encode command for a part still over the limit. Once the parts' answers are written, call it again with `answers: true` to get them joined, timestamps shifted to the original.", "inputSchema": { "type": "object", "properties": { "list": { "type": "string" }, "question": { "type": "string" }, "answers": { "type": "boolean" } }, "required": ["list"] } },
         { "name": "spawn", "description": "Start a helper the person sees as your child and can stop. `claude` / `codex` (default: yours): a full coool chat; give a model at or below yours. `opencode` / `antigravity`: a one-shot lane coool runs inside its wall and the person watches live (no follow-ups); give a model that CLI lists (`budget`), read-only unless `write: true` and this chat may edit without asking. Give the whole brief. `worktree: true` gives it its own git worktree and branch (edits that must not collide; required for `write` while another helper runs in this folder). Refused past the depth or concurrency limit, when the provider can't take it, or when usage is under the reserve. Returns the helper id; collect its result with `wait`.", "inputSchema": { "type": "object", "properties": { "model": { "type": "string" }, "brief": { "type": "string" }, "provider": { "type": "string", "enum": ["claude", "codex", "opencode", "antigravity"] }, "worktree": { "type": "boolean" }, "write": { "type": "boolean", "description": "opencode / antigravity only: the lane may edit files in its folder" }, "title": { "type": "string" } }, "required": ["model", "brief"] } },
         { "name": "wait", "description": "Wait for your helpers (all running ones, or the ids given) to finish their turn, up to `timeout_s` (default 600). Returns each one's last message (a lane: its answer, exit status and, for a write run, the files it changed), whether it ended ok, and its worktree and branch.", "inputSchema": { "type": "object", "properties": { "helpers": { "type": "array", "items": { "type": "integer" } }, "timeout_s": { "type": "integer" } } } },
         { "name": "helpers", "description": "Your helpers (chats and lanes): id, provider, model, state, worktree.", "inputSchema": { "type": "object", "properties": {} } },
@@ -859,9 +1169,49 @@ pub fn call(core: &Arc<Core>, chat: usize, name: &str, a: &Value) -> Result<Valu
         }
         "can" => {
             let what = a["what"].as_str().unwrap_or("");
-            let lane = Lane::parse(what).ok_or_else(|| format!("can: unknown `what` {what:?} (image, video, codex, claude, opencode or antigravity)"))?;
-            let (i, _, _) = st.inputs(core, chat)?;
+            let lane = Lane::parse(what).ok_or_else(|| format!("can: unknown `what` {what:?} (image, video, codex, claude, opencode, antigravity, or a capability: {})", caps::Need::ALL.iter().map(|n| n.word()).collect::<Vec<_>>().join(", ")))?;
+            let (i, l, _) = st.inputs(core, chat)?;
+            if let (Lane::Video, Some(p)) = (lane, a["path"].as_str().filter(|p| !p.trim().is_empty())) {
+                let file = inside_chat(&l.cwd, p)?;
+                let f = file.to_string_lossy().into_owned();
+                return Ok(serde_json::to_value(budget::video_plan(&i, &f, video_meta(&file).as_ref())).unwrap_or_default());
+            }
             Ok(serde_json::to_value(budget::preflight(&i, lane)).unwrap_or_default())
+        }
+        "route" => {
+            let mut needs = Vec::new();
+            for n in a["needs"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                needs.push(caps::Need::parse(n).ok_or_else(|| format!("route: unknown need {n:?} ({})", caps::Need::ALL.iter().map(|n| n.word()).collect::<Vec<_>>().join(", ")))?);
+            }
+            let (i, _, _) = st.inputs(core, chat)?;
+            let mut r = budget::route_for(&i, a["role"].as_str().filter(|r| !r.is_empty()), &needs);
+            if a["detail"].as_bool() == Some(true) {
+                let d: Vec<Value> = r["use"].as_array().cloned().unwrap_or_default().iter().filter_map(|x| {
+                    let c = LaneCli::ALL.into_iter().find(|c| Some(c.word()) == x["provider"].as_str())?;
+                    Some(i.caps.detail(c, x["model"].as_str()?, c == LaneCli::of(i.provider)))
+                }).collect();
+                r["detail"] = Value::Array(d);
+            }
+            Ok(r)
+        }
+        "video_parts" => {
+            let (i, l, _) = st.inputs(core, chat)?;
+            let list = inside_chat(&l.cwd, a["list"].as_str().unwrap_or(""))?;
+            let text = std::fs::read_to_string(&list).map_err(|e| format!("video_parts: can't read {}: {e}", list.display()))?;
+            let parts = coool_core::ladder::video::parse_list(&text);
+            if parts.is_empty() {
+                return Err(format!("video_parts: {} lists no parts (did the ffmpeg command finish?)", list.display()));
+            }
+            let dir = list.parent().map(Path::to_path_buf).unwrap_or_default();
+            let d = dir.to_string_lossy().into_owned();
+            if a["answers"].as_bool() == Some(true) {
+                let answers: Vec<Option<String>> = parts.iter().map(|p| std::fs::read_to_string(dir.join(format!("answer-{:03}.txt", p.index))).ok()).collect();
+                return Ok(json!(coool_core::ladder::video::join(&parts, &answers)));
+            }
+            let sizes: Vec<Option<u64>> = parts.iter().map(|p| std::fs::metadata(dir.join(&p.file)).ok().map(|m| m.len())).collect();
+            let model = i.ladder.video_model().ok_or("video_parts: this chat has no Antigravity lane")?.to_string();
+            let limit = i.caps.video_limit_mb().v as u64 * 1_000_000;
+            Ok(coool_core::ladder::video::parts_plan(&parts, &sizes, limit, &i.ladder.wall, &d, &model, a["question"].as_str().unwrap_or("Describe what happens."), i.cap()))
         }
         "spawn" => match a["provider"].as_str().and_then(lanehelper::lane_cli) {
             Some(cli) => lanehelper::spawn(core, chat, cli, a),
@@ -1139,6 +1489,51 @@ fn wait(core: &Arc<Core>, chat: usize, a: &Value) -> Result<Value, String> {
     Ok(Value::Array(out))
 }
 
+/// A file the lead names, inside the chat's folder (canonical); anything else is refused.
+fn inside_chat(cwd: &str, p: &str) -> Result<PathBuf, String> {
+    let root = std::fs::canonicalize(cwd).map_err(|e| format!("this chat's folder can't be read: {e}"))?;
+    let path = Path::new(p);
+    let path = if path.is_absolute() { path.to_path_buf() } else { root.join(path) };
+    let f = std::fs::canonicalize(&path).map_err(|_| format!("{p} doesn't exist"))?;
+    if !f.starts_with(&root) {
+        return Err(format!("{p} is outside this chat's folder: copy it into the project or a scratch folder in it first"));
+    }
+    Ok(f)
+}
+
+/// What ffprobe says of a video file (its size from the file itself); None: no ffprobe, or not a video it reads.
+fn video_meta(f: &Path) -> Option<coool_core::ladder::video::Meta> {
+    let bytes = std::fs::metadata(f).ok()?.len();
+    let out = run(Command::new("ffprobe").args(["-v", "error", "-show_entries", "format=duration,bit_rate", "-of", "json"]).arg(f), Duration::from_secs(20))?;
+    let v: Value = serde_json::from_str(&out).ok()?;
+    let num = |k: &str| v["format"][k].as_str().and_then(|s| s.parse::<f64>().ok());
+    Some(coool_core::ladder::video::Meta { bytes, duration_s: num("duration"), bitrate_bps: num("bit_rate").map(|b| b as u64) })
+}
+
+/// Settings > Ladder: each model's capability profile, the probe runs and the person's changes.
+#[tauri::command(async)]
+pub fn ladder_caps(core: tauri::State<'_, Arc<Core>>) -> CapsView {
+    core.ladder.caps_view()
+}
+
+/// Settings > Ladder: a change to a default (`value` null: back to the default).
+#[tauri::command(async)]
+pub fn ladder_caps_set(core: tauri::State<'_, Arc<Core>>, key: String, field: String, value: Option<Value>) -> Result<CapsView, String> {
+    core.ladder.caps_set(&key, &field, value)?;
+    Ok(core.ladder.caps_view())
+}
+
+/// Settings > Ladder "Test capabilities": runs the probes now (one CLI, or every ready one) and returns the view.
+#[tauri::command(async)]
+pub fn ladder_caps_test(core: tauri::State<'_, Arc<Core>>, cli: Option<String>) -> Result<CapsView, String> {
+    let which: Vec<LaneCli> = match cli.as_deref() {
+        None | Some("") => Vec::new(),
+        Some(w) => vec![LaneCli::ALL.into_iter().find(|c| c.word() == w).ok_or_else(|| format!("no lane {w:?}"))?],
+    };
+    core.ladder.run_probes(&which);
+    Ok(core.ladder.caps_view())
+}
+
 /// The Ladder status for Settings and the composer chip: the CLIs, image generation and Codex's models.
 #[tauri::command(async)]
 pub fn ladder_status(core: tauri::State<'_, Arc<Core>>) -> Status {
@@ -1325,6 +1720,138 @@ mod tests {
         assert!(!says_signed_out("network unreachable"));
     }
 
+    /// The large-video path for real, as a lead would follow it: `can video <path>` on a >100 MB file
+    /// (COOOL_VIDEO, made with ffmpeg in /private/tmp, a coloured band that changes every 30 s), its split command run,
+    /// `video_parts` for the parts, each part watched by the cheapest Gemini inside the installed app's wall (in
+    /// parallel), and the answers joined with shifted timestamps. Also asks for the whole file once, to record the
+    /// reader's refusal. `COOOL_VIDEO=/private/tmp/coool-video-run/talk.mp4 cargo test -p coool-app --lib
+    /// real_split_video -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_split_video() {
+        use coool_core::ladder::video;
+        crate::env::adopt_login_path();
+        let path = std::env::var("COOOL_VIDEO").unwrap_or_else(|_| "/private/tmp/coool-video-run/talk.mp4".into());
+        let wall_exe = "/Applications/coool.app/Contents/MacOS/coool";
+        let wall = format!("'{wall_exe}' --coool-lane-wall");
+        let model = "gemini-4-hydrogen-low";
+        let st = read_status_now();
+        let runs: Vec<ProbeRun> = std::fs::read("/private/tmp/coool-cap-probe/result.json").ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let ladder = Ladder { extra: vec![coool_core::ladder::ExtraLanes { cli: LaneCli::Antigravity, tiers: vec![Tier { role: Role::Bulk, model: model.into(), label: String::new() }] }], wall: wall.clone(), tools: true, ..Default::default() };
+        let i = Inputs {
+            now_ms: now_ms(),
+            provider: Provider::Claude,
+            model: "claude-opus-5-5".into(),
+            ladder,
+            claude: st.claude.clone(),
+            codex: st.codex.clone(),
+            opencode: st.opencode.clone(),
+            antigravity: st.antigravity.clone(),
+            usage_claude: None,
+            usage_codex: None,
+            usage_antigravity: Vec::new(),
+            opencode_spend: None,
+            usage_opencode: Vec::new(),
+            opencode_usage_error: None,
+            image: ImageCap::default(),
+            ffmpeg: st.ffmpeg,
+            load: load(),
+            running: 0,
+            reserve: 10.0,
+            caps: Book::build(&offered(&st), &runs, &versions(&st), None, &Default::default()),
+        };
+        let file = std::fs::canonicalize(&path).unwrap();
+        let meta = video_meta(&file).expect("ffprobe reads it");
+        println!("META {meta:?}");
+        let f = file.to_string_lossy().into_owned();
+        let v = budget::video_plan(&i, &f, Some(&meta));
+        println!("CAN_VIDEO {}", serde_json::to_string_pretty(&v).unwrap());
+        assert!(v.ok && v.reason.contains("split it into"), "{v:?}");
+        let sh = |cmd: &str| {
+            let t0 = Instant::now();
+            let o = Command::new("/bin/sh").args(["-c", cmd]).stdin(Stdio::null()).output().unwrap();
+            (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned(), t0.elapsed().as_secs_f64())
+        };
+        // The whole file, once: the reader's refusal.
+        let folder = file.parent().unwrap().to_string_lossy().into_owned();
+        let whole = format!("{wall} read-only {} -- agy -p {} --model {model} --output-format text --print-timeout 240s < /dev/null", video::q(&folder), video::q(&format!("Watch the video file {f} and say how long it is. If the file can't be read, quote the exact error message.")));
+        let (_, out, err, secs) = sh(&whole);
+        println!("WHOLE ({secs:.1}s) {}", format!("{out}\n{err}").trim());
+        // The plan's own commands: the split (as `can` gives it), then video_parts.
+        let lim = i.caps.video_limit_mb().v as u64 * 1_000_000;
+        let video::Plan::Split { part_s, .. } = video::plan(&meta, lim) else { panic!("not a split") };
+        let stem = file.file_stem().unwrap().to_string_lossy().into_owned();
+        let scratch = format!("{folder}/coool-video-{stem}");
+        let split = format!("mkdir -p {} && {}", video::q(&scratch), video::split_command(&f, &scratch, part_s));
+        assert!(v.reason.contains(&split), "the plan names this exact command");
+        let (ok, _, err, secs) = sh(&split);
+        println!("SPLIT ({secs:.1}s) ok={ok} {err}");
+        let list = std::fs::read_to_string(format!("{scratch}/parts.csv")).unwrap();
+        println!("PARTS.CSV\n{list}");
+        let parts = video::parse_list(&list);
+        let sizes: Vec<Option<u64>> = parts.iter().map(|p| std::fs::metadata(format!("{scratch}/{}", p.file)).ok().map(|m| m.len())).collect();
+        let q = "List every time the wide coloured band across the top of the frame changes colour: the timestamp and the new colour, one per line as `m:ss colour`. Start with the colour at 0:00.";
+        let plan = video::parts_plan(&parts, &sizes, lim, &wall, &scratch, model, q, i.cap());
+        println!("VIDEO_PARTS {}", serde_json::to_string_pretty(&plan).unwrap());
+        assert!(plan["parts"].as_array().unwrap().iter().all(|p| p.get("over_limit").is_none()), "every part under the limit");
+        // Each part's lane, in parallel.
+        let hs: Vec<_> = plan["parts"].as_array().unwrap().iter().map(|p| {
+            let cmd = p["run"].as_str().unwrap().to_string();
+            std::thread::spawn(move || {
+                let t0 = Instant::now();
+                let o = Command::new("/bin/sh").args(["-c", &cmd]).stdin(Stdio::null()).output().unwrap();
+                (o.status.success(), String::from_utf8_lossy(&o.stderr).into_owned(), t0.elapsed().as_secs_f64())
+            })
+        }).collect();
+        for (k, h) in hs.into_iter().enumerate() {
+            let (ok, err, secs) = h.join().unwrap();
+            println!("PART {} ({secs:.1}s) ok={ok} {}", k + 1, err.trim());
+        }
+        let answers: Vec<Option<String>> = parts.iter().map(|p| std::fs::read_to_string(format!("{scratch}/answer-{:03}.txt", p.index)).ok()).collect();
+        for (k, a) in answers.iter().enumerate() {
+            println!("ANSWER {} (as the lane wrote it)\n{}", k + 1, a.as_deref().unwrap_or("(none)").trim());
+        }
+        let joined = video::join(&parts, &answers);
+        println!("JOINED\n{joined}");
+        // Against the truth: each colour starts at a multiple of 30 s.
+        let truth = [("red", 0), ("green", 30), ("blue", 60), ("yellow", 90), ("magenta", 120), ("cyan", 150), ("white", 180)];
+        // The first m:ss (or h:mm:ss) on a line, in seconds.
+        let first_time = |l: &str| -> Option<i64> {
+            l.split(|c: char| !(c.is_ascii_digit() || c == ':')).find_map(|w| {
+                let n: Vec<i64> = w.split(':').map(|x| x.parse().ok()).collect::<Option<_>>()?;
+                match n[..] {
+                    [m, s] if s < 60 => Some(m * 60 + s),
+                    [h, m, s] if s < 60 && m < 60 => Some(h * 3600 + m * 60 + s),
+                    _ => None,
+                }
+            })
+        };
+        for (colour, at) in truth {
+            let said: Vec<i64> = joined.lines().filter(|l| l.to_lowercase().contains(colour)).filter_map(first_time).collect();
+            println!("TRUTH {colour:<8} at {:>4}  said {:?}", video::clock(at as f64), said.iter().map(|s| video::clock(*s as f64)).collect::<Vec<_>>());
+        }
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    /// The real capability book on this Mac: the CLIs' lists, the probe runs in /private/tmp/coool-cap-probe/result.json
+    /// (from `capprobe::tests::real_capability_probes`), written to /private/tmp/coool-cap-probe/book.json (the browser
+    /// preview's mock) with the compact form budget gives per model.
+    /// `cargo test -p coool-app --lib real_caps_book -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_caps_book() {
+        crate::env::adopt_login_path();
+        let st = read_status_now();
+        let runs: Vec<ProbeRun> = serde_json::from_slice(&std::fs::read("/private/tmp/coool-cap-probe/result.json").unwrap()).unwrap();
+        let image = st.image.available;
+        let book = Book::build(&offered(&st), &runs, &versions(&st), image, &Default::default());
+        for m in &book.models {
+            println!("CAPS {:<11} {:<32} {}", m.cli.word(), m.model, book.compact(m.cli, &m.model, false));
+        }
+        let out = json!({ "book": book, "runs": runs, "versions": versions(&st) });
+        std::fs::write("/private/tmp/coool-cap-probe/book.json", serde_json::to_vec_pretty(&out).unwrap()).unwrap();
+    }
+
     /// A real `budget` answer from this Mac, for the docs: the CLIs' real status (their own commands), the usage
     /// coool reads from files (probes off: nothing is spent), the real load, and an Opus lead's lanes as Settings
     /// would build them. `cargo test --lib real_budget -- --ignored --nocapture`.
@@ -1376,8 +1903,18 @@ mod tests {
             load: load(),
             running: 0,
             reserve: ladder.reserve,
+            caps: Book::default(),
         };
+        let mut i = i;
+        let st = read_status_now();
+        let runs: Vec<ProbeRun> = std::fs::read("/private/tmp/coool-cap-probe/result.json").ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        i.caps = Book::build(&offered(&st), &runs, &versions(&st), st.image.available, &Default::default());
+        i.ffmpeg = st.ffmpeg;
         println!("BUDGET {}", serde_json::to_string_pretty(&budget::report(&i)).unwrap());
+        for (role, needs) in [(Some("exec"), vec![caps::Need::Shell]), (None, vec![caps::Need::ImageInput]), (None, vec![caps::Need::VideoInput]), (Some("bulk"), vec![caps::Need::PdfInput])] {
+            println!("ROUTE {role:?} {:?} {}", needs.iter().map(|n| n.word()).collect::<Vec<_>>(), serde_json::to_string_pretty(&budget::route_for(&i, role, &needs)).unwrap());
+        }
+        println!("CAN shell {}", serde_json::to_string(&budget::preflight(&i, Lane::parse("shell").unwrap())).unwrap());
         println!("FIRST {}", budget::first_choices(&i));
         for what in ["opencode", "antigravity", "gemini", "codex", "video"] {
             println!("CAN {what} {}", serde_json::to_string(&budget::preflight(&i, Lane::parse(what).unwrap())).unwrap());

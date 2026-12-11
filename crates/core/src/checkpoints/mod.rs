@@ -13,7 +13,10 @@
 //!
 //! **How.** Never the person's index, HEAD, stash or files: a temporary index (`GIT_INDEX_FILE`, seeded with a copy
 //! of the person's index so only changed files are hashed), `git add -u` and the untracked files that aren't
-//! ignored, `git write-tree`, `git commit-tree`, `git update-ref`. Bounds ([`Limits`]): untracked files over 5 MB are
+//! ignored, `git write-tree`, `git commit-tree`, `git update-ref`. The calls that convert content (`add`, `status`)
+//! run in a git folder of coool's own ([`Sandbox`]), so no filter program the repository's config, the person's
+//! global config or coool's environment names ever runs (Git LFS's, pinned to `git-lfs`, is the one filter); every
+//! git call drops the `GIT_*` variables coool was started with ([`Cfg`]). Bounds ([`Limits`]): untracked files over 5 MB are
 //! left out (each), more than 20,000 untracked files skips the snapshot, and the whole thing gives up after 10 s.
 //! Skipped too: a folder that isn't in a repository, the home folder, a 3D engine's data folder. When the tree and
 //! HEAD are what the chat's latest snapshot has, that commit is used again (no new object).
@@ -91,6 +94,37 @@ pub struct Snap {
     /// HEAD when it was taken ("-": none yet).
     pub head: String,
     pub refname: String,
+    /// A start snapshot's prompt, as the app saw it ([`prompt_key`]): which turn it belongs to. None: not recorded
+    /// (a checkpoint from before coool 0.8.2, or another kind).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+}
+
+/// A prompt's identity, the same from the app's prompt event and from the transcript's turn (both as one line of
+/// at most 160 characters, as the Changes engine keeps it): 16 hex digits of its SHA-256.
+pub fn prompt_key(text: &str) -> String {
+    use sha2::Digest;
+    let h = sha2::Sha256::digest(crate::util::one_line(text, 160).as_bytes());
+    h.iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+/// A turn as checkpoints are matched to it: its prompt's time (transcript) and, when known, its prompt's identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnAt {
+    pub ts: u64,
+    pub key: Option<String>,
+}
+
+impl TurnAt {
+    pub fn new(ts: u64, prompt: &str) -> TurnAt {
+        TurnAt { ts, key: Some(prompt_key(prompt)) }
+    }
+}
+
+impl From<u64> for TurnAt {
+    fn from(ts: u64) -> TurnAt {
+        TurnAt { ts, key: None }
+    }
 }
 
 /// Why no snapshot was taken (shown in the Checkpoints card).
@@ -161,15 +195,90 @@ impl std::fmt::Display for GitErr {
     }
 }
 
-/// One git call in `dir`, killed at `deadline`. Never prompts, never runs hooks or fsmonitor programs.
-pub fn git(dir: &Path, args: &[&str], env: &[(&str, &str)], input: Option<Vec<u8>>, deadline: Instant) -> Result<Vec<u8>, GitErr> {
+#[cfg(test)]
+thread_local! {
+    /// Tests: variables as if coool had been started with them (what git must never see).
+    pub(crate) static INHERITED: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Tests: told each phase of a snapshot ("listing": right before the folder is listed, "listed": right after).
+    pub(crate) static PHASE: std::cell::RefCell<Option<Box<dyn Fn(&str)>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn phase(p: &str) {
+    PHASE.with(|f| {
+        if let Some(f) = f.borrow().as_ref() {
+            f(p)
+        }
+    });
+}
+#[cfg(not(test))]
+fn phase(_: &str) {}
+
+/// Whose git settings a call reads. Never anything from the environment coool was started in: every `GIT_*` variable
+/// it inherited is taken out first ([`command`]), so no `GIT_DIR`, `GIT_CONFIG_*`, `GIT_INDEX_FILE` or the like steers
+/// a call.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Cfg {
+    /// The repository's own settings only (its `.git/config`, or the sandbox's): no system or global file
+    /// (`GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL=/dev/null`), no system attributes. Every call that reads or writes
+    /// objects and refs, and every call in coool's own git folder ([`Sandbox`]), whose config defines no program.
+    Own,
+    /// The person's effective settings (system and global too): only to read a few values ([`Sandbox::new`]), never
+    /// for a call that could run something.
+    Person,
+}
+
+/// The `git` command for one call in `dir`: inherited `GIT_*` gone, prompts, hooks and fsmonitor off.
+fn command(dir: &Path, args: &[&str], env: &[(&str, &str)], cfg: Cfg) -> Command {
     crate::changes::git::SPAWNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut c = Command::new("git");
     c.arg("-c").arg("core.fsmonitor=false").arg("-c").arg("core.hooksPath=/dev/null").arg("-C").arg(dir).args(args);
-    c.env("GIT_TERMINAL_PROMPT", "0").env("GIT_EDITOR", "true").env("GIT_OPTIONAL_LOCKS", "0");
+    #[allow(unused_mut)]
+    let mut names: Vec<std::ffi::OsString> = std::env::vars_os().map(|(k, _)| k).collect();
+    #[cfg(test)]
+    INHERITED.with(|i| {
+        for (k, v) in i.borrow().iter() {
+            c.env(k, v);
+            names.push(k.into());
+        }
+    });
+    for k in names {
+        if k.as_encoded_bytes().starts_with(b"GIT_") {
+            c.env_remove(&k);
+        }
+    }
+    c.env("GIT_TERMINAL_PROMPT", "0").env("GIT_EDITOR", "true").env("GIT_OPTIONAL_LOCKS", "0").env("GIT_ATTR_NOSYSTEM", "1").env("GIT_NO_REPLACE_OBJECTS", "1");
+    if cfg == Cfg::Own {
+        c.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null");
+    }
     for (k, v) in env {
         c.env(k, v);
     }
+    c
+}
+
+/// git's message, with any credential in a URL in it as `***`.
+fn failed(args: &[&str], err: &[u8]) -> GitErr {
+    GitErr::Failed(crate::util::redact(&format!("git {}: {}", args.first().unwrap_or(&""), String::from_utf8_lossy(err).trim())))
+}
+
+/// One git call in `dir` ([`Cfg::Own`]), killed at `deadline`. Never prompts, never runs hooks or fsmonitor programs.
+pub fn git(dir: &Path, args: &[&str], env: &[(&str, &str)], input: Option<Vec<u8>>, deadline: Instant) -> Result<Vec<u8>, GitErr> {
+    git_as(dir, args, env, input, deadline, Cfg::Own)
+}
+
+pub fn git_as(dir: &Path, args: &[&str], env: &[(&str, &str)], input: Option<Vec<u8>>, deadline: Instant, cfg: Cfg) -> Result<Vec<u8>, GitErr> {
+    let mut out = Vec::new();
+    git_stream(dir, args, env, input, deadline, cfg, &mut |chunk| {
+        out.extend_from_slice(chunk);
+        true
+    })?;
+    Ok(out)
+}
+
+/// A git call whose output is handed to `f` as it comes (`f` false: enough, the call is stopped and this is Ok).
+pub fn git_stream(dir: &Path, args: &[&str], env: &[(&str, &str)], input: Option<Vec<u8>>, deadline: Instant, cfg: Cfg, f: &mut dyn FnMut(&[u8]) -> bool) -> Result<(), GitErr> {
+    let mut c = command(dir, args, env, cfg);
     c.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut ch = c.spawn().map_err(|e| GitErr::Failed(format!("couldn't run git: {e}")))?;
     if let Some(i) = input {
@@ -180,34 +289,92 @@ pub fn git(dir: &Path, args: &[&str], env: &[(&str, &str)], input: Option<Vec<u8
     }
     let mut so = ch.stdout.take().unwrap();
     let mut se = ch.stderr.take().unwrap();
-    let out = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = so.read_to_end(&mut b);
-        b
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut b = vec![0u8; 64 * 1024];
+        loop {
+            match so.read(&mut b) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if tx.send(b[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
     });
     let err = std::thread::spawn(move || {
         let mut b = Vec::new();
-        let _ = se.read_to_end(&mut b);
+        let _ = (&mut se).take(1 << 20).read_to_end(&mut b);
+        let _ = std::io::copy(&mut se, &mut std::io::sink());
         b
     });
+    let stop = |ch: &mut std::process::Child| {
+        let _ = ch.kill();
+        let _ = ch.wait();
+    };
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            stop(&mut ch);
+            return Err(GitErr::Timeout);
+        }
+        match rx.recv_timeout(left.min(Duration::from_millis(50))) {
+            Ok(chunk) => {
+                if !f(&chunk) {
+                    stop(&mut ch);
+                    return Ok(());
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
     let status = loop {
         match ch.try_wait() {
             Ok(Some(s)) => break s,
             Ok(None) if Instant::now() >= deadline => {
-                let _ = ch.kill();
-                let _ = ch.wait();
+                stop(&mut ch);
                 return Err(GitErr::Timeout);
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(2)),
             Err(e) => return Err(GitErr::Failed(e.to_string())),
         }
     };
-    let out = out.join().unwrap_or_default();
     let err = err.join().unwrap_or_default();
     if !status.success() {
-        return Err(GitErr::Failed(format!("git {}: {}", args.first().unwrap_or(&""), String::from_utf8_lossy(&err).trim())));
+        return Err(failed(args, &err));
     }
-    Ok(out)
+    Ok(())
+}
+
+/// [`git_stream`] of a `-z` listing, each NUL-terminated record handed to `f` whole (`f` false: enough).
+fn git_records(dir: &Path, args: &[&str], env: &[(&str, &str)], deadline: Instant, f: &mut dyn FnMut(&[u8]) -> bool) -> Result<(), GitErr> {
+    let mut pending: Vec<u8> = Vec::new();
+    let mut go = true;
+    git_stream(dir, args, env, None, deadline, Cfg::Own, &mut |chunk| {
+        pending.extend_from_slice(chunk);
+        let mut start = 0;
+        while let Some(i) = pending[start..].iter().position(|&b| b == 0) {
+            if !f(&pending[start..start + i]) {
+                go = false;
+                return false;
+            }
+            start += i + 1;
+        }
+        pending.drain(..start);
+        true
+    })?;
+    if go && !pending.is_empty() {
+        f(&pending);
+    }
+    Ok(())
+}
+
+/// A folder of coool's own in the temporary folder: always a new one (never one already there), private (0700),
+/// with a name nobody can guess ([`crate::util::private_temp_dir`]).
+pub fn private_dir(prefix: &str) -> std::io::Result<PathBuf> {
+    crate::util::private_temp_dir(prefix)
 }
 
 fn soon() -> Instant {
@@ -267,77 +434,226 @@ fn list_prefix(folder: &Path, prefix: &str) -> Vec<Snap> {
             let mut p = l.split('\0');
             let (r, c, t, s) = (p.next()?, p.next()?, p.next()?, p.next().unwrap_or(""));
             let (_, ts, kind) = parse_ref(r)?;
-            let head = s.split(" head ").nth(1).unwrap_or("-").trim().to_string();
-            Some(Snap { ts, kind, commit: c.into(), tree: t.into(), head, refname: r.into() })
+            let head = s.split(" head ").nth(1).and_then(|h| h.split_whitespace().next()).unwrap_or("-").to_string();
+            let prompt = s.split(" prompt ").nth(1).and_then(|k| k.split_whitespace().next()).filter(|k| k.len() == 16 && k.chars().all(|c| c.is_ascii_hexdigit())).map(str::to_string);
+            Some(Snap { ts, kind, commit: c.into(), tree: t.into(), head, refname: r.into(), prompt })
         })
         .collect();
     v.sort_by_key(|s| (s.ts, s.kind));
     v
 }
 
-/// A temporary index file, removed when dropped.
-struct TempIndex(PathBuf);
-impl Drop for TempIndex {
+// ------------------------------------------------------------------------------------------------ coool's own git folder
+
+/// Git LFS's filter, as coool runs it (never the repository's own `filter.lfs.*` settings).
+pub(crate) const LFS_CONFIG: &[(&str, &str)] = &[("filter.lfs.process", "git-lfs filter-process"), ("filter.lfs.smudge", "git-lfs smudge -- %f"), ("filter.lfs.clean", "git-lfs clean -- %f"), ("filter.lfs.required", "true")];
+
+/// `program` is an executable file on the PATH (looked up, never run).
+fn on_path(program: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|p| {
+        std::env::split_paths(&p).any(|d| {
+            let f = d.join(program);
+            std::fs::metadata(&f).is_ok_and(|m| m.is_file() && std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0)
+        })
+    })
+}
+
+/// The person's settings a checkout or a snapshot converts or lists with: values only (never a command), read once.
+const VALUES: &[&str] = &["autocrlf", "eol", "safecrlf", "checkroundtripencoding", "ignorecase", "precomposeunicode", "filemode", "symlinks", "trustctime", "checkstat", "excludesfile", "attributesfile"];
+
+/// A git folder of coool's own (a private temporary folder, removed when dropped) for every git call that converts
+/// content: a snapshot's `git add` and `git status` (with the repository's working tree and a copy of its index) and a
+/// rewind's checkouts and hashes. Its config is written here: the repository's objects (`objects/info/alternates`;
+/// a snapshot writes into the repository's own object folder), copies of `info/attributes`, `info/exclude` and the
+/// person's attributes file, of the person's settings only the values above, and of filters only Git LFS's, pinned to
+/// the `git-lfs` program. Every call runs with no system or global config ([`Cfg::Own`]) and none of the inherited
+/// `GIT_*`: so the repository's `.git/config`, the person's global config and the environment can't name a program
+/// for it, and a filter attribute naming anything but `lfs` (whatever its name, "set" included) runs nothing.
+pub struct Sandbox {
+    pub(crate) dir: PathBuf,
+    /// `-c` settings for every call.
+    pub(crate) config: Vec<String>,
+    /// `git-lfs` is installed (on the PATH).
+    pub(crate) lfs: bool,
+    objects: PathBuf,
+    top: PathBuf,
+}
+
+impl Drop for Sandbox {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
-fn temp_index() -> TempIndex {
-    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    TempIndex(std::env::temp_dir().join(format!("coool-checkpoint-{}-{}-{n}.index", std::process::id(), crate::changes::now_ms())))
+impl Sandbox {
+    pub fn new(repo: &Repo) -> Result<Sandbox, String> {
+        let fail = |e: std::io::Error| format!("coool couldn't prepare its own git folder ({e})");
+        let dir = private_dir("coool-git").map_err(fail)?;
+        let mut sb = Sandbox { dir, config: Vec::new(), lfs: on_path("git-lfs"), objects: repo.common.join("objects"), top: repo.top.clone() };
+        for d in ["objects/info", "refs", "info"] {
+            std::fs::create_dir_all(sb.dir.join(d)).map_err(fail)?;
+        }
+        let head = git(&repo.top, &["rev-parse", "-q", "--verify", "HEAD^{commit}"], &[], None, soon()).map(text).ok().filter(|h| h.len() >= 40 && h.chars().all(|c| c.is_ascii_hexdigit()));
+        std::fs::write(sb.dir.join("HEAD"), head.map(|h| format!("{h}\n")).unwrap_or_else(|| "ref: refs/heads/coool\n".into())).map_err(fail)?;
+        // Read once, as values, from the person's own settings (reading runs nothing).
+        let mut values: HashMap<String, String> = HashMap::new();
+        let re = format!("^(core\\.({})|extensions\\.objectformat)$", VALUES.join("|"));
+        if let Ok(o) = git_as(&repo.top, &["config", "-z", "--path", "--get-regexp", &re], &[], None, soon(), Cfg::Person) {
+            for e in o.split(|&b| b == 0) {
+                let s = String::from_utf8_lossy(e);
+                if let Some((k, v)) = s.split_once('\n') {
+                    values.insert(k.to_ascii_lowercase(), v.to_string());
+                }
+            }
+        }
+        let mut cfg = String::from("[core]\n\trepositoryformatversion = 1\n\tbare = true\n");
+        if let Some(f) = values.get("extensions.objectformat").filter(|f| !f.is_empty() && f.chars().all(|c| c.is_ascii_alphanumeric())) {
+            cfg.push_str(&format!("[extensions]\n\tobjectformat = {f}\n"));
+        }
+        std::fs::write(sb.dir.join("config"), cfg).map_err(fail)?;
+        std::fs::write(sb.dir.join("objects/info/alternates"), format!("{}\n", sb.objects.display())).map_err(fail)?;
+        for f in ["info/attributes", "info/exclude"] {
+            if let Ok(a) = std::fs::read(repo.common.join(f)) {
+                std::fs::write(sb.dir.join(f), a).map_err(fail)?;
+            }
+        }
+        let global = values
+            .get("core.attributesfile")
+            .map(PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty())
+            .or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| dirs::home_dir().map(|h| h.join(".config"))).map(|c| c.join("git/attributes")));
+        let attrs = sb.dir.join("global-attributes");
+        std::fs::write(&attrs, global.and_then(|g| std::fs::read(g).ok()).unwrap_or_default()).map_err(fail)?;
+        sb.config.push(format!("core.attributesFile={}", attrs.display()));
+        for k in VALUES.iter().filter(|k| **k != "attributesfile") {
+            if let Some(v) = values.get(&format!("core.{k}")).filter(|v| v.len() < 4096 && !v.contains(['\n', '\0'])) {
+                sb.config.push(format!("core.{k}={v}"));
+            }
+        }
+        for (k, v) in LFS_CONFIG {
+            sb.config.push(format!("{k}={v}"));
+        }
+        sb.config.push(format!("lfs.storage={}", repo.common.join("lfs").display()));
+        Ok(sb)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.dir
+    }
+
+    /// git in the sandbox with `extra` settings first (`-c`), in `cwd`.
+    pub(crate) fn run(&self, cwd: &Path, extra: &[String], args: &[&str], env: &[(&str, &str)], input: Option<Vec<u8>>, deadline: Instant) -> Result<Vec<u8>, GitErr> {
+        let a = self.args(extra, args);
+        let a: Vec<&str> = a.iter().map(String::as_str).collect();
+        let d = self.dir.to_string_lossy().into_owned();
+        let mut e = vec![("GIT_DIR", d.as_str())];
+        e.extend_from_slice(env);
+        git(cwd, &a, &e, input, deadline)
+    }
+
+    fn args(&self, extra: &[String], args: &[&str]) -> Vec<String> {
+        let mut a: Vec<String> = Vec::new();
+        for c in self.config.iter().chain(extra) {
+            a.push("-c".into());
+            a.push(c.clone());
+        }
+        a.extend(args.iter().map(|s| s.to_string()));
+        a
+    }
+
+    /// The environment of a call on the repository's working tree with the index `index`: objects written into the
+    /// repository's own object folder.
+    fn work_env<'a>(&'a self, index: &'a str, objects: &'a str, top: &'a str) -> [(&'a str, &'a str); 3] {
+        [("GIT_WORK_TREE", top), ("GIT_INDEX_FILE", index), ("GIT_OBJECT_DIRECTORY", objects)]
+    }
 }
 
 /// The folder's working tree as a tree object (tracked changes and untracked files that aren't ignored, within
-/// `folder`; the rest of the repository as the person's index has it), and the untracked paths left out of it
-/// (relative to `folder`: files over the size limit, and folders git doesn't go into, such as another repository).
-/// Writes blobs and trees, nothing else.
-pub fn write_tree(folder: &Path, git_dir: &Path, lim: &Limits, deadline: Instant) -> Result<(String, Vec<Vec<u8>>), Skip> {
+/// `folder`; the rest of the repository as the person's index has it), and what was left out of it ([`Omitted`]:
+/// ignored names, untracked files over the size limit, folders git doesn't go into). Every git call runs in coool's own
+/// git folder ([`Sandbox`]: no filter program but Git LFS's), and the folder is listed once (`git status`, untracked and
+/// ignored together), so a name is classed once: in the tree or in the list. Writes blobs and trees, nothing else.
+pub fn write_tree(folder: &Path, repo: &Repo, lim: &Limits, deadline: Instant) -> Result<(String, Omitted), Skip> {
     let fail = |e: GitErr| match e {
         GitErr::Timeout => Skip::TooSlow,
         GitErr::Failed(m) => Skip::Failed(m),
     };
-    let attempt = |seed: bool| -> Result<(String, Vec<Vec<u8>>), Skip> {
-        let idx = temp_index();
-        let person = git_dir.join("index");
+    let sb = Sandbox::new(repo).map_err(Skip::Failed)?;
+    let extra = ["core.bare=false".to_string()];
+    let attempt = |seed: bool| -> Result<(String, Omitted), Skip> {
+        let idx = sb.dir.join(if seed { "index" } else { "index-empty" });
+        let person = repo.git_dir.join("index");
         if seed && person.is_file() {
-            std::fs::copy(&person, &idx.0).map_err(|e| Skip::Failed(format!("couldn't copy the index: {e}")))?;
+            std::fs::copy(&person, &idx).map_err(|e| Skip::Failed(format!("couldn't copy the index: {e}")))?;
         }
-        let ip = idx.0.to_string_lossy().into_owned();
-        let env = [("GIT_INDEX_FILE", ip.as_str())];
-        match git(folder, &["add", "-u", "--", "."], &env, None, deadline) {
+        let (ip, op, tp) = (idx.to_string_lossy().into_owned(), sb.objects.to_string_lossy().into_owned(), sb.top.to_string_lossy().into_owned());
+        let env = sb.work_env(&ip, &op, &tp);
+        match sb.run(folder, &extra, &["add", "-u", "--", "."], &env, None, deadline) {
             // Nothing tracked here yet.
             Err(GitErr::Failed(m)) if m.contains("did not match any file") => {}
             r => {
                 r.map_err(fail)?;
             }
         }
-        let others = git(folder, &["ls-files", "-z", "--others", "--exclude-standard", "--", "."], &env, None, deadline).map_err(fail)?;
-        let mut left_out: Vec<Vec<u8>> = others.split(|&b| b == 0).filter(|n| n.ends_with(b"/")).map(<[u8]>::to_vec).collect();
-        let names: Vec<&[u8]> = others.split(|&b| b == 0).filter(|n| !n.is_empty() && !n.ends_with(b"/")).collect();
-        if names.len() > lim.max_files {
-            return Err(Skip::TooMany(names.len()));
+        phase("listing");
+        // One listing: each name is untracked ("??"), ignored ("!!") or tracked, at one look.
+        let mut omitted = Collect::default();
+        let mut untracked: Vec<Vec<u8>> = Vec::new();
+        let mut count = 0usize;
+        let mut skip_next = false;
+        let a = sb.args(&extra, &["status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=all", "--ignore-submodules=all", "--no-renames", "--", "."]);
+        let a: Vec<&str> = a.iter().map(String::as_str).collect();
+        let d = sb.dir.to_string_lossy().into_owned();
+        let mut e = vec![("GIT_DIR", d.as_str())];
+        e.extend_from_slice(&env);
+        git_records(folder, &a, &e, deadline, &mut |r| {
+            if std::mem::take(&mut skip_next) || r.is_empty() {
+                return true;
+            }
+            // A rename's or copy's entry is followed by its source path.
+            if matches!(r.first(), Some(b'R' | b'C')) {
+                skip_next = true;
+            }
+            if let Some(p) = r.strip_prefix(b"!! ") {
+                omitted.push(p.to_vec());
+            } else if let Some(p) = r.strip_prefix(b"?? ") {
+                if p.ends_with(b"/") {
+                    // A folder git doesn't go into (another repository).
+                    omitted.push(p.to_vec());
+                } else {
+                    count += 1;
+                    if count <= lim.max_files {
+                        untracked.push(p.to_vec());
+                    }
+                }
+            }
+            true
+        })
+        .map_err(fail)?;
+        phase("listed");
+        if count > lim.max_files {
+            return Err(Skip::TooMany(count));
         }
         let mut list = Vec::new();
-        for n in names {
-            let rel = Path::new(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(n));
-            match std::fs::symlink_metadata(folder.join(rel)) {
+        for n in untracked {
+            let rel = Path::new(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&n));
+            match std::fs::symlink_metadata(repo.top.join(rel)) {
                 Ok(m) if m.is_file() && m.len() > lim.max_file => {
-                    left_out.push(n.to_vec());
+                    omitted.push(n);
                     continue;
                 }
                 Ok(_) => {}
                 Err(_) => continue,
             }
-            list.extend_from_slice(n);
+            list.extend_from_slice(&n);
             list.push(0);
         }
         if !list.is_empty() {
-            let env2 = [("GIT_INDEX_FILE", ip.as_str()), ("GIT_LITERAL_PATHSPECS", "1")];
-            git(folder, &["add", "--pathspec-from-file=-", "--pathspec-file-nul"], &env2, Some(list), deadline).map_err(fail)?;
+            let mut e2 = env.to_vec();
+            e2.push(("GIT_LITERAL_PATHSPECS", "1"));
+            sb.run(&repo.top, &extra, &["add", "--pathspec-from-file=-", "--pathspec-file-nul"], &e2, Some(list), deadline).map_err(fail)?;
         }
-        Ok((text(git(folder, &["write-tree"], &env, None, deadline).map_err(fail)?), left_out))
+        Ok((text(sb.run(folder, &extra, &["write-tree"], &env, None, deadline).map_err(fail)?), omitted.finish()))
     };
     match attempt(true) {
         // A copy of an index that leans on files beside it (a split index) can't be read from elsewhere: start empty.
@@ -348,6 +664,12 @@ pub fn write_tree(folder: &Path, git_dir: &Path, lim: &Limits, deadline: Instant
 
 /// Records the folder for chat `key` (see the module doc). `record`: under a ref; else only the commit (a preview).
 pub fn snapshot(folder: &Path, key: &str, kind: Kind, ts: u64, lim: &Limits, record: bool) -> Result<(Snap, bool), Skip> {
+    snapshot_for(folder, key, kind, ts, lim, record, None)
+}
+
+/// [`snapshot`] of a turn's start, recording its prompt's identity ([`prompt_key`]) in the commit's subject.
+pub fn snapshot_for(folder: &Path, key: &str, kind: Kind, ts: u64, lim: &Limits, record: bool, prompt: Option<&str>) -> Result<(Snap, bool), Skip> {
+    let prompt = prompt.map(prompt_key);
     let deadline = Instant::now() + lim.deadline;
     if dirs::home_dir().is_some_and(|h| crate::changes::canonical_root(&h) == crate::changes::canonical_root(folder)) || folder == Path::new("/") {
         return Err(Skip::Home);
@@ -356,25 +678,16 @@ pub fn snapshot(folder: &Path, key: &str, kind: Kind, ts: u64, lim: &Limits, rec
         return Err(Skip::EngineData);
     }
     let Some(repo) = repo_of(folder) else { return Err(Skip::NotRepo) };
-    // The ignored names are read before and after the tree (and joined), so a file that was there throughout is
-    // either in the tree or in the list, even when an ignore rule changed meanwhile.
-    let ignored_before = ignored_now(folder, deadline);
-    let (tree, left_out) = write_tree(folder, &repo.git_dir, lim, deadline)?;
-    let omitted = match (ignored_before, ignored_now(folder, deadline)) {
-        (Some(mut a), Some(b)) => {
-            a.extend(b);
-            Some(omitted_list(&repo, a, left_out))
-        }
-        _ => None,
-    };
+    let (tree, omitted) = write_tree(folder, &repo, lim, deadline)?;
+    let omitted = Some(omitted);
     let head = git(folder, &["rev-parse", "-q", "--verify", "HEAD^{commit}"], &[], None, deadline).map(text).unwrap_or_else(|_| "-".into());
     let head = if head.is_empty() { "-".to_string() } else { head };
     let refname = ref_name(key, ts, kind);
     let last = list(folder, key).into_iter().filter(|s| s.kind != Kind::Rewind).next_back();
     let (commit, reused) = match last {
-        Some(l) if l.tree == tree && l.head == head && omitted_of(&repo, &l.commit) == omitted => (l.commit, true),
+        Some(l) if l.tree == tree && l.head == head && l.prompt == prompt && omitted_of(&repo, &l.commit) == omitted => (l.commit, true),
         _ => {
-            let mut msg = format!("coool checkpoint {} head {head}\n\n", kind.word());
+            let mut msg = format!("coool checkpoint {} head {head}{}\n\n", kind.word(), prompt.as_ref().map(|k| format!(" prompt {k}")).unwrap_or_default());
             match &omitted {
                 Some(o) => msg.push_str(&o.encode()),
                 None => msg.push_str("omitted: unknown\n"),
@@ -387,7 +700,36 @@ pub fn snapshot(folder: &Path, key: &str, kind: Kind, ts: u64, lim: &Limits, rec
     if record {
         git(folder, &["update-ref", &refname, &commit], &[], None, deadline).map_err(|e| Skip::Failed(e.to_string()))?;
     }
-    Ok((Snap { ts, kind, commit, tree, head, refname }, reused))
+    Ok((Snap { ts, kind, commit, tree, head, refname, prompt }, reused))
+}
+
+/// An omitted list as it is collected, kept to what it can store as it goes (never the whole listing in memory): the
+/// smallest names (bytes order), at most [`MAX_OMITTED`] of them and [`MAX_OMITTED_BYTES`]; past either, the names from
+/// the first one dropped on are left out ([`Omitted::truncated`]).
+#[derive(Default)]
+struct Collect {
+    names: std::collections::BTreeSet<Vec<u8>>,
+    bytes: usize,
+    /// The smallest name dropped: everything from it on is out.
+    cut: Option<Vec<u8>>,
+}
+
+impl Collect {
+    fn push(&mut self, n: Vec<u8>) {
+        if n.is_empty() || self.cut.as_ref().is_some_and(|c| n >= *c) || self.names.contains(&n) {
+            return;
+        }
+        self.bytes += n.len() + 1;
+        self.names.insert(n);
+        while self.names.len() > MAX_OMITTED || self.bytes > MAX_OMITTED_BYTES {
+            let Some(last) = self.names.pop_last() else { break };
+            self.bytes -= last.len() + 1;
+            self.cut = Some(last);
+        }
+    }
+    fn finish(self) -> Omitted {
+        Omitted { names: self.names.into_iter().collect(), truncated: self.cut.is_some() }
+    }
 }
 
 /// Most names an omitted list stores, and most bytes; past either, it stores the first ones (in byte order) and says
@@ -409,19 +751,13 @@ pub struct Omitted {
 }
 
 impl Omitted {
-    fn new(mut names: Vec<Vec<u8>>) -> Omitted {
-        names.retain(|n| !n.is_empty());
-        names.sort();
-        names.dedup();
-        let mut bytes = 0;
-        let keep = names.iter().take_while(|n| {
-            bytes += n.len() + 1;
-            bytes <= MAX_OMITTED_BYTES
-        });
-        let keep = keep.count().min(MAX_OMITTED);
-        let truncated = keep < names.len();
-        names.truncate(keep);
-        Omitted { names, truncated }
+    #[cfg(test)]
+    fn new(names: Vec<Vec<u8>>) -> Omitted {
+        let mut c = Collect::default();
+        for n in names {
+            c.push(n);
+        }
+        c.finish()
     }
 
     /// Whether `path` (from the top) was in the folder then though not in the snapshot: `Some(true)` it is listed
@@ -481,43 +817,6 @@ impl Omitted {
         let r = r.strip_prefix(b"\n").unwrap_or(r);
         Some(Omitted { names: r.split(|&b| b == b'\n').filter(|l| !l.is_empty()).map(<[u8]>::to_vec).collect(), truncated: false })
     }
-}
-
-/// The ignored names in `folder` now (from the repository's top, "dir/" for a folder; `git status -z`). None: git
-/// failed.
-fn ignored_now(folder: &Path, deadline: Instant) -> Option<Vec<Vec<u8>>> {
-    let st = git(folder, &["status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=normal", "--ignore-submodules=all", "--", "."], &[], None, deadline).ok()?;
-    let mut out = Vec::new();
-    let mut skip_next = false;
-    for e in st.split(|&b| b == 0).filter(|e| !e.is_empty()) {
-        if std::mem::take(&mut skip_next) {
-            continue;
-        }
-        // A rename's or copy's entry is followed by its source path.
-        if matches!(e.first(), Some(b'R' | b'C')) {
-            skip_next = true;
-        }
-        if let Some(p) = e.strip_prefix(b"!! ") {
-            out.push(p.to_vec());
-        }
-    }
-    Some(out)
-}
-
-/// The omitted list of a snapshot: the ignored names, and `left_out` (relative to the chat's folder) from the top.
-fn omitted_list(repo: &Repo, ignored: Vec<Vec<u8>>, left_out: Vec<Vec<u8>>) -> Omitted {
-    let mut all = ignored;
-    for n in left_out {
-        all.push(if repo.rel.is_empty() {
-            n
-        } else {
-            let mut p = repo.rel.as_bytes().to_vec();
-            p.push(b'/');
-            p.extend_from_slice(&n);
-            p
-        });
-    }
-    Omitted::new(all)
 }
 
 /// The omitted list a checkpoint commit records ([`Omitted`]). None: not known (a checkpoint from before coool 0.8.2,
@@ -601,32 +900,40 @@ pub struct TurnSnaps {
 /// How far before the transcript's time of a prompt its start snapshot may be (the app sees the prompt first).
 const START_SLACK: u64 = 30_000;
 
-/// The snapshots of each turn (`turns`: the prompts' times, oldest first). Each start snapshot belongs to exactly one
-/// turn: of the turns whose window holds it (from a little before the prompt, never before the previous prompt, up to
-/// the next prompt), the one whose prompt is nearest (a tie: the prompt at or before it). A turn's start is the
-/// nearest start snapshot it owns; its end, the last end snapshot before the next prompt. A turn without a start
-/// snapshot of its own, or whose start snapshot was late, has no start: neither the previous turn's end nor another
-/// turn's start is a stand-in (the person may have changed files between the turns).
-pub fn match_turns(turns: &[u64], snaps: &[Snap]) -> Vec<TurnSnaps> {
-    let window = |i: usize| {
-        let t = turns[i];
-        let prev = if i == 0 { 0 } else { turns[i - 1] };
-        (t.saturating_sub(START_SLACK).max(prev), turns.get(i + 1).copied().unwrap_or(u64::MAX))
-    };
-    // Each start snapshot's one turn.
-    let owner = |s: &Snap| -> Option<usize> {
-        (0..turns.len()).filter(|&i| {
-            let (lo, hi) = window(i);
-            s.ts >= lo && s.ts < hi
-        }).min_by_key(|&i| (s.ts.abs_diff(turns[i]), turns[i] > s.ts))
-    };
-    let mut out: Vec<TurnSnaps> = Vec::with_capacity(turns.len());
-    for (i, &t) in turns.iter().enumerate() {
-        let next = window(i).1;
-        let start = snaps.iter().filter(|s| matches!(s.kind, Kind::Start | Kind::Late) && owner(s) == Some(i)).min_by_key(|s| s.ts.abs_diff(t)).cloned();
-        let end = snaps.iter().filter(|s| s.kind == Kind::End && s.ts >= t.min(start.as_ref().map_or(t, |s| s.ts)) && s.ts < next).next_back().cloned();
-        let late = start.as_ref().is_some_and(|s| s.kind == Kind::Late);
-        out.push(TurnSnaps { start: start.filter(|_| !late), end, late });
+/// The snapshots of each turn (`turns`: the prompts' times and identities, oldest first). Each start snapshot belongs
+/// to exactly one turn: of the turns whose window holds it (from a little before the prompt, never before the previous
+/// prompt, up to the next prompt), the one whose prompt it recorded ([`prompt_key`]) when one of them has it; else (an
+/// older checkpoint, or a prompt the transcript words otherwise) the one whose prompt is nearest (a tie: the prompt at
+/// or before it). A turn's start is the nearest start snapshot it owns; its end, the last end snapshot before the next
+/// prompt. A turn without a start snapshot of its own, or whose start snapshot was late, has no start: neither the
+/// previous turn's end nor another turn's start is a stand-in (the person may have changed files between the turns).
+/// One pass over the snapshots (a binary search each), one over the turns.
+pub fn match_turns(turns: &[TurnAt], snaps: &[Snap]) -> Vec<TurnSnaps> {
+    let n = turns.len();
+    let lo = |i: usize| turns[i].ts.saturating_sub(START_SLACK).max(if i == 0 { 0 } else { turns[i - 1].ts });
+    let hi = |i: usize| turns.get(i + 1).map_or(u64::MAX, |t| t.ts);
+    let holds = |i: usize, ts: u64| ts >= lo(i) && ts < hi(i);
+    let mut start: Vec<Option<&Snap>> = vec![None; n];
+    for s in snaps.iter().filter(|s| matches!(s.kind, Kind::Start | Kind::Late)) {
+        let after = turns.partition_point(|t| t.ts <= s.ts);
+        let cands: Vec<usize> = [after.checked_sub(1), (after < n).then_some(after)].into_iter().flatten().filter(|&i| holds(i, s.ts)).collect();
+        let nearest = |v: &[usize]| v.iter().copied().min_by_key(|&i| (s.ts.abs_diff(turns[i].ts), turns[i].ts > s.ts));
+        let by_key: Vec<usize> = cands.iter().copied().filter(|&i| s.prompt.is_some() && turns[i].key == s.prompt).collect();
+        let Some(owner) = (if by_key.is_empty() { nearest(&cands) } else { nearest(&by_key) }) else { continue };
+        let t = turns[owner].ts;
+        if start[owner].is_none_or(|c| s.ts.abs_diff(t) < c.ts.abs_diff(t)) {
+            start[owner] = Some(s);
+        }
+    }
+    let ends: Vec<&Snap> = snaps.iter().filter(|s| s.kind == Kind::End).collect();
+    let mut out: Vec<TurnSnaps> = Vec::with_capacity(n);
+    for i in 0..n {
+        let t = turns[i].ts;
+        let from = start[i].map_or(t, |s| s.ts.min(t));
+        let k = ends.partition_point(|e| e.ts < hi(i));
+        let end = k.checked_sub(1).map(|k| ends[k]).filter(|e| e.ts >= from).cloned();
+        let late = start[i].is_some_and(|s| s.kind == Kind::Late);
+        out.push(TurnSnaps { start: start[i].filter(|_| !late).cloned(), end, late });
     }
     out
 }

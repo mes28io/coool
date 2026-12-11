@@ -40,6 +40,23 @@ fn exec_env(program: &str, dir: &Path, args: &[String], env: &[(&str, &str)], un
     }
     let mut c = Command::new(program);
     c.args(args).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // Inherited `GIT_*` variables are dropped (GIT_DIR, GIT_CONFIG_*, GIT_SSH_COMMAND, GIT_TRACE…: a launch
+    // environment could make git read another repository, run another program or write what it sends to a file);
+    // only the ones set here reach git. The person's global and system config still apply (credential helpers).
+    #[cfg_attr(not(test), allow(unused_mut))]
+    let mut inherited: Vec<std::ffi::OsString> = std::env::vars_os().map(|(k, _)| k).collect();
+    #[cfg(test)]
+    EXTRA_ENV.with(|e| {
+        for (k, v) in e.borrow().iter() {
+            c.env(k, v);
+            inherited.push(k.into());
+        }
+    });
+    for k in inherited {
+        if k.to_string_lossy().starts_with("GIT_") {
+            c.env_remove(&k);
+        }
+    }
     for k in unset {
         c.env_remove(k);
     }
@@ -67,7 +84,7 @@ fn exec_env(program: &str, dir: &Path, args: &[String], env: &[(&str, &str)], un
                 let _ = ch.kill();
                 let _ = ch.wait();
                 let _ = (ro.join(), re.join());
-                bail!("{program} {} didn't finish within {} s, so it was stopped", args.iter().find(|a| !a.starts_with('-')).map(String::as_str).unwrap_or(""), limit.as_secs());
+                bail!("{}", super::redact_text(&format!("{program} {} didn't finish within {} s, so it was stopped", args.iter().find(|a| !a.starts_with('-') && !a.contains('=')).map(String::as_str).unwrap_or(""), limit.as_secs())));
             }
             None => std::thread::sleep(Duration::from_millis(20)),
         }
@@ -96,6 +113,7 @@ fn git_ok(dir: &Path, args: &[&str]) -> Option<String> {
 thread_local! {
     /// Tests: a fake gh (a script) in place of the real one, for this thread only.
     pub(crate) static FAKE_GH: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static EXTRA_ENV: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 fn gh_program() -> String {
@@ -121,8 +139,17 @@ pub fn read_state(dir: &Path) -> Result<RepoState> {
     let gd = PathBuf::from(l.next().unwrap_or_default());
     let r = Path::new(&root);
     let mut st = RepoState { root: root.clone(), busy: crate::changes::git::busy_state(&gd), ..Default::default() };
-    st.branch = git_ok(r, &["symbolic-ref", "--short", "-q", "HEAD"]).filter(|b| !b.is_empty());
-    st.head = git_ok(r, &["rev-parse", "--verify", "-q", "HEAD^{commit}"]).filter(|h| !h.is_empty());
+    // The branch and its commit in one read (two reads could straddle a checkout). An unborn branch has no commit,
+    // and rev-parse fails: its name from symbolic-ref, no commit.
+    // (The commit first: `--symbolic-full-name` applies to the arguments after it.)
+    match git_ok(r, &["rev-parse", "HEAD^{commit}", "--symbolic-full-name", "HEAD"]) {
+        Some(o) => {
+            let mut l = o.lines();
+            st.head = l.next().map(str::trim).filter(|h| h.len() >= 40 && h.chars().all(|c| c.is_ascii_hexdigit())).map(str::to_string);
+            st.branch = l.next().and_then(|b| b.trim().strip_prefix("refs/heads/")).filter(|b| !b.is_empty()).map(str::to_string);
+        }
+        None => st.branch = git_ok(r, &["symbolic-ref", "-q", "HEAD"]).and_then(|b| b.strip_prefix("refs/heads/").map(str::to_string)).filter(|b| !b.is_empty()),
+    }
     st.staged = git_ok(r, &["diff", "--cached", "--name-only", "-z"]).map(|o| o.split('\0').filter(|p| !p.is_empty()).count() as u32).unwrap_or(0);
     if st.staged > 0 {
         st.index_tree = index_tree(&gd);
@@ -153,6 +180,7 @@ pub fn read_state(dir: &Path) -> Result<RepoState> {
         // The URL itself stays here: the page gets it with any credential as `***`, and a keyed id to check against.
         st.remote_url = full.as_deref().map(super::redact_url);
         st.remote_url_id = full.as_deref().map(|u| crate::util::keyed_hash(format!("coool remote url\0{u}").as_bytes()));
+        st.push_url = full.clone().map(super::SecretUrl::new);
         st.github = full.as_deref().is_some_and(super::is_github_url);
         st.repo = full.as_deref().and_then(super::github_repo);
         st.default_branch = default_branch_of(r, &rm);
@@ -185,15 +213,21 @@ pub fn read_state(dir: &Path) -> Result<RepoState> {
         if st.branch.is_some() {
             let tracked = st.upstream_branch.as_ref().map(|ub| format!("refs/remotes/{rm}/{ub}")).filter(|x| git_ok(r, &["rev-parse", "--verify", "-q", x]).is_some());
             st.upstream_known = tracked.is_some();
-            st.ahead = match &tracked {
-                Some(t) => git_ok(r, &["rev-list", "--count", &format!("{t}..HEAD")]),
-                None => git_ok(r, &["rev-list", "--count", "HEAD", "--not", &format!("--remotes={rm}")]),
-            }
-            .and_then(|n| n.parse().ok())
-            .unwrap_or(0);
-            st.behind = tracked.as_ref().and_then(|t| git_ok(r, &["rev-list", "--count", &format!("HEAD..{t}")])).and_then(|n| n.parse().ok()).unwrap_or(0);
+            // Counted against the commit read above (not a live HEAD). A count git didn't give is unknown, never 0.
+            let count = |range: &[&str]| git_ok(r, &[&["rev-list", "--count"][..], range].concat()).and_then(|n| n.parse::<u32>().ok());
+            let ahead = match (&st.head, &tracked) {
+                (None, _) => Some(0),
+                (Some(h), Some(t)) => count(&[&format!("{t}..{h}")]),
+                (Some(h), None) => count(&[h.as_str(), "--not", &format!("--remotes={rm}")]),
+            };
+            st.ahead_known = ahead.is_some();
+            st.ahead = ahead.unwrap_or(0);
+            st.behind = match (&st.head, &tracked) {
+                (Some(h), Some(t)) => count(&[&format!("{h}..{t}")]),
+                _ => None,
+            };
             st.over_default = match &st.default_branch {
-                Some(d) => git_ok(r, &["rev-list", "--count", &format!("refs/remotes/{rm}/{d}..HEAD")]).and_then(|n| n.parse().ok()).unwrap_or(st.ahead),
+                Some(d) => st.head.as_ref().and_then(|h| count(&[&format!("refs/remotes/{rm}/{d}..{h}")])).unwrap_or(st.ahead),
                 None => st.ahead,
             };
         }
@@ -208,13 +242,22 @@ fn index_tree(gd: &Path) -> Option<String> {
     if !idx.is_file() {
         return None;
     }
-    let copy = std::env::temp_dir().join(format!("coool-pr-index-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
-    std::fs::copy(&idx, &copy).ok()?;
-    let c = copy.to_string_lossy().into_owned();
-    let gds = gd.to_string_lossy().into_owned();
-    let o = exec("git", gd, &s(&["-c", "core.fsmonitor=false", "write-tree"]), &[("GIT_DIR", gds.as_str()), ("GIT_INDEX_FILE", c.as_str()), ("GIT_TERMINAL_PROMPT", "0"), ("LC_ALL", "C")], READ_LIMIT);
-    let _ = std::fs::remove_file(&copy);
-    o.ok().filter(|o| o.ok).map(|o| o.stdout.trim().to_string()).filter(|t| !t.is_empty())
+    // The copy in a new directory of this user's only (mode 700, made exclusively), as a new file.
+    let dir = crate::util::private_temp_dir("coool-pr-index").ok()?;
+    let copy = dir.join("index");
+    let made = (|| -> std::io::Result<()> {
+        let mut from = std::fs::File::open(&idx)?;
+        let mut to = std::fs::OpenOptions::new().write(true).create_new(true).open(&copy)?;
+        std::io::copy(&mut from, &mut to)?;
+        Ok(())
+    })();
+    let o = made.ok().and_then(|_| {
+        let c = copy.to_string_lossy().into_owned();
+        let gds = gd.to_string_lossy().into_owned();
+        exec("git", gd, &s(&["-c", "core.fsmonitor=false", "write-tree"]), &[("GIT_DIR", gds.as_str()), ("GIT_INDEX_FILE", c.as_str()), ("GIT_TERMINAL_PROMPT", "0"), ("LC_ALL", "C")], READ_LIMIT).ok()
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    o.filter(|o| o.ok).map(|o| o.stdout.trim().to_string()).filter(|t| !t.is_empty())
 }
 
 /// A remote's default branch: `refs/remotes/<rm>/HEAD`, else `main` / `master` when the remote has one.
@@ -258,7 +301,8 @@ pub fn check_seen(st: &RepoState, seen: &super::Seen, pr: bool) -> std::result::
             if made.as_deref() != now {
                 return Err(super::changed_commit(&short(made.as_deref()), &short(now)));
             }
-            let parent = git_ok(r, &["rev-parse", "--verify", "-q", "HEAD^1"]).filter(|x| !x.is_empty());
+            // The parent of the commit that goes (pinned by its id), not of whatever HEAD is by now.
+            let parent = made.as_deref().and_then(|m| git_ok(r, &["rev-parse", "--verify", "-q", &format!("{m}^1")])).filter(|x| !x.is_empty());
             if parent != saw {
                 return Err(format!("Nothing was sent: the commit just made sits on {}, not on {} as when you looked (a commit came in between). Look at the offer again.", short(parent.as_deref()), short(saw.as_deref())));
             }
@@ -299,33 +343,103 @@ pub fn branch_story(st: &RepoState) -> (Vec<String>, Vec<String>) {
 
 /// `git push` as planned ([`super::push_args`]): an explicit refspec (no `+`, so never forced), `--no-follow-tags`
 /// (no tags), `-u` for a branch with no upstream yet.
-pub fn push(root: &Path, plan: &PushPlan) -> Result<String> {
+/// Err (the sentence) unless `remote` still pushes to exactly `url` and git, given `url`, goes to `url`: one push URL
+/// and it is `url` (`git remote get-url --push --all`, read again now), no remote whose *name* is `url` (git would take
+/// that remote), and no `url.*.insteadOf` / `pushInsteadOf` that would rewrite `url` once more.
+fn url_still_shown(r: &Path, remote: &str, url: &str) -> std::result::Result<(), String> {
+    let shown = super::redact_url(url);
+    if url.is_empty() || url.starts_with('-') {
+        return Err(format!("Nothing was sent: coool doesn't push to {shown}."));
+    }
+    let names = git_ok(r, &["remote"]).ok_or("Nothing was sent: coool couldn't read this repository's remotes. Look at the offer again.")?;
+    if names.lines().any(|n| n.trim() == url) {
+        return Err(format!("Nothing was sent: a remote here is named {shown}, the same as the push URL, so git would take that remote instead. Rename it (git remote rename), then look again."));
+    }
+    let now: Vec<String> = git_ok(r, &["remote", "get-url", "--push", "--all", "--", remote]).map(|o| o.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()).unwrap_or_default();
+    if now.len() != 1 || now[0] != url {
+        let now = now.iter().map(|u| super::redact_url(u)).collect::<Vec<_>>().join(", ");
+        return Err(if now == shown {
+            format!("Nothing was sent: where {remote} pushes ({now}) changed since you looked (its credentials or settings). Look at the offer again.")
+        } else {
+            format!("Nothing was sent: where {remote} pushes changed since you looked ({shown} then, {} now). Look at the offer again.", if now.is_empty() { "none" } else { now.as_str() })
+        });
+    }
+    let rewrites = git_ok(r, &["config", "-z", "--get-regexp", r"^url\..*\.(push)?insteadof$"]).unwrap_or_default();
+    if rewrites.split('\0').filter_map(|e| e.split_once('\n')).any(|(_, v)| !v.is_empty() && url.starts_with(v)) {
+        return Err(format!("Nothing was sent: a url.….insteadOf (or pushInsteadOf) setting would send this to another address than the one shown ({shown}). coool doesn't push through a URL rewritten twice."));
+    }
+    Ok(())
+}
+
+/// `git push` as planned ([`super::push_args`]) to the push URL that was shown, once [`url_still_shown`] holds. After
+/// it: a first push makes the remote branch the branch's upstream (Ok(Some(why)) when git couldn't write that: the
+/// caller says so; a half-written one is undone), and the remote-tracking ref is moved to the commit pushed (a push
+/// to a URL doesn't move it) when the remote fetches into `refs/remotes/<remote>/*` as git sets it up.
+pub fn push(root: &Path, plan: &PushPlan) -> Result<Option<String>> {
+    if let Err(e) = url_still_shown(root, &plan.remote, plan.url.expose()) {
+        bail!("{e}");
+    }
     let args = super::push_args(plan);
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     let o = git(root, &a, PUSH_LIMIT)?;
     if !o.ok {
         bail!("{}", super::push_error(&o.stderr));
     }
+    let fetch = git_ok(root, &["config", "--get-all", &format!("remote.{}.fetch", plan.remote)]);
+    if fetch.as_deref() == Some(format!("+refs/heads/*:refs/remotes/{}/*", plan.remote).as_str()) {
+        let _ = git(root, &["update-ref", "-m", "coool: pushed", &format!("refs/remotes/{}/{}", plan.remote, plan.dst), &plan.sha], READ_LIMIT);
+    }
+    let mut upstream = None;
     if plan.set_upstream {
         // What `-u` does, for a push by commit id: the branch now tracks the remote branch.
         let b = format!("branch.{}", plan.branch);
-        let _ = git(root, &["config", &format!("{b}.remote"), &plan.remote], READ_LIMIT);
-        let _ = git(root, &["config", &format!("{b}.merge"), &format!("refs/heads/{}", plan.dst)], READ_LIMIT);
+        let set = |k: &str, v: &str| match git(root, &["config", k, v], READ_LIMIT) {
+            Ok(o) if o.ok => Ok(()),
+            Ok(o) => Err(o.stderr.lines().next().unwrap_or("git config failed").to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        let r = set(&format!("{b}.remote"), &plan.remote).and_then(|_| {
+            set(&format!("{b}.merge"), &format!("refs/heads/{}", plan.dst)).inspect_err(|_| {
+                let _ = git(root, &["config", "--unset", &format!("{b}.remote")], READ_LIMIT);
+            })
+        });
+        upstream = r.err().map(|e| super::redact_text(&e));
     }
-    Ok(super::redact_text(&o.stderr))
+    Ok(upstream)
+}
+
+/// Right before `gh pr create`: what the push URL has for the head branch (`git ls-remote`) is the commit reviewed
+/// (`st.head`). Err: the sentence (nothing is opened).
+pub fn confirm_remote_head(st: &RepoState) -> std::result::Result<(), String> {
+    let r = Path::new(&st.root);
+    let short = |h: &str| h.chars().take(10).collect::<String>();
+    let (Some(url), Some(remote), Some(b), Some(head)) = (st.push_url.as_ref(), st.remote.as_deref(), st.push_branch(), st.head.as_deref()) else {
+        return Err("Nothing was sent: coool couldn't confirm what is on GitHub for this branch (no push URL, branch or commit). Look again.".into());
+    };
+    url_still_shown(r, remote, url.expose())?;
+    let want = format!("refs/heads/{b}");
+    let o = git(r, &["ls-remote", url.expose(), &want], GH_LIMIT).map_err(|e| e.to_string()).and_then(|o| if o.ok { Ok(o.stdout) } else { Err(o.stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("git ls-remote failed").to_string()) });
+    let out = o.map_err(|e| super::redact_text(&format!("Nothing was sent: coool couldn't confirm what is on GitHub for {b} ({e}). Look again when the remote can be reached.")))?;
+    match out.lines().filter_map(|l| l.split_once('\t')).find(|(_, rf)| rf.trim() == want).map(|(sha, _)| sha.trim().to_string()) {
+        None => Err(format!("Nothing was sent: GitHub has no branch {b} (coool expected the commit you reviewed, {}). Push it, then look again.", short(head))),
+        Some(sha) if sha == head => Ok(()),
+        Some(sha) => Err(format!("Nothing was sent: GitHub's {b} is at {}, not the commit you reviewed ({}). Fetch and look at it, then open the pull request.", short(&sha), short(head))),
+    }
 }
 
 /// The push behind a click (`pr_push`): the repository read again, refused unless it is still what the person saw
 /// ([`check_seen`]), then planned ([`super::push_plan`]) and pushed. Err: the sentence the person reads.
-pub fn push_seen(dir: &Path, seen: &super::Seen, confirmed_default: bool) -> std::result::Result<(RepoState, PushPlan), String> {
+/// Ok: the state pushed from, the plan, and the line the person reads ([`super::pushed_message`]).
+pub fn push_seen(dir: &Path, seen: &super::Seen, confirmed_default: bool) -> std::result::Result<(RepoState, PushPlan, String), String> {
     let s = read_state(dir).map_err(|e| e.to_string())?;
     check_seen(&s, seen, false)?;
     let plan = super::push_plan(&s, confirmed_default)?;
     if plan.commits == 0 && !plan.set_upstream {
         return Err(format!("Nothing to push: {}/{} already has this branch's commits", plan.remote, plan.dst));
     }
-    push(Path::new(&s.root), &plan).map_err(|e| e.to_string())?;
-    Ok((s, plan))
+    let upstream = push(Path::new(&s.root), &plan).map_err(|e| super::redact_text(&e.to_string()))?;
+    let message = super::pushed_message(&plan, upstream.as_deref());
+    Ok((s, plan, message))
 }
 
 /// Whether gh is there and signed in to github.com (`gh --version`, `gh auth status --hostname github.com`: reads).
@@ -371,17 +485,17 @@ pub fn pr_view(root: &Path, repo: &str, number: u64) -> Result<PrInfo> {
 /// repository named (never gh's own pick), the body through a file of its own (removed afterwards), the title as one
 /// `--title=` argument, nothing through a shell. Returns the PR's URL.
 pub fn pr_create(root: &Path, repo: &str, base: &str, head: &str, title: &str, body: &str, draft: bool) -> Result<String> {
-    let dir = std::env::temp_dir().join(format!("coool-pr-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
-    std::fs::create_dir_all(&dir)?;
+    // A new directory of this user's only (mode 700, made exclusively), the body a new file in it.
+    let dir = crate::util::private_temp_dir("coool-pr")?;
     let file = dir.join("body.md");
     let res = (|| {
-        std::fs::write(&file, body)?;
+        std::io::Write::write_all(&mut std::fs::OpenOptions::new().write(true).create_new(true).open(&file)?, body.as_bytes())?;
         let args = super::create_args(repo, base, head, title, &file.to_string_lossy(), draft);
         let o = gh(root, &args, CREATE_LIMIT)?;
         if !o.ok {
             bail!("{}", super::gh_error(&o.stderr));
         }
-        o.stdout.lines().map(str::trim).find(|l| l.starts_with("https://")).map(str::to_string).ok_or_else(|| anyhow!("gh didn't say where the pull request is"))
+        o.stdout.lines().map(str::trim).find(|l| l.starts_with("https://")).map(super::redact_url).ok_or_else(|| anyhow!("gh didn't say where the pull request is"))
     })();
     let _ = std::fs::remove_dir_all(&dir);
     res

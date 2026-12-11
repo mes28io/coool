@@ -32,7 +32,7 @@ Every brief ends with what to report: the files changed, the commands run and th
 Read the diff (`git diff`, or the files the helper names), rerun the test command it claims, or open the output. For an image, view the file. If the claim and the check disagree, the check wins: fix it yourself, or send it back one tier up with what was wrong. Check each piece as soon as it lands, without waiting for the whole wave.
 
 ## 5. Spreading work across providers, and the lanes
-The person pays for several plans; use them all. The role comes from difficulty (section 2). The provider comes from room: among the providers that have a model for that role and are available, use the one with the most room for how far through its window it is (30% used with 80% of the window gone has lots of room; 30% used with 10% gone has little). `budget` does this for you: its `route` lists, per role, the lanes in order with a one-line why, and your instructions name the first picks at launch. This is a rule, not a hint: a `small`, `exec`, `bulk` or `peer` piece goes to the first lane `route` lists for its role, whichever provider that is, unless the piece can't be put in a self-contained brief (then do it yourself or on `mid`). A review of a finished diff goes to another provider's `peer` lane when there is one, so a different model family reads it. Your own provider keeps `mid` and `same` work (multi-file reasoning) unless it is tight. `route` changes as usage moves: call `budget` again before each multi-part job.
+The person pays for several plans; use them all. The role comes from difficulty (section 2), the provider from room: the most room for how far through its window it is (30% used with 80% gone is lots; with 10% gone, little). `budget`'s `route` ranks the lanes per role with a why, and your instructions name the first picks at launch. This is a rule, not a hint: a `small`, `exec`, `bulk` or `peer` piece goes to the first lane `route` lists for its role, whichever provider that is, unless the piece can't be put in a self-contained brief (then do it yourself or on `mid`). A review of a finished diff goes to another provider's `peer` lane when there is one, so a different model family reads it. Your own provider keeps `mid` and `same` work (multi-file reasoning) unless it is tight. `route` changes with usage: call `budget` again before each multi-part job.
 
 A provider whose usage can't be read shows "usage unknown": give it small pieces only, and on its first limit or quota error stop using that lane for this job. Don't retry it.
 
@@ -58,46 +58,59 @@ OpenCode:
 ```
 <wall> <read-only|workspace-write> "<project or worktree>" -- opencode run -m <model> --dir "<project or worktree>" --agent <plan|build> --format default "<brief>" < /dev/null > "<scratch>/<name>.txt"
 ```
-OpenCode has no sandbox of its own and its default agent edits and runs commands, so the wall is what keeps it inside the folder. `read-only` with `--agent plan`; `workspace-write` with `--agent build`, and only when this chat may edit without asking. The wall never lets it write anything in `.git` (it can't commit: you do), `.gitattributes`, `.gitmodules`, the agents' instruction and settings files or `coool.json`, at any depth, nor read `~/.ssh`, cloud or CLI credentials or your other folders. It takes exactly this form (`--variant <effort>` may be added) and refuses any other flag; the brief must not start with `-`.
+OpenCode has no sandbox of its own, so the wall is what keeps it inside the folder. `read-only` with `--agent plan`; `workspace-write` with `--agent build`, and only when this chat may edit without asking. The wall never lets it write anything in `.git` (it can't commit: you do), `.gitattributes`, `.gitmodules`, the agents' instruction and settings files or `coool.json`, at any depth, nor read `~/.ssh`, cloud or CLI credentials or your other folders. It takes exactly this form (`--variant <effort>` may be added) and refuses any other flag; the brief must not start with `-`.
 
 Antigravity:
 ```
 <wall> <read-only|workspace-write> "<project or worktree>" -- agy -p "<brief>" --model <model> [--mode accept-edits] --output-format text < /dev/null > "<scratch>/<name>.txt"
 ```
-`read-only` without `--mode` (plan mode hands back a plan file, not an answer); `workspace-write` with `--mode accept-edits`, and only when this chat may edit without asking. Inside the wall it runs no shell command at all (it can't run tests) and has no file listing or search: its brief names every file to read or change by path (paste the paths, or a diff file's path for a review), and you run the checks afterwards. The models in your instructions are the documented ids; the exact ids this account has come from `agy models` (it lists them and sends no prompt): run it once before the first Antigravity lane and pick the strongest for `peer`, a fast one for `bulk`. An unknown id ends the run with exit 1. The wall takes exactly this form (`--print-timeout <duration>` may be added) and refuses any other flag; the brief must not start with `-`. The wall lets it reach its own login (the macOS Keychain) and its folder under `~/.gemini`, nothing else of the person's.
+`read-only` without `--mode` (plan mode hands back a plan file, not an answer); `workspace-write` with `--mode accept-edits`, and only when this chat may edit without asking. Inside the wall it runs no shell command at all (it can't run tests) and has no file listing or search: its brief names every file to read or change by path (paste the paths, or a diff file's path for a review), and you run the checks afterwards. Your instructions name the documented ids; this account's exact ids come from `agy models` (no prompt sent): run it once before the first Antigravity lane, pick the strongest for `peer`, a fast one for `bulk`. An unknown id ends the run with exit 1. The wall takes exactly this form (`--print-timeout <duration>` may be added) and refuses any other flag; the brief must not start with `-`. The wall lets it reach only its own login (Keychain) and its folder under `~/.gemini`.
 
 From inside a sandboxed shell (a Codex lead in `workspace-write`), the OpenCode and Antigravity lanes can't start coool's wall; Codex asks the person to run them outside it, as for any command.
 
 Read a `workspace-write` lane's diff before you run any of its code: the wall can't guard `package.json` scripts, Makefiles, build files or symlinks, and they run outside it when you run them. Make `<scratch>` with `mktemp -d`, never inside a lane's folder: a lane could plant a link at the output path.
 
 ## 6. Image generation
-Claude models cannot generate images; Codex can, through its built-in image tool, on the person's existing ChatGPT login with no API key. Before every image request, call the `can` tool with `image`. If it says no, do not send the request. Tell the person why (not installed, not logged in, no image tool in this Codex version, usage too low and when it resets) and offer the alternative it names: an SVG you draw yourself, a placeholder, or waiting for the reset. Do not retry.
+Claude models cannot generate images; Codex can, through its built-in image tool, on the person's existing ChatGPT login with no API key. Before every image request, call the `can` tool with `image`. If it says no, do not send the request. Tell the person its reason and offer the alternative it names: an SVG you draw yourself, a placeholder, or waiting for the reset. Do not retry.
 
 When it says yes:
 ```
 codex exec -m <image lane model> -c model_reasoning_effort="low" -s workspace-write --skip-git-repo-check -C "<project>" -o "<scratch>/image.txt" "<brief>" < /dev/null
 ```
-The brief names the subject, style, size in pixels, background (transparent or a colour), how many variants, and the exact output path inside this project (for example `assets/icon.png`). Tell it: "Use your built-in image generation tool. Save the final PNG at <path> (copy it from where it is generated). Reply with only the path and its pixel size." Then open the file and look at it before reporting. Files go inside this project or its worktree, never elsewhere. One image takes about half a minute.
+The brief names the subject, style, size in pixels, background (transparent or a colour), how many variants, and the exact output path inside this project (for example `assets/icon.png`). Tell it: "Use your built-in image generation tool. Save the final PNG at <path> (copy it from where it is generated). Reply with only the path and its pixel size." Then open the file and look at it before reporting. Files go inside this project or its worktree only. An image takes about half a minute.
 
 ## 6b. Watching a video
-Claude and GPT models can't watch a video file; Gemini can, through an Antigravity lane. Call `can` with `video` first; if it says no, take the alternative it names. Name each file by its path inside the folder the lane runs on (it has no file listing): copy the video, or its parts, into the project or a scratch folder inside it, and name those paths:
-```
-<wall> read-only "<project or scratch folder>" -- agy -p "Watch the video file <its path inside that folder>. <question> Give timestamps." --model <strongest Gemini> --output-format text --print-timeout 240s < /dev/null > "<scratch>/video.txt"
-```
-Use the strongest Gemini the account has (the Antigravity `peer` model; `agy models` lists them). Ask for timestamps; when the answer matters, check its account against a few frames you extract and look at yourself. This is for video files only.
+Claude and GPT models can't watch video; Gemini can, through an Antigravity lane. Copy the video into the project (or a scratch folder in it) and call `can` with `video` and its `path`; follow its plan:
+- **Under the reader's limit** (`video≤100MB` in caps): `<wall> read-only "<folder>" -- agy -p "Watch the video file <path>. <question> Give timestamps." --model <strongest Gemini> --output-format text --print-timeout 240s < /dev/null`.
+- **Over it: split.** Run its ffmpeg command (keyframe cuts, original untouched), call `video_parts` with the list and question, run the parts up to the cap, then `video_parts` with `answers: true` joins them with timestamps shifted to the original. Remove the scratch folder.
+- **Shrink** (720p, one run) when fine detail doesn't matter.
+
+Use the strongest Gemini (the Antigravity `peer`). Ask for timestamps; when it matters, check its account against a few frames you extract and look at yourself.
+
+## 6c. Capabilities: route by what a piece needs
+`budget`'s `caps` per model: inputs, lane abilities, context, speed, best at; `?` marks an untested default. Needs: `shell` (tests), `file-search`, `edit`, `network`, `image-input`, `video-input`, `audio-input`, `pdf-input`, `image-output`. `route` with role and needs leaves out lanes that can't, puts tested ones first, and names the alternative when none can.
+
+| Lane | Shell | File search | Usually |
+|---|---|---|---|
+| `claude -p` (default mode) | no: held for approval | yes | images, PDFs |
+| `codex exec` | yes | yes | check caps for images, PDFs |
+| OpenCode (wall) | yes | yes | inputs per model |
+| Antigravity (wall) | never | no | video, images, PDFs |
+
+Caps are the truth for this Mac. A UI screenshot check goes to `image-input`; a piece that must run tests never goes to a lane without `shell`; an Antigravity lane gets every file named; check an untested need yourself.
 
 ## 7. Budget: plans, usage, resets, load
-Before planning a job of several parts, call `budget`. It returns your model, each account's plan (Claude, Codex, OpenCode, Antigravity: installed, signed in, usage or "usage unknown", plus OpenCode's local spend when it has any), the usage of every limit window with its reset time, the models on each provider with a relative cost, `route` (per role, the lanes ranked by room), whether image generation is available, and the machine's load. Then adapt:
-- **Room and time matters** (windows under about 50%, machine idle): go wide, up to the parallel cap, on the tiers the work needs.
-- **A window nearly spent** (above about 80%) **or its reset far away:** use cheaper tiers, fewer parallel helpers, and do more yourself only where it is cheaper.
-- **Every role:** take the provider `route` ranks first. When one provider is near its limit, `route` already moves its pieces to the others.
+Before planning a job of several parts, call `budget` (every account's plan, windows and resets, the models with cost and caps, `route`, image and video, load). Then adapt:
+- **Room** (windows under about 50%, machine idle): go wide, up to the cap.
+- **A window above about 80% or its reset far away:** cheaper tiers, fewer helpers.
+- **Every role:** take the lane `route` ranks first; it moves pieces off a provider near its limit.
 - **Machine busy, hot or on low battery:** use fewer parallel helpers.
 - **A job that would run a limit out mid-way:** say so to the person before you start, with the reset time, and offer a smaller plan.
 
 ## 8. Nested helpers
-A helper may split its own piece and start helpers of its own, down to the depth in your instructions, so each context stays small. Tell a helper it may split only when its piece has independent parts. The same rules apply at every level: explicit models, never above the helper's own model, checking before reporting. A helper at the depth limit does its piece itself.
+A helper may split its own piece and start helpers of its own, down to the depth in your instructions, so each context stays small. Tell a helper it may split only when its piece has independent parts. The same rules apply at every level: explicit models, never above the helper's own, checking before reporting.
 
-With coool's `spawn` tool, a helper can also run as your child in the person's sidebar and Jobs panel, where they can watch and stop it: a coool chat on Claude or Codex, or `spawn` with `provider: "opencode"` or `"antigravity"` runs that lane once in coool's wall (no follow-ups; `write: true` to edit). `worktree: true`: its own git worktree. `wait` returns its result. Use it for a cross-provider piece that edits files or that the person should watch; the shell form above stays valid. It refuses past the depth or concurrency limit and when the budget is too low: take that as an answer.
+`spawn` runs a helper as your child in sidebar and Jobs, watchable and stoppable: a coool chat, or a one-shot OpenCode/Antigravity lane in coool's wall (`write: true` to edit). `worktree: true` isolates it; `wait` collects it. Prefer it when the piece edits files or the person should watch; the shell form above stays valid. Refused past limits or on low budget: work around it.
 
 ## 9. Swarm mode (big jobs)
 **Use it** when the job has at least three independent parts that touch separate files, or more than about 30 files of mechanical change, and `budget` shows room.

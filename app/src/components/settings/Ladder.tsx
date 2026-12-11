@@ -13,6 +13,7 @@ import { copyText } from "../../lib/contextMenu";
 import { cliState, SETUP, STATE_WORD } from "../../lib/planRows";
 import { ICheck, ICopy } from "../icons";
 import { ExtraMark, IconButton, ProviderMark } from "../primitives";
+import { CapsRows, TestAllButton } from "./LadderCaps";
 import { Group, Note, Row, Select, Switch, type Option } from "./ui";
 
 const AUTO = "__auto__";
@@ -93,6 +94,7 @@ function ProviderRows({ provider }: { provider: Provider }) {
           ].join(" · ")}
         />
       ) : null}
+      <CapsRows cli={provider} tierIds={auto.map((t) => t.model)} />
     </Group>
   );
 }
@@ -191,6 +193,7 @@ function ExtraRows({ cli }: { cli: ExtraCli }) {
           }
         />
       ) : null}
+      <CapsRows cli={cli} tierIds={tiers.map((t) => t.model)} />
     </Group>
   );
 }
@@ -214,6 +217,13 @@ export function LadderSettings() {
           desc={CONTEXT_LINE}
           k="coool context agents devices browser iphone mac pilot instructions"
           control={<Switch label={CONTEXT_LABEL} on={context} onChange={setContextPref} />}
+        />
+        <Row
+          attr="ladder-caps-test"
+          label="Capabilities"
+          desc="coool checks what each lane really does with a tiny request on its cheapest model (an image, a shell command, a file list, a PDF; a video for Antigravity), once per CLI version. Test again here."
+          k={`${LADDER} capabilities test probe lanes models`}
+          control={<TestAllButton />}
         />
       </Group>
       {(["claude", "codex"] as Provider[]).map((p) => (
