@@ -5,7 +5,11 @@
 //! `refs/coool/checkpoints/<chat>/<ms>-<start|end|rewind>` (`<chat>` is the session key with `:` as `-`). Nothing
 //! under `refs/heads`, `refs/tags` or `refs/stash`, so they never show in the person's branches, tags, stash or
 //! plain `git log` (`git log --all` and `gitk --all` do list them: the price of keeping them safe from `git gc`).
-//! The commits have no parent (so dropping a ref frees its snapshot) and say `coool checkpoint <kind> head <sha>`.
+//! The commits have no parent (so dropping a ref frees its snapshot) and say `coool checkpoint <kind> head <sha>`;
+//! from coool 0.8.2 their message also lists what was in the folder but left out of the snapshot (`omitted:`, one
+//! path per line: ignored, too large, another repository), so a rewind can tell a file made after the snapshot from
+//! one that was there unrecorded. A start snapshot that finished after the agent began a tool is recorded as `late`
+//! (its turn's start state is unknown).
 //!
 //! **How.** Never the person's index, HEAD, stash or files: a temporary index (`GIT_INDEX_FILE`, seeded with a copy
 //! of the person's index so only changed files are hashed), `git add -u` and the untracked files that aren't
@@ -51,8 +55,11 @@ impl Default for Limits {
 pub enum Kind {
     Start,
     End,
-    /// The files as they were right before a rewind (what "Undo rewind" brings back).
+    /// The files as they were right before a rewind (what "Undo rewind" brings back), or right before an Undo.
     Rewind,
+    /// A turn's start snapshot that finished after the agent had begun using tools: it may hold some of the turn's
+    /// own changes, so the turn's start state is unknown ([`match_turns`]). Older coools ignore the ref.
+    Late,
 }
 
 impl Kind {
@@ -61,6 +68,7 @@ impl Kind {
             Kind::Start => "start",
             Kind::End => "end",
             Kind::Rewind => "rewind",
+            Kind::Late => "late",
         }
     }
     fn parse(s: &str) -> Option<Kind> {
@@ -68,6 +76,7 @@ impl Kind {
             "start" => Kind::Start,
             "end" => Kind::End,
             "rewind" => Kind::Rewind,
+            "late" => Kind::Late,
             _ => return None,
         })
     }
@@ -278,13 +287,15 @@ fn temp_index() -> TempIndex {
 }
 
 /// The folder's working tree as a tree object (tracked changes and untracked files that aren't ignored, within
-/// `folder`; the rest of the repository as the person's index has it). Writes blobs and trees, nothing else.
-pub fn write_tree(folder: &Path, git_dir: &Path, lim: &Limits, deadline: Instant) -> Result<String, Skip> {
+/// `folder`; the rest of the repository as the person's index has it), and the untracked paths left out of it
+/// (relative to `folder`: files over the size limit, and folders git doesn't go into, such as another repository).
+/// Writes blobs and trees, nothing else.
+pub fn write_tree(folder: &Path, git_dir: &Path, lim: &Limits, deadline: Instant) -> Result<(String, Vec<Vec<u8>>), Skip> {
     let fail = |e: GitErr| match e {
         GitErr::Timeout => Skip::TooSlow,
         GitErr::Failed(m) => Skip::Failed(m),
     };
-    let attempt = |seed: bool| -> Result<String, Skip> {
+    let attempt = |seed: bool| -> Result<(String, Vec<Vec<u8>>), Skip> {
         let idx = temp_index();
         let person = git_dir.join("index");
         if seed && person.is_file() {
@@ -300,6 +311,7 @@ pub fn write_tree(folder: &Path, git_dir: &Path, lim: &Limits, deadline: Instant
             }
         }
         let others = git(folder, &["ls-files", "-z", "--others", "--exclude-standard", "--", "."], &env, None, deadline).map_err(fail)?;
+        let mut left_out: Vec<Vec<u8>> = others.split(|&b| b == 0).filter(|n| n.ends_with(b"/")).map(<[u8]>::to_vec).collect();
         let names: Vec<&[u8]> = others.split(|&b| b == 0).filter(|n| !n.is_empty() && !n.ends_with(b"/")).collect();
         if names.len() > lim.max_files {
             return Err(Skip::TooMany(names.len()));
@@ -308,7 +320,10 @@ pub fn write_tree(folder: &Path, git_dir: &Path, lim: &Limits, deadline: Instant
         for n in names {
             let rel = Path::new(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(n));
             match std::fs::symlink_metadata(folder.join(rel)) {
-                Ok(m) if m.is_file() && m.len() > lim.max_file => continue,
+                Ok(m) if m.is_file() && m.len() > lim.max_file => {
+                    left_out.push(n.to_vec());
+                    continue;
+                }
                 Ok(_) => {}
                 Err(_) => continue,
             }
@@ -319,7 +334,7 @@ pub fn write_tree(folder: &Path, git_dir: &Path, lim: &Limits, deadline: Instant
             let env2 = [("GIT_INDEX_FILE", ip.as_str()), ("GIT_LITERAL_PATHSPECS", "1")];
             git(folder, &["add", "--pathspec-from-file=-", "--pathspec-file-nul"], &env2, Some(list), deadline).map_err(fail)?;
         }
-        Ok(text(git(folder, &["write-tree"], &env, None, deadline).map_err(fail)?))
+        Ok((text(git(folder, &["write-tree"], &env, None, deadline).map_err(fail)?), left_out))
     };
     match attempt(true) {
         // A copy of an index that leans on files beside it (a split index) can't be read from elsewhere: start empty.
@@ -338,17 +353,28 @@ pub fn snapshot(folder: &Path, key: &str, kind: Kind, ts: u64, lim: &Limits, rec
         return Err(Skip::EngineData);
     }
     let Some(repo) = repo_of(folder) else { return Err(Skip::NotRepo) };
-    let tree = write_tree(folder, &repo.git_dir, lim, deadline)?;
+    let (tree, left_out) = write_tree(folder, &repo.git_dir, lim, deadline)?;
+    let omitted = omitted_now(folder, &repo, left_out, deadline);
     let head = git(folder, &["rev-parse", "-q", "--verify", "HEAD^{commit}"], &[], None, deadline).map(text).unwrap_or_else(|_| "-".into());
     let head = if head.is_empty() { "-".to_string() } else { head };
     let refname = ref_name(key, ts, kind);
     let last = list(folder, key).into_iter().filter(|s| s.kind != Kind::Rewind).next_back();
     let (commit, reused) = match last {
-        Some(l) if l.tree == tree && l.head == head => (l.commit, true),
+        Some(l) if l.tree == tree && l.head == head && omitted_of(&repo, &l.commit) == omitted => (l.commit, true),
         _ => {
-            let msg = format!("coool checkpoint {} head {head}", kind.word());
+            let mut msg = format!("coool checkpoint {} head {head}\n\n", kind.word());
+            match &omitted {
+                Some(v) => {
+                    msg.push_str("omitted:\n");
+                    for p in v {
+                        msg.push_str(p);
+                        msg.push('\n');
+                    }
+                }
+                None => msg.push_str("omitted: unknown\n"),
+            }
             let env = [("GIT_AUTHOR_NAME", "coool"), ("GIT_AUTHOR_EMAIL", "checkpoints@coool.invalid"), ("GIT_COMMITTER_NAME", "coool"), ("GIT_COMMITTER_EMAIL", "checkpoints@coool.invalid")];
-            let c = git(folder, &["commit-tree", "--no-gpg-sign", &tree, "-m", &msg], &env, None, deadline).map_err(|e| Skip::Failed(e.to_string()))?;
+            let c = git(folder, &["commit-tree", "--no-gpg-sign", &tree, "-F", "-"], &env, Some(msg.into_bytes()), deadline).map_err(|e| Skip::Failed(e.to_string()))?;
             (text(c), false)
         }
     };
@@ -356,6 +382,65 @@ pub fn snapshot(folder: &Path, key: &str, kind: Kind, ts: u64, lim: &Limits, rec
         git(folder, &["update-ref", &refname, &commit], &[], None, deadline).map_err(|e| Skip::Failed(e.to_string()))?;
     }
     Ok((Snap { ts, kind, commit, tree, head, refname }, reused))
+}
+
+/// Most paths an omitted list holds; past it, the list is "unknown".
+const MAX_OMITTED: usize = 10_000;
+
+/// What was in `folder` but is not in its snapshot, as paths from the repository's top ("dir/" for a whole folder):
+/// ignored files and folders (as git's ignore rules name them), untracked files over the size limit, and folders git
+/// doesn't go into. None when it can't be told exactly (git failed, too many, or a name that isn't plain text).
+fn omitted_now(folder: &Path, repo: &Repo, left_out: Vec<Vec<u8>>, deadline: Instant) -> Option<Vec<String>> {
+    let st = git(folder, &["status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=normal", "--ignore-submodules=all", "--", "."], &[], None, deadline).ok()?;
+    let mut out = Vec::new();
+    let mut skip_next = false;
+    for e in st.split(|&b| b == 0).filter(|e| !e.is_empty()) {
+        if std::mem::take(&mut skip_next) {
+            continue;
+        }
+        // A rename's or copy's entry is followed by its source path.
+        if matches!(e.first(), Some(b'R' | b'C')) {
+            skip_next = true;
+        }
+        if let Some(p) = e.strip_prefix(b"!! ") {
+            out.push(String::from_utf8(p.to_vec()).ok()?);
+        }
+    }
+    for n in left_out {
+        let n = String::from_utf8(n).ok()?;
+        out.push(if repo.rel.is_empty() { n } else { format!("{}/{n}", repo.rel) });
+    }
+    if out.len() > MAX_OMITTED || out.iter().any(|p| p.contains('\n') || p.is_empty()) {
+        return None;
+    }
+    out.sort();
+    out.dedup();
+    Some(out)
+}
+
+/// The omitted list a checkpoint commit records (see [`omitted_now`]). None: not known (a checkpoint from before
+/// coool 0.8.2, or one that couldn't tell).
+pub fn omitted_of(repo: &Repo, commit: &str) -> Option<Vec<String>> {
+    let raw = git(&repo.top, &["cat-file", "commit", commit], &[], None, soon()).ok()?;
+    let s = String::from_utf8(raw).ok()?;
+    let (_, msg) = s.split_once("\n\n")?;
+    let (_, rest) = msg.split_once("\n\n")?;
+    let rest = rest.strip_prefix("omitted:")?;
+    if rest.starts_with(" unknown") {
+        return None;
+    }
+    Some(rest.lines().filter(|l| !l.is_empty()).map(str::to_string).collect())
+}
+
+/// Whether `path` (from the top) is covered by an omitted list: the path itself or a folder above it.
+pub fn covered(omitted: &[String], path: &str) -> bool {
+    omitted.iter().any(|o| o == path || (o.ends_with('/') && path.starts_with(o.as_str())))
+}
+
+/// Whether a start snapshot that finished at `finished` (epoch ms) is late: the chat's events since the prompt
+/// (`since`) show the agent began a tool before then, so the snapshot may hold some of the turn's own changes.
+pub fn late_start(since: &[crate::chat::ChatEvent], finished: u64) -> bool {
+    since.iter().any(|e| matches!(e.kind, crate::chat::ChatEventKind::ToolStart { .. }) && e.ts <= finished)
 }
 
 /// Points a ref of chat `key` at a commit made before the chat's key was known.
@@ -373,7 +458,7 @@ fn delete_refs(folder: &Path, refs: &[String]) -> Result<(), GitErr> {
 
 /// The refs to drop so only the last `keep` turns (counted by their start snapshots) remain.
 pub fn to_prune(snaps: &[Snap], keep: usize) -> Vec<String> {
-    let starts: Vec<u64> = snaps.iter().filter(|s| s.kind == Kind::Start).map(|s| s.ts).collect();
+    let starts: Vec<u64> = snaps.iter().filter(|s| matches!(s.kind, Kind::Start | Kind::Late)).map(|s| s.ts).collect();
     if starts.len() <= keep {
         return Vec::new();
     }
@@ -416,6 +501,8 @@ pub fn prune_gone(folder: &Path, alive: &dyn Fn(&str) -> bool, now: u64, older_m
 pub struct TurnSnaps {
     pub start: Option<Snap>,
     pub end: Option<Snap>,
+    /// Its start snapshot finished after the agent began working ([`Kind::Late`]): `start` is None.
+    pub late: bool,
 }
 
 /// How far before the transcript's time of a prompt its start snapshot may be (the app sees the prompt first).
@@ -423,17 +510,18 @@ const START_SLACK: u64 = 30_000;
 
 /// The snapshots of each turn (`turns`: the prompts' times, oldest first). A turn's start is the start snapshot
 /// nearest its prompt (from a little before it up to the next prompt); its end, the last end snapshot before the
-/// next prompt. A turn without a start snapshot uses the previous turn's end.
+/// next prompt. A turn without a start snapshot of its own, or whose start snapshot was late, has no start: the
+/// previous turn's end is no stand-in (the person may have changed files between the turns).
 pub fn match_turns(turns: &[u64], snaps: &[Snap]) -> Vec<TurnSnaps> {
     let mut out: Vec<TurnSnaps> = Vec::with_capacity(turns.len());
     for (i, &t) in turns.iter().enumerate() {
         let next = turns.get(i + 1).copied().unwrap_or(u64::MAX);
         let prev = if i == 0 { 0 } else { turns[i - 1] };
         let lo = t.saturating_sub(START_SLACK).max(prev);
-        let start = snaps.iter().filter(|s| s.kind == Kind::Start && s.ts >= lo && s.ts < next).min_by_key(|s| s.ts.abs_diff(t)).cloned();
+        let start = snaps.iter().filter(|s| matches!(s.kind, Kind::Start | Kind::Late) && s.ts >= lo && s.ts < next).min_by_key(|s| s.ts.abs_diff(t)).cloned();
         let end = snaps.iter().filter(|s| s.kind == Kind::End && s.ts >= t.min(start.as_ref().map_or(t, |s| s.ts)) && s.ts < next).next_back().cloned();
-        let start = start.or_else(|| out.last().and_then(|p| p.end.clone()));
-        out.push(TurnSnaps { start, end });
+        let late = start.as_ref().is_some_and(|s| s.kind == Kind::Late);
+        out.push(TurnSnaps { start: start.filter(|_| !late), end, late });
     }
     out
 }
@@ -441,7 +529,8 @@ pub fn match_turns(turns: &[u64], snaps: &[Snap]) -> Vec<TurnSnaps> {
 /// One path's change between two trees.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Delta {
-    /// 'A' (only in the second), 'D' (only in the first), 'M', 'T' (type changed).
+    /// 'A' (only in the second), 'D' (only in the first), 'M', 'T' (type changed); '?' a path whose name isn't
+    /// UTF-8 (`path` is then only for showing: it may read the same as another path, so nothing acts on it).
     pub status: char,
     /// Relative to the repository's top.
     pub path: String,
@@ -457,7 +546,11 @@ pub fn diff_trees(repo: &Repo, a: &str, b: &str) -> Result<Vec<Delta>, GitErr> {
     let mut it = o.split(|&c| c == 0).filter(|x| !x.is_empty());
     let mut v = Vec::new();
     while let (Some(s), Some(p)) = (it.next(), it.next()) {
-        v.push(Delta { status: s.first().map(|&c| c as char).unwrap_or('M'), path: String::from_utf8_lossy(p).into_owned() });
+        let (status, path) = match std::str::from_utf8(p) {
+            Ok(p) => (s.first().map(|&c| c as char).unwrap_or('M'), p.to_string()),
+            Err(_) => ('?', String::from_utf8_lossy(p).into_owned()),
+        };
+        v.push(Delta { status, path });
     }
     Ok(v)
 }
@@ -470,7 +563,8 @@ pub fn entries(repo: &Repo, tree: &str, paths: &[&str]) -> HashMap<String, (Stri
         args.extend(chunk.iter().copied());
         let Ok(o) = git(&repo.top, &args, &[("GIT_LITERAL_PATHSPECS", "1")], None, soon()) else { continue };
         for line in o.split(|&c| c == 0).filter(|x| !x.is_empty()) {
-            let s = String::from_utf8_lossy(line);
+            // A name that isn't UTF-8 is never taken for the path it reads like.
+            let Ok(s) = std::str::from_utf8(line) else { continue };
             let Some((meta, path)) = s.split_once('\t') else { continue };
             let mut m = meta.split(' ');
             if let (Some(mode), Some(_), Some(id)) = (m.next(), m.next(), m.next()) {

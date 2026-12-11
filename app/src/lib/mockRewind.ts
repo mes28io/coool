@@ -2,7 +2,7 @@
 
 import type { RewindTarget } from "./backend";
 import { useChats } from "./chat";
-import type { CheckpointsState, RewindApplied, RewindPlan, Rewound } from "./rewindRules";
+import { type CheckpointsState, type RewindApplied, type RewindPlan, type Rewound, undoable } from "./rewindRules";
 
 const rewinds = new Map<string, Rewound[]>();
 const key = (t: RewindTarget) => `${t.provider}:${t.sessionId}`;
@@ -36,6 +36,7 @@ export const mockRewind = {
         { rel: "README.md", git_path: "README.md", action: "recreate", added: 20, removed: 0, binary: false, outside: false },
         { rel: "notes/todo.md", git_path: "notes/todo.md", action: "leave", added: 0, removed: 0, binary: false, outside: true, why: "made after the last checkpoint, not during the turns being rewound" },
       ],
+      token: "mock-plan",
       // `/legacy` in the folder: a Codex thread in the older format, which can't be reverted.
       conversation_blocked:
         i === 0
@@ -45,10 +46,11 @@ export const mockRewind = {
             : undefined,
     };
   },
-  async apply(t: RewindTarget, at: number, filesOnly: boolean): Promise<RewindApplied> {
+  async apply(t: RewindTarget, at: number, filesOnly: boolean, token?: string): Promise<RewindApplied> {
     const p = await this.plan(t, at);
     await delay(400);
     if (!filesOnly && p.conversation_blocked) throw new Error(p.conversation_blocked);
+    if (token !== p.token) return { ok: false, message: "Files changed since you looked, so nothing was done. This is what a rewind would do now.", written: [], trashed: [], refused: [], conversation: false, turn: p.turn, from: p.ts, to: Date.now(), changed: p };
     const r: Rewound = { turn: p.turn, from: Math.min(p.ts, at), to: Date.now(), files_only: filesOnly, before: "mock-before", target: "mock-target", undone: false };
     rewinds.set(key(t), [...(rewinds.get(key(t)) ?? []), r]);
     const moved = p.files.filter((f) => f.action !== "leave");
@@ -64,11 +66,11 @@ export const mockRewind = {
       to: r.to,
     };
   },
-  async undo(t: RewindTarget): Promise<RewindApplied> {
+  async undo(t: RewindTarget, to?: number): Promise<RewindApplied> {
     await delay(300);
-    const list = rewinds.get(key(t)) ?? [];
-    const last = list[list.length - 1];
-    if (!last || last.undone) throw new Error("nothing to undo");
+    const last = undoable(rewinds.get(key(t)) ?? []);
+    if (!last) throw new Error("There is no rewind to undo.");
+    if (to !== undefined && to !== last.to) throw new Error("Undo the later rewind first: rewinds are undone newest first.");
     last.undone = true;
     return { ok: true, message: `4 files back as before the rewind${last.files_only ? "" : "; the conversation stays rewound"}`, written: [], trashed: [], refused: [], conversation: false, turn: last.turn, from: last.from, to: last.to };
   },
