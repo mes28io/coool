@@ -514,7 +514,7 @@ pub fn profile(s: &Spec) -> String {
         let n = levels(depth(&s.dir));
         let mut names: Vec<String> = SECRET_FILES.iter().map(|x| cire(x)).collect();
         names.extend(SECRET_SUFFIXES.iter().map(|x| format!("[^/]*{}", cire(x))));
-        names.push(format!("{}[^/]*", cire(".env.")));
+        names.push(format!("{}[^/]*", cire(".env")));
         let examples: Vec<String> = ENV_EXAMPLES.iter().map(|x| cire(x)).collect();
         p.push_str("\n;; In the project, at any depth: no file named like a secret read, nor linked, cloned or renamed to read it under\n;; another name (`.env.example` and the like stay readable).\n(deny file-read-data file-write-unlink file-clone file-link\n");
         for chunk in names.chunks(4) {

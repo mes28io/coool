@@ -88,13 +88,14 @@ fn why(name: &str) -> &'static str {
 pub fn protected(rel: &Path) -> Option<&'static str> {
     let parts: Vec<String> = rel.components().filter_map(|c| if let Component::Normal(s) = c { Some(s.to_string_lossy().to_string()) } else { None }).collect();
     let Some(first) = parts.first() else { return Some("the project folder itself") };
-    if TOP_NOTES.iter().any(|n| n.eq_ignore_ascii_case(first)) {
+    let eq = |a: &str, b: &str| fold(a) == fold(b);
+    if TOP_NOTES.iter().any(|n| eq(n, first)) {
         return Some("the agents' instructions and settings");
     }
     for i in 0..parts.len() {
         for n in WALL_NOTES {
             let seq: Vec<&str> = n.split('/').collect();
-            if parts.len() - i >= seq.len() && seq.iter().zip(&parts[i..]).all(|(a, b)| a.eq_ignore_ascii_case(b)) {
+            if parts.len() - i >= seq.len() && seq.iter().zip(&parts[i..]).all(|(a, b)| eq(a, b)) {
                 return Some(why(n));
             }
         }
@@ -102,10 +103,21 @@ pub fn protected(rel: &Path) -> Option<&'static str> {
     None
 }
 
-/// A file that may hold secrets, never read (the walls can't read these either, [`super::walls::secret_file`]):
-/// `.env`, `.env.local`, ..., not `.env.example`; keys and credential files.
+/// A name as the Mac's file system compares it (case-insensitive APFS): lowercased, with the letters whose case fold is
+/// an ASCII letter mapped to it (KELVIN SIGN `K` lowercases to `k`; LATIN SMALL LETTER LONG S `ſ` folds to `s`), so
+/// `.ENV`, `Claude.md` or `.gitmodules` spelled with such a letter is the name it opens.
+pub fn fold(s: &str) -> String {
+    s.to_lowercase().chars().map(|c| if c == 'ſ' { 's' } else { c }).collect()
+}
+
+/// The example files of `.env*` that hold no secrets, by convention: the only exceptions to [`secret`].
+pub use super::walls::ENV_EXAMPLES;
+
+/// A file that may hold secrets, never read: any name starting with `.env` (`.env`, `.env.local`, `.envrc`,
+/// `.env-prod`, ...; case-folded) but exactly [`ENV_EXAMPLES`], and keys and credential files. The one rule for the
+/// ACP policy, the safe-commands judge, its file helper and the walls ([`super::walls::secret_file`]).
 pub fn secret(rel: &Path) -> bool {
-    rel.file_name().is_some_and(|n| super::walls::secret_file(&n.to_string_lossy()))
+    rel.file_name().is_some_and(|n| super::walls::secret_file(&fold(&n.to_string_lossy())))
 }
 
 /// What a chat's approvals are decided against.

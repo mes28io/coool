@@ -79,6 +79,7 @@ import { flowScenarios } from "./selftestFlow";
 import { flow2Scenarios } from "./selftestFlow2";
 import { shipScenarios } from "./selftestFlow2Ship";
 import { laneHelperScenarios } from "./selftestLaneHelper";
+import { helperAskScenarios } from "./selftestHelperAsk";
 import { typingScenarios } from "./selftestTyping";
 import { restartScenarios } from "./selftestRestart";
 import { relaunchScenarios } from "./selftestRelaunch";
@@ -7874,6 +7875,10 @@ for (const n of ["triage-keys", "flow-keys", "compare-run", "carry-on", "limit",
 // `lane-helper` (selftestLaneHelper.ts): Ladder's `spawn` on OpenCode and Antigravity with the stand-in CLIs
 // (app/scripts/lanehelper-e2e.sh). No model calls. Not in `all`.
 scenarios["lane-helper"] = (c: Ctx) => laneHelperScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s) })["lane-helper"]();
+// `helper-ask` (selftestHelperAsk.ts): a helper blocked on the person ends the lead's wait (needs_you), its card under
+// the lead's wait answers it, and coool's judge allows its harmless copy, with the stand-in CLI
+// (app/scripts/helperask-e2e.sh). No model calls. Not in `all`.
+scenarios["helper-ask"] = (c: Ctx) => helperAskScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s) })["helper-ask"]();
 for (const n of ["projectfile", "ship"]) {
   scenarios[n] = (c: Ctx) => shipScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s), invoke: (cmd, a) => invoke(cmd, a) })[n]();
 }

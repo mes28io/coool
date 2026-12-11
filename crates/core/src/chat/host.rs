@@ -97,6 +97,10 @@ pub enum Call {
     Limit {
         action: super::limit::LimitAction,
     },
+    /// The safe-commands judge on or off ([`Chat::set_safe_commands`]). A host from before this call answers "bad call".
+    SafeCommands {
+        on: bool,
+    },
 }
 
 /// Everything the app passed `Chat::start`: the host starts the chat exactly so.
@@ -682,7 +686,13 @@ impl Server {
             _ => {}
         }
         let mut chats = self.chats.lock().unwrap_or_else(|e| e.into_inner());
-        let c = &mut chats.get_mut(key).with_context(|| format!("no such chat {key}"))?.chat;
+        let hc = chats.get_mut(key).with_context(|| format!("no such chat {key}"))?;
+        if let Call::SafeCommands { on } = call {
+            // Kept with its options too, so a restart by the host keeps it.
+            hc.opts.safe_commands = Some(on);
+            return hc.chat.set_safe_commands(on).map(|_| Value::Null);
+        }
+        let c = &mut hc.chat;
         match call {
             Call::Send { text, attachments } => c.send_with(&text, &attachments).map(|_| Value::Null),
             Call::Steer { text, now, attachments } => c.steer_with(&text, now, &attachments).map(Value::String),
@@ -698,7 +708,7 @@ impl Server {
                 Ok(Value::Null)
             }
             Call::Limit { action } => c.limit_action(&action).map(|_| Value::Null),
-            Call::Note { .. } | Call::Withdraw { .. } | Call::Ask { .. } | Call::Restart { .. } => unreachable!("handled above"),
+            Call::Note { .. } | Call::Withdraw { .. } | Call::Ask { .. } | Call::Restart { .. } | Call::SafeCommands { .. } => unreachable!("handled above"),
         }
     }
 
@@ -1096,7 +1106,7 @@ mod tests {
     }
 
     fn req() -> StartReq {
-        StartReq { opts: ChatOptions { provider: Provider::Claude, cwd: "/tmp".into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: None, fork: None }, client_name: "test".into(), mcp: vec![], ladder_root: None, meta: json!({"helper": {"parent": "x"}}) }
+        StartReq { opts: ChatOptions { provider: Provider::Claude, cwd: "/tmp".into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: None, fork: None, safe_commands: None }, client_name: "test".into(), mcp: vec![], ladder_root: None, meta: json!({"helper": {"parent": "x"}}) }
     }
 
     fn client(s: &Server) -> Arc<Client> {

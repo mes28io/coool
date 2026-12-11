@@ -255,6 +255,7 @@ fn the_launch_record_matches_the_real_launch() {
         context: Some(crate::agent_context::AgentContext { browser: true, iphone: false, mac: false, remote: false, show: false, view3d: false }),
         account: None,
         fork: None,
+        safe_commands: None,
     };
     let (_, _, args, _) = Chat::launch(&opts, "coool", &[], Some(&t.root.join("lp")), None).unwrap();
     let rec = Chat::launch_record(&opts, &args, &[], None);

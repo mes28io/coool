@@ -9,6 +9,7 @@ import { chatProviders, PROVIDER_NAME } from "../../lib/providers";
 import type { Provider } from "../../lib/types";
 import { AUTO_CHOICES, setAutoSettle, useTriage, type AutoDays } from "../../lib/triage";
 import { useStore } from "../../store";
+import { useChats } from "../../lib/chat";
 import { PERMISSION_MODES } from "../ChatComposer";
 import { IAlert, ICheck, IPlay } from "../icons";
 import { BUILD_KINDS } from "../onboarding/BuildStep";
@@ -109,6 +110,7 @@ export function General() {
     void updateAppPrefs(patch).catch((e) => setErr(errText(e)));
   };
   const off = !prefs;
+  const autoCount = useChats((st) => Object.values(st.chats).reduce((n, c) => n + c.items.reduce((k, i) => k + (i.kind === "auto" ? 1 : 0), 0), 0));
   const openOpts: Option<string>[] = [{ value: "system", label: "System default", hint: "Finder for folders, each file's own app" }, ...(apps ?? []).map((a) => ({ value: a.id, label: a.name, hint: a.path }))];
   const powerLine = !prefs?.prevent_sleep
     ? null
@@ -144,6 +146,20 @@ export function General() {
         {chatProviders(env).map((p) => (
           <ChatDefaultsRows key={p} provider={p} />
         ))}
+      </Group>
+
+      <Group label="Approvals">
+        <Row
+          attr="safe-commands"
+          label="Allow harmless file commands without asking"
+          desc={
+            prefs?.safe_commands === false
+              ? "Off: every command a chat wants to run asks you first."
+              : `In Claude Code chats that already edit files without asking (Accept edits), coool itself allows a single command that only copies, moves, lists or reads files inside the project, and does the copy or move itself: never deleting, never outside it, never files with protected or secret names. Each shows in the chat as “coool allowed …”.${autoCount ? ` ${autoCount === 1 ? "1 command" : `${autoCount} commands`} allowed in open chats.` : ""}`
+          }
+          k="approvals permission harmless safe commands judge cp mv mkdir copy ask allow automatically"
+          control={<Switch label="Allow harmless file commands without asking" on={prefs?.safe_commands !== false} disabled={off} onChange={(v) => save({ safe_commands: v })} />}
+        />
       </Group>
 
       <Group label="Your work" footer="Asked in the onboarding. Changing it installs nothing: the iPhone and the sandbox Mac are set up from their panels.">

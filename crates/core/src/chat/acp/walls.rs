@@ -89,17 +89,17 @@ pub const SECRET_FILES: &[&str] = &[
 ];
 /// Endings of key and keystore files (and `x.env`).
 pub const SECRET_SUFFIXES: &[&str] = &[".env", ".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".ovpn"];
-/// `.env.<anything>` is a secret but these.
+/// Any name starting with `.env` is a secret but these.
 pub const ENV_EXAMPLES: &[&str] = &[".env.example", ".env.sample", ".env.template"];
 
-/// Whether a file named `name` is one no wall lets be read inside a project: `.env`, `.env.*` (not the examples),
-/// `*.env`, [`SECRET_FILES`], [`SECRET_SUFFIXES`]. (`.npmrc` stays readable: npm needs a project's registry settings.)
+/// Whether a file named `name` is one no wall lets be read inside a project: any name starting with `.env` (`.env`,
+/// `.env.local`, `.envrc`, `.env-prod`; not the examples), `*.env`, [`SECRET_FILES`], [`SECRET_SUFFIXES`]. (`.npmrc` stays readable: npm needs a project's registry settings.)
 pub fn secret_file(name: &str) -> bool {
-    let n = name.to_ascii_lowercase();
+    let n = super::policy::fold(name);
     if ENV_EXAMPLES.contains(&n.as_str()) {
         return false;
     }
-    n.starts_with(".env.") || SECRET_FILES.contains(&n.as_str()) || SECRET_SUFFIXES.iter().any(|s| n.ends_with(s))
+    n.starts_with(".env") || SECRET_FILES.contains(&n.as_str()) || SECRET_SUFFIXES.iter().any(|s| n.ends_with(s))
 }
 
 /// The git found first in the system's own places.
@@ -250,10 +250,10 @@ mod tests {
 
     #[test]
     fn secret_file_names() {
-        for yes in [".env", ".ENV", ".env.local", ".env.production", "prod.env", "auth.json", "credentials", "Credentials.JSON", ".git-credentials", ".netrc", "server.pem", "tls.key", "id_ed25519", "id_rsa", "store.p12", "secrets.yaml"] {
+        for yes in [".env", ".ENV", ".env.local", ".env.production", ".envrc", ".env-prod", "prod.env", "auth.json", "credentials", "Credentials.JSON", ".git-credentials", ".netrc", "server.pem", "tls.key", "id_ed25519", "id_rsa", "store.p12", "secrets.yaml"] {
             assert!(secret_file(yes), "{yes}");
         }
-        for no in [".env.example", ".env.sample", ".env.template", ".envrc", "env.ts", "id_rsa.pub", "credentials.rs", "keys.ts", ".npmrc", "Cargo.toml", "monkey.rs", "environment.yml"] {
+        for no in [".env.example", ".env.sample", ".env.template", "env.ts", "x.envrc", "id_rsa.pub", "credentials.rs", "keys.ts", ".npmrc", "Cargo.toml", "monkey.rs", "environment.yml"] {
             assert!(!secret_file(no), "{no}");
         }
     }
