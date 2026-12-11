@@ -94,6 +94,37 @@ pub struct Snap {
     /// HEAD when it was taken ("-": none yet).
     pub head: String,
     pub refname: String,
+    /// A start snapshot's prompt, as the app saw it ([`prompt_key`]): which turn it belongs to. None: not recorded
+    /// (a checkpoint from before coool 0.8.2, or another kind).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+}
+
+/// A prompt's identity, the same from the app's prompt event and from the transcript's turn (both as one line of
+/// at most 160 characters, as the Changes engine keeps it): 16 hex digits of its SHA-256.
+pub fn prompt_key(text: &str) -> String {
+    use sha2::Digest;
+    let h = sha2::Sha256::digest(crate::util::one_line(text, 160).as_bytes());
+    h.iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+/// A turn as checkpoints are matched to it: its prompt's time (transcript) and, when known, its prompt's identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnAt {
+    pub ts: u64,
+    pub key: Option<String>,
+}
+
+impl TurnAt {
+    pub fn new(ts: u64, prompt: &str) -> TurnAt {
+        TurnAt { ts, key: Some(prompt_key(prompt)) }
+    }
+}
+
+impl From<u64> for TurnAt {
+    fn from(ts: u64) -> TurnAt {
+        TurnAt { ts, key: None }
+    }
 }
 
 /// Why no snapshot was taken (shown in the Checkpoints card).
@@ -415,8 +446,9 @@ fn list_prefix(folder: &Path, prefix: &str) -> Vec<Snap> {
             let mut p = l.split('\0');
             let (r, c, t, s) = (p.next()?, p.next()?, p.next()?, p.next().unwrap_or(""));
             let (_, ts, kind) = parse_ref(r)?;
-            let head = s.split(" head ").nth(1).unwrap_or("-").trim().to_string();
-            Some(Snap { ts, kind, commit: c.into(), tree: t.into(), head, refname: r.into() })
+            let head = s.split(" head ").nth(1).and_then(|h| h.split_whitespace().next()).unwrap_or("-").to_string();
+            let prompt = s.split(" prompt ").nth(1).and_then(|k| k.split_whitespace().next()).filter(|k| k.len() == 16 && k.chars().all(|c| c.is_ascii_hexdigit())).map(str::to_string);
+            Some(Snap { ts, kind, commit: c.into(), tree: t.into(), head, refname: r.into(), prompt })
         })
         .collect();
     v.sort_by_key(|s| (s.ts, s.kind));
@@ -644,6 +676,12 @@ pub fn write_tree(folder: &Path, repo: &Repo, lim: &Limits, deadline: Instant) -
 
 /// Records the folder for chat `key` (see the module doc). `record`: under a ref; else only the commit (a preview).
 pub fn snapshot(folder: &Path, key: &str, kind: Kind, ts: u64, lim: &Limits, record: bool) -> Result<(Snap, bool), Skip> {
+    snapshot_for(folder, key, kind, ts, lim, record, None)
+}
+
+/// [`snapshot`] of a turn's start, recording its prompt's identity ([`prompt_key`]) in the commit's subject.
+pub fn snapshot_for(folder: &Path, key: &str, kind: Kind, ts: u64, lim: &Limits, record: bool, prompt: Option<&str>) -> Result<(Snap, bool), Skip> {
+    let prompt = prompt.map(prompt_key);
     let deadline = Instant::now() + lim.deadline;
     if dirs::home_dir().is_some_and(|h| crate::changes::canonical_root(&h) == crate::changes::canonical_root(folder)) || folder == Path::new("/") {
         return Err(Skip::Home);
@@ -659,9 +697,9 @@ pub fn snapshot(folder: &Path, key: &str, kind: Kind, ts: u64, lim: &Limits, rec
     let refname = ref_name(key, ts, kind);
     let last = list(folder, key).into_iter().filter(|s| s.kind != Kind::Rewind).next_back();
     let (commit, reused) = match last {
-        Some(l) if l.tree == tree && l.head == head && omitted_of(&repo, &l.commit) == omitted => (l.commit, true),
+        Some(l) if l.tree == tree && l.head == head && l.prompt == prompt && omitted_of(&repo, &l.commit) == omitted => (l.commit, true),
         _ => {
-            let mut msg = format!("coool checkpoint {} head {head}\n\n", kind.word());
+            let mut msg = format!("coool checkpoint {} head {head}{}\n\n", kind.word(), prompt.as_ref().map(|k| format!(" prompt {k}")).unwrap_or_default());
             match &omitted {
                 Some(o) => msg.push_str(&o.encode()),
                 None => msg.push_str("omitted: unknown\n"),
@@ -674,7 +712,7 @@ pub fn snapshot(folder: &Path, key: &str, kind: Kind, ts: u64, lim: &Limits, rec
     if record {
         git(folder, &["update-ref", &refname, &commit], &[], None, deadline).map_err(|e| Skip::Failed(e.to_string()))?;
     }
-    Ok((Snap { ts, kind, commit, tree, head, refname }, reused))
+    Ok((Snap { ts, kind, commit, tree, head, refname, prompt }, reused))
 }
 
 /// An omitted list as it is collected, kept to what it can store as it goes (never the whole listing in memory): the
@@ -874,32 +912,40 @@ pub struct TurnSnaps {
 /// How far before the transcript's time of a prompt its start snapshot may be (the app sees the prompt first).
 const START_SLACK: u64 = 30_000;
 
-/// The snapshots of each turn (`turns`: the prompts' times, oldest first). Each start snapshot belongs to exactly one
-/// turn: of the turns whose window holds it (from a little before the prompt, never before the previous prompt, up to
-/// the next prompt), the one whose prompt is nearest (a tie: the prompt at or before it). A turn's start is the
-/// nearest start snapshot it owns; its end, the last end snapshot before the next prompt. A turn without a start
-/// snapshot of its own, or whose start snapshot was late, has no start: neither the previous turn's end nor another
-/// turn's start is a stand-in (the person may have changed files between the turns).
-pub fn match_turns(turns: &[u64], snaps: &[Snap]) -> Vec<TurnSnaps> {
-    let window = |i: usize| {
-        let t = turns[i];
-        let prev = if i == 0 { 0 } else { turns[i - 1] };
-        (t.saturating_sub(START_SLACK).max(prev), turns.get(i + 1).copied().unwrap_or(u64::MAX))
-    };
-    // Each start snapshot's one turn.
-    let owner = |s: &Snap| -> Option<usize> {
-        (0..turns.len()).filter(|&i| {
-            let (lo, hi) = window(i);
-            s.ts >= lo && s.ts < hi
-        }).min_by_key(|&i| (s.ts.abs_diff(turns[i]), turns[i] > s.ts))
-    };
-    let mut out: Vec<TurnSnaps> = Vec::with_capacity(turns.len());
-    for (i, &t) in turns.iter().enumerate() {
-        let next = window(i).1;
-        let start = snaps.iter().filter(|s| matches!(s.kind, Kind::Start | Kind::Late) && owner(s) == Some(i)).min_by_key(|s| s.ts.abs_diff(t)).cloned();
-        let end = snaps.iter().filter(|s| s.kind == Kind::End && s.ts >= t.min(start.as_ref().map_or(t, |s| s.ts)) && s.ts < next).next_back().cloned();
-        let late = start.as_ref().is_some_and(|s| s.kind == Kind::Late);
-        out.push(TurnSnaps { start: start.filter(|_| !late), end, late });
+/// The snapshots of each turn (`turns`: the prompts' times and identities, oldest first). Each start snapshot belongs
+/// to exactly one turn: of the turns whose window holds it (from a little before the prompt, never before the previous
+/// prompt, up to the next prompt), the one whose prompt it recorded ([`prompt_key`]) when one of them has it; else (an
+/// older checkpoint, or a prompt the transcript words otherwise) the one whose prompt is nearest (a tie: the prompt at
+/// or before it). A turn's start is the nearest start snapshot it owns; its end, the last end snapshot before the next
+/// prompt. A turn without a start snapshot of its own, or whose start snapshot was late, has no start: neither the
+/// previous turn's end nor another turn's start is a stand-in (the person may have changed files between the turns).
+/// One pass over the snapshots (a binary search each), one over the turns.
+pub fn match_turns(turns: &[TurnAt], snaps: &[Snap]) -> Vec<TurnSnaps> {
+    let n = turns.len();
+    let lo = |i: usize| turns[i].ts.saturating_sub(START_SLACK).max(if i == 0 { 0 } else { turns[i - 1].ts });
+    let hi = |i: usize| turns.get(i + 1).map_or(u64::MAX, |t| t.ts);
+    let holds = |i: usize, ts: u64| ts >= lo(i) && ts < hi(i);
+    let mut start: Vec<Option<&Snap>> = vec![None; n];
+    for s in snaps.iter().filter(|s| matches!(s.kind, Kind::Start | Kind::Late)) {
+        let after = turns.partition_point(|t| t.ts <= s.ts);
+        let cands: Vec<usize> = [after.checked_sub(1), (after < n).then_some(after)].into_iter().flatten().filter(|&i| holds(i, s.ts)).collect();
+        let nearest = |v: &[usize]| v.iter().copied().min_by_key(|&i| (s.ts.abs_diff(turns[i].ts), turns[i].ts > s.ts));
+        let by_key: Vec<usize> = cands.iter().copied().filter(|&i| s.prompt.is_some() && turns[i].key == s.prompt).collect();
+        let Some(owner) = (if by_key.is_empty() { nearest(&cands) } else { nearest(&by_key) }) else { continue };
+        let t = turns[owner].ts;
+        if start[owner].is_none_or(|c| s.ts.abs_diff(t) < c.ts.abs_diff(t)) {
+            start[owner] = Some(s);
+        }
+    }
+    let ends: Vec<&Snap> = snaps.iter().filter(|s| s.kind == Kind::End).collect();
+    let mut out: Vec<TurnSnaps> = Vec::with_capacity(n);
+    for i in 0..n {
+        let t = turns[i].ts;
+        let from = start[i].map_or(t, |s| s.ts.min(t));
+        let k = ends.partition_point(|e| e.ts < hi(i));
+        let end = k.checked_sub(1).map(|k| ends[k]).filter(|e| e.ts >= from).cloned();
+        let late = start[i].is_some_and(|s| s.kind == Kind::Late);
+        out.push(TurnSnaps { start: start[i].filter(|_| !late).cloned(), end, late });
     }
     out
 }

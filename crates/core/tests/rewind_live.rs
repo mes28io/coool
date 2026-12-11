@@ -474,12 +474,13 @@ fn live_claude_files_rewind() {
     let ts = turns(Provider::Claude, &path, &d);
     assert_eq!(ts.len(), 2, "{:?}", ts.iter().map(|t| &t.prompt).collect::<Vec<_>>());
     let tts: Vec<u64> = ts.iter().map(|t| t.ts).collect();
+    let tat: Vec<coool_core::checkpoints::TurnAt> = ts.iter().map(|t| coool_core::checkpoints::TurnAt::new(t.ts, &t.prompt)).collect();
     let snaps = cp::list(&d, &key);
     println!("snapshots: {:?}", snaps.iter().map(|s| (s.ts, s.kind)).collect::<Vec<_>>());
     let repo = cp::repo_of(&d).unwrap();
-    let (then, later) = rw::target_for(&tts, &snaps, 2).expect("a checkpoint from before turn 2");
+    let (then, later) = rw::target_for(&tat, &snaps, 2).expect("a checkpoint from before turn 2");
     let (preview, _) = cp::snapshot(&d, &key, Kind::Rewind, now_ms(), &Limits::default(), false).unwrap();
-    let pairs = rw::outside_pairs(&tts, &snaps, then.ts, &preview.tree);
+    let pairs = rw::outside_pairs(&tat, &snaps, then.ts, &preview.tree);
     let pairs: Vec<(&str, &str)> = pairs.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
     let lt: Vec<&str> = later.iter().map(|x| x.tree.as_str()).collect();
     let shown = rw::plan(&repo, &then.tree, &preview.tree, &lt, &pairs).unwrap();
@@ -493,7 +494,7 @@ fn live_claude_files_rewind() {
     let before = snap(&d, &key, Kind::Rewind);
     let files = rw::plan(&repo, &then.tree, &before.tree, &lt, &[]).unwrap();
     let root = coool_core::changes::canonical_root(&d);
-    let done = rw::restore(&repo, &root, &then.tree, &before.tree, &files, &mut |_, _| {}, &trash);
+    let done = rw::restore(&repo, &root, &then.tree, &before.tree, &files, &mut |_, _| Ok(()), &trash);
     println!("restored: {done:?}");
     Hub::rewind_chat_in(&hub, id, cut.keep.as_deref().unwrap()).unwrap();
     println!("after the rewind:\n{}", state(&d));
@@ -518,7 +519,7 @@ fn live_claude_files_rewind() {
     for f in &files {
         println!("  {:?} {} why={:?}", f.rel, f.action, f.why);
     }
-    let done = rw::restore(&repo, &root, &before.tree, &now.tree, &files, &mut |_, _| {}, &trash);
+    let done = rw::restore(&repo, &root, &before.tree, &now.tree, &files, &mut |_, _| Ok(()), &trash);
     println!("undone: {done:?}\nafter the undo:\n{}", state(&d));
     assert!(read(&d, "app.txt").unwrap().contains("turn2"));
     assert!(read(&d, "new ü file.txt").is_some());

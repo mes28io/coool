@@ -62,7 +62,7 @@ impl Drop for Repo0 {
 
 /// [`restore`] with nothing told along the way.
 fn rs(repo: &super::Repo, root: &Path, then: &str, now: &str, files: &[PlanFile], tr: crate::changes::Trash) -> Restored {
-    restore(repo, root, then, now, files, &mut |_, _| {}, tr)
+    restore(repo, root, then, now, files, &mut |_, _| Ok(()), tr)
 }
 
 /// The record a rewind leaves: its paths and what it did to each.
@@ -77,11 +77,16 @@ fn recorded(files: &[PlanFile], done: &Restored) -> Vec<crate::changes::RewoundP
 /// [`undo`] of such a record (outcomes when any path has one).
 fn ud(repo: &super::Repo, root: &Path, before: &str, target: &str, paths: Option<&[crate::changes::RewoundPath]>, tr: crate::changes::Trash) -> Restored {
     let outcomes = paths.is_some_and(|p| p.iter().any(|x| x.done.is_some()));
-    undo(repo, root, before, target, paths, outcomes, &mut |_, _| {}, tr).expect("undo")
+    undo(repo, root, before, target, paths, outcomes, &mut |_, _| Ok(()), tr).expect("undo")
+}
+
+/// Turns at these times, prompts unknown.
+fn at(v: &[u64]) -> Vec<TurnAt> {
+    v.iter().map(|&t| TurnAt::from(t)).collect()
 }
 
 fn snap(ts: u64, kind: Kind) -> Snap {
-    Snap { ts, kind, commit: format!("c{ts}"), tree: format!("t{ts}"), head: "-".into(), refname: ref_name("claude:x", ts, kind) }
+    Snap { ts, kind, commit: format!("c{ts}"), tree: format!("t{ts}"), head: "-".into(), refname: ref_name("claude:x", ts, kind), prompt: None }
 }
 
 #[test]
@@ -113,7 +118,7 @@ fn pruning_keeps_the_last_turns() {
 fn turns_find_their_snapshots() {
     // Prompts at 100, 200, 300 (the transcript's times); the app saw each a moment before.
     let v = vec![snap(98, Kind::Start), snap(150, Kind::End), snap(199, Kind::Start), snap(260, Kind::End), snap(270, Kind::Rewind)];
-    let m = match_turns(&[100, 200, 300], &v);
+    let m = match_turns(&at(&[100, 200, 300]), &v);
     assert_eq!(m[0].start.as_ref().unwrap().ts, 98);
     assert_eq!(m[0].end.as_ref().unwrap().ts, 150);
     assert_eq!(m[1].start.as_ref().unwrap().ts, 199);
@@ -121,7 +126,7 @@ fn turns_find_their_snapshots() {
     // No start snapshot for the third: unknown (the second's end is no stand-in); no end yet.
     assert!(m[2].start.is_none() && !m[2].late);
     assert!(m[2].end.is_none());
-    let (t, later) = target_for(&[100, 200, 300], &v, 2).unwrap();
+    let (t, later) = target_for(&at(&[100, 200, 300]), &v, 2).unwrap();
     assert_eq!(t.ts, 199);
     assert_eq!(later.iter().map(|s| s.ts).collect::<Vec<_>>(), vec![260, 270]);
 }
@@ -249,10 +254,10 @@ fn rewind_restores_file_by_file_and_undo_brings_it_back() {
     let repo = repo_of(&r.dir).unwrap();
     let now = r.snap(key, Kind::Rewind, 3000);
     let snaps = list(&r.dir, key);
-    let (target, later) = target_for(&[1000], &snaps, 1).unwrap();
+    let (target, later) = target_for(&at(&[1000]), &snaps, 1).unwrap();
     assert_eq!(target.commit, s1.commit);
     let later_trees: Vec<&str> = later.iter().filter(|s| s.kind != Kind::Rewind).map(|s| s.tree.as_str()).collect();
-    let pairs = outside_pairs(&[1000], &snaps, target.ts, &now.tree);
+    let pairs = outside_pairs(&at(&[1000]), &snaps, target.ts, &now.tree);
     let pairs: Vec<(&str, &str)> = pairs.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
     let files = plan(&repo, &target.commit, &now.tree, &later_trees, &pairs).unwrap();
     let act = |rel: &str| files.iter().find(|f| f.rel == rel).map(|f| f.action).unwrap_or("absent");
@@ -562,9 +567,9 @@ fn a_file_missing_from_the_start_checkpoint_is_never_trashed() {
 #[test]
 fn a_turn_without_a_start_checkpoint_has_no_start() {
     let v = vec![snap(98, Kind::Start), snap(150, Kind::End), snap(199, Kind::Start), snap(260, Kind::End)];
-    let m = match_turns(&[100, 200, 300], &v);
+    let m = match_turns(&at(&[100, 200, 300]), &v);
     assert!(m[2].start.is_none(), "{:?}", m[2]);
-    assert!(target_for(&[100, 200, 300], &v, 3).unwrap_err().contains("no checkpoint from the start of this turn"));
+    assert!(target_for(&at(&[100, 200, 300]), &v, 3).unwrap_err().contains("no checkpoint from the start of this turn"));
 }
 
 /// Peer review #14: a path whose name isn't UTF-8 is never confused with the file whose name reads the same once
@@ -665,21 +670,21 @@ fn apply_runs_only_the_confirmed_plan() {
     let got = apply(&repo, &r.dir, &s.commit, &fresh, &later, &[], Some(&confirmed), "ctx", &mut |_| {
         recorded += 1;
         Ok(())
-    }, &mut |_, _| {}, &tr)
+    }, &mut |_, _| Ok(()), &tr)
     .unwrap();
     let Applying::Changed(new) = got else { panic!("applied a plan that wasn't confirmed: {got:?}") };
     assert_eq!(recorded, 0, "nothing recorded, nothing touched");
     assert_eq!((r.read("a.rs").as_deref(), r.read("b.rs").as_deref()), (Some("a2\n"), Some("b saved\n")));
     assert_eq!(new.iter().find(|f| f.rel == "b.rs").map(|f| f.action), Some("restore"));
     // No token (an older caller): the same, never a blind apply.
-    assert!(matches!(apply(&repo, &r.dir, &s.commit, &fresh, &later, &[], None, "ctx", &mut |_| Ok(()), &mut |_, _| {}, &tr).unwrap(), Applying::Changed(_)));
+    assert!(matches!(apply(&repo, &r.dir, &s.commit, &fresh, &later, &[], None, "ctx", &mut |_| Ok(()), &mut |_, _| Ok(()), &tr).unwrap(), Applying::Changed(_)));
     // The new plan confirmed; then a.rs is saved after the fresh snapshot, before its write: left, and said.
     let token = plan_token(&s.commit, &new, "ctx");
     r.put("a.rs", "a saved late\n");
     let got = apply(&repo, &r.dir, &s.commit, &fresh, &later, &[], Some(&token), "ctx", &mut |files| {
         recorded += files.len();
         Ok(())
-    }, &mut |_, _| {}, &tr)
+    }, &mut |_, _| Ok(()), &tr)
     .unwrap();
     let Applying::Done(done) = got else { panic!("{got:?}") };
     assert!(recorded > 0, "the operation is recorded before the files");
@@ -690,7 +695,7 @@ fn apply_runs_only_the_confirmed_plan() {
     r.put("b.rs", "b again\n");
     let fresh = snapshot(&r.dir, key, Kind::Rewind, 5000, &Limits::default(), false).unwrap().0;
     let token = plan_token(&s.commit, &plan(&repo, &s.commit, &fresh.tree, &later, &[]).unwrap(), "ctx");
-    assert!(apply(&repo, &r.dir, &s.commit, &fresh, &later, &[], Some(&token), "ctx", &mut |_| Err("no".into()), &mut |_, _| {}, &tr).is_err());
+    assert!(apply(&repo, &r.dir, &s.commit, &fresh, &later, &[], Some(&token), "ctx", &mut |_| Err("no".into()), &mut |_, _| Ok(()), &tr).is_err());
     assert_eq!(r.read("b.rs").as_deref(), Some("b again\n"));
 }
 
@@ -756,11 +761,11 @@ fn a_late_start_checkpoint_makes_the_start_unknown() {
     assert!(!late_start(&[tool(300)], 200), "the tool began after the snapshot finished");
     assert!(late_start(&[text(100), tool(150)], 200));
     let v = vec![snap(98, Kind::Late), snap(150, Kind::End), snap(199, Kind::Start), snap(260, Kind::End)];
-    let m = match_turns(&[100, 200], &v);
+    let m = match_turns(&at(&[100, 200]), &v);
     assert!(m[0].start.is_none() && m[0].late);
     assert_eq!(m[0].end.as_ref().map(|s| s.ts), Some(150));
-    assert!(target_for(&[100, 200], &v, 1).unwrap_err().contains("after the agent had begun working"));
-    assert_eq!(target_for(&[100, 200], &v, 2).unwrap().0.ts, 199);
+    assert!(target_for(&at(&[100, 200]), &v, 1).unwrap_err().contains("after the agent had begun working"));
+    assert_eq!(target_for(&at(&[100, 200]), &v, 2).unwrap().0.ts, 199);
     assert_eq!(parse_ref(&ref_name("claude:x", 98, Kind::Late)).map(|p| p.2), Some(Kind::Late));
 }
 
@@ -785,40 +790,44 @@ fn a_refused_cut_corrects_the_record() {
 /// the Trash likewise.
 #[test]
 fn a_save_after_the_check_is_never_overwritten() {
-    use super::rewind::{Disk, read_disk, swap_in, tmp_beside, trash_if_still};
+    use super::rewind::{Dir, Disk, swap_in, tmp_in, trash_if_still};
+    use std::ffi::OsStr;
     let r = Repo0::new("window");
     r.put("a.rs", "agent\n");
-    let p = r.dir.join("a.rs");
-    let cur = read_disk(&p);
-    assert!(matches!(cur, Disk::File(_)));
+    let dir = Dir::open(&r.dir, Path::new(""), false).unwrap();
+    let a = OsStr::new("a.rs");
+    let cur = dir.read(a);
+    let Disk::File(seen) = &cur else { panic!("a file") };
     // The rewind has checked a.rs and made its new content; the person saves before the swap.
-    let mut tmp = tmp_beside(&p, b"from the checkpoint\n", 0o644).unwrap();
+    let mut tmp = tmp_in(&dir, a, b"from the checkpoint\n", false, Some(seen)).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(5));
     r.put("a.rs", "saved by the person\n");
-    assert!(matches!(swap_in(&p, &mut tmp, &cur), Step::Left(_)));
+    assert!(matches!(swap_in(&dir, a, &mut tmp, &cur), Step::Left(_)));
     drop(tmp);
     assert_eq!(r.read("a.rs").as_deref(), Some("saved by the person\n"));
     assert_eq!(std::fs::read_dir(&r.dir).unwrap().count(), 2, "no temporary file left (a.rs and .git)");
     // Unchanged: it goes in.
-    let cur = read_disk(&p);
-    let mut tmp = tmp_beside(&p, b"from the checkpoint\n", 0o644).unwrap();
-    assert_eq!(swap_in(&p, &mut tmp, &cur), Step::Done);
+    let cur = dir.read(a);
+    let Disk::File(seen) = &cur else { panic!("a file") };
+    let mut tmp = tmp_in(&dir, a, b"from the checkpoint\n", false, Some(seen)).unwrap();
+    assert_eq!(swap_in(&dir, a, &mut tmp, &cur), Step::Done);
     drop(tmp);
     assert_eq!(r.read("a.rs").as_deref(), Some("from the checkpoint\n"));
+    assert_eq!(std::fs::read_dir(&r.dir).unwrap().count(), 2, "the old a.rs is gone (it is in the checkpoint)");
     // A path that was absent and is made meanwhile is not replaced.
-    let q = r.dir.join("new.rs");
-    let cur = read_disk(&q);
+    let q = OsStr::new("new.rs");
+    let cur = dir.read(q);
     assert_eq!(cur, Disk::Absent);
-    let mut tmp = tmp_beside(&q, b"recreated\n", 0o644).unwrap();
+    let mut tmp = tmp_in(&dir, q, b"recreated\n", false, None).unwrap();
     r.put("new.rs", "the person's\n");
-    assert!(matches!(swap_in(&q, &mut tmp, &cur), Step::Left(_)));
+    assert!(matches!(swap_in(&dir, q, &mut tmp, &cur), Step::Left(_)));
     assert_eq!(r.read("new.rs").as_deref(), Some("the person's\n"));
     // The Trash: a file saved after its check stays.
-    let cur = read_disk(&q);
+    let cur = dir.read(q);
     std::thread::sleep(std::time::Duration::from_millis(5));
     r.put("new.rs", "saved again\n");
     let tr = r.trash_fn();
-    assert!(matches!(trash_if_still(&q, &cur, &tr), Step::Left(_)));
+    assert!(matches!(trash_if_still(&dir, q, &cur, &tr), Step::Left(_)));
     assert_eq!(r.read("new.rs").as_deref(), Some("saved again\n"));
 }
 
@@ -844,18 +853,26 @@ fn undo_acts_only_on_what_the_rewind_really_did() {
     assert_eq!(r.read("a.rs").as_deref(), Some("a1\n"), "the editor's a1 stays: the rewind never wrote it");
     assert!(!d.written.contains(&"a.rs".to_string()), "{d:?}");
     assert_eq!(r.read("made.rs").as_deref(), Some("m\n"), "what it did trash comes back");
-    // A path it began on and couldn't note the end of: left, and said.
+    // Paths it began on and couldn't note the end of (peer review 3 #9): resolved by looking. a.rs holds exactly what
+    // the rewind would have left (a1): put back; made.rs is there again and gone.rs is gone: already as Undo would set
+    // them.
     let mut started = paths.clone();
     for p in &mut started {
         p.done = Some("started".into());
     }
     let d = ud(&repo, &r.dir, &before.tree, &s.tree, Some(&started), &tr);
-    assert_eq!(d.written.len() + d.trashed.len(), 0, "{d:?}");
-    assert!(d.refused.iter().all(|(_, w)| w.contains("coool stopped")), "{d:?}");
+    assert_eq!(d.written, vec!["a.rs".to_string()], "{d:?}");
+    assert_eq!(r.read("a.rs").as_deref(), Some("a2\n"));
+    assert_eq!(d.already, vec!["gone.rs".to_string(), "made.rs".to_string()], "{d:?}");
+    // One that holds something else: left, and said.
+    r.put("a.rs", "edited since\n");
+    let d = ud(&repo, &r.dir, &before.tree, &s.tree, Some(&started), &tr);
+    assert!(d.refused.iter().any(|(p, w)| p == "a.rs" && w.contains("changed after the rewind")), "{d:?}");
+    assert_eq!(r.read("a.rs").as_deref(), Some("edited since\n"));
     // git can't read the checkpoint: an error, nothing touched (never "not there" and so to the Trash).
     r.put("made.rs", "m\n");
     let gone = "0123456789012345678901234567890123456789";
-    let err = undo(&repo, &r.dir, gone, &s.tree, Some(&paths), true, &mut |_, _| {}, &tr).unwrap_err();
+    let err = undo(&repo, &r.dir, gone, &s.tree, Some(&paths), true, &mut |_, _| Ok(()), &tr).unwrap_err();
     assert!(err.contains("couldn't read"), "{err}");
     assert_eq!(r.read("made.rs").as_deref(), Some("m\n"));
     assert!(entries(&repo, gone, &["a.rs"]).is_err());
@@ -913,13 +930,13 @@ fn the_omitted_list_keeps_every_name_exactly() {
 #[test]
 fn a_start_checkpoint_belongs_to_one_turn() {
     let v = vec![snap(100_000, Kind::Start), snap(105_000, Kind::End)];
-    let m = match_turns(&[100_000, 110_000], &v);
+    let m = match_turns(&at(&[100_000, 110_000]), &v);
     assert_eq!(m[0].start.as_ref().map(|s| s.ts), Some(100_000));
     assert!(m[1].start.is_none(), "{:?}", m[1]);
-    assert!(target_for(&[100_000, 110_000], &v, 2).is_err());
+    assert!(target_for(&at(&[100_000, 110_000]), &v, 2).is_err());
     // Taken a moment before its prompt (the app sees it first): still that turn's.
     let v = vec![snap(98, Kind::Start), snap(150, Kind::End), snap(199, Kind::Start)];
-    let m = match_turns(&[100, 200], &v);
+    let m = match_turns(&at(&[100, 200]), &v);
     assert_eq!((m[0].start.as_ref().map(|s| s.ts), m[1].start.as_ref().map(|s| s.ts)), (Some(98), Some(199)));
 }
 
@@ -927,7 +944,7 @@ fn a_start_checkpoint_belongs_to_one_turn() {
 /// outside-change mark, and is keyed (not a plain hash anyone can recompute).
 #[test]
 fn the_token_covers_what_the_confirmation_showed() {
-    let f = |outside: bool| PlanFile { rel: "a".into(), git_path: "a".into(), action: "restore", added: 1, removed: 1, binary: false, outside, why: None, now_id: Some(("100644".into(), "abc".into())) };
+    let f = |outside: bool| PlanFile { rel: "a".into(), git_path: "a".into(), action: "restore", added: 1, removed: 1, binary: false, outside, why: None, now_id: Some(("100644".into(), "abc".into())), conv: String::new() };
     let t = plan_token("c1", &[f(false)], "full|leaving=2");
     assert_eq!(t.len(), 64);
     assert_eq!(t, plan_token("c1", &[f(false)], "full|leaving=2"));
@@ -1059,4 +1076,289 @@ fn an_ignore_flip_during_a_snapshot_never_loses_a_file() {
     let tr = r.trash_fn();
     rs(&repo, &r.dir, &s.tree, &e.tree, &files, &tr);
     assert_eq!(r.read("mine.txt").as_deref(), Some("personal\n"));
+}
+
+/// A turn that changes `rel` from `a` to `b` (committed first). Returns (start, now) with the plan to rewind it.
+fn turn_on(r: &Repo0, key: &str, rel: &str, a: &str, b: &str) -> (Snap, Snap, Vec<PlanFile>) {
+    r.put(rel, a);
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "base"]);
+    let s = r.snap(key, Kind::Start, 1000);
+    r.put(rel, b);
+    let now = r.snap(key, Kind::Rewind, 3000);
+    let repo = repo_of(&r.dir).unwrap();
+    let files = plan(&repo, &s.commit, &now.tree, &[now.tree.as_str()], &[]).unwrap();
+    (s, now, files)
+}
+
+/// Peer review 3 #4: the Trash gets the very file that was checked: a save at its path right before the Trash
+/// takes it stays where it is.
+#[test]
+fn the_trash_gets_only_the_file_checked() {
+    let r = Repo0::new("trash-gap");
+    r.put("a.txt", "a\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "base"]);
+    let key = "claude:tgap";
+    let s = r.snap(key, Kind::Start, 1000);
+    r.put("made.txt", "agent\n");
+    let now = r.snap(key, Kind::Rewind, 3000);
+    let repo = repo_of(&r.dir).unwrap();
+    let files = plan(&repo, &s.commit, &now.tree, &[now.tree.as_str()], &[]).unwrap();
+    assert_eq!(files.iter().find(|f| f.rel == "made.txt").map(|f| f.action), Some("delete"));
+    let (dir, trash) = (r.dir.clone(), r.trash.clone());
+    let tr = move |p: &Path| -> anyhow::Result<()> {
+        // A save lands at made.txt in the instant before the Trash takes "it".
+        std::fs::write(dir.join("made.txt"), "saved in the gap\n")?;
+        std::fs::rename(p, trash.join("t1"))?;
+        Ok(())
+    };
+    let done = rs(&repo, &r.dir, &s.tree, &now.tree, &files, &tr);
+    assert_eq!(r.read("made.txt").as_deref(), Some("saved in the gap\n"), "{done:?}");
+    assert_eq!(std::fs::read_to_string(r.trash.join("t1")).unwrap(), "agent\n", "the file checked went to the Trash");
+}
+
+/// Peer review 3 #4: a save that lands while coool swaps a file back is never removed: kept beside it.
+#[test]
+fn a_save_during_the_swap_back_is_kept() {
+    let r = Repo0::new("swap-back");
+    let (s, now, files) = turn_on(&r, "claude:sback", "a.rs", "a1\n", "a2\n");
+    let repo = repo_of(&r.dir).unwrap();
+    let p = r.dir.join("a.rs");
+    PHASE.with(|f| {
+        *f.borrow_mut() = Some(Box::new(move |phase: &str| match phase {
+            "checked" => std::fs::write(&p, "S1 saved\n").unwrap(),
+            "swap-back" => std::fs::write(&p, "S2 saved at that very moment\n").unwrap(),
+            _ => {}
+        }))
+    });
+    let tr = r.trash_fn();
+    let done = rs(&repo, &r.dir, &s.tree, &now.tree, &files, &tr);
+    PHASE.with(|f| *f.borrow_mut() = None);
+    assert!(done.written.is_empty(), "{done:?}");
+    assert_eq!(r.read("a.rs").as_deref(), Some("S1 saved\n"));
+    let kept: Vec<String> = std::fs::read_dir(&r.dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("a.rs.coool-recovered-")).collect();
+    assert_eq!(kept.len(), 1, "{:?}", std::fs::read_dir(&r.dir).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>());
+    assert_eq!(r.read(&kept[0]).as_deref(), Some("S2 saved at that very moment\n"));
+    assert!(done.refused[0].1.contains(&kept[0]), "the person is told where: {done:?}");
+}
+
+/// Peer review 3 #4: a folder on the way swapped for a link after the path was checked can't send the write
+/// elsewhere.
+#[test]
+fn a_folder_swapped_for_a_link_never_redirects_a_write() {
+    let r = Repo0::new("anc-link");
+    r.put("sub/keep.txt", "k\n");
+    r.put("sub/x.txt", "x\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "base"]);
+    let key = "claude:anc";
+    let s = r.snap(key, Kind::Start, 1000);
+    std::fs::remove_file(r.dir.join("sub/x.txt")).unwrap();
+    let now = r.snap(key, Kind::Rewind, 3000);
+    let repo = repo_of(&r.dir).unwrap();
+    let files = plan(&repo, &s.commit, &now.tree, &[now.tree.as_str()], &[]).unwrap();
+    assert_eq!(files.iter().find(|f| f.rel == "sub/x.txt").map(|f| f.action), Some("recreate"));
+    let outside = r.dir.parent().unwrap().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let (d, o) = (r.dir.clone(), outside.clone());
+    PHASE.with(|f| {
+        *f.borrow_mut() = Some(Box::new(move |phase: &str| {
+            if phase == "writing" {
+                std::fs::rename(d.join("sub"), d.join("sub-moved")).unwrap();
+                std::os::unix::fs::symlink(&o, d.join("sub")).unwrap();
+            }
+        }))
+    });
+    let tr = r.trash_fn();
+    let done = rs(&repo, &r.dir, &s.tree, &now.tree, &files, &tr);
+    PHASE.with(|f| *f.borrow_mut() = None);
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "written outside the chat's folder: {done:?}");
+}
+
+/// Peer review 3 #10: a file put back keeps its permissions (only the executable bit follows git, never widened for
+/// group or other) and its extended attributes (Finder tags).
+#[test]
+fn a_restored_file_keeps_its_permissions_and_tags() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Repo0::new("meta");
+    let p = r.dir.join("run.sh");
+    r.put("run.sh", "v1\n");
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "base"]);
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o744)).unwrap();
+    let key = "claude:meta";
+    let s = r.snap(key, Kind::Start, 1000);
+    r.put("run.sh", "v2\n");
+    assert!(Command::new("xattr").args(["-w", "com.coool.test-tag", "red"]).arg(&p).status().unwrap().success());
+    let now = r.snap(key, Kind::Rewind, 3000);
+    let repo = repo_of(&r.dir).unwrap();
+    let files = plan(&repo, &s.commit, &now.tree, &[now.tree.as_str()], &[]).unwrap();
+    let tr = r.trash_fn();
+    let done = rs(&repo, &r.dir, &s.tree, &now.tree, &files, &tr);
+    assert_eq!(done.written, vec!["run.sh".to_string()], "{done:?}");
+    assert_eq!(r.read("run.sh").as_deref(), Some("v1\n"));
+    assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o744);
+    let o = Command::new("xattr").args(["-p", "com.coool.test-tag"]).arg(&p).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "red", "the tag is kept");
+}
+
+/// Peer review 3 #12: the token covers how each file would be converted (its line-ending attributes): a change to
+/// them after the plan was shown asks again.
+#[test]
+fn the_token_covers_each_files_conversion() {
+    let r = Repo0::new("tok-conv");
+    let (s, now, files) = turn_on(&r, "claude:tconv", "w.txt", "one\ntwo\n", "three\n");
+    let t1 = plan_token(&s.commit, &files, "ctx");
+    std::fs::write(r.dir.join(".git/info/attributes"), "*.txt eol=crlf\n").unwrap();
+    let repo = repo_of(&r.dir).unwrap();
+    let again = plan(&repo, &s.commit, &now.tree, &[now.tree.as_str()], &[]).unwrap();
+    assert_ne!(t1, plan_token(&s.commit, &again, "ctx"), "the file would be written with other line endings than shown");
+}
+
+/// Peer review 3 #12: "already as it would be" means the bytes on disk, never a cleaned blob id: a file holding the
+/// target's LFS pointer instead of its content isn't already rewound.
+#[test]
+fn already_means_the_same_bytes_on_disk() {
+    let installed = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("git-lfs").is_file()));
+    if !installed {
+        eprintln!("git-lfs isn't installed: skipped");
+        return;
+    }
+    let r = Repo0::new("already-raw");
+    r.git(&["lfs", "install", "--local"]);
+    r.put(".gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\n");
+    let (s, now, files) = turn_on(&r, "claude:araw", "big.bin", "the real content\n", "changed by the agent\n");
+    let repo = repo_of(&r.dir).unwrap();
+    let pointer = blob(&repo, &entries(&repo, &s.tree, &["big.bin"]).unwrap()["big.bin"].1).unwrap();
+    std::fs::write(r.dir.join("big.bin"), &pointer).unwrap();
+    let tr = r.trash_fn();
+    let done = rs(&repo, &r.dir, &s.tree, &now.tree, &files, &tr);
+    assert!(done.already.is_empty(), "{done:?}");
+}
+
+/// Peer review 3 #7: two plans whose names hold tabs and line breaks never share a token (each field is
+/// length-prefixed); the encoding before this fix gave both the same bytes.
+#[test]
+fn names_with_tabs_and_line_breaks_never_share_a_token() {
+    let f = |p: &str| PlanFile { rel: p.into(), git_path: p.into(), action: "restore", added: 0, removed: 0, binary: false, outside: false, why: None, now_id: Some(("100644".into(), "abc".into())), conv: String::new() };
+    let a = [f("x\t100644 abc\t-\nrestore\ty"), f("z")];
+    let b = [f("x"), f("y\t100644 abc\t-\nrestore\tz")];
+    // The old encoding: one tab-separated line per path, joined by line breaks.
+    let old = |v: &[PlanFile]| {
+        let mut l: Vec<String> = v.iter().map(|f| format!("{}\t{}\t{}\t-", f.action, f.git_path, f.now_id.as_ref().map(|(m, i)| format!("{m} {i}")).unwrap())).collect();
+        l.sort();
+        format!("coool rewind plan\0c1\0ctx\0{}\0{}", v.len(), l.join("\n"))
+    };
+    assert_eq!(old(&a), old(&b), "the old encoding was ambiguous");
+    assert_ne!(plan_token("c1", &a, "ctx"), plan_token("c1", &b, "ctx"));
+}
+
+/// Peer review 3 #13: a start checkpoint goes to the turn whose prompt it recorded, even when time alone would give it
+/// to the turn before (the first turn's own snapshot failed; the second prompt's app event came 6 s before its
+/// transcript time); older checkpoints (no prompt recorded) still go by time.
+#[test]
+fn a_start_checkpoint_goes_to_the_turn_whose_prompt_it_recorded() {
+    let turns = vec![TurnAt::new(100_000, "first"), TurnAt::new(110_000, "second, with   spaces")];
+    let mut s2 = snap(104_000, Kind::Start);
+    s2.prompt = Some(prompt_key("second,\nwith spaces"));
+    let m = match_turns(&turns, &[s2.clone(), snap(108_000, Kind::End)]);
+    assert!(m[0].start.is_none(), "{:?}", m[0]);
+    assert_eq!(m[1].start.as_ref().map(|s| s.ts), Some(104_000));
+    // The same snapshot without its prompt (the rule before): the nearer prompt takes it.
+    let m = match_turns(&at(&[100_000, 110_000]), &[snap(104_000, Kind::Start)]);
+    assert_eq!(m[0].start.as_ref().map(|s| s.ts), Some(104_000));
+    // Recorded with the commit, read back from the ref.
+    let r = Repo0::new("prompt-key");
+    r.put("a.txt", "a\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "base"]);
+    snapshot_for(&r.dir, "claude:pk", Kind::Start, 1000, &Limits::default(), true, Some("second, with spaces")).unwrap();
+    let l = list(&r.dir, "claude:pk");
+    assert_eq!(l[0].prompt, s2.prompt);
+    assert!(l[0].head.len() >= 40, "{:?}", l[0]);
+    // Many turns: one pass.
+    let many: Vec<TurnAt> = (0..20_000u64).map(|i| TurnAt::from(i * 60_000)).collect();
+    let snaps: Vec<Snap> = (0..20_000u64).flat_map(|i| [snap(i * 60_000 - i.min(1) * 500, Kind::Start), snap(i * 60_000 + 30_000, Kind::End)]).collect();
+    let t = std::time::Instant::now();
+    let m = match_turns(&many, &snaps);
+    assert!(m.iter().all(|x| x.start.is_some() && x.end.is_some()));
+    assert!(t.elapsed() < std::time::Duration::from_secs(2), "{:?}", t.elapsed());
+}
+
+/// Peer review 3 #9: when coool can't record what it is about to do, it stops before touching the next file (a crash
+/// then can't leave a change Undo doesn't know of).
+#[test]
+fn a_rewind_stops_when_it_cant_record_its_progress() {
+    let r = Repo0::new("no-record");
+    let key = "claude:norec";
+    let (s, e) = one_turn(&r, key);
+    let repo = repo_of(&r.dir).unwrap();
+    let before = r.snap(key, Kind::Rewind, 3000);
+    let files = plan(&repo, &s.commit, &before.tree, &[e.tree.as_str()], &[]).unwrap();
+    let tr = r.trash_fn();
+    let mut n = 0;
+    // The first path's "started" and outcome are recorded; then the disk is full.
+    let done = restore(&repo, &r.dir, &s.tree, &before.tree, &files, &mut |_, _| {
+        n += 1;
+        if n > 2 { Err("the disk is full".into()) } else { Ok(()) }
+    }, &tr);
+    assert_eq!(done.written.len() + done.trashed.len(), 1, "{done:?}");
+    assert_eq!(done.failed.len(), 2, "{done:?}");
+    assert!(done.failed.iter().all(|(_, w)| w.contains("couldn't record")), "{done:?}");
+    assert!(done.retry);
+}
+
+/// Peer review 3 #9: a Trash coool was in the middle of when it stopped: the file still waiting under its held name
+/// is never written over or duplicated by Undo, and said.
+#[test]
+fn undo_leaves_a_file_still_waiting_for_the_trash() {
+    let r = Repo0::new("held");
+    let key = "claude:held";
+    let (s, e) = one_turn(&r, key);
+    let repo = repo_of(&r.dir).unwrap();
+    let before = r.snap(key, Kind::Rewind, 3000);
+    let files = plan(&repo, &s.commit, &before.tree, &[e.tree.as_str()], &[]).unwrap();
+    // The rewind renamed made.rs to its held name and stopped there.
+    let held = super::rewind::held_name(std::ffi::OsStr::new("made.rs"));
+    std::fs::rename(r.dir.join("made.rs"), r.dir.join(&held)).unwrap();
+    let mut paths = to_record(&files);
+    for p in &mut paths {
+        p.done = Some(if p.path == "made.rs" { "started" } else { "left" }.into());
+    }
+    let tr = r.trash_fn();
+    let d = ud(&repo, &r.dir, &before.tree, &s.tree, Some(&paths), &tr);
+    assert!(d.written.is_empty(), "{d:?}");
+    assert!(d.refused.iter().any(|(p, w)| p == "made.rs" && w.contains(&*held.to_string_lossy())), "{d:?}");
+    assert_eq!(std::fs::read_to_string(r.dir.join(&held)).unwrap(), "m\n");
+}
+
+/// Peer review 3 #14: an Undo tried again acts only on the paths it hasn't put back yet: one it did put back, then
+/// changed again by the person, is left as it is.
+#[test]
+fn a_retried_undo_acts_only_on_what_it_hasnt_done() {
+    let r = Repo0::new("undo-retry");
+    let key = "claude:uretry";
+    let (s, e) = one_turn(&r, key);
+    let repo = repo_of(&r.dir).unwrap();
+    let before = r.snap(key, Kind::Rewind, 3000);
+    let files = plan(&repo, &s.commit, &before.tree, &[e.tree.as_str()], &[]).unwrap();
+    let tr = r.trash_fn();
+    let done = rs(&repo, &r.dir, &s.tree, &before.tree, &files, &tr);
+    let mut paths = recorded(&files, &done);
+    // The first Undo put a.rs back (a2) and couldn't do the rest.
+    let first = ud(&repo, &r.dir, &before.tree, &s.tree, Some(&paths.iter().filter(|p| p.path == "a.rs").cloned().collect::<Vec<_>>()), &tr);
+    assert_eq!(first.written, vec!["a.rs".to_string()]);
+    for p in &mut paths {
+        if p.path == "a.rs" {
+            p.undone = Some("written".into());
+        }
+    }
+    // The person deliberately puts a.rs back to a1; the retry must not undo that again.
+    r.put("a.rs", "a1\n");
+    let d = ud(&repo, &r.dir, &before.tree, &s.tree, Some(&paths), &tr);
+    assert_eq!(r.read("a.rs").as_deref(), Some("a1\n"), "{d:?}");
+    assert!(!d.outcome.iter().any(|(p, _)| p == "a.rs"), "{d:?}");
+    assert_eq!(r.read("made.rs").as_deref(), Some("m\n"), "the rest goes back");
 }
