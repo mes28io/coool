@@ -1479,3 +1479,20 @@ fn an_acp_chats_rewind_holds_protected_paths() {
     assert_eq!(u.written, vec!["AGENTS.md".to_string()], "{u:?}");
     assert_eq!(r.read("AGENTS.md").as_deref(), Some("n2\n"));
 }
+
+/// The command wall's temp folders (`.coool-tmp/`, in the project's `info/exclude`) are never in a checkpoint.
+#[test]
+fn the_command_temp_folder_is_never_in_a_checkpoint() {
+    let r = Repo0::new("work-tmp");
+    r.put("a.rs", "a1\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "base"]);
+    std::fs::create_dir_all(r.dir.join(".git/info")).unwrap();
+    std::fs::write(r.dir.join(".git/info/exclude"), "# coool: each command's temp folder\n.coool-tmp/\n").unwrap();
+    r.put(".coool-tmp/0123abcd/cache/pip/x.whl", "WORK-TMP-CONTENT\n");
+    r.put("a.rs", "a2\n");
+    let s = r.snap("opencode:work", Kind::Start, 1000);
+    let tree = r.git(&["ls-tree", "-r", "--name-only", &s.tree]);
+    assert!(!tree.contains(".coool-tmp") && !has_blob(&r, "WORK-TMP-CONTENT\n"), "{tree}");
+    assert!(r.git(&["status", "--porcelain", "--untracked-files=all"]).lines().all(|l| !l.contains(".coool-tmp")));
+}

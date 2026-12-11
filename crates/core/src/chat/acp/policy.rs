@@ -112,8 +112,9 @@ pub use super::walls::ENV_EXAMPLES;
 /// A file that may hold secrets, never read: any name starting with `.env` (`.env`, `.env.local`, `.envrc`,
 /// `.env-prod`, ...; case-folded) but exactly [`ENV_EXAMPLES`], and keys and credential files. The one rule for the
 /// ACP policy, the safe-commands judge, its file helper and the walls ([`super::walls::secret_file`]).
+/// Public certificate bundles ([`super::walls::public_cert`]) are not secrets.
 pub fn secret(rel: &Path) -> bool {
-    rel.file_name().is_some_and(|n| super::walls::secret_file(&fold(&n.to_string_lossy())))
+    rel.file_name().is_some_and(|n| super::walls::secret_file(&fold(&n.to_string_lossy()))) && !super::walls::public_cert(rel)
 }
 
 /// What a chat's approvals are decided against.
@@ -564,6 +565,19 @@ mod tests {
 
     /// Git's hooks folder moved into the project (`core.hooksPath`) is protected like `.git/hooks`; keys and
     /// credential files are secrets like `.env`. Build scripts, package scripts and CI workflows stay ordinary source.
+    #[test]
+    fn public_certificate_bundles_are_not_secrets() {
+        for yes in ["node_modules/x/server.pem", ".venv/lib/python3.9/site-packages/certifi/cacert.pem", "cacert.pem"] {
+            assert!(!secret(Path::new(yes)), "{yes}");
+        }
+        for no in ["keys/server.pem", "node_modules/x/.env", "site-packages/id_rsa", ".env"] {
+            assert!(secret(Path::new(no)), "{no}");
+        }
+        // The SBPL regexes come from the same tables, and say the same.
+        let rx = super::super::walls::public_cert_regexes("(/[^/]+)");
+        assert!(rx.iter().all(|r| r.len() < 960), "{rx:?}");
+    }
+
     #[test]
     fn a_hooks_path_in_the_project_and_secret_files() {
         let (d, _) = project("hooks_path");

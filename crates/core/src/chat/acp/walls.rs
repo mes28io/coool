@@ -137,6 +137,36 @@ pub const SECRET_SUFFIXES: &[&str] = &[".env", ".pem", ".key", ".p12", ".pfx", "
 /// Any name starting with `.env` is a secret but these.
 pub const ENV_EXAMPLES: &[&str] = &[".env.example", ".env.sample", ".env.template"];
 
+/// Public certificate bundles, by name: never secrets, so readable though named like one (`*.pem`). Only reading is
+/// exempt: they still can't be renamed, linked or cloned (nothing can be moved in under their names to be read).
+pub const PUBLIC_CERT_FILES: &[&str] = &["cacert.pem", "ca-bundle.crt", "ca-bundle.pem", "ca-certificates.crt", "cert.pem"];
+/// Folders whose `*.pem` / `*.crt` files are packages' public certificates (pip's and requests' `certifi`, node
+/// packages' test and CA files), at any depth below them: readable.
+pub const PUBLIC_CERT_DIRS: &[&str] = &["site-packages", "dist-packages", "node_modules", "certifi"];
+/// The endings [`PUBLIC_CERT_DIRS`] exempt.
+pub const PUBLIC_CERT_SUFFIXES: &[&str] = &[".pem", ".crt"];
+
+/// Whether `rel` (a path in a project, relative to it) is a public certificate bundle ([`PUBLIC_CERT_FILES`], or a
+/// `*.pem` / `*.crt` below one of [`PUBLIC_CERT_DIRS`]): readable though secret-named. The walls' read rule is built
+/// from the same tables ([`public_cert_regexes`]).
+pub fn public_cert(rel: &Path) -> bool {
+    let Some(name) = rel.file_name().map(|n| fold(&n.to_string_lossy())) else { return false };
+    if PUBLIC_CERT_FILES.contains(&name.as_str()) {
+        return true;
+    }
+    PUBLIC_CERT_SUFFIXES.iter().any(|s| name.ends_with(s))
+        && rel.parent().is_some_and(|p| p.components().any(|c| PUBLIC_CERT_DIRS.contains(&fold(&c.as_os_str().to_string_lossy()).as_str())))
+}
+
+/// [`public_cert`] as SBPL regexes over a path below a folder `levels` deep (`levels` the regex of its components,
+/// e.g. `/Users/me/code/app` as `/[^/]+/[^/]+/[^/]+/[^/]+`): each one short (`sandbox-exec` reads no long string).
+pub fn public_cert_regexes(levels: &str) -> Vec<String> {
+    let names: Vec<String> = PUBLIC_CERT_FILES.iter().map(|n| name_regex(n)).collect();
+    let dirs: Vec<String> = PUBLIC_CERT_DIRS.iter().map(|n| name_regex(n)).collect();
+    let ends: Vec<String> = PUBLIC_CERT_SUFFIXES.iter().map(|n| name_regex(n)).collect();
+    vec![format!("^{levels}(/[^/]+)*/({})$", names.join("|")), format!("^{levels}(/[^/]+)*/({})(/[^/]+)*/[^/]*({})$", dirs.join("|"), ends.join("|"))]
+}
+
 /// The one folding spec for protected and secret names: the letters outside ASCII that the Mac's file system
 /// (case-insensitive APFS, full Unicode case folding; checked on this volume by `apfs_folds_onto_ascii_only_these`)
 /// takes for ASCII letters. [`fold`] (the Rust matcher) and [`name_regex`] (the walls' SBPL regexes) both read it, so
@@ -376,7 +406,10 @@ pub fn path_entries(p: &Path, project: &Path) -> Option<(PathBuf, Vec<PathBuf>)>
 
 /// Folders a protected-path walk doesn't enter (packages and build output: big, and nothing there is read as a
 /// project's instructions).
-pub const WALK_SKIP: &[&str] = &["node_modules", "target"];
+pub const WALK_SKIP: &[&str] = &["node_modules", "target", WORK_TMP];
+
+/// The folder in a project holding the command wall's temp folders (app/src-tauri/src/lanewall.rs `prepare_work`).
+pub const WORK_TMP: &str = ".coool-tmp";
 /// The most entries a walk looks at, and how deep.
 pub const WALK_MAX: usize = 200_000;
 pub const WALK_DEPTH: usize = 40;
