@@ -7,6 +7,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { api } from "../lib/backend";
 import { useLife } from "../lib/life";
 import { noticeText, SAFE_SKIPS, safeText } from "../lib/lifeRules";
+import { useStore } from "../store";
 import { IClose } from "./icons";
 
 export function LifeNotice() {
@@ -14,6 +15,8 @@ export function LifeNotice() {
   const closed = useLife((s) => s.closed);
   const dismiss = useLife((s) => s.dismiss);
   const startNormally = useLife((s) => s.startNormally);
+  // Chats alive again (not ended): only then does the notice say they are back.
+  const chats = useStore((s) => s.sessions.reduce((n, x) => n + (x.status === "ended" ? 0 : 1), 0));
   const [details, setDetails] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const show = !!status && !closed && (!!status.notice || !!status.safe);
@@ -47,7 +50,7 @@ export function LifeNotice() {
         >
           <div className="flex items-start gap-2">
             <div className="min-w-0 flex-1">
-              {status.notice && <div className="text-fg" data-life-text>{noticeText(status.notice)}</div>}
+              {status.notice && <div className="text-fg" data-life-text>{noticeText(status.notice, chats)}</div>}
               {status.safe && (
                 <div className={status.notice ? "mt-1.5" : ""}>
                   <div className="text-fg" data-life-safe>{safeText(status.safe)}</div>

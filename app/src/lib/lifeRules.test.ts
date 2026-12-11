@@ -4,10 +4,12 @@ import { keepTabs, lastCloseLine, noticeText, reasonText, restoreTabs, safeText 
 import type { Leaf, Tab } from "../store.ts";
 
 test("the notice says what happened, calmly", () => {
-  assert.equal(noticeText({ kind: "relaunched", hang: false, when_ms: 0 }), "coool closed unexpectedly and reopened. Your chats are back.");
-  assert.equal(noticeText({ kind: "relaunched", hang: true, when_ms: 0 }), "coool stopped responding and was reopened. Your chats are back.");
-  assert.equal(noticeText({ kind: "page", hang: false, when_ms: 0 }), "coool stopped responding and was reopened. Your chats are back.");
-  assert.match(noticeText({ kind: "reopened", hang: false, when_ms: 0 }), /closed unexpectedly last time/);
+  assert.equal(noticeText({ kind: "relaunched", hang: false, when_ms: 0 }, 2), "coool closed unexpectedly and reopened. Your chats are back.");
+  assert.equal(noticeText({ kind: "relaunched", hang: false, when_ms: 0 }), "coool closed unexpectedly and reopened.");
+  assert.equal(noticeText({ kind: "relaunched", hang: true, when_ms: 0 }, 1), "coool stopped responding and was reopened. Your chats are back.");
+  assert.equal(noticeText({ kind: "relaunched", hang: true, when_ms: 0 }, 0), "coool stopped responding and was reopened.");
+  assert.equal(noticeText({ kind: "page", hang: false, when_ms: 0 }, 3), "The window stopped responding and was reloaded.");
+  assert.equal(noticeText({ kind: "reopened", hang: false, when_ms: 0 }), "coool closed unexpectedly last time.");
   assert.equal(safeText("two_unclean"), "Opened in safe start after two unexpected closes");
   assert.equal(safeText("asked"), "Opened in safe start");
 });
