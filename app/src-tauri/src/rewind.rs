@@ -54,6 +54,12 @@ pub fn on_event(id: usize, e: &coool_core::chat::ChatEventKind, ts: u64, seq: u6
     }
 }
 
+/// Chats run over ACP (APP_SPEC "Ladder 3.8"): their checkpoints leave secret-named files out, their rewinds hold
+/// protected paths.
+fn is_acp(p: Provider) -> bool {
+    matches!(p, Provider::OpenCode | Provider::Antigravity)
+}
+
 fn key_of(p: Provider, sid: &str) -> String {
     format!("{}:{sid}", p.label())
 }
@@ -83,7 +89,7 @@ pub fn start(core: Arc<Core>) {
                     }
                     let folder = PathBuf::from(&cwd);
                     let key = sid.as_deref().map(|s| key_of(provider, s));
-                    match cp::snapshot_for(&folder, key.as_deref().unwrap_or("pending"), j.kind, j.ts, &Limits::default(), false, j.prompt.as_deref()) {
+                    match cp::snapshot_as(&folder, key.as_deref().unwrap_or("pending"), j.kind, j.ts, &Limits::default(), false, j.prompt.as_deref(), is_acp(provider)) {
                         Ok((mut snap, _)) => {
                             set_status(&folder, None);
                             // A start snapshot finished after the agent began a tool may hold some of the turn's
@@ -158,6 +164,10 @@ pub struct Target {
 impl Target {
     fn key(&self) -> String {
         key_of(self.provider, &self.session_id)
+    }
+    /// An ACP chat (OpenCode, Antigravity): its rewind holds the walls' protected paths ([`rw::Held`]).
+    fn held(&self) -> Option<rw::Held> {
+        is_acp(self.provider).then(|| rw::Held::new(&coool_core::changes::canonical_root(Path::new(&self.cwd))))
     }
     fn folder(&self) -> Res<PathBuf> {
         if self.cwd.trim().is_empty() || !Path::new(&self.cwd).is_absolute() {
@@ -343,7 +353,7 @@ fn prepare(core: &Core, t: &Target, at: u64) -> Res<Ctx> {
                 let lt: Vec<&str> = l.iter().map(|x| x.tree.as_str()).collect();
                 let pairs = rw::outside_pairs(&tts, &snaps, s.ts, &now.tree);
                 let pairs: Vec<(&str, &str)> = pairs.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-                plan.files = rw::plan(repo, &s.commit, &now.tree, &lt, &pairs).map_err(|e| e.to_string())?;
+                plan.files = rw::plan_held(repo, &s.commit, &now.tree, &lt, &pairs, t.held().as_ref()).map_err(|e| e.to_string())?;
                 target = Some(s);
                 later = l;
             }
@@ -673,7 +683,7 @@ pub fn rewind_apply(app: tauri::AppHandle, core: tauri::State<'_, Arc<Core>>, ta
             })
             .map_err(|e| format!("{e:#}"))
     };
-    let done = match rw::apply(repo, &root, &then.commit, &before, &lt, &pairs, token.as_deref(), &context, &mut record, &mut progress, &crate::changes::trash)? {
+    let done = match rw::apply(repo, &root, &then.commit, &before, &lt, &pairs, token.as_deref(), &context, &mut record, &mut progress, &crate::changes::trash, target.held().as_ref())? {
         Applying::Changed(files) => {
             let mut plan = ctx.plan.clone();
             plan.files = files;
@@ -828,7 +838,8 @@ pub fn rewind_undo(core: tauri::State<'_, Arc<Core>>, target: Target, to: Option
             })
             .map_err(|e| format!("{e:#}"))
     };
-    let done = rw::undo(&repo, &root, &before, &then, w.paths.as_deref(), w.outcomes, &mut progress, &crate::changes::trash)?;
+    let held = target.held();
+    let done = rw::undo_held(&repo, &root, &before, &then, w.paths.as_deref(), w.outcomes, &mut progress, &crate::changes::trash, held.as_ref())?;
     // Undone unless some of it may still go through (a failure, or a file coool won't do now): then Undo stays, to
     // try again (what went back already is skipped then).
     if !done.retry {
