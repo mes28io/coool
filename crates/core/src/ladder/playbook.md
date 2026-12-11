@@ -68,6 +68,8 @@ Antigravity:
 
 From inside a sandboxed shell (a Codex lead in `workspace-write`), the OpenCode and Antigravity lanes can't start coool's wall; Codex asks the person to run them outside it, as for any command.
 
+Read a `workspace-write` lane's diff before you run any of its code: the wall can't guard `package.json` scripts, Makefiles, build files or symlinks, and they run outside it when you run them. Make `<scratch>` with `mktemp -d`, never inside a lane's folder: a lane could plant a link at the output path.
+
 ## 6. Image generation
 Claude models cannot generate images; Codex can, through its built-in image tool, on the person's existing ChatGPT login with no API key. Before every image request, call the `can` tool with `image`. If it says no, do not send the request. Tell the person why (not installed, not logged in, no image tool in this Codex version, usage too low and when it resets) and offer the alternative it names: an SVG you draw yourself, a placeholder, or waiting for the reset. Do not retry.
 
