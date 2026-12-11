@@ -99,6 +99,21 @@ const LOG_FORMAT: &str = "--format=%x1e%H%x1f%h%x1f%P%x1f%at%x1f%an%x1f%D%x1f%s"
 /// The only subcommands this module runs. Anything else is a bug and is refused.
 const READ_ONLY: &[&str] = &["log", "rev-parse", "symbolic-ref", "status", "for-each-ref"];
 
+fn command(dir: &Path, args: &[&str]) -> Command {
+    let mut c = Command::new("git");
+    c.args(crate::gitcfg::NO_AUTO_MAINTENANCE)
+        .arg("--no-optional-locks")
+        .args(["-c", "core.quotepath=off", "-c", "log.showSignature=false", "-c", "color.ui=never"])
+        // A folder from someone else can name a program in `core.fsmonitor`, which `git status` would run.
+        .args(["-c", "core.fsmonitor=false"])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C");
+    c
+}
+
 fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let Some(sub) = args.first() else { bail!("no git subcommand") };
     if !READ_ONLY.contains(sub) {
@@ -110,20 +125,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
     SPAWNS.fetch_add(1, Ordering::Relaxed);
     #[cfg(test)]
     MINE.with(|m| m.set(m.get() + 1));
-    let out = Command::new("git")
-        .arg("--no-optional-locks")
-        .args(["-c", "core.quotepath=off", "-c", "log.showSignature=false", "-c", "color.ui=never"])
-        // A folder from someone else can name a program in `core.fsmonitor`, which `git status` would run.
-        .args(["-c", "core.fsmonitor=false"])
-        .args(args)
-        .current_dir(dir)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .stderr(Stdio::piped())
-        .output()
-        .with_context(|| "running git")?;
+    let out = command(dir, args).stdin(Stdio::null()).stderr(Stdio::piped()).output().with_context(|| "running git")?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         bail!("git {sub}: {}", err.lines().next().unwrap_or("failed").trim());
@@ -310,6 +312,13 @@ fn trail_uncached(dir: &Path) -> Result<GitTrail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_runs_without_automatic_maintenance() {
+        let c = command(Path::new("."), &["status"]);
+        let a: Vec<String> = c.get_args().map(|s| s.to_string_lossy().into_owned()).collect();
+        assert!(crate::gitcfg::has_all(&a), "{a:?}");
+    }
 
     fn rec(sha: &str, parents: &str, t: i64, refs: &str, subject: &str, files: &[&str]) -> String {
         let mut s = format!("{RS}{sha}{FS}{}{FS}{parents}{FS}{t}{FS}Ada{FS}{refs}{FS}{subject}\n", &sha[..7]);

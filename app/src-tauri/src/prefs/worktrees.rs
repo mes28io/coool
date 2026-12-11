@@ -96,6 +96,7 @@ fn git(dir: Option<&Path>, args: &[&str]) -> Result<String, String> {
     }
     let mut c = Command::new("git");
     // A folder from someone else can name a program in `core.fsmonitor`, which git would run.
+    coool_core::gitcfg::quiet(&mut c);
     c.args(["-c", "core.fsmonitor=false"]);
     if let Some(d) = dir {
         c.arg("-C").arg(d);
@@ -289,6 +290,14 @@ pub fn create(project: &Path, name: &str) -> Result<(String, String), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_runs_without_automatic_maintenance() {
+        let o = git(None, &["config", "--get-regexp", "^(gc\\.auto|gc\\.autodetach|maintenance\\.auto)$"]).unwrap();
+        for want in ["gc.auto 0", "gc.autodetach false", "maintenance.auto false"] {
+            assert!(o.contains(want), "{want} in {o}");
+        }
+    }
 
     #[test]
     fn slugs() {

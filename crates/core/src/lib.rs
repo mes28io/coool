@@ -11,6 +11,7 @@ pub mod chatctx;
 pub mod context;
 pub mod explain;
 pub mod folders;
+pub mod gitcfg;
 pub mod gitlog;
 pub mod history;
 pub mod claude;

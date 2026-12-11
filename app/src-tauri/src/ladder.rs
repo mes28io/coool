@@ -1565,13 +1565,13 @@ fn make_worktree_in(base: &Path, cwd: &str, chat: usize, n: usize) -> Result<(St
     if coool_core::project::in_engine_data(Path::new(cwd)) {
         return Err("spawn: coool doesn't run git inside a 3D engine's data folder (.davids)".into());
     }
-    let top = run(Command::new("git").args(["-C", cwd, "rev-parse", "--show-toplevel"]), Duration::from_secs(10)).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).ok_or("spawn: `worktree` needs the project to be a git repository")?;
+    let top = run(Command::new("git").args(coool_core::gitcfg::NO_AUTO_MAINTENANCE).args(["-C", cwd, "rev-parse", "--show-toplevel"]), Duration::from_secs(10)).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).ok_or("spawn: `worktree` needs the project to be a git repository")?;
     let name = Path::new(&top).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "project".into());
     let stamp = now_ms() % 1_000_000;
     let path = base.join(format!("{name}-{chat}-{n}-{stamp}"));
     let branch = format!("coool-helper/{chat}-{n}-{stamp}");
     std::fs::create_dir_all(base).map_err(|e| e.to_string())?;
-    let out = Command::new("git").args(["-C", &top, "worktree", "add", "-q", "-b", &branch]).arg(&path).arg("HEAD").output().map_err(|e| e.to_string())?;
+    let out = Command::new("git").args(coool_core::gitcfg::NO_AUTO_MAINTENANCE).args(["-C", &top, "worktree", "add", "-q", "-b", &branch]).arg(&path).arg("HEAD").output().map_err(|e| e.to_string())?;
     if !out.status.success() {
         return Err(format!("spawn: git worktree add failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }

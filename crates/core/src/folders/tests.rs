@@ -333,3 +333,11 @@ fn status_parse() {
     let out = "# branch.oid 0123\n# branch.head (detached)\n1 .M N... 100644 100644 100644 a a a\n";
     assert_eq!(parse_status(out), (None, true, 1));
 }
+
+#[test]
+fn git_calls_run_without_automatic_maintenance() {
+    let o = super::git(&std::env::temp_dir(), &["config", "--get-regexp", "^(gc\\.auto|gc\\.autodetach|maintenance\\.auto)$"], Duration::from_secs(10)).unwrap();
+    for want in ["gc.auto 0", "gc.autodetach false", "maintenance.auto false"] {
+        assert!(o.contains(want), "{want} in {o}");
+    }
+}

@@ -1362,3 +1362,12 @@ fn a_retried_undo_acts_only_on_what_it_hasnt_done() {
     assert!(!d.outcome.iter().any(|(p, _)| p == "a.rs"), "{d:?}");
     assert_eq!(r.read("made.rs").as_deref(), Some("m\n"), "the rest goes back");
 }
+
+#[test]
+fn every_git_call_runs_without_automatic_maintenance() {
+    for cfg in [Cfg::Own, Cfg::Person] {
+        let c = command(Path::new("."), &["status"], &[], cfg);
+        let a: Vec<String> = c.get_args().map(|s| s.to_string_lossy().into_owned()).collect();
+        assert!(crate::gitcfg::has_all(&a), "{a:?}");
+    }
+}
