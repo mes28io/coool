@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { COMPARE_CAP, compareProblem, compareTitle, compareWorktreeName, flowQueue, nextAfterSend, pickLabel, pickLabels, stepQueue, togglePick, type FlowChat, type ModelPick } from "./flowRules.ts";
+import { COMPARE_CAP, splitCompareTitle, compareProblem, compareTitle, compareWorktreeName, flowQueue, nextAfterSend, pickLabel, pickLabels, stepQueue, togglePick, type FlowChat, type ModelPick } from "./flowRules.ts";
 
 const c = (key: string, o: Partial<FlowChat> = {}): FlowChat => ({ key, needs: false, unread: false, hidden: false, since: 0, at: 0, ...o });
 
@@ -116,4 +116,11 @@ test("compare: labels and titles read as a set", () => {
 test("compare: worktree names carry the model so a set's branches differ", () => {
   assert.equal(compareWorktreeName("Fix the login bug on Android please", "Opus"), "Fix the login bug Opus");
   assert.equal(compareWorktreeName("", "GPT-6.2"), "compare GPT-6.2");
+});
+
+test("splitCompareTitle: a compare chat's title and its model, nothing else", () => {
+  assert.deepEqual(splitCompareTitle("Run the changes demo · Opus 5.5"), { head: "Run the changes demo", model: "Opus 5.5" });
+  assert.deepEqual(splitCompareTitle(compareTitle("Fix it", "GPT-6.2")), { head: "Fix it", model: "GPT-6.2" });
+  assert.equal(splitCompareTitle("Fix the bug · urgent"), null);
+  assert.equal(splitCompareTitle("Opus 5.5"), null);
 });
