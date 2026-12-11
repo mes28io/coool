@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Chat } from "../lib/chat";
 import type { Outcome } from "../lib/changesRules";
-import { overlayRef } from "../lib/overlays";
+import { overlayRef, sheetRef } from "../lib/overlays";
 import { openPr, prApi, refreshShip, tellAgent, useChatPr, usePr } from "../lib/pr";
 import { chip, defaultBranchWarning, needsSheet, prWhere, seenOf, shortLabel, steps, type Offer, type PrInfo, type RepoState } from "../lib/prRules";
 import { IAlert, IArrowUpRight, IClose, IPullRequest } from "./icons";
@@ -167,7 +167,7 @@ function PrSheet({ refused, cwd, offer, repo, staged, msg, onClose, onSend }: { 
     if (ok) onClose();
   };
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh]" data-pr-sheet>
+    <div ref={sheetRef} className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh]" data-pr-sheet>
       <div className="absolute inset-0 bg-[var(--backdrop)] backdrop-blur-[2px]" onMouseDown={() => !sending && onClose()} />
       <motion.div
         ref={overlayRef}

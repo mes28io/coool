@@ -1,7 +1,8 @@
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { AttachViewer } from "./components/Attachments";
 import { MediaViewer } from "./components/Media";
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
+import { onSheets, sheetOpen } from "./lib/overlays";
 import { api } from "./lib/backend";
 import { useNativeRects } from "./lib/browser";
 import { openAgentsDemo } from "./lib/agentsDemo";
@@ -328,8 +329,27 @@ function Toasts() {
   const inset = useNativeRects((s) =>
     Object.values(s.byKey).reduce((m, b) => (b.x + b.w >= window.innerWidth - 24 && b.y + b.h >= window.innerHeight - 80 ? Math.max(m, window.innerWidth - b.x) : m), 0),
   );
+  const sheet = useSyncExternalStore(onSheets, sheetOpen);
+  // Above the composer, never on its send button; at the top while a sheet is open, never on its buttons.
+  const [above, setAbove] = useState(0);
+  useLayoutEffect(() => {
+    const measure = () => {
+      const right = window.innerWidth - (inset ? inset + 16 : 16);
+      let top = Infinity;
+      for (const d of document.querySelectorAll<HTMLElement>(".composer-dock")) {
+        const r = d.getBoundingClientRect();
+        if (r.width > 0 && r.right > right - 436 && r.left < right) top = Math.min(top, r.top);
+      }
+      setAbove(top === Infinity ? 0 : Math.max(0, window.innerHeight - top + 8));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [toasts.length, inset]);
+  // At the top and centred while a sheet is open: its title is at the left, its choices at the right and below.
+  const place = sheet ? { top: 8, left: "50%", right: "auto", transform: "translateX(-50%)" } : { bottom: Math.max(16, above) };
   return (
-    <div className="pointer-events-none fixed bottom-4 right-4 z-[60] flex flex-col items-end gap-2" style={inset ? { right: inset + 16 } : undefined}>
+    <div className={cx("pointer-events-none fixed right-4 z-[60] flex flex-col gap-2", sheet ? "items-center" : "items-end")} style={{ ...place, ...(inset && !sheet ? { right: inset + 16 } : {}) }}>
       <AnimatePresence initial={false}>
         {toasts.map((t) => (
           <motion.div
