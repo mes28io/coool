@@ -134,6 +134,16 @@ export function foldRewound(items: ChatItem[], rewinds: Rewound[]): ChatItem[] {
   return out.length === items.length && out.every((x, i) => x === items[i]) ? items : out;
 }
 
+/**
+ * The timeline without the turns full rewinds took out (what the agent still remembers): what a handoff is written
+ * from, so the other agent isn't told about turns this one forgot. Files-only rewinds keep their turns.
+ */
+export function dropRewound(items: ChatItem[], rewinds: Rewound[]): ChatItem[] {
+  const full = rewinds.filter((r) => !r.files_only);
+  if (!full.length) return items;
+  return items.filter((it) => !full.some((r) => it.ts >= r.from && it.ts < r.to));
+}
+
 /** The latest rewind that "Undo rewind" can still take back. */
 export function undoable(rewinds: Rewound[]): Rewound | null {
   const last = rewinds[rewinds.length - 1];
