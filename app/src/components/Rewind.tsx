@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import type { ChatItem } from "../lib/chat";
 import { clockTime } from "../lib/format";
 import { applyRewind, closeRewind, undoRewind, useRewind } from "../lib/rewind";
-import { fileWord, planLines, type RewindFile, type RewoundNotice, undoable } from "../lib/rewindRules";
+import { fileWord, planLines, type RewindFile, type RewoundNotice, rewindNote, UNDO_TITLE, undoable } from "../lib/rewindRules";
 import { IAlert, IBack, IChevron } from "./icons";
 import { Button, cx } from "./primitives";
 
@@ -80,7 +80,7 @@ function Body({ ask }: { ask: NonNullable<ReturnType<typeof useRewind.getState>[
         {ask.error && <div className="mt-3 text-small text-err-text">{ask.error}</div>}
       </div>
       <div className="flex items-center gap-2 border-t border-hairline bg-panel/60 px-4 py-3">
-        <span className="min-w-0 flex-1 text-micro text-faint">The files as they are now are kept first: Undo rewind brings them back, not the turns the agent forgot.</span>
+        <span className="min-w-0 flex-1 text-micro text-faint">The files as they are now are kept first. Undo rewind puts back the files this changes, unless you change them again; it doesn't bring back turns the agent forgot.</span>
         <Button variant="ghost" onClick={closeRewind} disabled={ask.busy}>
           Cancel
         </Button>
@@ -143,8 +143,12 @@ function Kept({ files, line }: { files: RewindFile[]; line: string }) {
 /** The turns a rewind took out, folded into one row; unfolded, they read greyed. */
 export function RewoundFold({ item, chatId }: { item: RewoundNotice; chatId: number }) {
   const [open, setOpen] = useState(false);
-  // Only the latest rewind, while its files haven't been brought back.
+  // Only the latest rewind not undone yet, while its files can still come back.
   const canUndo = useRewind((s) => undoable(s.states[chatId]?.rewinds ?? [])?.from === item.ts);
+  const note = useRewind((s) => {
+    const r = s.states[chatId]?.rewinds.find((x) => x.from === item.ts && !x.files_only);
+    return r ? rewindNote(r) : null;
+  });
   return (
     <div className="rounded-[12px] border border-dashed border-line" data-rewound={item.turns}>
       <div className="flex h-[34px] items-center gap-2 pl-3 pr-2 text-small text-dim">
@@ -153,7 +157,7 @@ export function RewoundFold({ item, chatId }: { item: RewoundNotice; chatId: num
         <span className="text-faint">· {clockTime(item.at)}</span>
         <span className="flex-1" />
         {canUndo && (
-          <button type="button" className="rounded-[6px] px-1.5 py-0.5 hover:bg-hover hover:text-fg" title="Puts the files back as they were before the rewind (the conversation stays rewound)" onClick={() => void undoRewind(chatId)} data-rewind-undo>
+          <button type="button" className="rounded-[6px] px-1.5 py-0.5 hover:bg-hover hover:text-fg" title={`${UNDO_TITLE} The conversation stays rewound.`} onClick={() => void undoRewind(chatId)} data-rewind-undo>
             Undo rewind
           </button>
         )}
@@ -162,6 +166,11 @@ export function RewoundFold({ item, chatId }: { item: RewoundNotice; chatId: num
           <IChevron size={11} className={cx("transition-transform duration-200", open && "rotate-90")} />
         </button>
       </div>
+      {note && (
+        <div className="border-t border-dashed border-line px-3 py-1.5 text-small text-dim" data-rewind-note>
+          {note}
+        </div>
+      )}
       {open && (
         <div className="flex flex-col gap-2 border-t border-dashed border-line px-3 py-2.5 opacity-60">
           {item.rewound.map((it) => (

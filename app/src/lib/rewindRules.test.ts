@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { filesOnlyNote, fileWord, foldRewound, planLines, undoable, type RewindFile, type RewindPlan, type Rewound } from "./rewindRules.ts";
+import { filesOnlyNote, fileWord, foldRewound, planLines, rewindNote, undoable, type RewindFile, type RewindPlan, type Rewound } from "./rewindRules.ts";
 import type { ChatItem } from "./chat";
 
 const prompt = (ts: number, text: string): ChatItem => ({ kind: "prompt", key: `p${ts}`, id: `u${ts}`, text, ts });
@@ -44,6 +44,22 @@ test("the agent's note after files only, and what undo can take back", () => {
   assert.match(filesOnlyNote(3, "add the parser"), /before turn 3 \(“add the parser”\)/);
   assert.equal(filesOnlyNote(3, "x".repeat(200)).includes("x".repeat(80)), false);
   assert.equal(undoable([]), null);
-  assert.equal(undoable([rw(1, 2), { ...rw(3, 4), undone: true }]), null);
   assert.equal(undoable([rw(1, 2)])?.from, 1);
+});
+
+test("after two rewinds, Undo takes back the second, then the first", () => {
+  const two = [rw(1, 2), rw(3, 4)];
+  assert.equal(undoable(two)?.to, 4);
+  assert.equal(undoable([rw(1, 2), { ...rw(3, 4), undone: true }])?.to, 2, "the second undone: the first is next");
+  assert.equal(undoable([{ ...rw(1, 2), undone: true }, { ...rw(3, 4), undone: true }]), null);
+  assert.equal(undoable([rw(1, 2), { ...rw(3, 4), before: null }]), null, "never past the latest one not undone");
+});
+
+test("a rewind that isn't simply done says so", () => {
+  assert.equal(rewindNote(rw(1, 2)), null);
+  assert.match(rewindNote({ ...rw(1, 2), interrupted: true })!, /stopped part way\. Undo rewind puts back the files it changed/);
+  assert.match(rewindNote({ ...rw(1, 2), pending: true })!, /still dropping the later turns/);
+  const refused = rewindNote({ ...rw(1, 2), files_only: true, cut_refused: "Codex stopped before it answered" })!;
+  assert.match(refused, /^Only the files went back/);
+  assert.match(refused, /still remembers them/);
 });
