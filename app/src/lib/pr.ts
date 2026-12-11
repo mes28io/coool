@@ -7,7 +7,7 @@ import { create } from "zustand";
 import { isTauri } from "./backend";
 import { useChats } from "./chat";
 import { offerDraft } from "./drafts";
-import { canWake, cleared, fold, isPrUrl, type ChatWatch, type PrDraft, type PrInfo, type ShipState, type WatchEvent } from "./prRules";
+import { canWake, cleared, fold, isPrUrl, type ChatWatch, type PrDraft, type PrInfo, type Seen, type ShipState, type WatchEvent } from "./prRules";
 
 async function call<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
   if (!isTauri) return (await import("./mockPr")).mockCall(cmd, args) as Promise<T>;
@@ -17,9 +17,10 @@ async function call<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
 
 export const prApi = {
   state: (cwd: string, fresh = false) => call<ShipState>("pr_state", { cwd, fresh }),
-  push: (cwd: string, confirmDefault: boolean) => call<{ message: string; remote: string; branch: string; commits: number }>("pr_push", { cwd, confirmDefault }),
+  /** `seen`: what the button or sheet showed; the backend pushes nothing unless the repository is still that. */
+  push: (cwd: string, confirmDefault: boolean, seen: Seen) => call<{ message: string; remote: string; branch: string; commits: number }>("pr_push", { cwd, confirmDefault, seen }),
   draft: (cwd: string, subject: string | null) => call<PrDraft>("pr_draft", { cwd, subject }),
-  create: (a: { cwd: string; chat: number | null; session: string | null; title: string; body: string; draft: boolean }) => call<PrInfo>("pr_create", a),
+  create: (a: { cwd: string; chat: number | null; session: string | null; title: string; body: string; draft: boolean; seen: Seen }) => call<PrInfo>("pr_create", a),
   watch: (chat: number, cwd: string, number: number, session: string | null, auto: boolean | null) => call<void>("pr_watch", { chat, cwd, number, session, auto }),
   unwatch: (chat: number) => call<void>("pr_unwatch", { chat }),
 };

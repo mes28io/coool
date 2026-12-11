@@ -37,8 +37,21 @@ export interface RepoState {
   staged: number;
   remotes: number;
   remote: string | null;
+  /** Where a push to `remote` really goes (its push URL, insteadOf / pushInsteadOf applied). */
   remote_url: string | null;
+  /** How many URLs a push to `remote` goes to (more than one: refused). */
+  push_urls: number;
   github: boolean;
+  /** The commit HEAD is on (full id). */
+  head: string | null;
+  /** The GitHub repository pushed to ("owner/name"). */
+  repo: string | null;
+  /** Where a pull request opens ("owner/name"), its head ("branch" or "owner:branch") and base; null: no PR. */
+  pr_repo: string | null;
+  pr_head: string | null;
+  pr_base: string | null;
+  /** A line for the sheet about where the PR goes. */
+  pr_note: string | null;
   upstream_branch: string | null;
   upstream_known: boolean;
   ahead: number;
@@ -78,6 +91,44 @@ export interface WatchEvent {
   wake: string | null;
   stopped: boolean;
   error: string | null;
+}
+
+/**
+ * What the person saw when they clicked (crates/core/src/pr `Seen`), sent with `pr_push` and `pr_create`: the backend
+ * does nothing unless the repository is still exactly this. `commit`: the commit this click made first (Commit & push),
+ * which must sit right on `head`.
+ */
+export interface Seen {
+  branch: string;
+  head: string | null;
+  commit: string | null;
+  remote: string;
+  url: string | null;
+  dst: string;
+  pr_repo: string | null;
+  pr_head: string | null;
+  pr_base: string | null;
+}
+
+/** The `Seen` for the state the button or sheet shows (the same as the backend's `Seen::of`). */
+export function seenOf(repo: RepoState, commit: string | null = null): Seen {
+  return {
+    branch: repo.branch ?? "",
+    head: repo.head,
+    commit,
+    remote: repo.remote ?? "",
+    url: repo.remote_url,
+    dst: repo.upstream_branch ?? repo.branch ?? "",
+    pr_repo: repo.pr_repo,
+    pr_head: repo.pr_head,
+    pr_base: repo.pr_base,
+  };
+}
+
+/** The sheet's line for where the PR goes: "fix-march into main on you/invoices" (a fork's head with its owner). */
+export function prWhere(repo: Pick<RepoState, "pr_repo" | "pr_head" | "pr_base">): string | null {
+  if (!repo.pr_repo || !repo.pr_head || !repo.pr_base) return null;
+  return `${repo.pr_head} into ${repo.pr_base} on ${repo.pr_repo}`;
 }
 
 export type Step = "commit" | "push" | "create";

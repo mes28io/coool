@@ -9,7 +9,7 @@ import type { Chat } from "../lib/chat";
 import type { Outcome } from "../lib/changesRules";
 import { overlayRef } from "../lib/overlays";
 import { openPr, prApi, refreshShip, tellAgent, useChatPr, usePr } from "../lib/pr";
-import { chip, defaultBranchWarning, needsSheet, shortLabel, steps, type Offer, type PrInfo, type RepoState } from "../lib/prRules";
+import { chip, defaultBranchWarning, needsSheet, prWhere, seenOf, shortLabel, steps, type Offer, type PrInfo, type RepoState } from "../lib/prRules";
 import { IAlert, IArrowUpRight, IClose, IPullRequest } from "./icons";
 import { Button, cx } from "./primitives";
 
@@ -24,8 +24,10 @@ const sessionOf = (chat: Chat | null) => (chat?.sessionId ? `${chat.provider}:${
 export function ShipActions({ cwd, chat, staged, msg, readOnly, commit, onDone }: { cwd: string; chat: Chat | null; staged: number; msg: string; readOnly: boolean; commit: () => Promise<Outcome>; onDone: (d: Done) => void }) {
   const ship = usePr((s) => s.ship[cwd]);
   const [busy, setBusy] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState<Offer | null>(null);
-  const [sheet, setSheet] = useState<Offer | null>(null);
+  // What the confirmation and the sheet show is the state at the click that opened them (a refresh meanwhile doesn't
+  // change it): it goes to the backend with the final click, which refuses if the repository is no longer that.
+  const [confirm, setConfirm] = useState<{ offer: Offer; repo: RepoState } | null>(null);
+  const [sheet, setSheet] = useState<{ offer: Offer; repo: RepoState } | null>(null);
   useEffect(() => {
     void refreshShip(cwd);
   }, [cwd, staged]);
@@ -34,9 +36,11 @@ export function ShipActions({ cwd, chat, staged, msg, readOnly, commit, onDone }
   const offers = ship.offers.filter((o) => (staged > 0 ? o.kind === "commit_push" || o.kind === "commit_push_pr" : o.kind === "push" || o.kind === "open_pr"));
   if (!offers.length) return null;
 
-  const run = async (o: Offer, confirmed: boolean, text?: { title: string; body: string; draft: boolean }) => {
-    const plan = steps(o.kind, repo.ahead);
+  /** Runs an offer's steps as `shown` showed them (the backend reads the repository again and refuses anything else). */
+  const run = async (o: Offer, shown: RepoState, confirmed: boolean, text?: { title: string; body: string; draft: boolean }) => {
+    const plan = steps(o.kind, shown.ahead);
     const said: string[] = [];
+    let seen = seenOf(shown);
     try {
       for (const s of plan) {
         if (s === "commit") {
@@ -44,12 +48,15 @@ export function ShipActions({ cwd, chat, staged, msg, readOnly, commit, onDone }
           const c = await commit();
           if (!c.ok) throw new Error(c.message || "The commit didn't go through");
           said.push(c.message);
+          // The push takes this commit only right on top of the one shown.
+          if (!c.commit) throw new Error("The commit didn't say its id, so nothing was pushed");
+          seen = seenOf(shown, c.commit);
         } else if (s === "push") {
           setBusy("Pushing…");
-          said.push((await prApi.push(cwd, confirmed)).message);
+          said.push((await prApi.push(cwd, confirmed, seen)).message);
         } else {
           setBusy("Opening the pull request…");
-          const pr = await prApi.create({ cwd, chat: chat?.id ?? null, session: sessionOf(chat), title: text!.title, body: text!.body, draft: text!.draft });
+          const pr = await prApi.create({ cwd, chat: chat?.id ?? null, session: sessionOf(chat), title: text!.title, body: text!.body, draft: text!.draft, seen });
           said.push(`Opened ${pr.draft ? "draft " : ""}pull request #${pr.number}`);
         }
       }
@@ -65,9 +72,9 @@ export function ShipActions({ cwd, chat, staged, msg, readOnly, commit, onDone }
   };
 
   const click = (o: Offer) => {
-    if (o.confirm_default) return setConfirm(o);
-    if (needsSheet(o.kind)) return setSheet(o);
-    void run(o, false);
+    if (o.confirm_default) return setConfirm({ offer: o, repo });
+    if (needsSheet(o.kind)) return setSheet({ offer: o, repo });
+    void run(o, repo, false);
   };
   const needsMsg = (o: Offer) => staged > 0 && !msg.trim() && (o.kind === "commit_push" || o.kind === "commit_push_pr");
 
@@ -80,15 +87,15 @@ export function ShipActions({ cwd, chat, staged, msg, readOnly, commit, onDone }
               <div className="flex gap-2">
                 <IAlert size={14} className="mt-px shrink-0 text-needs-text" />
                 <span className="text-fg">
-                  <span className="font-medium">Push to the default branch?</span> {defaultBranchWarning(repo)}
+                  <span className="font-medium">Push to the default branch?</span> {defaultBranchWarning(confirm.repo)}
                 </span>
               </div>
               <div className="mt-2 flex justify-end gap-1.5">
                 <Button variant="ghost" className="h-[26px] px-2 text-small" onClick={() => setConfirm(null)}>
                   Cancel
                 </Button>
-                <Button variant="danger" className="h-[26px] px-2 text-small" onClick={() => (setConfirm(null), void run(confirm, true))} data-ship-confirm-go>
-                  Yes, push to {repo.remote}/{repo.upstream_branch ?? repo.branch}
+                <Button variant="danger" className="h-[26px] px-2 text-small" onClick={() => (setConfirm(null), void run(confirm.offer, confirm.repo, true))} data-ship-confirm-go>
+                  Yes, push to {confirm.repo.remote}/{confirm.repo.upstream_branch ?? confirm.repo.branch}
                 </Button>
               </div>
             </div>
@@ -115,7 +122,7 @@ export function ShipActions({ cwd, chat, staged, msg, readOnly, commit, onDone }
       <div className="mt-1 truncate text-small text-faint" title={offers.map((o) => o.why ?? o.label).join("\n")} data-ship-line>
         {offers.find((o) => o.why)?.why ?? offers[0].label}
       </div>
-      {sheet && <PrSheet cwd={cwd} offer={sheet} repo={repo} staged={staged} msg={msg} onClose={() => setSheet(null)} onSend={(t) => run(sheet, false, t)} />}
+      {sheet && <PrSheet cwd={cwd} offer={sheet.offer} repo={sheet.repo} staged={staged} msg={msg} onClose={() => setSheet(null)} onSend={(t) => run(sheet.offer, sheet.repo, false, t)} />}
     </div>
   );
 }
@@ -142,7 +149,8 @@ function PrSheet({ cwd, offer, repo, staged, msg, onClose, onSend }: { cwd: stri
   }, [cwd, staged, msg]);
   const plan = steps(offer.kind, repo.ahead);
   const dst = `${repo.remote}/${repo.upstream_branch ?? repo.branch}`;
-  const lines = plan.map((s) => (s === "commit" ? `Commit ${staged} staged ${staged === 1 ? "file" : "files"}` : s === "push" ? `Push ${staged > 0 ? "the new commit" : repo.ahead === 1 ? "1 commit" : `${repo.ahead} commits`} to ${dst}${repo.upstream_branch ? "" : " (new branch, set as its upstream)"}` : `Open a ${draft ? "draft " : ""}pull request into ${repo.default_branch ?? "main"} on GitHub`));
+  const where = prWhere(repo);
+  const lines = plan.map((s) => (s === "commit" ? `Commit ${staged} staged ${staged === 1 ? "file" : "files"}` : s === "push" ? `Push ${staged > 0 ? "the new commit" : repo.ahead === 1 ? "1 commit" : `${repo.ahead} commits`} to ${dst}${repo.upstream_branch ? "" : " (new branch, set as its upstream)"}` : `Open a ${draft ? "draft " : ""}pull request${where ? `: ${where}` : " on GitHub"}`));
   const send = async () => {
     if (!title.trim() || sending) return;
     setSending(true);
@@ -168,9 +176,18 @@ function PrSheet({ cwd, offer, repo, staged, msg, onClose, onSend }: { cwd: stri
           <div className="flex items-center gap-2 text-title font-semibold tracking-[-0.01em]">
             <IPullRequest size={16} className="text-dim" /> Open a pull request
           </div>
-          <div className="mt-1 text-small text-dim">
-            <span className="font-mono text-mono-small text-fg">{repo.upstream_branch ?? repo.branch}</span> into <span className="font-mono text-mono-small text-fg">{repo.default_branch ?? "main"}</span> on {repo.remote_url?.replace(/^git@github\.com:|^https:\/\/github\.com\//, "").replace(/\.git$/, "") ?? repo.remote}
+          <div className="mt-1 text-small text-dim" data-pr-where>
+            <span className="font-mono text-mono-small text-fg">{repo.pr_head ?? repo.upstream_branch ?? repo.branch}</span> into <span className="font-mono text-mono-small text-fg">{repo.pr_base ?? "?"}</span> on{" "}
+            <span className="font-mono text-mono-small text-fg" data-pr-repo>
+              {repo.pr_repo ?? "?"}
+            </span>
+            {repo.head && <span className="text-faint"> · at {repo.head.slice(0, 7)}</span>}
           </div>
+          {repo.pr_note && (
+            <div className="mt-0.5 text-small text-faint" data-pr-note>
+              {repo.pr_note}
+            </div>
+          )}
           <ol className="mt-2.5 space-y-0.5 text-small text-dim" data-pr-steps>
             {lines.map((l, i) => (
               <li key={i} className="flex gap-2">

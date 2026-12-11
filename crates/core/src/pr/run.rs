@@ -30,11 +30,19 @@ pub struct Out {
 
 /// Runs `program args…` in `dir` with `env` added, killing it after `limit`. Err: it couldn't start, or ran over.
 pub fn exec(program: &str, dir: &Path, args: &[String], env: &[(&str, &str)], limit: Duration) -> Result<Out> {
+    exec_env(program, dir, args, env, &[], limit)
+}
+
+/// [`exec`], with `unset` taken out of the environment.
+fn exec_env(program: &str, dir: &Path, args: &[String], env: &[(&str, &str)], unset: &[&str], limit: Duration) -> Result<Out> {
     if crate::project::in_engine_data(dir) {
         bail!("coool doesn't run {program} inside a 3D engine's data folder (.davids)");
     }
     let mut c = Command::new(program);
     c.args(args).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    for k in unset {
+        c.env_remove(k);
+    }
     for (k, v) in env {
         c.env(k, v);
     }
@@ -84,9 +92,24 @@ fn git_ok(dir: &Path, args: &[&str]) -> Option<String> {
     git(dir, args, READ_LIMIT).ok().filter(|o| o.ok).map(|o| o.stdout.trim().to_string())
 }
 
-/// gh in `dir`, with its prompts, colours and update notice off.
+#[cfg(test)]
+thread_local! {
+    /// Tests: a fake gh (a script) in place of the real one, for this thread only.
+    pub(crate) static FAKE_GH: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+fn gh_program() -> String {
+    #[cfg(test)]
+    if let Some(p) = FAKE_GH.with(|f| f.borrow().clone()) {
+        return p.to_string_lossy().into_owned();
+    }
+    "gh".into()
+}
+
+/// gh in `dir`, with its prompts, colours and update notice off, and no `GH_REPO` / `GH_HOST` from the environment
+/// (the repository is always named with `--repo`).
 pub fn gh(dir: &Path, args: &[String], limit: Duration) -> Result<Out> {
-    exec("gh", dir, args, &[("GH_PROMPT_DISABLED", "1"), ("GH_NO_UPDATE_NOTIFIER", "1"), ("GH_SPINNER_DISABLED", "1"), ("NO_COLOR", "1"), ("CLICOLOR", "0"), ("GIT_TERMINAL_PROMPT", "0")], limit)
+    exec_env(&gh_program(), dir, args, &[("GH_PROMPT_DISABLED", "1"), ("GH_NO_UPDATE_NOTIFIER", "1"), ("GH_SPINNER_DISABLED", "1"), ("NO_COLOR", "1"), ("CLICOLOR", "0"), ("GIT_TERMINAL_PROMPT", "0")], &["GH_REPO", "GH_HOST"], limit)
 }
 
 /// The repository `dir` is in, as the ship actions see it (local reads only: no fetch, no network). `gh` and `pr` are
@@ -99,6 +122,7 @@ pub fn read_state(dir: &Path) -> Result<RepoState> {
     let r = Path::new(&root);
     let mut st = RepoState { root: root.clone(), busy: crate::changes::git::busy_state(&gd), ..Default::default() };
     st.branch = git_ok(r, &["symbolic-ref", "--short", "-q", "HEAD"]).filter(|b| !b.is_empty());
+    st.head = git_ok(r, &["rev-parse", "--verify", "-q", "HEAD^{commit}"]).filter(|h| !h.is_empty());
     st.staged = git_ok(r, &["diff", "--cached", "--name-only", "-z"]).map(|o| o.split('\0').filter(|p| !p.is_empty()).count() as u32).unwrap_or(0);
     let remotes: Vec<String> = git_ok(r, &["remote"]).map(|o| o.lines().map(str::to_string).filter(|x| !x.is_empty() && !x.starts_with('-')).collect()).unwrap_or_default();
     if let Some(b) = &st.branch {
@@ -119,11 +143,39 @@ pub fn read_state(dir: &Path) -> Result<RepoState> {
         st.remote = super::pick_remote(&remotes);
     }
     if let Some(rm) = st.remote.clone() {
-        st.remote_url = git_ok(r, &["remote", "get-url", "--", &rm]);
+        // Where a push really goes: every push URL (pushurl, else url; insteadOf / pushInsteadOf applied).
+        let urls: Vec<String> = git_ok(r, &["remote", "get-url", "--push", "--all", "--", &rm]).map(|o| o.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()).unwrap_or_default();
+        st.push_urls = urls.len() as u32;
+        st.remote_url = urls.first().cloned();
         st.github = st.remote_url.as_deref().is_some_and(super::is_github_url);
-        st.default_branch = git_ok(r, &["symbolic-ref", "--short", "-q", &format!("refs/remotes/{rm}/HEAD")])
-            .and_then(|d| d.strip_prefix(&format!("{rm}/")).map(str::to_string))
-            .or_else(|| ["main", "master"].into_iter().find(|b| git_ok(r, &["rev-parse", "--verify", "-q", &format!("refs/remotes/{rm}/{b}")]).is_some()).map(str::to_string));
+        st.repo = st.remote_url.as_deref().and_then(super::github_repo);
+        st.default_branch = default_branch_of(r, &rm);
+        // Where a PR opens: the repository `gh repo set-default` chose (`remote.<r>.gh-resolved`: "base" on that remote,
+        // or an "owner/name"), else the one pushed to. Several choices: none (refused, not guessed).
+        let resolved: Vec<(String, String)> = git_ok(r, &["config", "--get-regexp", r"^remote\..*\.gh-resolved$"])
+            .map(|o| o.lines().filter_map(|l| l.split_once(' ')).filter_map(|(k, v)| Some((k.strip_prefix("remote.")?.strip_suffix(".gh-resolved")?.to_string(), v.trim().to_string()))).collect())
+            .unwrap_or_default();
+        let target: Option<(Option<String>, Option<String>)> = match &resolved[..] {
+            [] => Some((Some(rm.clone()), st.repo.clone())),
+            [(name, v)] if v == "base" && remotes.contains(name) => Some((Some(name.clone()), git_ok(r, &["remote", "get-url", "--", name]).as_deref().and_then(super::github_repo))),
+            [(_, v)] => super::repo_name(v).map(|n| (remotes.iter().find(|x| git_ok(r, &["remote", "get-url", "--", x]).as_deref().and_then(super::github_repo).is_some_and(|g| g.eq_ignore_ascii_case(&n))).cloned(), Some(n))),
+            _ => None,
+        };
+        let branch = st.push_branch().map(str::to_string);
+        if let (Some((target_remote, Some(target_repo))), Some(b)) = (target, branch) {
+            if let Some((repo, head)) = super::pr_target(st.repo.as_deref(), Some(&target_repo), &b) {
+                st.pr_base = match target_remote.as_deref() {
+                    Some(t) if t != rm => default_branch_of(r, t),
+                    _ => st.default_branch.clone(),
+                };
+                st.pr_note = (repo.eq_ignore_ascii_case(st.repo.as_deref().unwrap_or("")) && resolved.is_empty())
+                    .then(|| remotes.iter().filter(|x| **x != rm).filter_map(|x| git_ok(r, &["remote", "get-url", "--", x]).as_deref().and_then(super::github_repo)).find(|g| !g.eq_ignore_ascii_case(&repo)))
+                    .flatten()
+                    .map(|other| format!("To open it in {other} instead, run gh repo set-default {other} in this folder."));
+                st.pr_repo = Some(repo);
+                st.pr_head = Some(head);
+            }
+        }
         if st.branch.is_some() {
             let tracked = st.upstream_branch.as_ref().map(|ub| format!("refs/remotes/{rm}/{ub}")).filter(|x| git_ok(r, &["rev-parse", "--verify", "-q", x]).is_some());
             st.upstream_known = tracked.is_some();
@@ -140,6 +192,56 @@ pub fn read_state(dir: &Path) -> Result<RepoState> {
         }
     }
     Ok(st)
+}
+
+/// A remote's default branch: `refs/remotes/<rm>/HEAD`, else `main` / `master` when the remote has one.
+fn default_branch_of(r: &Path, rm: &str) -> Option<String> {
+    git_ok(r, &["symbolic-ref", "--short", "-q", &format!("refs/remotes/{rm}/HEAD")])
+        .and_then(|d| d.strip_prefix(&format!("{rm}/")).map(str::to_string))
+        .or_else(|| ["main", "master"].into_iter().find(|b| git_ok(r, &["rev-parse", "--verify", "-q", &format!("refs/remotes/{rm}/{b}")]).is_some()).map(str::to_string))
+}
+
+/// A commit id the page sent back, as git's full id (None: not a plain id, or not a commit here).
+fn commit_id(r: &Path, id: &str) -> Option<String> {
+    if !(4..=64).contains(&id.len()) || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    git_ok(r, &["rev-parse", "--verify", "-q", &format!("{id}^{{commit}}")]).filter(|x| !x.is_empty())
+}
+
+/// Err (the sentence the person reads) unless the repository is still exactly what `seen` says the person saw: the
+/// same branch, remote, push URL and remote branch ([`super::seen_mismatch`]; for a PR also its repository, head and
+/// base), and HEAD on the commit they saw, or, after the click's own commit, on that commit with the seen one as its
+/// parent (so no commit made meanwhile goes with it).
+pub fn check_seen(st: &RepoState, seen: &super::Seen, pr: bool) -> std::result::Result<(), String> {
+    if let Some(m) = super::seen_mismatch(st, seen, pr) {
+        return Err(m);
+    }
+    let r = Path::new(&st.root);
+    let short = |h: Option<&str>| h.map(|h| h.chars().take(10).collect::<String>()).unwrap_or_else(|| "no commit".into());
+    let now = st.head.as_deref();
+    let resolve = |h: &Option<String>| -> std::result::Result<Option<String>, String> {
+        match h {
+            None => Ok(None),
+            Some(h) => commit_id(r, h).map(Some).ok_or_else(|| format!("Nothing was sent: the commit you saw ({}) isn't in this repository any more. Look at the offer again.", short(Some(h)))),
+        }
+    };
+    let saw = resolve(&seen.head)?;
+    match &seen.commit {
+        None if saw.as_deref() == now => Ok(()),
+        None => Err(super::changed_commit(&short(saw.as_deref()), &short(now))),
+        Some(c) => {
+            let made = resolve(&Some(c.clone()))?;
+            if made.as_deref() != now {
+                return Err(super::changed_commit(&short(made.as_deref()), &short(now)));
+            }
+            let parent = git_ok(r, &["rev-parse", "--verify", "-q", "HEAD^1"]).filter(|x| !x.is_empty());
+            if parent != saw {
+                return Err(format!("Nothing was sent: the commit just made sits on {}, not on {} as when you looked (a commit came in between). Look at the offer again.", short(parent.as_deref()), short(saw.as_deref())));
+            }
+            Ok(())
+        }
+    }
 }
 
 /// Commit subjects (oldest first) and changed files of the branch since the default branch on the remote (or the
@@ -178,6 +280,19 @@ pub fn push(root: &Path, plan: &PushPlan) -> Result<String> {
     Ok(o.stderr)
 }
 
+/// The push behind a click (`pr_push`): the repository read again, refused unless it is still what the person saw
+/// ([`check_seen`]), then planned ([`super::push_plan`]) and pushed. Err: the sentence the person reads.
+pub fn push_seen(dir: &Path, seen: &super::Seen, confirmed_default: bool) -> std::result::Result<(RepoState, PushPlan), String> {
+    let s = read_state(dir).map_err(|e| e.to_string())?;
+    check_seen(&s, seen, false)?;
+    let plan = super::push_plan(&s, confirmed_default)?;
+    if plan.commits == 0 && !plan.set_upstream {
+        return Err(format!("Nothing to push: {}/{} already has this branch's commits", plan.remote, plan.dst));
+    }
+    push(Path::new(&s.root), &plan).map_err(|e| e.to_string())?;
+    Ok((s, plan))
+}
+
 /// Whether gh is there and signed in to github.com (`gh --version`, `gh auth status --hostname github.com`: reads).
 pub fn gh_status(dir: &Path) -> Gh {
     match gh(dir, &s(&["--version"]), Duration::from_secs(10)) {
@@ -195,35 +310,38 @@ pub fn gh_status(dir: &Path) -> Gh {
 /// The JSON fields read for a PR (one `gh pr view`).
 pub const VIEW_FIELDS: &str = "number,url,state,isDraft,title,headRefName,baseRefName,mergeable,statusCheckRollup,reviews,comments";
 
-/// The open PR whose head is `branch` (`gh pr list --head`, then `gh pr view <number>`), None when there is none.
-pub fn pr_for_branch(root: &Path, branch: &str) -> Result<Option<PrInfo>> {
-    let o = gh(root, &[s(&["pr", "list", "--state", "open", "--limit", "1", "--json", "number"]), vec![format!("--head={branch}")]].concat(), GH_LIMIT)?;
+/// The open PR in `repo` ("owner/name") whose head is `head_owner`'s `branch` (`gh pr list --repo … --head`, which
+/// matches the branch name only, so the owner is checked here; then `gh pr view <number>`), None when there is none.
+pub fn pr_for_branch(root: &Path, repo: &str, head_owner: &str, branch: &str) -> Result<Option<PrInfo>> {
+    let o = gh(root, &[s(&["pr", "list"]), vec![super::repo_arg(repo)], s(&["--state", "open", "--limit", "30", "--json", "number,headRefName,headRepositoryOwner"]), vec![format!("--head={branch}")]].concat(), GH_LIMIT)?;
     if !o.ok {
         bail!("{}", super::gh_error(&o.stderr));
     }
     let v: serde_json::Value = serde_json::from_str(o.stdout.trim()).context("gh pr list: unexpected output")?;
-    let Some(n) = v.as_array().and_then(|a| a.first()).and_then(|p| p["number"].as_u64()) else { return Ok(None) };
-    pr_view(root, n).map(Some)
+    let mine = |p: &&serde_json::Value| p["headRefName"].as_str() == Some(branch) && p["headRepositoryOwner"]["login"].as_str().is_some_and(|l| l.eq_ignore_ascii_case(head_owner));
+    let Some(n) = v.as_array().and_then(|a| a.iter().find(mine)).and_then(|p| p["number"].as_u64()) else { return Ok(None) };
+    pr_view(root, repo, n).map(Some)
 }
 
-/// `gh pr view <number> --json …` (the watcher's read).
-pub fn pr_view(root: &Path, number: u64) -> Result<PrInfo> {
-    let o = gh(root, &[s(&["pr", "view"]), vec![number.to_string()], s(&["--json", VIEW_FIELDS])].concat(), GH_LIMIT)?;
+/// `gh pr view <number> --repo … --json …` (the watcher's read).
+pub fn pr_view(root: &Path, repo: &str, number: u64) -> Result<PrInfo> {
+    let o = gh(root, &[s(&["pr", "view"]), vec![number.to_string(), super::repo_arg(repo)], s(&["--json", VIEW_FIELDS])].concat(), GH_LIMIT)?;
     if !o.ok {
         bail!("{}", super::gh_error(&o.stderr));
     }
     super::parse_view(&o.stdout)
 }
 
-/// `gh pr create --base=… --head=… --title=… --body-file=<temp file> [--draft]`: the body goes through a file of its
-/// own (removed afterwards), the title as one `--title=` argument, nothing through a shell. Returns the PR's URL.
-pub fn pr_create(root: &Path, base: &str, head: &str, title: &str, body: &str, draft: bool) -> Result<String> {
+/// `gh pr create --repo=github.com/<owner/name> --base=… --head=… --title=… --body-file=<temp file> [--draft]`: the
+/// repository named (never gh's own pick), the body through a file of its own (removed afterwards), the title as one
+/// `--title=` argument, nothing through a shell. Returns the PR's URL.
+pub fn pr_create(root: &Path, repo: &str, base: &str, head: &str, title: &str, body: &str, draft: bool) -> Result<String> {
     let dir = std::env::temp_dir().join(format!("coool-pr-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
     std::fs::create_dir_all(&dir)?;
     let file = dir.join("body.md");
     let res = (|| {
         std::fs::write(&file, body)?;
-        let args = super::create_args(base, head, title, &file.to_string_lossy(), draft);
+        let args = super::create_args(repo, base, head, title, &file.to_string_lossy(), draft);
         let o = gh(root, &args, CREATE_LIMIT)?;
         if !o.ok {
             bail!("{}", super::gh_error(&o.stderr));
