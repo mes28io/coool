@@ -445,10 +445,17 @@ def helper_ask_lead_turn(prompt, start):
 
 def helper_ask_turn(prompt, start):
     """The helper-ask self-test, the helper (its brief says "renders helper demo"): asks for a harmless copy from this
-    chat's own tool results (coool's judge answers it: allowed once, with the command re-quoted), then for an
-    `rm -rf` inside the project (asked of the person). Each allowed command runs, as coool returned it, in bash."""
+    chat's own tool results (coool's judge answers it: allowed once, the command replaced by a call of coool's file
+    helper, `coool --coool-safe-fs cp ...`), then for an `rm -rf` inside the project (asked of the person). Each
+    allowed command runs, as coool returned it, in bash."""
+    import pwd
+    import re
     import subprocess
-    shot = TRANSCRIPT.parent / SID / "tool-results" / "render-1.png"
+    # Claude Code's folder for this session's tool results (project key: every other character as `-`), under the
+    # account's own home: coool's judge and file helper take the home folder from the user database, never $HOME (the
+    # e2e's HOME is a throwaway one). helperask-e2e.sh removes this project's folder there afterwards.
+    account = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    shot = account / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(CWD)) / SID / "tool-results" / "render-1.png"
     shot.parent.mkdir(parents=True, exist_ok=True)
     shot.write_bytes(bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000"))
     (CWD / "renders" / "old").mkdir(parents=True, exist_ok=True)
@@ -469,7 +476,7 @@ def helper_ask_turn(prompt, start):
         return ran, r.returncode
 
     text("Copying the latest render into renders/.")
-    copied = bash(f"cd {CWD} && mkdir -p renders && cp {shot} renders/hero.png", "Copy the latest render into renders/")
+    copied = bash(f"cd {CWD} && cp {shot} renders/hero.png", "Copy the latest render into renders/")
     text("Clearing the old renders.")
     removed = bash(f"cd {CWD} && rm -rf renders/old", "Remove the old renders")
     files = sorted(p.name for p in (CWD / "renders").iterdir()) if (CWD / "renders").exists() else []

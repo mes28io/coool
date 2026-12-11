@@ -1,8 +1,9 @@
 #!/bin/sh
 # A helper that needs the person, end to end in the real app (app/src/selftestHelperAsk.ts), with the stand-in CLI
 # (no model, no network, no account): claude from app/scripts/readme-shots. The lead (Accept edits, Ladder on) spawns
-# a Claude helper; coool's judge allows the helper's harmless copy, its `rm -rf` waits for the person, the lead's
-# `wait` comes back with needs_you, and Allow once on the card under the lead's wait answers it.
+# a Claude helper; coool's judge allows the helper's harmless copy (run by coool's own file helper,
+# `coool --coool-safe-fs cp`), its `rm -rf` waits for the person, the lead's `wait` comes back with needs_you, and
+# Allow once on the card under the lead's wait answers it.
 #
 #   COOOL_BIN=<debug build with the current frontend> sh app/scripts/helperask-e2e.sh
 #
@@ -28,6 +29,12 @@ cp "$HERE/readme-shots/standin-claude.py" "$ROOT/bin/claude"
 cp "$HERE/readme-shots/standin-codex.py" "$ROOT/bin/codex"
 chmod +x "$ROOT/bin/"*
 cp "$BIN" "$ROOT/app/$NAME"
+# The helper's tool results go under the account's own ~/.claude (coool's judge and file helper take the home folder
+# from the user database, never $HOME): this run's project folder there is removed at the end.
+RH=$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory | awk '{print $2}')
+KEY=$(printf %s "$W" | sed 's/[^A-Za-z0-9]/-/g')
+case "$KEY" in -private-tmp-coool-helperask-*|-tmp-coool-helperask-*) ;; *) echo "unexpected project key $KEY"; exit 1 ;; esac
+trap 'rm -rf "$RH/.claude/projects/$KEY"' EXIT
 env -i HOME="$H" PATH=/usr/bin:/bin git -C "$W" init -q -b main
 echo "# repo" > "$W/README.md"
 
