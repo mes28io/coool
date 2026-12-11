@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appendRows, badgeHue, badgeInitials, historyNeeded, mergeRecent, recentCut, reuseRows, shortAge, shortPath, stampOrder, workingFor, workingOrder, type Stamp } from "./sidebarRules.ts";
+import { appendRows, badgeHue, badgeInitials, hiddenFromRecent, historyNeeded, isScratchPath, mergeRecent, recentCut, reuseRows, shortAge, shortPath, stampOrder, workingFor, workingOrder, type Stamp } from "./sidebarRules.ts";
 
 const NOW = 1_800_000_000_000;
 const MIN = 60_000;
@@ -133,4 +133,24 @@ test("shortPath: the last two folders, home as ~", () => {
   assert.equal(shortPath("/Users/me", "/Users/me"), "~");
   assert.equal(shortPath("/tmp", ""), "/tmp");
   assert.equal(shortPath("/Users/me/code/coool/.claude/worktrees/agent-7a1f", "/Users/me"), "worktrees/agent-7a1f");
+});
+
+test("isScratchPath: temporary locations only, whole path parts", () => {
+  for (const p of ["/tmp/coool-real-cxrevert", "/private/tmp/x/y", "/tmp", "/var/folders/ab/c/T/x", "/private/var/folders/ab/c", "/tmp/"]) assert.ok(isScratchPath(p), p);
+  for (const p of ["/Users/me/tmp", "/tmpfoo/x", "/Users/me/proj", "/var/log", "", "/"]) assert.ok(!isScratchPath(p), p);
+  assert.ok(isScratchPath("/mnt/scratch/a", "/mnt/scratch/"));
+  assert.ok(!isScratchPath("/mnt/scratchy", "/mnt/scratch"));
+});
+
+test("mergeRecent: History rows in temporary or gone folders are left out; store sessions never are", () => {
+  const store = [{ key: "claude:open", at: NOW, s: "O" }];
+  const hist = [
+    row("claude:tmp", NOW - MIN, { cwd: "/private/tmp/coool-real-cxrevert" }),
+    row("claude:gone", NOW - 2 * MIN, { missing: true }),
+    row("claude:ok", NOW - 3 * MIN),
+  ];
+  assert.deepEqual(mergeRecent(store, hist, new Set()).map((e) => e.key), ["claude:open", "claude:ok"]);
+  // The same session open in the store stays, wherever its folder is.
+  assert.deepEqual(mergeRecent([{ key: "claude:tmp", at: NOW, s: "T" }], hist, new Set(["claude:tmp"])).map((e) => e.key), ["claude:tmp", "claude:gone", "claude:ok"].filter((k) => k !== "claude:gone"));
+  assert.ok(hiddenFromRecent({ cwd: "/w", missing: true }) && !hiddenFromRecent({ cwd: "/w", missing: false }));
 });

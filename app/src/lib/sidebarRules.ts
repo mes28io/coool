@@ -28,18 +28,34 @@ export function stampOrder(prev: ReadonlyMap<string, Stamp>, items: { key: strin
   return out;
 }
 
+const SCRATCH = ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"];
+
+/** A folder under a temporary location (`/tmp`, `/private/tmp`, `/var/folders`, `/private/var/folders`, or `tmpDir`, the OS temp dir if given). */
+export function isScratchPath(cwd: string, tmpDir = ""): boolean {
+  const p = cwd.replace(/\/+/g, "/").replace(/(.)\/$/, "$1");
+  const t = tmpDir.replace(/\/+/g, "/").replace(/(.)\/$/, "$1");
+  return [...SCRATCH, ...(t.length > 1 ? [t] : [])].some((r) => p === r || p.startsWith(`${r}/`));
+}
+
+/** A past session Recent leaves out: its folder is temporary (a test's or helper's scratch) or no longer there. Only listing, nothing is deleted. */
+export function hiddenFromRecent(r: { cwd: string; missing: boolean }): boolean {
+  return r.missing || isScratchPath(r.cwd);
+}
+
 export type Entry<S, H> = { key: string; at: number } & ({ from: "store"; s: S } | { from: "history"; r: H });
 
 /**
  * One list, newest first: the store's sessions and History's rows, a History row dropped when the store knows its
  * session (`known`: every session key the store has, hidden ones too, so a run the sidebar hides does not come back
- * through History). Ties keep a fixed order (by key).
+ * through History). A History row in a temporary folder or whose folder is gone is left out (store sessions never are:
+ * an open chat stays). Ties keep a fixed order (by key).
  */
-export function mergeRecent<S, H extends { key: string; last_ms: number }>(store: { key: string; at: number; s: S }[], history: H[], known: ReadonlySet<string>): Entry<S, H>[] {
+export function mergeRecent<S, H extends { key: string; last_ms: number; cwd?: string; missing?: boolean }>(store: { key: string; at: number; s: S }[], history: H[], known: ReadonlySet<string>): Entry<S, H>[] {
   const out: Entry<S, H>[] = store.map((x) => ({ key: x.key, at: x.at, from: "store" as const, s: x.s }));
   const seen = new Set(out.map((e) => e.key));
   for (const r of history) {
     if (known.has(r.key) || seen.has(r.key)) continue;
+    if (hiddenFromRecent({ cwd: r.cwd ?? "", missing: !!r.missing })) continue;
     seen.add(r.key);
     out.push({ key: r.key, at: r.last_ms, from: "history", r });
   }

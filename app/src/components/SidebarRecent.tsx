@@ -16,7 +16,7 @@ import { openHistoryRow, type HistoryRow } from "../lib/history";
 import { attention, sameAttention, useChatDigest, useUnseen, type Attention, type ChatDigest } from "../lib/live";
 import { historyMenu } from "../lib/menus/misc";
 import { countRender } from "../lib/perfCount";
-import { appendRows, badgeHue, badgeInitials, historyNeeded, mergeRecent, RECENT_PAGE, recentCut, reuseRows, shortAge, shortPath, stampOrder, workingFor, workingOrder, type Entry, type Stamp } from "../lib/sidebarRules";
+import { appendRows, badgeHue, badgeInitials, hiddenFromRecent, historyNeeded, mergeRecent, RECENT_PAGE, recentCut, reuseRows, shortAge, shortPath, stampOrder, workingFor, workingOrder, type Entry, type Stamp } from "../lib/sidebarRules";
 import { useMoveKeys, useStableOrder } from "../lib/stable";
 import type { ChatInfo, Provider, PtyInfo, Session } from "../lib/types";
 import { sessionKey } from "../lib/types";
@@ -166,7 +166,7 @@ function useHistoryTail(known: Set<string>, want: number, open: boolean) {
     return () => clearTimeout(t);
   }, [open, endedSig, refresh]);
 
-  const unknown = useMemo(() => st.rows.filter((r) => !known.has(r.key)).length, [st.rows, known]);
+  const unknown = useMemo(() => st.rows.filter((r) => !known.has(r.key) && !hiddenFromRecent(r)).length, [st.rows, known]);
   const more = st.total < 0 || st.rows.length < st.total;
   useEffect(() => {
     if (!open || busy.current || unknown >= want || !more || st.total < 0) return;
