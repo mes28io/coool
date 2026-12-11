@@ -12,7 +12,7 @@
 //! [`claude`] / [`codex`]. No async runtime: one reader, one stderr, one writer
 //! and one waiter thread per chat, like [`crate::pty`].
 
-mod acp;
+pub(crate) mod acp;
 mod claude;
 mod codex;
 pub mod judge;
@@ -556,14 +556,14 @@ pub(crate) trait Backend: Send {
     fn edits_free(&self) -> bool {
         false
     }
-    /// The shell command a pending permission request would run, for the judge; None: not a shell request the
-    /// backend can describe exactly.
-    fn shell_request(&self, _request_id: &str) -> Option<ShellAsk> {
+    /// The shell command a pending permission request would run, for the judge; None: not a shell request whose
+    /// command the backend can replace with the judge's (only Claude Code's Bash, through `updatedInput`).
+    fn shell_request(&self, _request_id: &str) -> Option<String> {
         None
     }
-    /// Allow a request once because the judge found it harmless, running `command` in its place when given.
-    fn allow_judged(&mut self, request_id: &str, _command: Option<&str>, o: &mut Out) -> Result<()> {
-        self.respond_permission(request_id, true, false, o)
+    /// Allow a request once because the judge found it harmless, running `command` (the judge's copy) in its place.
+    fn allow_judged(&mut self, request_id: &str, _command: &str, _o: &mut Out) -> Result<()> {
+        bail!("{request_id}: this agent's commands can't be replaced")
     }
     /// Answers to a `question` request, one list per question, in order.
     fn respond_question(&mut self, request_id: &str, _answers: &[Vec<String>], _o: &mut Out) -> Result<()> {
@@ -571,15 +571,6 @@ pub(crate) trait Backend: Send {
     }
     /// The process is gone: settle whatever was in flight.
     fn on_exit(&mut self, o: &mut Out);
-}
-
-/// A shell request as the judge reads it (see [`Backend::shell_request`]).
-pub(crate) struct ShellAsk {
-    pub command: String,
-    /// The folder it runs in, when the request says (Codex); None: unknown (Claude Code's shell keeps its own).
-    pub cwd: Option<String>,
-    /// The answer can replace the command (Claude Code's `updatedInput`): the judge's re-quoted copy runs.
-    pub rewrite: bool,
 }
 
 /// The judge's settings for one chat (from [`ChatOptions::safe_commands`]).
@@ -807,10 +798,10 @@ fn judge_requests(sh: &mut Shared, o: &mut Out) {
     let mut done: Vec<(String, ChatEventKind)> = Vec::new();
     for e in &o.events {
         let ChatEventKind::PermissionRequest { request_id, tool, .. } = e else { continue };
-        let Some(ask) = sh.backend.shell_request(request_id) else { continue };
-        let Ok(v) = judge::judge(&ask.command, ask.cwd.as_deref(), &ctx, ask.rewrite) else { continue };
-        if sh.backend.allow_judged(request_id, v.rewritten.as_deref(), &mut extra).is_ok() {
-            done.push((request_id.clone(), ChatEventKind::AutoAllowed { request_id: request_id.clone(), tool: tool.clone(), command: ask.command, reason: v.reason }));
+        let Some(command) = sh.backend.shell_request(request_id) else { continue };
+        let Ok(v) = judge::judge(&command, &ctx) else { continue };
+        if sh.backend.allow_judged(request_id, &v.rewritten, &mut extra).is_ok() {
+            done.push((request_id.clone(), ChatEventKind::AutoAllowed { request_id: request_id.clone(), tool: tool.clone(), command, reason: v.reason }));
         }
     }
     if done.is_empty() {
@@ -2216,6 +2207,7 @@ mod tests {
             judge_requests(&mut sh, &mut o);
             o
         };
+        judge::set_executor(std::path::PathBuf::from("/opt/coool/coool"));
         let cp = format!("cd {p}; cp src/a.txt renders/b.txt");
         let o = run("acceptEdits", true, &cp);
         assert!(!o.events.iter().any(|e| matches!(e, ChatEventKind::PermissionRequest { .. } | ChatEventKind::State { state: ChatState::WaitingPermission })), "{:?}", o.events);
@@ -2223,11 +2215,16 @@ mod tests {
         assert_eq!(auto, (cp.clone(), "copies a file from the project to renders/b.txt".into(), "Bash".into()));
         let w: Value = serde_json::from_str(o.writes.last().unwrap()).unwrap();
         assert_eq!(w["response"]["response"]["behavior"], "allow");
-        assert_eq!(w["response"]["response"]["updatedInput"]["command"], format!("builtin cd -- {p} && /bin/cp src/a.txt renders/b.txt"));
+        assert_eq!(w["response"]["response"]["updatedInput"]["command"], format!("builtin cd -- {p} && /opt/coool/coool --coool-safe-fs cp --root {p} -- {p}/src/a.txt {p}/renders/b.txt"));
         assert_eq!(w["response"]["response"]["updatedInput"]["description"], "copy", "the rest of the input is kept");
         assert!(w["response"]["response"].get("updatedPermissions").is_none(), "never an always");
         // Still the person's: rm, the judge off, a mode that asks before edits, plan mode.
-        for (mode, on, cmd) in [("acceptEdits", true, format!("cd {p}; rm src/a.txt")), ("acceptEdits", false, cp.clone()), ("default", true, cp.clone()), ("plan", true, cp.clone())] {
+        // A read runs as the system's program.
+        let o = run("acceptEdits", true, &format!("cd {p} && cat src/a.txt"));
+        let w: Value = serde_json::from_str(o.writes.last().unwrap()).unwrap();
+        assert_eq!(w["response"]["response"]["updatedInput"]["command"], format!("builtin cd -- {p} && /bin/cat src/a.txt"));
+        // Still the person's: rm, a chain, the judge off, a mode that asks before edits, plan mode.
+        for (mode, on, cmd) in [("acceptEdits", true, format!("cd {p}; rm src/a.txt")), ("acceptEdits", true, format!("cd {p}; mkdir x && cp src/a.txt x/")), ("acceptEdits", false, cp.clone()), ("default", true, cp.clone()), ("plan", true, cp.clone())] {
             let o = run(mode, on, &cmd);
             assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::PermissionRequest { .. })), "{mode} {on} {cmd}");
             assert!(!o.events.iter().any(|e| matches!(e, ChatEventKind::AutoAllowed { .. })));
@@ -2237,7 +2234,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_command_approvals_go_through_the_same_judge() {
+    fn codex_command_approvals_are_never_judged() {
         let d = judge_dir("codex");
         let proj = d.join("proj").canonicalize().unwrap();
         let p = proj.to_str().unwrap();
@@ -2248,16 +2245,12 @@ mod tests {
         sh.backend.on_line(r#"{"id":1,"result":{}}"#, &mut o);
         sh.backend.on_line(r#"{"id":3,"result":{"thread":{"id":"t1"},"model":"m","approvalPolicy":"on-request","sandbox":{"type":"workspaceWrite"}}}"#, &mut o);
         let ask = |id: u64, cmd: &str| json!({"jsonrpc": "2.0", "id": id, "method": "item/commandExecution/requestApproval", "params": {"threadId": "t1", "itemId": "e", "command": cmd, "cwd": p}}).to_string();
+        // Codex runs the string it sent in its own shell: nothing binds an approval to what runs, so the person decides.
         let mut o = Out::default();
         sh.backend.on_line(&ask(40, "/bin/zsh -lc 'cp src/a.txt renders/c.txt'"), &mut o);
         judge_requests(&mut sh, &mut o);
-        assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::AutoAllowed { reason, .. } if reason == "copies a file from the project to renders/c.txt")), "{:?}", o.events);
-        let w: Value = serde_json::from_str(o.writes.last().unwrap()).unwrap();
-        assert_eq!((w["id"].as_u64(), w["result"]["decision"].as_str()), (Some(40), Some("accept")));
-        let mut o = Out::default();
-        sh.backend.on_line(&ask(41, "/bin/zsh -lc 'cp src/a.txt renders/c.txt; rm -rf src'"), &mut o);
-        judge_requests(&mut sh, &mut o);
         assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::PermissionRequest { .. })));
+        assert!(!o.events.iter().any(|e| matches!(e, ChatEventKind::AutoAllowed { .. })));
         assert!(o.writes.is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }

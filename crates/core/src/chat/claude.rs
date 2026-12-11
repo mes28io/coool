@@ -1685,18 +1685,19 @@ impl Backend for Claude {
         matches!(self.permission_mode.as_str(), "acceptEdits" | "bypassPermissions")
     }
 
-    fn shell_request(&self, request_id: &str) -> Option<super::ShellAsk> {
+    fn shell_request(&self, request_id: &str) -> Option<String> {
         let p = self.perms.get(request_id).filter(|p| !p.question && p.tool == "Bash")?;
-        let command = p.input["command"].as_str()?.to_string();
-        Some(super::ShellAsk { command, cwd: None, rewrite: true })
+        // A background run is judged as nothing: the person decides (what runs later isn't watched).
+        if p.input["run_in_background"].as_bool() == Some(true) {
+            return None;
+        }
+        Some(p.input["command"].as_str()?.to_string())
     }
 
-    fn allow_judged(&mut self, request_id: &str, command: Option<&str>, o: &mut Out) -> Result<()> {
+    fn allow_judged(&mut self, request_id: &str, command: &str, o: &mut Out) -> Result<()> {
         let Some(p) = self.perms.remove(request_id) else { bail!("no pending permission request {request_id}") };
         let mut input = p.input;
-        if let Some(c) = command {
-            input["command"] = json!(c);
-        }
+        input["command"] = json!(command);
         o.write(&json!({"type": "control_response", "response": {"subtype": "success", "request_id": request_id, "response": {"behavior": "allow", "updatedInput": input}}}));
         self.after_answer(o);
         o.ev(ChatEventKind::State { state: self.working_or_idle() });

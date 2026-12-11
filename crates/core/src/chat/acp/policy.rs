@@ -51,7 +51,7 @@ pub const ANYWHERE: &[&str] = &[".git", ".gitattributes", ".gitmodules", ".envrc
 pub fn protected(rel: &Path) -> Option<&'static str> {
     let parts: Vec<String> = rel.components().filter_map(|c| if let Component::Normal(s) = c { Some(s.to_string_lossy().to_string()) } else { None }).collect();
     let Some(first) = parts.first() else { return Some("the project folder itself") };
-    let eq = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let eq = |a: &str, b: &str| fold(a) == fold(b);
     if AGENT_NOTES.iter().any(|n| eq(n, first)) {
         return Some("the agents' instructions and settings");
     }
@@ -72,10 +72,22 @@ pub fn protected(rel: &Path) -> Option<&'static str> {
     None
 }
 
-/// A file that may hold secrets (OpenCode asks before reading these): `.env`, `.env.local`, ..., not `.env.example`.
+/// A name as the Mac's file system compares it (case-insensitive APFS): lowercased, with the letters whose case fold is
+/// an ASCII letter mapped to it (KELVIN SIGN `K` lowercases to `k`; LATIN SMALL LETTER LONG S `ſ` folds to `s`), so
+/// `.ENV`, `Claude.md` or `.gitmodules` spelled with such a letter is the name it opens.
+pub fn fold(s: &str) -> String {
+    s.to_lowercase().chars().map(|c| if c == 'ſ' { 's' } else { c }).collect()
+}
+
+/// The example files of `.env*` that hold no secrets, by convention: the only exceptions to [`secret`].
+pub const ENV_EXAMPLES: &[&str] = &[".env.example", ".env.sample", ".env.template"];
+
+/// A file that may hold secrets (OpenCode asks before reading these): any name starting with `.env` (`.env`,
+/// `.env.local`, `.envrc`, `.env-prod`, ...; case-folded), except exactly [`ENV_EXAMPLES`]. The one `.env` rule:
+/// the ACP policy, the safe-commands judge and its file helper all use it.
 pub fn secret(rel: &Path) -> bool {
-    let Some(name) = rel.file_name().map(|n| n.to_string_lossy().to_lowercase()) else { return false };
-    (name == ".env" || name.starts_with(".env.")) && !matches!(name.as_str(), ".env.example" | ".env.sample" | ".env.template")
+    let Some(name) = rel.file_name().map(|n| fold(&n.to_string_lossy())) else { return false };
+    name.starts_with(".env") && !ENV_EXAMPLES.contains(&name.as_str())
 }
 
 /// What a chat's approvals are decided against.

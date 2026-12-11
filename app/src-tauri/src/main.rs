@@ -2,6 +2,22 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    // coool's file helper for judged commands (CHAT_SPEC "Harmless file commands"): checks and does one cp, mv, mkdir
+    // or touch inside a project, never the UI; reads nothing from its environment.
+    if std::env::args_os().nth(1).is_some_and(|a| a == coool_core::safefs::FLAG) {
+        let rest: Option<Vec<String>> = std::env::args_os().skip(2).map(|a| a.into_string().ok()).collect();
+        std::process::exit(match rest {
+            Some(r) => coool_core::safefs::main(&r),
+            None => {
+                eprintln!("coool refused this file command: a path that isn't text. Ask the person if it is still needed.");
+                2
+            }
+        });
+    }
+    // The judge's commands that write call this executable (the app and the chat host alike).
+    if let Ok(exe) = std::env::current_exe().and_then(|e| e.canonicalize()) {
+        coool_core::chat::judge::set_executor(exe);
+    }
     // Claude Platform: a chat's CLI runs coool's executable as its `apiKeyHelper` to get the chat's API key (printed
     // on stdout, read from the Keychain); nothing else starts.
     if std::env::args().nth(1).as_deref() == Some(coool_app_lib::API_KEY_HELPER_FLAG) {

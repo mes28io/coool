@@ -33,6 +33,7 @@ pub mod origin;
 pub mod platform;
 pub mod polish;
 pub mod rollout;
+pub mod safefs;
 pub mod pr;
 pub mod project;
 pub mod pty;
