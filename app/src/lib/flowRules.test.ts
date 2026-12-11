@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { COMPARE_CAP, splitCompareTitle, compareProblem, compareTitle, compareWorktreeName, flowQueue, nextAfterSend, pickLabel, pickLabels, stepQueue, togglePick, type FlowChat, type ModelPick } from "./flowRules.ts";
+import { COMPARE_CAP, carriedTitle, splitCompareTitle, compareProblem, compareTitle, compareWorktreeName, flowQueue, nextAfterSend, pickLabel, pickLabels, stepQueue, togglePick, type FlowChat, type ModelPick } from "./flowRules.ts";
 
 const c = (key: string, o: Partial<FlowChat> = {}): FlowChat => ({ key, needs: false, unread: false, hidden: false, since: 0, at: 0, ...o });
 
@@ -123,4 +123,13 @@ test("splitCompareTitle: a compare chat's title and its model, nothing else", ()
   assert.deepEqual(splitCompareTitle(compareTitle("Fix it", "GPT-6.2")), { head: "Fix it", model: "GPT-6.2" });
   assert.equal(splitCompareTitle("Fix the bug · urgent"), null);
   assert.equal(splitCompareTitle("Opus 5.5"), null);
+});
+
+test("carriedTitle: a continued or forked chat is named from its source", () => {
+  assert.equal(carriedTitle("Fix the login bug", "continue"), "Fix the login bug (continued)");
+  assert.equal(carriedTitle("Fix the login bug", "fork"), "Fix the login bug (fork)");
+  assert.equal(carriedTitle("  ", "fork"), null);
+  assert.equal(carriedTitle(null, "continue"), null);
+  const long = carriedTitle("x".repeat(200), "continue")!;
+  assert.ok(long.length <= 72 && long.endsWith("… (continued)"));
 });
