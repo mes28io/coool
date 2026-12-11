@@ -2387,7 +2387,7 @@ pub fn lane_wall(args: &[String]) -> i32 {
 
 pub const LANE_WALL_FLAG: &str = lanewall::FLAG;
 
-/// `coool --coool-command-wall <dir> [--deny-port <n>]… -- /bin/sh -c <command>`: one command of an OpenCode build
+/// `coool --coool-command-wall <dir> -- /bin/sh -c <command>`: one command of an OpenCode build
 /// chat's `run` tool inside the command wall (lanewall.rs `command_plan`; APP_SPEC "Ladder 3.8"). Waits for it.
 pub fn command_wall(args: &[String]) -> i32 {
     lanewall::run_command(args)

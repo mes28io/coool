@@ -3,8 +3,9 @@
 //!
 //! - [`secret`]: the chat's secrets (OpenCode's server password, the `run` server's token, output nonces) come from
 //!   the OS's random source (`getentropy`), never a fallback; when it fails, the chat doesn't start.
-//! - [`PortClaim`], [`owned_ports`]: every TCP port coool serves a chat on (each OpenCode server, each `run` server),
-//!   for this whole process. Every command is denied all of them, whichever chat runs it.
+//! - [`chat_ports`], [`claim_port`], [`bind_port`]: every TCP port coool serves a chat on (each OpenCode server, each
+//!   `run` server), in this process and the chat host alike, comes from one fixed set of 64; every command wall denies
+//!   the whole set, whichever chat runs it and whenever another chat opens. No free one: the chat doesn't start.
 //! - [`secret_file`]: the file names a wall never lets a command or OpenCode read inside the project, at any depth.
 //! - [`hooks_dir`]: git's hooks folder when `core.hooksPath` puts it inside the project (protected like `.git`).
 //! - [`protected_paths`], [`guarded_folders`]: the protected paths already in a project and the folders above them,
@@ -29,20 +30,64 @@ fn secret_with(n: usize, fill: impl FnOnce(&mut [u8]) -> std::io::Result<()>) ->
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
-static PORTS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+/// The first of coool's chat ports: every chat endpoint (each OpenCode server, each `run` server), in the app and in
+/// the chat host alike, is one of the [`CHAT_PORT_COUNT`] ports from here ([`chat_ports`]), and every command wall
+/// denies all of them, so a command can't reach a chat opened after it started or in the other process.
+pub const CHAT_PORT_FIRST: u16 = 61740;
+/// How many chat ports there are (61740 to 61803).
+pub const CHAT_PORT_COUNT: u16 = 64;
+/// What a chat says when every chat port is taken.
+pub const NO_CHAT_PORT: &str = "starting while no chat port is free (coool's chat ports, 61740 to 61803, are all in use: close another OpenCode chat)";
 
-/// A port coool serves a chat on, listed in [`owned_ports`] while this lives.
+/// coool's chat ports ([`CHAT_PORT_FIRST`]).
+pub fn chat_ports() -> std::ops::RangeInclusive<u16> {
+    CHAT_PORT_FIRST..=CHAT_PORT_FIRST + (CHAT_PORT_COUNT - 1)
+}
+
+static PORTS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A chat port this process serves (or is about to serve) a chat on, listed in [`owned_ports`] and never handed out
+/// again while this lives.
 #[derive(Debug)]
 pub struct PortClaim(u16);
 
 impl PortClaim {
-    /// None for port 0 (no port).
-    pub fn new(port: u16) -> Option<PortClaim> {
-        (port != 0).then(|| {
-            PORTS.lock().unwrap_or_else(|e| e.into_inner()).push(port);
-            PortClaim(port)
-        })
+    pub fn port(&self) -> u16 {
+        self.0
     }
+}
+
+/// A free chat port for a server another program binds (OpenCode's): one not claimed in this process that 127.0.0.1
+/// can bind now. None when every one is taken ([`NO_CHAT_PORT`]).
+pub fn claim_port() -> Option<PortClaim> {
+    claim_in(&chat_ports().collect::<Vec<_>>()).map(|(_, c)| c)
+}
+
+/// A chat port bound on 127.0.0.1 for a server of this process (a `run` server), claimed as [`claim_port`]'s.
+pub fn bind_port() -> std::io::Result<(std::net::TcpListener, PortClaim)> {
+    claim_in(&chat_ports().collect::<Vec<_>>()).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::AddrInUse, NO_CHAT_PORT))
+}
+
+/// The first of `set` (starting at a different place each time and in each process, so the app and the chat host
+/// rarely try the same one at once) not claimed here that binds on 127.0.0.1, bound and claimed.
+fn claim_in(set: &[u16]) -> Option<(std::net::TcpListener, PortClaim)> {
+    if set.is_empty() {
+        return None;
+    }
+    let mut v = PORTS.lock().unwrap_or_else(|e| e.into_inner());
+    let start = (std::process::id() as usize).wrapping_add(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    for i in 0..set.len() {
+        let p = set[(start + i) % set.len()];
+        if v.contains(&p) {
+            continue;
+        }
+        if let Ok(l) = std::net::TcpListener::bind(("127.0.0.1", p)) {
+            v.push(p);
+            return Some((l, PortClaim(p)));
+        }
+    }
+    None
 }
 
 impl Drop for PortClaim {
@@ -233,19 +278,37 @@ mod tests {
     }
 
     #[test]
-    fn ports_are_claimed_for_the_whole_process() {
-        let (a, b) = (PortClaim::new(40001).unwrap(), PortClaim::new(40002).unwrap());
-        let dup = PortClaim::new(40001).unwrap();
-        assert!(PortClaim::new(0).is_none());
+    fn chat_ports_come_from_the_set_once_each() {
+        assert_eq!((*chat_ports().start(), *chat_ports().end(), chat_ports().count()), (61740, 61803, 64));
+        let a = claim_port().unwrap();
+        let (l, b) = bind_port().unwrap();
+        assert!(chat_ports().contains(&a.port()) && chat_ports().contains(&b.port()) && a.port() != b.port());
+        assert_eq!(l.local_addr().unwrap().port(), b.port());
+        assert_eq!(l.local_addr().unwrap().ip(), std::net::Ipv4Addr::LOCALHOST);
         let now = owned_ports();
-        assert!(now.contains(&40001) && now.contains(&40002));
-        assert_eq!(now.iter().filter(|p| **p == 40001).count(), 1);
+        assert!(now.contains(&a.port()) && now.contains(&b.port()));
+        let (ap, bp) = (a.port(), b.port());
         drop(a);
-        assert!(owned_ports().contains(&40001), "still claimed once");
-        drop(dup);
         drop(b);
         let now = owned_ports();
-        assert!(!now.contains(&40001) && !now.contains(&40002));
+        assert!(!now.contains(&ap) && !now.contains(&bp));
+    }
+
+    /// A set whose ports are all taken (bound by another program, or claimed here) gives none: the chat fails.
+    #[test]
+    fn an_exhausted_set_gives_no_port() {
+        let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (bp, fp) = (busy.local_addr().unwrap().port(), free.local_addr().unwrap().port());
+        drop(free);
+        assert!(claim_in(&[bp]).is_none(), "in use elsewhere");
+        let (l, c) = claim_in(&[bp, fp]).unwrap();
+        assert_eq!(c.port(), fp);
+        drop(l);
+        assert!(claim_in(&[bp, fp]).is_none(), "claimed here, even unbound");
+        drop(c);
+        assert!(claim_in(&[bp, fp]).is_some_and(|(_, c)| c.port() == fp));
+        assert!(claim_in(&[]).is_none());
     }
 
     #[test]

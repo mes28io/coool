@@ -61,13 +61,8 @@ pub fn password() -> std::io::Result<String> {
     super::walls::secret()
 }
 
-/// A free local port for OpenCode's internal server (0 when none could be found: OpenCode then picks one).
-pub fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).unwrap_or(0)
-}
-
 /// The program, arguments and environment of `flavor`'s ACP server for a chat in `cwd`. `port` and `password` are
-/// OpenCode's (see [`free_port`], [`password`]); Antigravity ignores them. `build`: an OpenCode chat that edits.
+/// OpenCode's (one of coool's chat ports, [`super::walls::claim_port`], and [`password`]); Antigravity ignores them. `build`: an OpenCode chat that edits.
 pub fn launch(flavor: Flavor, cwd: &str, port: u16, password: &str, build: bool) -> Launch {
     match flavor {
         Flavor::OpenCode => Launch {
@@ -167,6 +162,5 @@ mod tests {
     fn secrets_and_ports() {
         let (a, b) = (password().unwrap(), password().unwrap());
         assert!(a.len() >= 32 && a != b && a.chars().all(|c| c.is_ascii_hexdigit()));
-        assert!(free_port() > 0);
     }
 }

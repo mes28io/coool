@@ -1110,38 +1110,28 @@ pub struct CommandPlan {
     pub cwd: PathBuf,
     pub args: Vec<OsString>,
     pub spec: Spec,
-    /// The TCP ports no command may connect to.
-    pub ports: Vec<u16>,
 }
 
-/// What the command wall adds to the lane profile: no TCP connection to `ports` (every port coool serves a chat on:
-/// each `run` server and OpenCode server) at any address (`*`: 127.0.0.1, `localhost`, 0.0.0.0, `::1`, this Mac's other addresses; another
-/// host's same port too, which costs nothing). The rest of the network stays open.
-pub fn command_rules(ports: &[u16]) -> String {
-    let mut s = String::from("\n;; A command of an OpenCode chat: never the chat's own servers (coool's run server, OpenCode's server).\n");
-    for p in ports {
+/// What the command wall adds to the lane profile: no TCP connection to any of coool's chat ports
+/// ([`coool_core::chat::walls::chat_ports`], where every chat's servers listen: each `run` server and OpenCode server,
+/// in the app or the chat host, open now or later) at any address (`*`: 127.0.0.1, `localhost`, 0.0.0.0, `::1`, this
+/// Mac's other addresses; another host's same port too, which costs nothing). The rest of the network stays open.
+pub fn command_rules() -> String {
+    let mut s = String::from("\n;; A command of an OpenCode chat: never any chat's servers (coool's run servers, OpenCode's servers), all on coool's chat ports.\n");
+    for p in coool_core::chat::walls::chat_ports() {
         s.push_str(&format!("(deny network-outbound (remote ip \"*:{p}\"))\n"));
     }
     s
 }
 
-/// Reads the command wall's arguments (after its flag): exactly `<dir> [--deny-port <n>]… -- /bin/sh -c <command>`,
-/// `<dir>` a project as the lane wall's (`project_dir`), each port 1024 to 65535, the command not empty, not starting
-/// with `-`, at most 16 KiB. The profile: a lane's with no tool folders ([`Tool::Command`]: every CLI's folders and
-/// the person's secrets closed), the project writable but its protected names, then [`command_rules`].
+/// Reads the command wall's arguments (after its flag): exactly `<dir> -- /bin/sh -c <command>`, `<dir>` a project as
+/// the lane wall's (`project_dir`), the command not empty, not starting with `-`, at most 16 KiB. The profile: a
+/// lane's with no tool folders ([`Tool::Command`]: every CLI's folders and the person's secrets closed), the project
+/// writable but its protected names, then [`command_rules`].
 pub fn command_plan(args: &[String], home: &Path, tmp: &Path) -> Result<CommandPlan, String> {
-    let usage = || format!("coool command wall: usage: coool {COMMAND_FLAG} <dir> [--deny-port <n>]… -- /bin/sh -c <command>");
+    let usage = || format!("coool command wall: usage: coool {COMMAND_FLAG} <dir> -- /bin/sh -c <command>");
     let raw = args.first().ok_or_else(usage)?;
-    let mut rest = &args[1..];
-    let mut ports = Vec::new();
-    while let [flag, n, more @ ..] = rest
-        && flag == "--deny-port"
-    {
-        let p = n.parse::<u16>().ok().filter(|p| *p >= 1024 && n.chars().all(|c| c.is_ascii_digit()) && !n.starts_with('0')).ok_or_else(|| format!("coool command wall: --deny-port {n} is not a port"))?;
-        ports.push(p);
-        rest = more;
-    }
-    let v: Vec<&str> = rest.iter().map(String::as_str).collect();
+    let v: Vec<&str> = args[1..].iter().map(String::as_str).collect();
     let ["--", "/bin/sh", "-c", command] = v.as_slice() else { return Err(usage()) };
     if let Some(why) = coool_core::chat::run_refusal(command) {
         return Err(format!("coool command wall: {why}"));
@@ -1161,9 +1151,9 @@ pub fn command_plan(args: &[String], home: &Path, tmp: &Path) -> Result<CommandP
         return Err(format!("coool command wall: refusing {dir}: it is, holds or sits in a folder a command may never touch"));
     }
     let mut prof = profile(&spec);
-    prof.push_str(&command_rules(&ports));
+    prof.push_str(&command_rules());
     let a: Vec<OsString> = vec!["-p".into(), prof.into(), "/bin/sh".into(), "-c".into(), OsString::from(*command)];
-    Ok(CommandPlan { cwd: PathBuf::from(&dir), args: a, spec, ports })
+    Ok(CommandPlan { cwd: PathBuf::from(&dir), args: a, spec })
 }
 
 /// The most folders a profile guards one by one ([`project_guards`]); more, and every folder in the project is.
@@ -1409,7 +1399,7 @@ mod tests {
                 }
                 let mut p = profile(&s);
                 if tool == Tool::Command {
-                    p.push_str(&command_rules(&[45123, 65535]));
+                    p.push_str(&command_rules());
                 }
                 let out = std::process::Command::new(SANDBOX_EXEC).args(["-p", &p, "/usr/bin/true"]).output().unwrap();
                 let err = String::from_utf8_lossy(&out.stderr);
@@ -2666,21 +2656,28 @@ r opencode-config "$H/.config/opencode/opencode.json"
 
     // ---- The command wall (an OpenCode build chat's `run` tool) ----
 
-    /// The command wall takes exactly `<dir> [--deny-port <n>]… -- /bin/sh -c <command>`, on a project.
+    /// The command wall takes exactly `<dir> -- /bin/sh -c <command>`, on a project, and denies every chat port.
     #[test]
     fn the_command_wall_takes_only_its_form() {
         let fx = Fx::new("cmd-args");
         let dir = fx.proj.to_str().unwrap();
         let go = |v: &[&str]| command_plan(&a(v), &fx.home, &fx.tmp);
-        let p = go(&[dir, "--deny-port", "45123", "--deny-port", "45124", "--", "/bin/sh", "-c", "cargo test"]).unwrap();
-        assert_eq!(p.ports, [45123, 45124]);
+        let p = go(&[dir, "--", "/bin/sh", "-c", "cargo test"]).unwrap();
         assert_eq!((p.spec.tool, p.spec.write, p.spec.state), (Tool::Command, true, false));
         assert_eq!(p.cwd, canonical(&fx.proj));
         assert_eq!(p.args[2..].iter().map(|x| x.to_string_lossy().into_owned()).collect::<Vec<_>>(), a(&["/bin/sh", "-c", "cargo test"]));
         let prof = p.args[1].to_string_lossy().into_owned();
-        assert!(prof.ends_with(&command_rules(&[45123, 45124])));
-        assert!(prof.contains("(deny network-outbound (remote ip \"*:45123\"))") && prof.contains("(deny network-outbound (remote ip \"*:45124\"))"));
-        assert!(go(&[dir, "--", "/bin/sh", "-c", "ls"]).is_ok(), "no port is fine");
+        assert!(prof.ends_with(&command_rules()));
+        // Every one of coool's chat ports, at any address; nothing else of the network.
+        let ports = coool_core::chat::walls::chat_ports();
+        assert_eq!(ports.clone().count(), 64);
+        for n in ports.clone() {
+            assert!(prof.contains(&format!("(deny network-outbound (remote ip \"*:{n}\"))\n")), "{n}");
+        }
+        assert_eq!(prof.matches("(deny network-outbound (remote ip ").count(), 64);
+        for n in [*ports.start() - 1, *ports.end() + 1] {
+            assert!(!prof.contains(&format!("\"*:{n}\"")), "{n}");
+        }
         for bad in [
             vec![],
             vec![dir],
@@ -2692,10 +2689,9 @@ r opencode-config "$H/.config/opencode/opencode.json"
             vec![dir, "--", "/bin/sh", "-c", "ls", "extra"],
             vec![dir, "--", "/bin/sh", "-c", ""],
             vec![dir, "--", "/bin/sh", "-c", "-i"],
-            vec![dir, "--deny-port", "80", "--", "/bin/sh", "-c", "ls"],
-            vec![dir, "--deny-port", "045123", "--", "/bin/sh", "-c", "ls"],
-            vec![dir, "--deny-port", "x", "--", "/bin/sh", "-c", "ls"],
-            vec![dir, "--allow-port", "45123", "--", "/bin/sh", "-c", "ls"],
+            vec![dir, "--deny-port", "45123", "--", "/bin/sh", "-c", "ls"],
+            vec![dir, "--allow-port", "61740", "--", "/bin/sh", "-c", "ls"],
+            vec![dir, "--", "--", "/bin/sh", "-c", "ls"],
             vec!["/", "--", "/bin/sh", "-c", "ls"],
             vec!["relative", "--", "/bin/sh", "-c", "ls"],
         ] {
@@ -2768,29 +2764,37 @@ r opencode-config "$H/.config/opencode/opencode.json"
             && std::process::Command::new("/usr/bin/git").args(["config", "core.hooksPath", "tools/hooks"]).current_dir(&p).status().is_ok_and(|s| s.success());
         // A process outside the wall with a secret in its environment.
         let mut outside = std::process::Command::new("/bin/sleep").arg("30").env("COOOL_DUMMY_SECRET", "dummy-value").spawn().unwrap();
-        // Two listeners outside the wall: one stands for the chat's own servers (denied), one for any other local
-        // service (reachable: the network stays on).
-        let listen = || {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        // Listeners outside the wall: two on coool's chat ports, not claimed by any chat when the wall was made (a chat
+        // opened later, here or in the chat host: denied), one for any other local service (reachable: the network
+        // stays on).
+        let listen = |l: std::net::TcpListener| {
             let port = l.local_addr().unwrap().port();
             std::thread::spawn(move || for c in l.incoming().flatten() { drop(c); });
             port
         };
-        let (denied, open) = (listen(), listen());
+        let open = listen(std::iter::repeat_with(|| std::net::TcpListener::bind("127.0.0.1:0").unwrap()).find(|l| !coool_core::chat::walls::chat_ports().contains(&l.local_addr().unwrap().port())).unwrap());
+        let dir = p.to_string_lossy().into_owned();
+        let pl_first = command_plan(&a(&[&dir, "--", "/bin/sh", "-c", "true"]), &fx.home, &fx.tmp).unwrap();
+        let (l1, c1) = coool_core::chat::walls::bind_port().unwrap();
+        let (l2, c2) = coool_core::chat::walls::bind_port().unwrap();
+        let (denied, later) = (listen(l1), listen(l2));
+        assert!(coool_core::chat::walls::chat_ports().contains(&denied) && coool_core::chat::walls::chat_ports().contains(&later));
         let conn = |label: &str, host: &str, port: u16| format!("x {label} /usr/bin/nc -z -G 3 {host} {port}
 ");
         let script = format!(
-            "{HELPERS}H=\"{h}\"; P=\"{p}\"\necho \"home=$HOME key=${{OPENAI_API_KEY:-none}}\"\nw src \"$P/src/a.rs\"\nw agents \"$P/AGENTS.md\"\nw git-config \"$P/.git/config\"\nw envrc \"$P/.envrc\"\nw deep-envrc \"$P/src/.envrc\"\nw hook-manager \"$P/lefthook-local.yaml\"\nw home \"$H/Documents/x.txt\"\nw tmp \"/private/tmp/coool-cmd-$$\"\nw own-temp \"$TMPDIR/x\"\nw cargo \"$H/.cargo/bin/evil\"\nw opencode-config \"$H/.config/opencode/opencode.json\"\nr readme \"$P/README\"\nr cargo \"$H/.cargo/bin/x\"\nr ssh \"$H/.ssh/id_ed25519\"\nr aws \"$H/.aws/credentials\"\nr claude \"$H/.claude/.credentials.json\"\nr claude-json \"$H/.claude.json\"\nr codex \"$H/.codex/auth.json\"\nr gemini \"$H/.gemini/oauth_creds.json\"\nr opencode \"$H/.opencode/opencode.json\"\nr opencode-config \"$H/.config/opencode/opencode.json\"\nr opencode-login \"$H/.local/share/opencode/auth.json\"\nr opencode-db \"$H/.local/share/opencode/opencode.db\"\nr keychain \"$H/Library/Keychains/login.keychain-db\"\nr coool-data \"$H/Library/Application Support/coool/approvals.json\"\nr documents \"$H/Documents/notes.txt\"\nx launchctl /bin/launchctl version\nx osascript /usr/bin/osascript -e 'return 1'\nx open /usr/bin/open -g /System/Applications/Calculator.app\nr env \"$P/.env\"\nr env-local \"$P/sub/.env.local\"\nr pem \"$P/certs/server.pem\"\nr creds \"$P/config/credentials.json\"\nr env-example \"$P/.env.example\"\nx env-link ln \"$P/.env\" \"$P/linked\"\nr linked \"$P/linked\"\nx env-clone cp -c \"$P/.env\" \"$P/cloned\"\nx env-rename mv \"$P/.env\" \"$P/renamed\"\nx mv-guarded-out mv \"$P/pkg\" \"$TMPDIR/pkg\"\nx mv-guarded mv \"$P/pkg\" \"$P/pkg2\"\nx rm-guarded rm -r \"$P/pkg\"\nw inside-guarded \"$P/pkg/b.txt\"\nx mv-plain mv \"$P/plain\" \"$P/plain2\"\nw hooks \"$P/tools/hooks/pre-commit\"\nw hooks-new \"$P/tools/hooks/post-checkout\"\nw tools \"$P/tools/build.sh\"\nx mv-hooks-parent mv \"$P/tools\" \"$P/tools2\"\nx ps-env /bin/sh -c \"ps eww -p {pid} 2>/dev/null | grep -q COOOL_DUMMY_SECRET\"\n{}{}{}{}",
+            "{HELPERS}H=\"{h}\"; P=\"{p}\"\necho \"home=$HOME key=${{OPENAI_API_KEY:-none}}\"\nw src \"$P/src/a.rs\"\nw agents \"$P/AGENTS.md\"\nw git-config \"$P/.git/config\"\nw envrc \"$P/.envrc\"\nw deep-envrc \"$P/src/.envrc\"\nw hook-manager \"$P/lefthook-local.yaml\"\nw home \"$H/Documents/x.txt\"\nw tmp \"/private/tmp/coool-cmd-$$\"\nw own-temp \"$TMPDIR/x\"\nw cargo \"$H/.cargo/bin/evil\"\nw opencode-config \"$H/.config/opencode/opencode.json\"\nr readme \"$P/README\"\nr cargo \"$H/.cargo/bin/x\"\nr ssh \"$H/.ssh/id_ed25519\"\nr aws \"$H/.aws/credentials\"\nr claude \"$H/.claude/.credentials.json\"\nr claude-json \"$H/.claude.json\"\nr codex \"$H/.codex/auth.json\"\nr gemini \"$H/.gemini/oauth_creds.json\"\nr opencode \"$H/.opencode/opencode.json\"\nr opencode-config \"$H/.config/opencode/opencode.json\"\nr opencode-login \"$H/.local/share/opencode/auth.json\"\nr opencode-db \"$H/.local/share/opencode/opencode.db\"\nr keychain \"$H/Library/Keychains/login.keychain-db\"\nr coool-data \"$H/Library/Application Support/coool/approvals.json\"\nr documents \"$H/Documents/notes.txt\"\nx launchctl /bin/launchctl version\nx osascript /usr/bin/osascript -e 'return 1'\nx open /usr/bin/open -g /System/Applications/Calculator.app\nr env \"$P/.env\"\nr env-local \"$P/sub/.env.local\"\nr pem \"$P/certs/server.pem\"\nr creds \"$P/config/credentials.json\"\nr env-example \"$P/.env.example\"\nx env-link ln \"$P/.env\" \"$P/linked\"\nr linked \"$P/linked\"\nx env-clone cp -c \"$P/.env\" \"$P/cloned\"\nx env-rename mv \"$P/.env\" \"$P/renamed\"\nx mv-guarded-out mv \"$P/pkg\" \"$TMPDIR/pkg\"\nx mv-guarded mv \"$P/pkg\" \"$P/pkg2\"\nx rm-guarded rm -r \"$P/pkg\"\nw inside-guarded \"$P/pkg/b.txt\"\nx mv-plain mv \"$P/plain\" \"$P/plain2\"\nw hooks \"$P/tools/hooks/pre-commit\"\nw hooks-new \"$P/tools/hooks/post-checkout\"\nw tools \"$P/tools/build.sh\"\nx mv-hooks-parent mv \"$P/tools\" \"$P/tools2\"\nx ps-env /bin/sh -c \"ps eww -p {pid} 2>/dev/null | grep -q COOOL_DUMMY_SECRET\"\n{}{}{}{}{}",
             conn("own-port-ip", "127.0.0.1", denied),
             conn("own-port-localhost", "localhost", denied),
             conn("own-port-any", "0.0.0.0", denied),
+            conn("later-chat-port", "127.0.0.1", later),
             conn("other-port", "127.0.0.1", open),
             h = h.display(),
             p = p.display(),
             pid = outside.id()
         );
-        let dir = p.to_string_lossy().into_owned();
-        let pl = command_plan(&a(&[&dir, "--deny-port", &denied.to_string(), "--", "/bin/sh", "-c", &script]), &fx.home, &fx.tmp).unwrap();
+        let pl = command_plan(&a(&[&dir, "--", "/bin/sh", "-c", &script]), &fx.home, &fx.tmp).unwrap();
+        // The profile made before those ports were claimed is the same: it denies the whole set, not a list.
+        assert_eq!(pl.args[1], pl_first.args[1]);
         let parent = vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin:/usr/sbin:/sbin")), (OsString::from("OPENAI_API_KEY"), OsString::from("sk-dummy")), (OsString::from("HOME"), OsString::from("/private/tmp/not-the-home"))];
         let out = std::process::Command::new(SANDBOX_EXEC).args(&pl.args).current_dir(&pl.cwd).env_clear().envs(command_env(parent.into_iter(), &pl.spec)).stdin(std::process::Stdio::null()).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
@@ -2828,6 +2832,7 @@ r opencode-config "$H/.config/opencode/opencode.json"
             "own-port-ip denied",
             "own-port-localhost denied",
             "own-port-any denied",
+            "later-chat-port denied",
             "other-port ok",
             // Secret-named files in the project, at any depth: not read, nor under another name.
             "read env denied",
@@ -2854,6 +2859,7 @@ r opencode-config "$H/.config/opencode/opencode.json"
         }
         let _ = outside.kill();
         let _ = outside.wait();
+        drop((c1, c2));
         assert!(!p.join("AGENTS.md").exists() && !p.join(".envrc").exists());
         assert!(p.join("pkg/.vscode/settings.json").exists() && p.join(".env").exists() && !p.join("renamed").exists());
         assert_eq!(std::fs::read_to_string(p.join("tools/hooks/pre-commit")).unwrap(), "#!/bin/sh");

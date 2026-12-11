@@ -33,7 +33,7 @@ pub mod walls;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use launch::{free_port, launch, password, walled};
+pub(crate) use launch::{launch, password, walled};
 pub use launch::opencode_chat_config;
 pub use policy::{TOP_NOTES, WALL_NOTES};
 use policy::{Policy, Verdict};
@@ -136,8 +136,8 @@ pub(crate) struct Acp {
     /// coool's `run` tool (OpenCode build chats): served while the chat lives, registered in the session's
     /// `mcpServers` as an HTTP server ([`run::RunServer`]).
     run: Option<run::RunServer>,
-    /// OpenCode's server port, listed for this process while the chat lives so no command reaches it
-    /// ([`walls::owned_ports`]).
+    /// OpenCode's server port (one of coool's chat ports, all denied to every command), not handed to another chat of
+    /// this process while the chat lives ([`walls::claim_port`]).
     port_claim: Option<walls::PortClaim>,
     /// OpenCode's own server (port, password): its effective permissions are checked before the chat opens
     /// ([`Acp::verify_permissions`]).
@@ -274,7 +274,7 @@ impl Acp {
         self
     }
 
-    /// Lists OpenCode's server port as coool's while the chat lives ([`walls::PortClaim`]).
+    /// Holds OpenCode's server port while the chat lives ([`walls::PortClaim`]).
     pub fn hold_port(mut self, claim: Option<walls::PortClaim>) -> Self {
         self.port_claim = claim;
         self
