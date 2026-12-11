@@ -27,11 +27,13 @@ use std::collections::HashMap;
 
 mod launch;
 pub(crate) mod policy;
+pub(crate) mod run;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use launch::{free_port, launch, password, walled};
 pub use launch::opencode_chat_config;
+pub use policy::{TOP_NOTES, WALL_NOTES};
 use policy::{Policy, Verdict};
 
 /// Which ACP agent a chat runs.
@@ -112,6 +114,12 @@ pub(crate) struct Acp {
     want_mode: Option<String>,
     /// Plan mode only (OpenCode chats, phase 1: read and answer, no edits; [`Acp::plan_only`]).
     plan_only: bool,
+    /// A build chat (OpenCode, phase 2: inside a `workspace-write` wall): its agents must *ask* before edits rather
+    /// than be denied them ([`permissions_ok`]).
+    build: bool,
+    /// coool's `run` tool (OpenCode build chats): served while the chat lives, registered in the session's
+    /// `mcpServers` as an HTTP server ([`run::RunServer`]).
+    run: Option<run::RunServer>,
     /// OpenCode's own server (port, password): its effective permissions are checked before the chat opens
     /// ([`Acp::verify_permissions`]).
     verify: Option<(u16, String)>,
@@ -166,6 +174,8 @@ impl Acp {
             want_model: opts.model.clone().filter(|m| !m.trim().is_empty()),
             want_mode: opts.permission_mode.clone().filter(|m| flavor.modes().contains(&m.as_str())),
             plan_only: false,
+            build: false,
+            run: None,
             verify: None,
             session: None,
             model: String::new(),
@@ -203,6 +213,19 @@ impl Acp {
     pub fn plan_only(mut self) -> Self {
         self.plan_only = true;
         self.want_mode = Some("plan".into());
+        self
+    }
+
+    /// A build chat (OpenCode, phase 2): the CLI runs in a `workspace-write` wall, the mode is `build` or `plan` (both
+    /// answered by coool's policy), and its agents' edits must be asked about, never allowed outright
+    /// ([`permissions_ok`]). `run`: coool's command tool, offered to the agent as an MCP server of the session.
+    pub fn build(mut self, run: Option<run::RunServer>) -> Self {
+        self.build = true;
+        self.plan_only = false;
+        if run.is_some() {
+            self.policy.mcp.push(run::SERVER.to_string());
+        }
+        self.run = run;
         self
     }
 
@@ -250,12 +273,15 @@ impl Acp {
     }
 
     fn mcp_servers(&self) -> Value {
-        Value::Array(
-            self.mcp
-                .iter()
-                .map(|m| json!({"name": m.name, "command": m.command, "args": m.args, "env": m.env.iter().map(|(k, v)| json!({"name": k, "value": v})).collect::<Vec<_>>()}))
-                .collect(),
-        )
+        let mut v: Vec<Value> = self
+            .mcp
+            .iter()
+            .map(|m| json!({"name": m.name, "command": m.command, "args": m.args, "env": m.env.iter().map(|(k, v)| json!({"name": k, "value": v})).collect::<Vec<_>>()}))
+            .collect();
+        if let Some(r) = &self.run {
+            v.push(r.mcp_entry());
+        }
+        Value::Array(v)
     }
 
     fn open(&mut self, o: &mut Out) {
@@ -572,7 +598,8 @@ impl Acp {
                 self.session = r["sessionId"].as_str().map(str::to_string).or(self.resume.clone());
                 if let Some((port, pw)) = self.verify.clone() {
                     let home = dirs::home_dir().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default();
-                    if let Err(e) = fetch_agents(port, &pw).and_then(|a| permissions_ok(&a, &home)) {
+                    let build = self.build;
+                    if let Err(e) = fetch_agents(port, &pw).and_then(|a| permissions_ok(&a, &home, build)) {
                         self.fail_open(&format!("coool didn't open this {} chat: {e}", self.flavor.name()), o);
                         return;
                     }
@@ -718,32 +745,41 @@ impl Acp {
     }
 }
 
-/// The permissions an OpenCode chat must have denied, in every agent (phase 1).
+/// The permissions an OpenCode chat must have denied, in every agent (phase 1; a build chat's `edit` may be `ask`).
 pub(crate) const DENIED: &[&str] = &["bash", "edit", "external_directory"];
 
 /// Whether every agent of `agents` (OpenCode's `GET /agent`: `[{name, permission: [{permission, pattern, action}]}]`,
-/// rules in order, the last match winning) denies each of [`DENIED`]: a `{p, "*", deny}` rule, and after the last such
-/// rule none for `p` (by name or wildcard) that isn't `deny`. The one exception: OpenCode's own `external_directory`
-/// allow for its tool output folder under `home` (it reads back what its tools printed). Anything else, or a list
-/// that doesn't read as one, is a refusal naming the agent and permission.
-pub(crate) fn permissions_ok(agents: &Value, home: &str) -> Result<(), String> {
+/// rules in order, the last match winning) refuses each of [`DENIED`] on its own: a `{p, "*", deny}` rule, and after
+/// the last such rule none for `p` (by name or wildcard) that isn't `deny`. In a build chat (`build`) `edit` must
+/// instead end on `{edit, "*", ask}` (or deny) with no later rule allowing it, so every edit is asked about and coool's
+/// policy answers it; `bash` and `external_directory` stay denied. The one exception: OpenCode's own
+/// `external_directory` allow for its tool output folder under `home` (it reads back what its tools printed).
+/// Anything else, or a list that doesn't read as one, is a refusal naming the agent and permission.
+pub(crate) fn permissions_ok(agents: &Value, home: &str, build: bool) -> Result<(), String> {
     let list = agents.as_array().filter(|a| !a.is_empty()).ok_or("OpenCode listed no agents")?;
     let own = format!("{}/.local/share/opencode/tool-output/", home.trim_end_matches('/'));
+    let phase = if build { "build chats ask before edits and deny" } else { "phase 1 denies" };
     for a in list {
         let name = a["name"].as_str().unwrap_or("?");
         let rules = a["permission"].as_array().ok_or_else(|| format!("OpenCode's agent {name} lists no permissions"))?;
         let field = |r: &Value, k: &str| r[k].as_str().unwrap_or("").to_string();
         for p in DENIED {
-            let last = rules.iter().rposition(|r| field(r, "permission") == *p && field(r, "pattern") == "*" && field(r, "action") == "deny");
-            let Some(i) = last else { return Err(format!("OpenCode's agent {name} doesn't deny {p}")) };
+            // What the last catch-all may be, and what a later rule may be.
+            let ask_ok = build && *p == "edit";
+            let ends: &[&str] = if ask_ok { &["deny", "ask"] } else { &["deny"] };
+            let last = rules.iter().rposition(|r| field(r, "permission") == *p && field(r, "pattern") == "*" && ends.contains(&field(r, "action").as_str()));
+            let Some(i) = last else {
+                let want = if ask_ok { "ask about or deny" } else { "deny" };
+                return Err(format!("OpenCode's agent {name} doesn't {want} {p}"));
+            };
             for r in &rules[i + 1..] {
                 let (perm, pattern, action) = (field(r, "permission"), field(r, "pattern"), field(r, "action"));
-                if !glob(&perm, p) || action == "deny" {
+                if !glob(&perm, p) || ends.contains(&action.as_str()) {
                     continue;
                 }
                 let own_output = *p == "external_directory" && action == "allow" && pattern.starts_with(&own) && !pattern.contains("..");
                 if !own_output {
-                    return Err(format!("OpenCode's settings let its agent {name} {action} {perm} `{pattern}` (coool's phase 1 denies {p}); check its organisation or managed settings"));
+                    return Err(format!("OpenCode's settings let its agent {name} {action} {perm} `{pattern}` (coool's {phase} {p}); check its organisation or managed settings"));
                 }
             }
         }
@@ -865,6 +901,12 @@ fn tool_view(flavor: Flavor, tc: &Value) -> (String, String, Value) {
     let name = tc["name"].as_str().unwrap_or("");
     let kind = tc["kind"].as_str().unwrap_or("other");
     let first_path = || policy::call_paths(tc, true).into_iter().next();
+    // coool's own `run` tool (an MCP tool, `kind: other`): shown as the command it ran.
+    if [name, title].iter().any(|n| run::is_run_tool(n)) {
+        let cmd = raw["command"].as_str().unwrap_or(title).to_string();
+        let input = json!({"command": cmd, "description": "coool's command wall"});
+        return ("Bash".into(), crate::util::tool_summary("Bash", &input), input);
+    }
     let pick = |ks: &[&str]| ks.iter().find_map(|k| raw[*k].as_str().filter(|s| !s.is_empty()).map(str::to_string));
     let (n, input) = match kind {
         "read" => ("Read", json!({"file_path": first_path().unwrap_or_else(|| title.to_string())})),
@@ -1067,7 +1109,7 @@ impl Backend for Acp {
             bail!("unknown {} mode `{mode}` ({})", self.flavor.name(), self.flavor.modes().join(", "));
         }
         if self.plan_only && mode != "plan" {
-            return Err(Unsupported { provider: self.flavor.provider(), what: "build mode (edits)" }.into());
+            return Err(Unsupported { provider: self.flavor.provider(), what: "build mode in a chat started read-only (start a new chat in build mode)" }.into());
         }
         match self.session.clone() {
             Some(sid) => self.request("session/set_mode", json!({"sessionId": sid, "modeId": mode}), Req::SetMode(mode.to_string()), o),

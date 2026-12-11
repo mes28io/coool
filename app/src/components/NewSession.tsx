@@ -222,7 +222,7 @@ export function NewSession({ initialCwd, initialProvider, close }: { initialCwd?
     setMode(undefined);
   }, [provider]);
   const modelNow = model === undefined ? defaults.model : model;
-  // What newChat sends: OpenCode always plan in phase 1, whatever was saved.
+  // What newChat sends: OpenCode plan unless build was chosen (lib/startModes.ts).
   const modeNow = startMode(provider, mode === undefined ? defaults.mode : mode) ?? null;
   const caps = PROVIDER_CAPS[provider];
   // "Opus · Ask me before each change": what the chat starts with (the self-tests read it).

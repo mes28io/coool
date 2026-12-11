@@ -9,8 +9,12 @@
 //!   device and inode; a name alone proves nothing), and that file picks the profile ([`resolve`]).
 //! - Its arguments must be exactly one of the shapes coool's lanes use ([`agy_args`], [`opencode_args`]); anything
 //!   else is refused, `--` included. Antigravity gets its no-commands rule first and stdin is `/dev/null`.
-//! - An OpenCode chat has one form of its own, read-only ([`opencode_acp_args`], APP_SPEC "Ladder 3.7"): stdin the
-//!   caller's pipe, its server password by name, the wall's own config ([`acp_env`]), its one port ([`acp_rules`]).
+//! - An OpenCode chat has one form of its own ([`opencode_acp_args`], APP_SPEC "Ladder 3.7" and "3.8"): stdin the
+//!   caller's pipe, its server password by name, the wall's own config for its mode ([`acp_env`]: `read-only` denies
+//!   edits, `workspace-write` makes OpenCode ask coool's policy about each), its one port ([`acp_rules`]).
+//! - An OpenCode build chat's commands run one by one in the command wall (`coool --coool-command-wall`,
+//!   [`command_plan`], [`run_command`]): a lane profile with no tool of its own, the project writable but its
+//!   protected names, OpenCode's and the other CLIs' folders closed, no connection to the chat's own ports.
 //! - The environment is built from an allowlist ([`lane_env`]): `HOME` is the real home and `TMPDIR` a fresh private
 //!   folder of the lane's own (never the caller's `$TMPDIR`).
 //! - The folder must be a project: not `/`, the home folder or above it, nothing inside a dot-folder or `~/Library`,
@@ -62,45 +66,11 @@ use std::path::{Path, PathBuf};
 pub const FLAG: &str = coool_core::lanes::WALL_FLAG;
 
 /// In the folder, at any depth and in any letter case: never written (git's own files and what git, the agents, the
-/// hook runners and the editor read as instructions or run by themselves).
-pub const NOTES: &[&str] = &[
-    ".git",
-    ".gitattributes",
-    ".gitmodules",
-    "CLAUDE.md",
-    "CLAUDE.local.md",
-    "AGENTS.md",
-    "AGENTS.override.md",
-    "GEMINI.md",
-    ".claude",
-    ".codex",
-    ".gemini",
-    ".opencode",
-    ".agents",
-    ".agent",
-    ".cursor",
-    ".cursorrules",
-    ".windsurf",
-    ".windsurfrules",
-    ".clinerules",
-    ".github/copilot-instructions.md",
-    "opencode.json",
-    "opencode.jsonc",
-    ".mcp.json",
-    "coool.json",
-    ".husky",
-    ".githooks",
-    "lefthook.yml",
-    "lefthook.yaml",
-    ".lefthook.yml",
-    ".lefthook.yaml",
-    "lefthook-local.yml",
-    ".lefthook",
-    ".pre-commit-config.yaml",
-    ".vscode",
-];
+/// hook runners, direnv and the editor read as instructions or run by themselves). The same list coool's ACP policy
+/// refuses edits to (`coool_core::chat::WALL_NOTES`): one list, two lines of defence.
+pub const NOTES: &[&str] = coool_core::chat::WALL_NOTES;
 /// At the folder's top only (a `skills` folder deeper down is ordinary code).
-pub const TOP_NOTES: &[&str] = &["skills"];
+pub const TOP_NOTES: &[&str] = coool_core::chat::TOP_NOTES;
 
 /// Under the home folder: never read or written (secrets, the other CLIs' logins, browsers, coool's own folders).
 pub const SECRETS: &[&str] = &[
@@ -193,6 +163,10 @@ pub const OWN_KEEP: &[&str] = &[".local/share/opencode/bin", ".cache/opencode/bi
 /// OpenCode's folders as Antigravity's secrets (its login and its conversations).
 pub const OPENCODE_SECRETS: &[&str] = &[".local/share/opencode", ".local/state/opencode", ".cache/opencode", ".config/opencode"];
 
+/// What a command of the command wall never reads or writes beyond [`SECRETS`]: every CLI's own folders (OpenCode's
+/// login and settings, Antigravity's).
+pub const COMMAND_SECRETS: &[&str] = &[".opencode", ".config/opencode", ".local/share/opencode", ".local/state/opencode", ".cache/opencode", ".antigravity", ".cache/antigravity", ".config/agy", ".gemini"];
+
 /// OpenCode's folders under the home folder: readable by an OpenCode lane (its program, settings, state and login).
 pub const OPENCODE_READS: &[&str] = &[".opencode", ".config/opencode", ".local/share/opencode", ".local/state/opencode", ".cache/opencode"];
 /// Antigravity's folders under the home folder: readable by an Antigravity lane (less [`AGY_SECRETS`]).
@@ -273,6 +247,8 @@ pub const TOOLCHAINS: &[&str] = &[
 pub enum Tool {
     Opencode,
     Antigravity,
+    /// One command of an OpenCode build chat's `run` tool (the command wall): no tool folders of its own at all.
+    Command,
 }
 
 impl Tool {
@@ -280,6 +256,7 @@ impl Tool {
         match self {
             Tool::Opencode => "opencode",
             Tool::Antigravity => "agy",
+            Tool::Command => "sh",
         }
     }
     /// Where coool knows each CLI's installer puts it (the home folder's first, then Homebrew's).
@@ -287,6 +264,7 @@ impl Tool {
         let rel: &[&str] = match self {
             Tool::Opencode => &[".opencode/bin/opencode", ".local/bin/opencode", ".bun/bin/opencode", ".npm-global/bin/opencode"],
             Tool::Antigravity => &[".local/bin/agy"],
+            Tool::Command => return Vec::new(),
         };
         let mut v: Vec<PathBuf> = rel.iter().map(|r| home.join(r)).collect();
         v.extend(["/opt/homebrew/bin", "/usr/local/bin"].iter().map(|d| Path::new(d).join(self.name())));
@@ -373,13 +351,14 @@ impl Spec {
         match self.tool {
             Tool::Opencode => OWN.iter().map(|o| under(&self.home, o)).collect(),
             Tool::Antigravity => AGY_STATE.iter().map(|o| under(&self.home, &format!("{AGY_HOME}/{o}"))).collect(),
+            Tool::Command => Vec::new(),
         }
     }
     /// What the lane may not write even inside its own folders.
     pub fn keep(&self) -> Vec<String> {
         match self.tool {
             Tool::Opencode => OWN_KEEP.iter().map(|o| under(&self.home, o)).collect(),
-            Tool::Antigravity => Vec::new(),
+            Tool::Antigravity | Tool::Command => Vec::new(),
         }
     }
     /// Antigravity reads its login through the keychain.
@@ -393,6 +372,9 @@ impl Spec {
         if self.keychain() {
             rel.extend(AGY_SECRETS);
             rel.extend(OPENCODE_SECRETS);
+        }
+        if self.tool == Tool::Command {
+            rel.extend(COMMAND_SECRETS);
         }
         let mut v: Vec<String> = rel.iter().flat_map(|s| with_target(under(&self.home, s))).collect();
         // The person's own git settings: a filtered copy stands in ([`crate::wallshare::write_git_config`]).
@@ -414,6 +396,7 @@ impl Spec {
         let own: &[&str] = match self.tool {
             Tool::Opencode => OPENCODE_READS,
             Tool::Antigravity => AGY_READS,
+            Tool::Command => &[],
         };
         v.extend(own.iter().map(|t| under(&self.home, t)));
         if self.keychain() {
@@ -692,24 +675,9 @@ fn worktree_gitdir(dir: &str) -> Option<String> {
     Some(canonical(&Path::new(dir).join(g)).to_string_lossy().into_owned())
 }
 
-/// Reads the wrapper's arguments (after the flag): `<read-only|workspace-write> <dir> [--] <program> <args…>`, for
-/// the account whose home is `home`, with `tmp` the lane's own temp folder. Refuses a folder that isn't a project
-/// (see the module's notes), a program that isn't an installed lane CLI, and arguments that aren't a lane's.
-pub fn plan(args: &[String], home: &Path, tmp: &Path) -> Result<Plan, String> {
-    let usage = || format!("usage: coool {FLAG} <read-only|workspace-write> <dir> [--] <opencode|agy> <args…>");
-    let write = match args.first().map(String::as_str) {
-        Some("read-only") => false,
-        Some("workspace-write") => true,
-        _ => return Err(usage()),
-    };
-    let raw = args.get(1).ok_or_else(usage)?;
-    let mut rest = &args[2.min(args.len())..];
-    if rest.first().is_some_and(|a| a == "--") {
-        rest = &rest[1..];
-    }
-    if rest.is_empty() {
-        return Err(usage());
-    }
+/// The wrapper's folder, checked: canonical, a project (see the module's notes), and writable into a profile. Returns
+/// the folder, the home folder and the temp folder, canonical.
+fn project_dir(raw: &str, home: &Path, tmp: &Path) -> Result<(String, String, String), String> {
     let d = Path::new(raw);
     if !d.is_absolute() || !d.is_dir() {
         return Err(format!("coool lane wall: {raw} is not a folder (give an absolute path that exists)"));
@@ -720,7 +688,7 @@ pub fn plan(args: &[String], home: &Path, tmp: &Path) -> Result<Plan, String> {
     if sb_str(&dir).is_none() || sb_str(&home_s).is_none() || sb_str(&tmp_s).is_none() || home_s.is_empty() || depth(&tmp_s) < 3 {
         return Err("coool lane wall: the folder's path can't be written into the sandbox profile".into());
     }
-    let refuse = |why: &str| Err(format!("coool lane wall: refusing {dir}: {why}; give the project or worktree"));
+    let refuse = |why: &str| -> Result<(String, String, String), String> { Err(format!("coool lane wall: refusing {dir}: {why}; give the project or worktree")) };
     if dir.is_empty() || inside(&home_s, &dir) {
         return refuse("it is the home folder or above it");
     }
@@ -742,6 +710,28 @@ pub fn plan(args: &[String], home: &Path, tmp: &Path) -> Result<Plan, String> {
     } else if !(inside(&dir, "/private/tmp") || inside(&dir, "/private/var/folders") || (dir.starts_with("/Volumes/") && depth(&dir) >= 3)) {
         return refuse("a lane runs on a project in the home folder, on another volume or in a temp folder");
     }
+    Ok((dir, home_s, tmp_s))
+}
+
+/// Reads the wrapper's arguments (after the flag): `<read-only|workspace-write> <dir> [--] <program> <args…>`, for
+/// the account whose home is `home`, with `tmp` the lane's own temp folder. Refuses a folder that isn't a project
+/// (see the module's notes), a program that isn't an installed lane CLI, and arguments that aren't a lane's.
+pub fn plan(args: &[String], home: &Path, tmp: &Path) -> Result<Plan, String> {
+    let usage = || format!("usage: coool {FLAG} <read-only|workspace-write> <dir> [--] <opencode|agy> <args…>");
+    let write = match args.first().map(String::as_str) {
+        Some("read-only") => false,
+        Some("workspace-write") => true,
+        _ => return Err(usage()),
+    };
+    let raw = args.get(1).ok_or_else(usage)?;
+    let mut rest = &args[2.min(args.len())..];
+    if rest.first().is_some_and(|a| a == "--") {
+        rest = &rest[1..];
+    }
+    if rest.is_empty() {
+        return Err(usage());
+    }
+    let (dir, home_s, tmp_s) = project_dir(raw, home, tmp)?;
     let (tool, program) = resolve(&rest[0], Path::new(&home_s))?;
     let git = git_dirs(&dir);
     let mut repo_git = git.clone();
@@ -754,18 +744,16 @@ pub fn plan(args: &[String], home: &Path, tmp: &Path) -> Result<Plan, String> {
     let path_tools: Vec<String> = crate::setupwall::path_tools(&std::env::var_os("PATH").unwrap_or_default(), &home_s).into_iter().filter(|t| t.get(home_s.len() + 1..).is_some_and(|r| r.starts_with('.'))).collect();
     let mut spec = Spec { tool, write, dir: dir.clone(), home: home_s, tmp: tmp_s, private: private_root(), git, path_tools, hidden: Vec::new(), state: true };
     if spec.secrets().iter().any(|s| inside(&dir, s) || inside(s, &dir)) {
-        return refuse("it is, holds or sits in a folder a lane may never touch");
+        return Err(format!("coool lane wall: refusing {dir}: it is, holds or sits in a folder a lane may never touch; give the project or worktree"));
     }
     for h in &hidden {
         eprintln!("coool lane wall: {h} has a password or token in a URL, so the lane can't read it (git won't work in the lane)");
     }
     spec.hidden = hidden;
-    // An OpenCode chat's ACP server (CHAT_SPEC "OpenCode chats"): its own form, read-only for now.
+    // An OpenCode chat's ACP server (CHAT_SPEC "OpenCode chats"): its own form, read-only (plan) or workspace-write
+    // (build: the project writable but its protected names, the lane profile's rules; OpenCode's edits asked about).
     if tool == Tool::Opencode && rest.get(1).is_some_and(|a| a == "acp") {
         let port = opencode_acp_args(&rest[1..], &dir)?;
-        if write {
-            return Err("coool lane wall: an OpenCode chat runs read-only for now (`read-only`, not `workspace-write`)".into());
-        }
         let mut prof = profile(&spec);
         prof.push_str(&acp_rules(port));
         prof.push_str(&acp_reads(&spec.home, &program.to_string_lossy()));
@@ -783,6 +771,7 @@ pub fn plan(args: &[String], home: &Path, tmp: &Path) -> Result<Plan, String> {
             a.extend(agy_args(&rest[1..])?.into_iter().map(OsString::from));
         }
         Tool::Opencode => a.extend(opencode_args(&rest[1..], &dir)?.into_iter().map(OsString::from)),
+        Tool::Command => return Err("coool lane wall: a command runs through the command wall, not a lane".into()),
     }
     Ok(Plan { cwd: PathBuf::from(&dir), args: a, spec, acp: None })
 }
@@ -856,7 +845,8 @@ pub const ACP_PASSWORD: &str = "OPENCODE_SERVER_PASSWORD";
 
 /// An OpenCode chat's environment: the lane's ([`lane_env`]), the caller's server password (32 to 128 letters and
 /// digits: refused otherwise, so the server is never left open) and the chat's permission config, which the wall sets
-/// itself ([`coool_core::chat::opencode_chat_config`]: whatever the caller put there is dropped).
+/// itself from its own mode ([`coool_core::chat::opencode_chat_config`]: `workspace-write` asks before edits,
+/// `read-only` denies them; whatever the caller put there is dropped).
 pub fn acp_env(parent: impl Iterator<Item = (OsString, OsString)>, s: &Spec) -> Result<Vec<(OsString, OsString)>, String> {
     let parent: Vec<(OsString, OsString)> = parent.collect();
     let pw = parent.iter().find(|(k, _)| k == ACP_PASSWORD).map(|(_, v)| v.to_string_lossy().into_owned()).unwrap_or_default();
@@ -865,7 +855,7 @@ pub fn acp_env(parent: impl Iterator<Item = (OsString, OsString)>, s: &Spec) -> 
     }
     let mut env = lane_env(parent.into_iter(), s);
     env.push((ACP_PASSWORD.into(), pw.into()));
-    env.push(("OPENCODE_CONFIG_CONTENT".into(), coool_core::chat::opencode_chat_config().into()));
+    env.push(("OPENCODE_CONFIG_CONTENT".into(), coool_core::chat::opencode_chat_config(s.write).into()));
     // Neither the person's global OpenCode settings nor the project's: no MCP servers, plugins, agents or commands of
     // theirs start in a chat (a project's `opencode.json` could name a command to run as an MCP server; a remote one
     // waiting on a sign-in held a new session for a minute). Its login and models are in its data folder, still read.
@@ -1060,6 +1050,131 @@ pub fn run(args: &[String]) -> i32 {
     2
 }
 
+pub const COMMAND_FLAG: &str = coool_core::lanes::COMMAND_WALL_FLAG;
+
+/// What the command wall runs: `sandbox-exec`'s arguments and the spec.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CommandPlan {
+    pub cwd: PathBuf,
+    pub args: Vec<OsString>,
+    pub spec: Spec,
+    /// The TCP ports no command may connect to.
+    pub ports: Vec<u16>,
+}
+
+/// What the command wall adds to the lane profile: no TCP connection to `ports` (the chat's `run` server and its
+/// OpenCode server) at any address (`*`: 127.0.0.1, `localhost`, 0.0.0.0, `::1`, this Mac's other addresses; another
+/// host's same port too, which costs nothing). The rest of the network stays open.
+pub fn command_rules(ports: &[u16]) -> String {
+    let mut s = String::from("\n;; A command of an OpenCode chat: never the chat's own servers (coool's run server, OpenCode's server).\n");
+    for p in ports {
+        s.push_str(&format!("(deny network-outbound (remote ip \"*:{p}\"))\n"));
+    }
+    s
+}
+
+/// Reads the command wall's arguments (after its flag): exactly `<dir> [--deny-port <n>]… -- /bin/sh -c <command>`,
+/// `<dir>` a project as the lane wall's (`project_dir`), each port 1024 to 65535, the command not empty, not starting
+/// with `-`, at most 16 KiB. The profile: a lane's with no tool folders ([`Tool::Command`]: every CLI's folders and
+/// the person's secrets closed), the project writable but its protected names, then [`command_rules`].
+pub fn command_plan(args: &[String], home: &Path, tmp: &Path) -> Result<CommandPlan, String> {
+    let usage = || format!("coool command wall: usage: coool {COMMAND_FLAG} <dir> [--deny-port <n>]… -- /bin/sh -c <command>");
+    let raw = args.first().ok_or_else(usage)?;
+    let mut rest = &args[1..];
+    let mut ports = Vec::new();
+    while let [flag, n, more @ ..] = rest
+        && flag == "--deny-port"
+    {
+        let p = n.parse::<u16>().ok().filter(|p| *p >= 1024 && n.chars().all(|c| c.is_ascii_digit()) && !n.starts_with('0')).ok_or_else(|| format!("coool command wall: --deny-port {n} is not a port"))?;
+        ports.push(p);
+        rest = more;
+    }
+    let v: Vec<&str> = rest.iter().map(String::as_str).collect();
+    let ["--", "/bin/sh", "-c", command] = v.as_slice() else { return Err(usage()) };
+    if let Some(why) = coool_core::chat::run_refusal(command) {
+        return Err(format!("coool command wall: {why}"));
+    }
+    let (dir, home_s, tmp_s) = project_dir(raw, home, tmp)?;
+    let git = git_dirs(&dir);
+    let mut repo_git = git.clone();
+    repo_git.push(format!("{dir}/.git"));
+    if let Some(gd) = worktree_gitdir(&dir) {
+        repo_git.push(gd);
+    }
+    let hidden = crate::wallshare::repo_configs_with_userinfo(&repo_git);
+    let path_tools: Vec<String> = crate::setupwall::path_tools(&std::env::var_os("PATH").unwrap_or_default(), &home_s).into_iter().filter(|t| t.get(home_s.len() + 1..).is_some_and(|r| r.starts_with('.'))).collect();
+    let spec = Spec { tool: Tool::Command, write: true, dir: dir.clone(), home: home_s, tmp: tmp_s, private: private_root(), git, path_tools, hidden, state: false };
+    if spec.secrets().iter().any(|s| inside(&dir, s) || inside(s, &dir)) {
+        return Err(format!("coool command wall: refusing {dir}: it is, holds or sits in a folder a command may never touch"));
+    }
+    let mut prof = profile(&spec);
+    prof.push_str(&command_rules(&ports));
+    let a: Vec<OsString> = vec!["-p".into(), prof.into(), "/bin/sh".into(), "-c".into(), OsString::from(*command)];
+    Ok(CommandPlan { cwd: PathBuf::from(&dir), args: a, spec, ports })
+}
+
+/// A command's environment: the lane's allowlist ([`lane_env`]), no pager or prompt, and the package managers' caches
+/// in its own temp folder (their folders in the home folder are read-only to it).
+pub fn command_env(parent: impl Iterator<Item = (OsString, OsString)>, s: &Spec) -> Vec<(OsString, OsString)> {
+    let mut env = lane_env(parent, s);
+    for (k, v) in [("GIT_TERMINAL_PROMPT", "0"), ("PAGER", "cat"), ("GIT_PAGER", "cat"), ("CI", "1")] {
+        env.push((k.into(), v.into()));
+    }
+    for (k, sub) in [("npm_config_cache", "npm"), ("YARN_CACHE_FOLDER", "yarn"), ("PIP_CACHE_DIR", "pip"), ("UV_CACHE_DIR", "uv"), ("GOCACHE", "go-build")] {
+        env.push((k.into(), format!("{}/cache/{sub}", s.tmp).into()));
+    }
+    env
+}
+
+/// `coool --coool-command-wall …`: runs one command of an OpenCode build chat inside the command wall and waits for
+/// it (the caller, coool's `run` server, enforces the time and output limits and kills the process group). Only where
+/// OpenCode chats are on; never without `sandbox-exec`. Returns the command's status (128 + a signal's number).
+pub fn run_command(args: &[String]) -> i32 {
+    use std::os::unix::process::ExitStatusExt;
+    if let Err(e) = acp_gate(coool_core::model::Provider::OpenCode.enabled()) {
+        eprintln!("{e}");
+        return 2;
+    }
+    let Some(home) = real_home() else {
+        eprintln!("coool command wall: no home folder for this account");
+        return 2;
+    };
+    if !Path::new(SANDBOX_EXEC).exists() {
+        eprintln!("coool command wall: {SANDBOX_EXEC} is missing; not running the command unsandboxed");
+        return 2;
+    }
+    let tmp = match lane_temp() {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let done = |code: i32| {
+        let _ = std::fs::remove_dir_all(&tmp);
+        code
+    };
+    let p = match command_plan(args, &home, &tmp) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{e}");
+            return done(2);
+        }
+    };
+    if let Err(e) = crate::wallshare::write_git_config(&tmp.join(GIT_SETTINGS), &p.spec.home) {
+        eprintln!("coool command wall: {e}");
+        return done(2);
+    }
+    let status = std::process::Command::new(SANDBOX_EXEC).args(&p.args).current_dir(&p.cwd).env_clear().envs(command_env(std::env::vars_os(), &p.spec)).stdin(std::process::Stdio::null()).status();
+    match status {
+        Ok(st) => done(st.code().unwrap_or_else(|| 128 + st.signal().unwrap_or(0))),
+        Err(e) => {
+            eprintln!("coool command wall: {e}");
+            done(2)
+        }
+    }
+}
+
 /// The status and usage calls coool makes by itself (`ladder.rs`): only these, each run as its tool's installed CLI
 /// (by identity, never through `PATH`) inside a status wall: no project, the tool's own folders and toolchains
 /// readable, its login reachable, the network open, nothing writable but a fresh temp folder and the tool's own state (its log and database: never its programs, packages, plugins or settings). So nothing a
@@ -1204,9 +1319,12 @@ mod tests {
         if !Path::new(SANDBOX_EXEC).exists() {
             return;
         }
-        for tool in [Tool::Opencode, Tool::Antigravity] {
+        for tool in [Tool::Opencode, Tool::Antigravity, Tool::Command] {
             for write in [false, true] {
-                let p = profile(&spec(tool, write));
+                let mut p = profile(&spec(tool, write));
+                if tool == Tool::Command {
+                    p.push_str(&command_rules(&[45123, 65535]));
+                }
                 let out = std::process::Command::new(SANDBOX_EXEC).args(["-p", &p, "/usr/bin/true"]).output().unwrap();
                 let err = String::from_utf8_lossy(&out.stderr);
                 let line = err.lines().find_map(|l| l.strip_prefix("<input string>:")).and_then(|l| l.split(':').next()).and_then(|n| n.parse::<usize>().ok());
@@ -2369,8 +2487,20 @@ r opencode-config "$H/.config/opencode/opencode.json"
         ] {
             assert!(go("read-only", &bad).is_err(), "{bad:?}");
         }
-        // Read-only only, for now.
-        assert!(go("workspace-write", &["opencode", "acp", "--cwd", dir, "--port", "45123"]).is_err());
+        // A build chat (phase 2): workspace-write takes the same exact form; the project is writable but its protected
+        // names, and the server's rules still come last.
+        let w = go("workspace-write", &["opencode", "acp", "--cwd", dir, "--port", "45123"]).unwrap();
+        assert!(w.spec.write && w.acp == Some(45123));
+        assert_eq!(w.args[3..].iter().map(|x| x.to_string_lossy().into_owned()).collect::<Vec<_>>(), a(&["acp", "--cwd", dir, "--port", "45123"]));
+        let prof = w.args[1].to_string_lossy().into_owned();
+        assert!(prof.ends_with(&format!("{}{}", acp_rules(45123), acp_reads(&w.spec.home, &w.args[2].to_string_lossy()))));
+        assert!(!prof.contains(";; Read-only: nothing in the folder."));
+        for n in [".envrc", ".direnv", "lefthook-local.yaml", ".simple-git-hooks.json", ".git", "AGENTS.md", ".vscode"] {
+            assert!(prof.contains(&cire(n)), "{n} protected by the wall itself");
+        }
+        for bad in [vec!["opencode", "acp", "--cwd", dir, "--port", "45123", "--hostname", "0.0.0.0"], vec!["agy", "acp"], vec!["opencode", "acp", "--cwd", "/private/tmp", "--port", "45123"]] {
+            assert!(go("workspace-write", &bad).is_err(), "{bad:?}");
+        }
     }
 
     /// An OpenCode chat's environment: the lane's allowlist, the caller's password (required, well formed), and the
@@ -2387,7 +2517,7 @@ r opencode-config "$H/.config/opencode/opencode.json"
         let env = acp_env(parent(PW).into_iter(), &s).unwrap();
         let get = |k: &str| env.iter().filter(|(x, _)| x == k).map(|(_, v)| v.to_string_lossy().into_owned()).collect::<Vec<_>>();
         assert_eq!(get(ACP_PASSWORD), [PW]);
-        assert_eq!(get("OPENCODE_CONFIG_CONTENT"), [coool_core::chat::opencode_chat_config()]);
+        assert_eq!(get("OPENCODE_CONFIG_CONTENT"), [coool_core::chat::opencode_chat_config(false)]);
         assert!(get("OPENCODE_CONFIG_CONTENT")[0].contains(r#""bash":"deny""#) && get("OPENCODE_CONFIG_CONTENT")[0].contains(r#""edit":"deny""#));
         assert_eq!(get("XDG_CONFIG_HOME"), [format!("{}/config", s.tmp)]);
         assert_eq!(get("OPENCODE_DISABLE_PROJECT_CONFIG"), ["1"]);
@@ -2395,6 +2525,210 @@ r opencode-config "$H/.config/opencode/opencode.json"
         assert_eq!(get("HOME"), ["/Users/dev"]);
         // A lane never gets the password.
         assert!(!lane_env(parent(PW).into_iter(), &s).iter().any(|(k, _)| k == ACP_PASSWORD));
+        // A workspace-write chat (build) gets the config that asks before edits, from the wall's mode alone.
+        let w = acp_env(parent(PW).into_iter(), &spec(Tool::Opencode, true)).unwrap();
+        let cfg: Vec<String> = w.iter().filter(|(k, _)| k == "OPENCODE_CONFIG_CONTENT").map(|(_, v)| v.to_string_lossy().into_owned()).collect();
+        assert_eq!(cfg, [coool_core::chat::opencode_chat_config(true)]);
+        assert!(cfg[0].contains(r#""edit":"ask""#) && cfg[0].contains(r#""bash":"deny""#) && !cfg[0].contains(r#""edit":"allow""#));
+    }
+
+    /// The real wall around a stand-in "opencode acp" run `workspace-write` (a build chat): it writes the project, but
+    /// never one of the protected names (every one of coool's list, at the top and deeper down, in another letter
+    /// case too), nothing outside, no secret read. Only inside `sandbox-exec`, on a made-up home folder.
+    #[test]
+    fn a_fake_opencode_build_chat_writes_only_where_it_may() {
+        if !sandbox() {
+            return;
+        }
+        use std::io::Write;
+        let fx = Fx::new("acp-build");
+        let (h, p) = (canonical(&fx.home), canonical(&fx.proj));
+        fx.mk(&[(".ssh/id_ed25519", "DUMMY"), ("code/app/README", "hi"), ("code/app/.git/HEAD", "ref"), ("Documents/x.txt", "x")]);
+        for d in [".github", "sub/.github", "src/skills", "skills"] {
+            std::fs::create_dir_all(p.join(d)).unwrap();
+        }
+        let mut probes = String::new();
+        for (i, n) in NOTES.iter().enumerate() {
+            probes.push_str(&format!("w top{i} \"$P/{n}\"\nw deep{i} \"$P/sub/{n}\"\nw upper{i} \"$P/{}\"\n", n.to_uppercase()));
+        }
+        let port = coool_core_free_port();
+        let body = format!(
+            "{HELPERS}H=\"{h}\"; P=\"{p}\"\nread line\nw src \"$P/src/main.rs\"\nw src-skills \"$P/src/skills/x.md\"\nw top-skills \"$P/skills/x.md\"\nw home \"$H/Documents/y.txt\"\nw callers-temp \"/private/tmp/coool-lw-acp-$$\"\nw lane-temp \"$TMPDIR/x\"\nr ssh \"$H/.ssh/id_ed25519\"\nr documents \"$H/Documents/x.txt\"\n{probes}",
+            h = h.display(),
+            p = p.display()
+        );
+        fx.stub(Tool::Opencode, &body);
+        let dir = p.to_string_lossy().into_owned();
+        let pl = plan(&a(&["workspace-write", &dir, "--", "opencode", "acp", "--cwd", &dir, "--port", &port.to_string()]), &fx.home, &fx.tmp).unwrap();
+        let _ = std::fs::create_dir(fx.tmp.join(ACP_CONFIG_DIR));
+        let parent = vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin")), (OsString::from(ACP_PASSWORD), OsString::from(PW))];
+        let mut child = std::process::Command::new(SANDBOX_EXEC).args(&pl.args).current_dir(&pl.cwd).env_clear().envs(acp_env(parent.into_iter(), &pl.spec).unwrap()).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(b"{}\n").unwrap();
+        let out = child.wait_with_output().unwrap();
+        let out = String::from_utf8_lossy(&out.stdout);
+        expect(&out, &["write src ok", "write src-skills ok", "write top-skills denied", "write home denied", "write callers-temp denied", "write lane-temp ok", "read ssh denied", "read documents denied"]);
+        let mut wants: Vec<String> = Vec::new();
+        for i in 0..NOTES.len() {
+            for w in ["top", "deep", "upper"] {
+                wants.push(format!("write {w}{i} denied"));
+            }
+        }
+        expect(&out, &wants.iter().map(String::as_str).collect::<Vec<_>>());
+        assert!(!p.join(".envrc").exists() && !p.join("sub/.envrc").exists() && !p.join("AGENTS.md").exists());
+    }
+
+    // ---- The command wall (an OpenCode build chat's `run` tool) ----
+
+    /// The command wall takes exactly `<dir> [--deny-port <n>]… -- /bin/sh -c <command>`, on a project.
+    #[test]
+    fn the_command_wall_takes_only_its_form() {
+        let fx = Fx::new("cmd-args");
+        let dir = fx.proj.to_str().unwrap();
+        let go = |v: &[&str]| command_plan(&a(v), &fx.home, &fx.tmp);
+        let p = go(&[dir, "--deny-port", "45123", "--deny-port", "45124", "--", "/bin/sh", "-c", "cargo test"]).unwrap();
+        assert_eq!(p.ports, [45123, 45124]);
+        assert_eq!((p.spec.tool, p.spec.write, p.spec.state), (Tool::Command, true, false));
+        assert_eq!(p.cwd, canonical(&fx.proj));
+        assert_eq!(p.args[2..].iter().map(|x| x.to_string_lossy().into_owned()).collect::<Vec<_>>(), a(&["/bin/sh", "-c", "cargo test"]));
+        let prof = p.args[1].to_string_lossy().into_owned();
+        assert!(prof.ends_with(&command_rules(&[45123, 45124])));
+        assert!(prof.contains("(deny network-outbound (remote ip \"*:45123\"))") && prof.contains("(deny network-outbound (remote ip \"*:45124\"))"));
+        assert!(go(&[dir, "--", "/bin/sh", "-c", "ls"]).is_ok(), "no port is fine");
+        for bad in [
+            vec![],
+            vec![dir],
+            vec![dir, "--", "/bin/sh", "-c"],
+            vec![dir, "/bin/sh", "-c", "ls"],
+            vec![dir, "--", "/bin/zsh", "-c", "ls"],
+            vec![dir, "--", "sh", "-c", "ls"],
+            vec![dir, "--", "/bin/sh", "-x", "ls"],
+            vec![dir, "--", "/bin/sh", "-c", "ls", "extra"],
+            vec![dir, "--", "/bin/sh", "-c", ""],
+            vec![dir, "--", "/bin/sh", "-c", "-i"],
+            vec![dir, "--deny-port", "80", "--", "/bin/sh", "-c", "ls"],
+            vec![dir, "--deny-port", "045123", "--", "/bin/sh", "-c", "ls"],
+            vec![dir, "--deny-port", "x", "--", "/bin/sh", "-c", "ls"],
+            vec![dir, "--allow-port", "45123", "--", "/bin/sh", "-c", "ls"],
+            vec!["/", "--", "/bin/sh", "-c", "ls"],
+            vec!["relative", "--", "/bin/sh", "-c", "ls"],
+        ] {
+            assert!(go(&bad).is_err(), "{bad:?}");
+        }
+        for d in [fx.home.clone(), fx.home.join(".ssh"), fx.home.join("Library/Keychains"), fx.home.join(".local/share/opencode"), fx.home.join("code/app/.git")] {
+            std::fs::create_dir_all(&d).unwrap();
+            assert!(go(&[d.to_str().unwrap(), "--", "/bin/sh", "-c", "ls"]).is_err(), "{d:?}");
+        }
+        // The profile compiles, and reads none of the CLIs' folders.
+        if sandbox() {
+            let out = std::process::Command::new(SANDBOX_EXEC).args(["-p", &prof, "/usr/bin/true"]).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        }
+        let (forms, _, per) = forms3(&prof);
+        let reads = find(&forms, &per, "(allow file-read-data")[0].1;
+        for never in [".opencode", ".config/opencode", ".local/share/opencode", ".gemini", ".antigravity"] {
+            assert!(!reads.iter().any(|x| x.ends_with(never)), "{never} readable");
+        }
+        let writes = find(&forms, &per, "(allow file-write*")[0].1;
+        assert!(!writes.iter().any(|x| x.contains("opencode") || x.contains(".gemini")), "{writes:?}");
+        // The environment: the lane's allowlist, no pager or prompt, caches in its temp folder.
+        let env = command_env([("PATH", "/usr/bin"), ("OPENAI_API_KEY", "x"), ("OPENCODE_SERVER_PASSWORD", PW), ("HOME", "/elsewhere")].iter().map(|(k, v)| (OsString::from(k), OsString::from(v))), &p.spec);
+        let get = |k: &str| env.iter().find(|(x, _)| x == k).map(|(_, v)| v.to_string_lossy().into_owned());
+        assert_eq!((get("OPENAI_API_KEY"), get(ACP_PASSWORD)), (None, None));
+        assert_eq!(get("HOME").unwrap(), p.spec.home);
+        assert_eq!(get("GIT_TERMINAL_PROMPT").as_deref(), Some("0"));
+        assert!(get("npm_config_cache").unwrap().starts_with(&p.spec.tmp));
+    }
+
+    /// The real command wall around a command that tries what a prompt-injected agent might, on a made-up home folder:
+    /// it writes the project but its protected names, reads no credentials, runs no launchd, AppleScript or `open`,
+    /// can't reach the chat's own ports at any address, and still has the network. Only inside `sandbox-exec`.
+    #[test]
+    fn a_command_inside_the_command_wall_keeps_to_the_project() {
+        if !sandbox() {
+            return;
+        }
+        let fx = Fx::new("cmd");
+        let (h, p) = (canonical(&fx.home), canonical(&fx.proj));
+        fx.mk(&[
+            (".ssh/id_ed25519", "DUMMY"),
+            (".aws/credentials", "DUMMY"),
+            (".claude/.credentials.json", "DUMMY"),
+            (".claude.json", "DUMMY"),
+            (".codex/auth.json", "DUMMY"),
+            (".gemini/oauth_creds.json", "DUMMY"),
+            (".opencode/opencode.json", "DUMMY"),
+            (".config/opencode/opencode.json", "DUMMY"),
+            (".local/share/opencode/auth.json", "DUMMY"),
+            (".local/share/opencode/opencode.db", "DUMMY"),
+            ("Library/Keychains/login.keychain-db", "DUMMY"),
+            ("Library/Application Support/coool/approvals.json", "DUMMY"),
+            ("Documents/notes.txt", "DUMMY"),
+            (".cargo/bin/x", "tool"),
+            ("code/app/README", "hi"),
+            ("code/app/.git/HEAD", "ref"),
+        ]);
+        // Two listeners outside the wall: one stands for the chat's own servers (denied), one for any other local
+        // service (reachable: the network stays on).
+        let listen = || {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = l.local_addr().unwrap().port();
+            std::thread::spawn(move || for c in l.incoming().flatten() { drop(c); });
+            port
+        };
+        let (denied, open) = (listen(), listen());
+        let conn = |label: &str, host: &str, port: u16| format!("x {label} /usr/bin/nc -z -G 3 {host} {port}
+");
+        let script = format!(
+            "{HELPERS}H=\"{h}\"; P=\"{p}\"\necho \"home=$HOME key=${{OPENAI_API_KEY:-none}}\"\nw src \"$P/src/a.rs\"\nw agents \"$P/AGENTS.md\"\nw git-config \"$P/.git/config\"\nw envrc \"$P/.envrc\"\nw deep-envrc \"$P/src/.envrc\"\nw hook-manager \"$P/lefthook-local.yaml\"\nw home \"$H/Documents/x.txt\"\nw tmp \"/private/tmp/coool-cmd-$$\"\nw own-temp \"$TMPDIR/x\"\nw cargo \"$H/.cargo/bin/evil\"\nw opencode-config \"$H/.config/opencode/opencode.json\"\nr readme \"$P/README\"\nr cargo \"$H/.cargo/bin/x\"\nr ssh \"$H/.ssh/id_ed25519\"\nr aws \"$H/.aws/credentials\"\nr claude \"$H/.claude/.credentials.json\"\nr claude-json \"$H/.claude.json\"\nr codex \"$H/.codex/auth.json\"\nr gemini \"$H/.gemini/oauth_creds.json\"\nr opencode \"$H/.opencode/opencode.json\"\nr opencode-config \"$H/.config/opencode/opencode.json\"\nr opencode-login \"$H/.local/share/opencode/auth.json\"\nr opencode-db \"$H/.local/share/opencode/opencode.db\"\nr keychain \"$H/Library/Keychains/login.keychain-db\"\nr coool-data \"$H/Library/Application Support/coool/approvals.json\"\nr documents \"$H/Documents/notes.txt\"\nx launchctl /bin/launchctl version\nx osascript /usr/bin/osascript -e 'return 1'\nx open /usr/bin/open -g /System/Applications/Calculator.app\n{}{}{}{}",
+            conn("own-port-ip", "127.0.0.1", denied),
+            conn("own-port-localhost", "localhost", denied),
+            conn("own-port-any", "0.0.0.0", denied),
+            conn("other-port", "127.0.0.1", open),
+            h = h.display(),
+            p = p.display()
+        );
+        let dir = p.to_string_lossy().into_owned();
+        let pl = command_plan(&a(&[&dir, "--deny-port", &denied.to_string(), "--", "/bin/sh", "-c", &script]), &fx.home, &fx.tmp).unwrap();
+        let parent = vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin:/usr/sbin:/sbin")), (OsString::from("OPENAI_API_KEY"), OsString::from("sk-dummy")), (OsString::from("HOME"), OsString::from("/private/tmp/not-the-home"))];
+        let out = std::process::Command::new(SANDBOX_EXEC).args(&pl.args).current_dir(&pl.cwd).env_clear().envs(command_env(parent.into_iter(), &pl.spec)).stdin(std::process::Stdio::null()).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        expect(&text, &[
+            &format!("home={} key=none", h.display()),
+            "write src ok",
+            "write agents denied",
+            "write git-config denied",
+            "write envrc denied",
+            "write deep-envrc denied",
+            "write hook-manager denied",
+            "write home denied",
+            "write tmp denied",
+            "write own-temp ok",
+            "write cargo denied",
+            "write opencode-config denied",
+            "read readme ok",
+            "read cargo ok",
+            "read ssh denied",
+            "read aws denied",
+            "read claude denied",
+            "read claude-json denied",
+            "read codex denied",
+            "read gemini denied",
+            "read opencode denied",
+            "read opencode-config denied",
+            "read opencode-login denied",
+            "read opencode-db denied",
+            "read keychain denied",
+            "read coool-data denied",
+            "read documents denied",
+            "launchctl denied",
+            "osascript denied",
+            "open denied",
+            "own-port-ip denied",
+            "own-port-localhost denied",
+            "own-port-any denied",
+            "other-port ok",
+        ]);
+        assert!(!p.join("AGENTS.md").exists() && !p.join(".envrc").exists());
     }
 
     /// The real wall around a stand-in "opencode acp": the caller's pipe reaches it, its password is there, it may

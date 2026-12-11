@@ -36,7 +36,7 @@ export async function newChat(a: { provider: Provider; cwd: string; prompt?: str
     // Settings > General: what a new chat starts with, unless the caller chose.
     const d = getChatDefaults()[a.provider];
     const model = a.model === undefined ? d.model : a.model;
-    // OpenCode starts in plan whatever was saved (phase 1: read-only).
+    // OpenCode starts in plan unless build was chosen (lib/startModes.ts).
     const mode = startMode(a.provider, a.permissionMode === undefined ? d.mode : a.permissionMode);
     // Settings > Ladder (or the sheet's own choice): the tier table from the models this CLI reported.
     const ladder = ladderOptions(a.provider, model ?? null, seenModelsNow(), a.ladder);

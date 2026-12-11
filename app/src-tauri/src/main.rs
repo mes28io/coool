@@ -19,6 +19,10 @@ fn main() {
         let rest: Vec<String> = std::env::args().skip(2).collect();
         std::process::exit(coool_app_lib::lane_wall(&rest));
     }
+    if std::env::args().nth(1).as_deref() == Some(coool_app_lib::COMMAND_WALL_FLAG) {
+        let rest: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(coool_app_lib::command_wall(&rest));
+    }
     // A chat's `davids` MCP server (its 3D panel's tools): relay to the app.
     if std::env::args().nth(1).as_deref() == Some(coool_app_lib::DAVIDS_MCP_FLAG) {
         std::process::exit(coool_app_lib::davids_mcp_proxy());

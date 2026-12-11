@@ -2347,6 +2347,14 @@ pub fn lane_wall(args: &[String]) -> i32 {
 
 pub const LANE_WALL_FLAG: &str = lanewall::FLAG;
 
+/// `coool --coool-command-wall <dir> [--deny-port <n>]… -- /bin/sh -c <command>`: one command of an OpenCode build
+/// chat's `run` tool inside the command wall (lanewall.rs `command_plan`; APP_SPEC "Ladder 3.8"). Waits for it.
+pub fn command_wall(args: &[String]) -> i32 {
+    lanewall::run_command(args)
+}
+
+pub const COMMAND_WALL_FLAG: &str = lanewall::COMMAND_FLAG;
+
 /// `coool --coool-chat-host <dir>`: the chat host, which owns the CLIs of chats so they outlive the app (APP_SPEC
 /// "Chats that outlive the app"; chathost.rs starts it).
 /// `version`: the version of the app that started it (its bundle's), else this build's.

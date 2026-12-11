@@ -20,9 +20,13 @@ export const PERMISSION_MODES: Record<Provider, { id: string; label: string; des
     { id: "never", label: "Never ask", description: "Never ask for approval" },
   ],
   // ACP chats (crates/core/src/chat/acp.rs `Flavor::modes`): coool's policy answers their requests (edits in the
-  // project yes, their own shell no). Antigravity's `auto` is never offered. OpenCode is read-only in phase 1 (the
-  // backend refuses build); build (edits) arrives in phase 2.
-  opencode: [{ id: "plan", label: "Plan", description: "Read and answer only; no edits or commands" }],
+  // project yes, their own shell no). Antigravity's `auto` is never offered. OpenCode: plan is read-only (its wall too);
+  // build edits the project and runs commands through coool's `run` tool, both inside coool's walls (APP_SPEC "Ladder
+  // 3.8"). A chat started in plan can't switch to build (its wall is read-only): the backend refuses it by name.
+  opencode: [
+    { id: "build", label: "Build", description: "Edit the project and run commands, inside coool's walls; never asks you" },
+    { id: "plan", label: "Plan", description: "Read and answer only; no edits or commands" },
+  ],
   antigravity: [
     { id: "default", label: "Ask", description: "Read freely; coool answers its edit requests" },
     { id: "accept-edits", label: "Accept edits", description: "Edit files in the project; no commands of its own" },
@@ -47,8 +51,11 @@ export const START_MODES: Record<Provider, StartMode[]> = {
     { id: "untrusted", label: "Ask me before anything that isn’t plainly safe", cli: "untrusted" },
     { id: "on-request", label: "Work on its own, ask when it needs to", cli: "on-request" },
   ],
-  // Phase 1: OpenCode chats are read-only (its `plan` agent); build (edits) arrives in phase 2.
-  opencode: [{ id: "plan", label: "Read and answer only, change nothing", cli: "plan" }],
+  // OpenCode: plan (read-only) unless build is chosen; build edits and runs commands inside coool's walls.
+  opencode: [
+    { id: "plan", label: "Read and answer only, change nothing", cli: "plan" },
+    { id: "build", label: "Edit files and run commands inside coool's walls", cli: "build" },
+  ],
   // No modes to offer yet: its chats start in the CLI's own default.
   antigravity: [],
 };
@@ -67,11 +74,12 @@ export function startProvider(asked: Provider | undefined, chosen: Provider | nu
 }
 
 /**
- * The mode a new chat on `p` starts in, from what was asked or saved. OpenCode takes only plan in phase 1 (the backend
- * refuses build), so a saved build or no choice at all starts it in plan; build arrives in phase 2.
+ * The mode a new chat on `p` starts in, from what was asked or saved. OpenCode takes plan or build (the backend refuses
+ * anything else by name); no choice, or any other, starts it in plan, the read-only one.
  */
 export function startMode(p: Provider, mode: string | null | undefined): string | null | undefined {
-  return p === "opencode" ? "plan" : mode;
+  if (p === "opencode") return mode === "build" ? "build" : "plan";
+  return mode;
 }
 
 /** A mode in plain words ("Ask me before each change"), or its own name for one not listed here. */
