@@ -259,7 +259,7 @@ fn command(dir: &Path, args: &[&str], env: &[(&str, &str)], cfg: Cfg) -> Command
 
 /// git's message, with any credential in a URL in it as `***`.
 fn failed(args: &[&str], err: &[u8]) -> GitErr {
-    GitErr::Failed(crate::pr::redact_text(&format!("git {}: {}", args.first().unwrap_or(&""), String::from_utf8_lossy(err).trim())))
+    GitErr::Failed(crate::util::redact(&format!("git {}: {}", args.first().unwrap_or(&""), String::from_utf8_lossy(err).trim())))
 }
 
 /// One git call in `dir` ([`Cfg::Own`]), killed at `deadline`. Never prompts, never runs hooks or fsmonitor programs.
@@ -372,21 +372,9 @@ fn git_records(dir: &Path, args: &[&str], env: &[(&str, &str)], deadline: Instan
 }
 
 /// A folder of coool's own in the temporary folder: always a new one (never one already there), private (0700),
-/// with a name nobody can guess.
+/// with a name nobody can guess ([`crate::util::private_temp_dir`]).
 pub fn private_dir(prefix: &str) -> std::io::Result<PathBuf> {
-    use std::os::unix::fs::DirBuilderExt;
-    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    for _ in 0..16 {
-        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let salt = format!("{}-{}-{n}-{:?}", std::process::id(), crate::changes::now_ms(), Instant::now());
-        let p = std::env::temp_dir().join(format!("{prefix}-{}", &crate::util::keyed_hash(salt.as_bytes())[..20]));
-        match std::fs::DirBuilder::new().mode(0o700).create(&p) {
-            Ok(()) => return Ok(p),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
-    }
-    Err(std::io::Error::other("no free name for a temporary folder"))
+    crate::util::private_temp_dir(prefix)
 }
 
 fn soon() -> Instant {
