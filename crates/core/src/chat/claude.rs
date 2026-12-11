@@ -2839,4 +2839,95 @@ mod tests {
         c.on_line(&json!({"type": "assistant", "message": {"id": "m3", "model": "<synthetic>", "role": "assistant", "content": [{"type": "text", "text": text}]}, "parent_tool_use_id": null, "error": "rate_limit"}).to_string(), &mut o);
         assert!(matches!(&o.events[..], [ChatEventKind::Limit { signal: Some(limit::LimitSignal::ApiError), .. }, ..]), "{:?}", o.events);
     }
+
+    /// What a chat's event log (`Shared::events`, the app's mirror of a hosted chat, `chat_replay`) holds for a long
+    /// Claude Code conversation: the transcript `COOOL_PROBE_TRANSCRIPT` (and its `subagents/` folder) fed to this
+    /// backend as the CLI would stream it (main-thread text as ~16-byte `text_delta`s, subagent messages with their
+    /// `parent_tool_use_id`), kept to the newest `MAX_EVENTS` like the log. Reads only. Run:
+    /// `COOOL_PROBE_TRANSCRIPT=<path.jsonl> cargo test --release -p coool-core chat_log_size -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn chat_log_size() {
+        let Ok(path) = std::env::var("COOOL_PROBE_TRANSCRIPT") else { return eprintln!("set COOOL_PROBE_TRANSCRIPT") };
+        let path = std::path::PathBuf::from(path);
+        let mut c = Claude::new(&opts());
+        let mut log: std::collections::VecDeque<ChatEventKind> = std::collections::VecDeque::new();
+        let mut total = 0usize;
+        let mut feed = |c: &mut Claude, line: &str, log: &mut std::collections::VecDeque<ChatEventKind>| {
+            let mut o = Out::default();
+            c.on_line(line, &mut o);
+            for e in o.events {
+                total += 1;
+                log.push_back(e);
+                if log.len() > MAX_EVENTS {
+                    log.pop_front();
+                }
+            }
+        };
+        let ev = |e: Value| json!({"type": "stream_event", "event": e}).to_string();
+        let mut lines = 0usize;
+        for l in std::fs::read_to_string(&path).unwrap().lines() {
+            let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
+            if !matches!(v["type"].as_str(), Some("user" | "assistant")) {
+                continue;
+            }
+            lines += 1;
+            if v["type"] == "assistant" {
+                let id = v["message"]["id"].as_str().unwrap_or("m").to_string();
+                for b in v["message"]["content"].as_array().into_iter().flatten() {
+                    if let Some(t) = b["text"].as_str() {
+                        feed(&mut c, &ev(json!({"type": "message_start", "message": {"id": id, "model": "claude-opus-5-5"}})), &mut log);
+                        feed(&mut c, &ev(json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text"}})), &mut log);
+                        let chars: Vec<char> = t.chars().collect();
+                        for ch in chars.chunks(16) {
+                            let s: String = ch.iter().collect();
+                            feed(&mut c, &ev(json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": s}})), &mut log);
+                        }
+                    }
+                }
+            }
+            feed(&mut c, l, &mut log);
+        }
+        let sub = path.with_extension("").join("subagents");
+        let mut agents = 0;
+        for e in std::fs::read_dir(&sub).into_iter().flatten().flatten() {
+            if e.path().extension().is_none_or(|x| x != "jsonl") {
+                continue;
+            }
+            agents += 1;
+            let parent = format!("toolu_parent_{agents}");
+            for l in std::fs::read_to_string(e.path()).unwrap_or_default().lines() {
+                let Ok(mut v) = serde_json::from_str::<Value>(l) else { continue };
+                if !matches!(v["type"].as_str(), Some("user" | "assistant")) {
+                    continue;
+                }
+                lines += 1;
+                v["parent_tool_use_id"] = json!(parent);
+                feed(&mut c, &v.to_string(), &mut log);
+            }
+        }
+        let mut by: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
+        for e in &log {
+            let j = serde_json::to_string(e).unwrap();
+            let k = serde_json::from_str::<Value>(&j).unwrap()["type"].as_str().unwrap_or("?").to_string();
+            let s = by.entry(k).or_default();
+            s.0 += 1;
+            s.1 += j.len();
+        }
+        if let Ok(out) = std::env::var("COOOL_PROBE_OUT") {
+            // The kept log as numbered events, one per line (for `examples/mem_probe.rs chatlog`).
+            use std::io::Write as _;
+            let mut f = std::io::BufWriter::new(std::fs::File::create(out).unwrap());
+            for (i, e) in log.iter().enumerate() {
+                let ev = ChatEvent { seq: i as u64 + 1, ts: 0, kind: e.clone() };
+                writeln!(f, "{}", serde_json::to_string(&ev).unwrap()).unwrap();
+            }
+        }
+        let json: usize = by.values().map(|v| v.1).sum();
+        eprintln!("{lines} transcript lines ({agents} subagents) -> {total} events, {} kept (MAX_EVENTS {MAX_EVENTS})", log.len());
+        eprintln!("kept events as JSON (the chat_replay payload): {:.1} MB", json as f64 / 1e6);
+        for (k, (n, b)) in &by {
+            eprintln!("  {k:<20} {n:>7} events {:>8.1} MB", *b as f64 / 1e6);
+        }
+    }
 }
