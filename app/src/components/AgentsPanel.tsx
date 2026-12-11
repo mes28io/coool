@@ -16,11 +16,12 @@ import { ThinkingDots, ThinkingWord } from "./ThinkingWord";
 import { IArrowUpRight, ICheck, IChevron, toolIcon } from "./icons";
 import { MoodGlyph } from "./MoodGlyph";
 import { FillBar, Handoff } from "./AgentFill";
-import { cx, ease, spring, StatusDot, TokenCount } from "./primitives";
+import { cx, ease, ExtraMark, ProviderMark, spring, StatusDot, TokenCount } from "./primitives";
 import { reducedMotion } from "./StepRail";
 import type { Shell } from "../lib/types";
 import { useStore } from "../store";
 import { rootOf, treeOrder } from "../lib/ladderHelpers";
+import { shellLaneText } from "../lib/laneHelpers";
 
 /** Finished cards shown before "Show N more". */
 const DONE_CAP = 6;
@@ -143,7 +144,7 @@ function CardTotal({ card }: { card: AgentCardData }) {
   if (text === null) return null;
   return (
     <span className="flex shrink-0 items-center gap-2 text-small text-faint">
-      <TokenCount n={card.tokens} total={card.source !== "job"} what="by this agent" />
+      {!card.cli && <TokenCount n={card.tokens} total={card.source !== "job"} what="by this agent" />}
       <span className="tnum" title="Total time" data-card-total>
         {text}
       </span>
@@ -167,11 +168,15 @@ function Card({ card, role, onOpen, onStop }: { card: AgentCardData; role?: stri
       <div role="button" tabIndex={0} onClick={toggle} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), toggle())} className="flex cursor-default items-start gap-2 px-3 pb-1 pt-2.5">
         <div className="min-w-0 flex-1">
           {/* The task is what tells agents apart, so it is the title; the model and kind sit under it. */}
-          <div className="truncate text-base font-medium leading-[18px] text-fg" title={card.description || undefined}>
-            {card.description || (card.model ? modelLabel(card.model) : "Agent")}
+          <div className="flex min-w-0 items-center gap-1.5">
+            {/* An OpenCode or Antigravity lane helper: the CLI's own mark (ladder/lanehelper.rs). */}
+            {card.cli && <ExtraMark cli={card.cli} size={13} />}
+            <div className="min-w-0 flex-1 truncate text-base font-medium leading-[18px] text-fg" title={card.description || undefined}>
+              {card.description || (card.model ? modelLabel(card.model) : "Agent")}
+            </div>
           </div>
           <div className="truncate text-small leading-[16px] text-dim" title={full}>
-            {[card.model ? (role ? `${role} · ${role === "image" && /gpt|codex/i.test(card.model) ? "GPT" : modelLabel(card.model)}` : modelLabel(card.model)) : null, card.depth ? `nested ${card.depth}` : null, card.kind].filter(Boolean).join(" · ")}
+            {[card.modelText ?? (card.model ? (role ? `${role} · ${role === "image" && /gpt|codex/i.test(card.model) ? "GPT" : modelLabel(card.model)}` : modelLabel(card.model)) : null), card.depth ? `nested ${card.depth}` : null, card.kind].filter(Boolean).join(" · ")}
           </div>
         </div>
         <span className="-mt-[2px] flex shrink-0 items-center gap-1">
@@ -206,7 +211,7 @@ function Card({ card, role, onOpen, onStop }: { card: AgentCardData; role?: stri
         <Strip card={card} />
       </div>
       <AnimatePresence initial={false}>
-        {!collapsed && (
+        {!collapsed && !card.cli && (
           <motion.div key="body" initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: reducedMotion() ? 0 : 0.26, ease }} className="overflow-hidden">
             <div className="px-3 pb-1">
               <Bar card={card} />
@@ -217,9 +222,11 @@ function Card({ card, role, onOpen, onStop }: { card: AgentCardData; role?: stri
       </AnimatePresence>
       <div className="px-3 pb-2">
         <div className="flex h-[24px] items-center gap-2 text-small text-faint">
-          <span className="tnum">
-            {card.steps.length} {card.steps.length === 1 ? "step" : "steps"}
-          </span>
+          {!card.cli && (
+            <span className="tnum">
+              {card.steps.length} {card.steps.length === 1 ? "step" : "steps"}
+            </span>
+          )}
           {card.stoppable && (
             <button type="button" onClick={onStop} className="-my-px h-[24px] rounded-[6px] px-1.5 text-small text-dim transition-colors duration-150 hover:bg-hover hover:text-fg">
               Stop
@@ -273,7 +280,8 @@ function NowStrip({ card, className }: { card: AgentCardData; className: string 
   const seed = `${card.id}:${card.steps.length}:${mood}`;
   const [mounted] = useState(() => Date.now());
   // "Read src/a.ts" -> "src/a.ts"; a phrase ("Opened affectui.com", lib/toolNames.ts) stays whole.
-  const detail = card.labelTool ? (card.label.startsWith(card.labelTool) ? card.label.slice(card.labelTool.length).trim() : card.label) : "";
+  // A lane helper has no steps: its last printed line is the detail.
+  const detail = card.labelTool ? (card.label.startsWith(card.labelTool) ? card.label.slice(card.labelTool.length).trim() : card.label) : card.cli && card.label !== "Working" ? card.label : "";
   return (
     <div className={cx(className, "live-layer")} data-now-strip>
       {/* Subagents get words, not orbs: a small glyph of what it is doing keeps the slot. */}
@@ -422,11 +430,16 @@ function ShellCard({ shell, onStop }: { shell: Shell; onStop?: (pid: number) => 
   const el = useRef<HTMLDivElement>(null);
   const tail = shell.tail ?? [];
   const [open, toggle] = useFold(`shell:${shell.pid}:${shell.started}`, true, el);
-  const expandable = tail.length > 0;
+  // A shell that runs a helper lane: the CLI's mark, its model and what it is for; the raw command (often a
+  // here-document then the lane) goes behind "Command" (crates/core/src/lanes.rs `shell_lane`).
+  const lane = shell.lane ? shellLaneText(shell.lane, shell.description) : null;
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const expandable = tail.length > 0 || !!lane;
   // A plain label for a shell that only waits on (or starts) helpers: "waiting for 2 Codex helpers" (crates/core/src/lanes.rs).
-  const title = shell.label ?? shell.description;
+  const title = lane?.title ?? shell.label ?? shell.description;
   const described = !!title;
   const meta = [`pid ${shell.pid}`, `${shell.cpu}% CPU`, shell.background ? null : "foreground"].filter(Boolean).join(" · ");
+  const cli = shell.lane?.cli;
   return (
     <div
       ref={el}
@@ -441,10 +454,16 @@ function ShellCard({ shell, onStop }: { shell: Shell; onStop?: (pid: number) => 
         className="flex cursor-default items-start gap-2 px-3 py-2"
         title={meta}
       >
-        <MoodGlyph mood="run" size={13} className="mt-[2.5px] text-dim" />
+        {cli === "opencode" || cli === "antigravity" ? (
+          <ExtraMark cli={cli} size={13} className="mt-[2.5px]" />
+        ) : cli ? (
+          <ProviderMark provider={cli} size={13} className="mt-[2.5px]" />
+        ) : (
+          <MoodGlyph mood="run" size={13} className="mt-[2.5px] text-dim" />
+        )}
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1.5">
-            <span className={cx("min-w-0 truncate leading-[18px] text-fg", described ? "text-base font-medium" : "font-mono text-mono-small")} title={shell.label ? `${shell.label}${shell.description ? ` · ${shell.description}` : ""}` : (shell.description ?? shell.command)} data-shell-label={shell.label ? "" : undefined}>
+            <span className={cx("min-w-0 truncate leading-[18px] text-fg", described ? "text-base font-medium" : "font-mono text-mono-small")} title={lane ? `${lane.title}${shell.label ? ` · ${shell.label}` : ""}` : shell.label ? `${shell.label}${shell.description ? ` · ${shell.description}` : ""}` : (shell.description ?? shell.command)} data-shell-label={shell.label ? "" : undefined} data-shell-lane={shell.lane?.cli}>
               {title ?? shell.command}
             </span>
             {shell.idle_loop && (
@@ -454,9 +473,15 @@ function ShellCard({ shell, onStop }: { shell: Shell; onStop?: (pid: number) => 
             )}
           </div>
           <div className="flex min-w-0 items-center gap-2">
-            <span className={cx("min-w-0 flex-1 truncate leading-[18px]", described ? "font-mono text-mono-small text-dim" : "text-small text-faint")} title={described ? shell.command : meta}>
-              {described ? shell.command : meta}
-            </span>
+            {lane ? (
+              <span className="min-w-0 flex-1 truncate text-small leading-[18px] text-dim" title={`${lane.meta} · ${meta}`}>
+                {lane.meta}
+              </span>
+            ) : (
+              <span className={cx("min-w-0 flex-1 truncate leading-[18px]", described ? "font-mono text-mono-small text-dim" : "text-small text-faint")} title={described ? shell.command : meta}>
+                {described ? shell.command : meta}
+              </span>
+            )}
           </div>
         </div>
         <div className="flex shrink-0 flex-col items-end">
@@ -474,13 +499,28 @@ function ShellCard({ shell, onStop }: { shell: Shell; onStop?: (pid: number) => 
       <AnimatePresence initial={false}>
         {expandable && open && (
           <motion.div key="tail" initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: reducedMotion() ? 0 : 0.22, ease }} className="overflow-hidden">
-            <div className="mx-3 mb-2.5 rounded-[8px] bg-raised px-2.5 py-1.5 font-mono text-[11px] leading-[17px] text-dim" data-shell-tail>
-              {tail.map((l, i) => (
-                <div key={i} className="truncate" title={l}>
-                  {l}
-                </div>
-              ))}
-            </div>
+            {lane && (
+              <div className="mx-3 mb-2" data-shell-command={cmdOpen}>
+                <button type="button" onClick={() => setCmdOpen((v) => !v)} aria-expanded={cmdOpen} className="-ml-1 flex h-[22px] items-center gap-1 rounded-[6px] px-1 text-small text-faint transition-colors duration-150 hover:bg-hover hover:text-fg">
+                  <motion.span animate={{ rotate: cmdOpen ? 90 : 0 }} transition={{ duration: 0.18, ease }} className="flex">
+                    <IChevron size={11} />
+                  </motion.span>
+                  Command
+                </button>
+                {cmdOpen && (
+                  <pre className="mt-1 max-h-[180px] overflow-auto whitespace-pre-wrap break-all rounded-[8px] bg-raised px-2.5 py-1.5 font-mono text-[11px] leading-[17px] text-dim select-text">{shell.command}</pre>
+                )}
+              </div>
+            )}
+            {tail.length > 0 && (
+              <div className="mx-3 mb-2.5 rounded-[8px] bg-raised px-2.5 py-1.5 font-mono text-[11px] leading-[17px] text-dim" data-shell-tail>
+                {tail.map((l, i) => (
+                  <div key={i} className="truncate" title={l}>
+                    {l}
+                  </div>
+                ))}
+              </div>
+            )}
           </motion.div>
         )}
       </AnimatePresence>

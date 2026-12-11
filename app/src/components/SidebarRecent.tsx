@@ -48,6 +48,9 @@ import {
 } from "../lib/triage";
 import { AutoTag, cx, ease, ProviderMark, StatusDot, type UiStatus } from "./primitives";
 import { childItems, disclosure, OtherToolsLine, OverlapMark, Slot, useSelectedKey, type Item } from "./Sidebar";
+import { laneKey, lanesOf } from "../lib/laneHelpers";
+import { useLaneRows } from "../lib/laneHelpersLive";
+import { laneItems } from "./LaneHelperRows";
 import { SidebarSkeleton } from "./Skeletons";
 import { reducedMotion } from "./StepRail";
 import { TitleInput, useTitleEdit } from "./TitleEdit";
@@ -234,6 +237,7 @@ export function RecentView({ open, onKeyDown }: { open: boolean; onKeyDown: (e: 
   // Rows hold still under the pointer (useStableOrder); the new order lands when it leaves.
   const shown = useStableOrder(lines, (l) => l.key, hover);
   const [allJobs, setAllJobs] = useState<Record<string, boolean>>({});
+  const laneRows = useLaneRows();
 
   const items: Item[] = [];
   for (const l of shown) {
@@ -256,10 +260,12 @@ export function RecentView({ open, onKeyDown }: { open: boolean; onKeyDown: (e: 
       const s = l.e.s;
       const key = l.key;
       const kids = side.children.get(s.id) ?? [];
-      const liveKids = kids.some((k) => side.att.get(k)?.status !== "ended");
-      const kOpen = kidsOpen[key] ?? (liveKids || kids.some((k) => sessionKey(k) === selected));
-      items.push({ key, el: <RecentSessionRow s={s} att={side.att.get(s)!} selected={selected === key} auto={showAutomation && s.origin === "automation"} nest={kids.length ? (kOpen ? "open" : "closed") : undefined} /> });
+      const lanes = lanesOf(laneRows, s);
+      const liveKids = kids.some((k) => side.att.get(k)?.status !== "ended") || lanes.some((l) => l.state === "running");
+      const kOpen = kidsOpen[key] ?? (liveKids || kids.some((k) => sessionKey(k) === selected) || lanes.some((l) => laneKey(l.id) === selected));
+      items.push({ key, el: <RecentSessionRow s={s} att={side.att.get(s)!} selected={selected === key} auto={showAutomation && s.origin === "automation"} nest={kids.length || lanes.length ? (kOpen ? "open" : "closed") : undefined} /> });
       if (kOpen && kids.length) items.push(...childItems(key, kids, selected, digest, !!allJobs[key], (all) => setAllJobs((m) => ({ ...m, [key]: all }))));
+      if (kOpen && lanes.length) items.push(...laneItems(lanes, selected));
     }
   }
   const slotKey = useMoveKeys(items.map((it) => it.key));

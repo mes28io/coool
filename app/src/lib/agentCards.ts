@@ -17,6 +17,8 @@ import type { Activity, Agent, Provider, Session } from "./types";
 import { sessionKey } from "./types";
 import { descendants } from "./ladderHelpers";
 import { agentForCall, cardFromLane, isBackgroundCall, mergeBackground, withLane } from "./helperCards";
+import { laneCard, lanesOf } from "./laneHelpers";
+import { useLaneRows } from "./laneHelpersLive";
 
 export type CardState = "running" | "needs" | "failed" | "done";
 
@@ -80,6 +82,10 @@ export interface AgentCardData {
   parentRef?: string | null;
   /** A coool `spawn` helper: its model and whether it is an image job. */
   helper?: { model: string; title: string } | null;
+  /** A helper on OpenCode or Antigravity (a lane helper, or a shell lane): the card shows that CLI's mark. */
+  cli?: "opencode" | "antigravity" | null;
+  /** The model as shown, when `modelLabel` can't name it (OpenCode's and Antigravity's ids). */
+  modelText?: string | null;
 }
 
 const firstLine = (s: string | null | undefined) => (s ?? "").split("\n").find((l) => l.trim())?.trim() ?? "";
@@ -364,7 +370,10 @@ export function useAgentCards(session: Session | null, chat: Chat | undefined): 
   const infosDeep = deep ? infos : null;
   const items = chat?.items;
   const running = chat?.running;
-  return useMemo(() => {
+  // Its OpenCode / Antigravity lane helpers (lib/laneHelpers.ts): one card each.
+  const laneRows = useLaneRows();
+  const lanes = useMemo(() => lanesOf(laneRows, session).map(laneCard), [laneRows, session]);
+  const cards = useMemo(() => {
     void items;
     void running;
     if (!allDeep || !infosDeep || !session) return buildCards(session, chat, kids, digest);
@@ -373,6 +382,7 @@ export function useAgentCards(session: Session | null, chat: Chat | undefined): 
     return [...buildCards(session, chat, [], digest), ...jobTree(session, allDeep, digest, helpers)];
     // `chat` changes identity on every event; its items and running state are what the cards read.
   }, [session, items, running, kids, digest, allDeep, infosDeep]);
+  return useMemo(() => (lanes.length ? [...cards, ...lanes] : cards), [cards, lanes]);
 }
 
 /**
