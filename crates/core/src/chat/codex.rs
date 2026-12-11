@@ -203,6 +203,8 @@ pub(crate) struct Codex {
     turn_id: Option<String>,
     in_turn: bool,
     perms: HashMap<String, (Value, PermKind)>,
+    /// A pending v2 command approval's command exactly as Codex sent it, and its folder (the judge's input).
+    shell_asks: HashMap<String, (String, Option<String>)>,
     /// Remember options per pending approval, with the decision each sends.
     remember: HashMap<String, Vec<(RememberOption, Value)>>,
     /// Subagent thread -> the collab tool call that spawned it.
@@ -272,6 +274,7 @@ impl Codex {
             turn_id: None,
             in_turn: false,
             perms: HashMap::new(),
+            shell_asks: HashMap::new(),
             remember: HashMap::new(),
             child_threads: HashMap::new(),
             last_spawn: None,
@@ -670,6 +673,9 @@ impl Codex {
         let ev = match method {
             "item/commandExecution/requestApproval" => {
                 let cmd = p["command"].as_str().map(unwrap_shell).unwrap_or_default();
+                if let (Some(raw), true) = (p["command"].as_str(), p["networkApprovalContext"].is_null()) {
+                    self.shell_asks.insert(rid.clone(), (raw.to_string(), p["cwd"].as_str().map(str::to_string)));
+                }
                 self.perms.insert(rid.clone(), (id, PermKind::V2));
                 self.remember.insert(rid.clone(), remember);
                 let mut input = json!({"command": cmd, "cwd": p["cwd"], "reason": p["reason"]});
@@ -1500,7 +1506,21 @@ impl Backend for Codex {
         Ok(())
     }
 
+    fn edits_free(&self) -> bool {
+        matches!(self.approval.as_str(), "on-request" | "never") && matches!(self.sandbox.as_str(), "workspace-write" | "danger-full-access")
+    }
+
+    fn shell_request(&self, request_id: &str) -> Option<super::ShellAsk> {
+        if !matches!(self.perms.get(request_id), Some((_, PermKind::V2))) {
+            return None;
+        }
+        let (raw, cwd) = self.shell_asks.get(request_id)?;
+        // Codex can't run another command in its place: judged as it will run.
+        Some(super::ShellAsk { command: super::judge::shell_script(raw), cwd: Some(cwd.clone()?), rewrite: false })
+    }
+
     fn respond_permission(&mut self, request_id: &str, allow: bool, always: bool, o: &mut Out) -> Result<()> {
+        self.shell_asks.remove(request_id);
         // `always`: only an option that stays inside this chat (never a saved rule).
         let chat_only = self.remember.get(request_id).and_then(|r| r.first()).filter(|(r, _)| !r.persistent()).map(|(r, _)| r.id.clone());
         if let (true, true, Some(rid)) = (allow, always, chat_only) {
@@ -1572,7 +1592,7 @@ mod tests {
     use crate::chat::testutil::{replay, replay_full};
 
     fn opts() -> ChatOptions {
-        ChatOptions { provider: Provider::Codex, cwd: "/work".into(), resume: None, model: Some("gpt-5.6-luna".into()), permission_mode: Some("untrusted".into()), ladder: None, context: None, account: None, fork: None }
+        ChatOptions { provider: Provider::Codex, cwd: "/work".into(), resume: None, model: Some("gpt-5.6-luna".into()), permission_mode: Some("untrusted".into()), ladder: None, context: None, account: None, fork: None, safe_commands: None }
     }
 
     #[test]

@@ -15,6 +15,7 @@
 mod acp;
 mod claude;
 mod codex;
+pub mod judge;
 pub mod host;
 pub mod limit;
 
@@ -82,6 +83,10 @@ pub struct ChatOptions {
     /// shares it (Claude Code `--fork-session`, Codex `thread/fork`) instead of continuing that one. None: as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork: Option<Fork>,
+    /// CHAT_SPEC "Harmless file commands": the safe-commands judge ([`judge`]) answers this chat's harmless shell
+    /// requests itself (Some(true), the setting on); None or Some(false): every request goes to the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safe_commands: Option<bool>,
 }
 
 /// A native fork of the conversation named by [`ChatOptions::resume`].
@@ -424,6 +429,14 @@ pub enum ChatEventKind {
     ForkPoint {
         at: String,
     },
+    /// CHAT_SPEC "Harmless file commands": coool's judge allowed this shell request once by itself (in place of its
+    /// `permission_request`, which the person never sees): the command as the agent asked it and why it is harmless.
+    AutoAllowed {
+        request_id: String,
+        tool: String,
+        command: String,
+        reason: String,
+    },
 }
 
 /// Why a chat's conversation could not be opened, as far as the CLI's error says.
@@ -538,12 +551,43 @@ pub(crate) trait Backend: Send {
     fn cancel_steer(&mut self, note_id: &str, _o: &mut Out) -> Result<()> {
         bail!("no queued note {note_id}")
     }
+    /// The chat's mode lets edits through without asking now ("Accept edits" or wider): the only modes the judge
+    /// answers in (it never widens a stricter one).
+    fn edits_free(&self) -> bool {
+        false
+    }
+    /// The shell command a pending permission request would run, for the judge; None: not a shell request the
+    /// backend can describe exactly.
+    fn shell_request(&self, _request_id: &str) -> Option<ShellAsk> {
+        None
+    }
+    /// Allow a request once because the judge found it harmless, running `command` in its place when given.
+    fn allow_judged(&mut self, request_id: &str, _command: Option<&str>, o: &mut Out) -> Result<()> {
+        self.respond_permission(request_id, true, false, o)
+    }
     /// Answers to a `question` request, one list per question, in order.
     fn respond_question(&mut self, request_id: &str, _answers: &[Vec<String>], _o: &mut Out) -> Result<()> {
         bail!("no pending question {request_id}")
     }
     /// The process is gone: settle whatever was in flight.
     fn on_exit(&mut self, o: &mut Out);
+}
+
+/// A shell request as the judge reads it (see [`Backend::shell_request`]).
+pub(crate) struct ShellAsk {
+    pub command: String,
+    /// The folder it runs in, when the request says (Codex); None: unknown (Claude Code's shell keeps its own).
+    pub cwd: Option<String>,
+    /// The answer can replace the command (Claude Code's `updatedInput`): the judge's re-quoted copy runs.
+    pub rewrite: bool,
+}
+
+/// The judge's settings for one chat (from [`ChatOptions::safe_commands`]).
+#[derive(Clone, Debug)]
+pub(crate) struct JudgeCfg {
+    pub on: bool,
+    /// The chat's folder: its project.
+    pub root: String,
 }
 
 /// Events kept for replay. Deltas dominate; this is many long turns' worth.
@@ -577,6 +621,8 @@ pub(crate) struct Shared {
     open_failed: bool,
     /// The latest usage limit, folded from the events (so a mirror rebuilds it from the host's replay).
     limit: limit::LimitTrack,
+    /// The safe-commands judge, where the CLI's backend runs (never in a hosted chat's mirror).
+    judge: Option<JudgeCfg>,
 }
 
 impl Shared {
@@ -722,6 +768,7 @@ impl Shared {
             trace: None,
             open_failed: false,
             limit: limit::LimitTrack::default(),
+            judge: None,
         }
     }
 }
@@ -731,7 +778,8 @@ fn lock(m: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
 }
 
 /// Applies a backend's output: queue its writes, record its events.
-fn apply(sh: &mut Shared, writer: &Sender<WriterMsg>, o: Out) {
+fn apply(sh: &mut Shared, writer: &Sender<WriterMsg>, mut o: Out) {
+    judge_requests(sh, &mut o);
     for w in o.writes {
         if sh.trace.is_some() {
             sh.trace("in", Value::String(w.clone()));
@@ -744,6 +792,46 @@ fn apply(sh: &mut Shared, writer: &Sender<WriterMsg>, o: Out) {
     for e in o.events {
         sh.push(e);
     }
+}
+
+/// CHAT_SPEC "Harmless file commands": each shell permission request in `o` that the judge finds harmless is answered
+/// "allow once" right here and shows as `auto_allowed` in its place (the person never sees it); any other goes on as
+/// it came. Only with the judge on and the chat in a mode that already lets edits through.
+fn judge_requests(sh: &mut Shared, o: &mut Out) {
+    let Some(root) = sh.judge.as_ref().filter(|j| j.on).map(|j| j.root.clone()) else { return };
+    if !o.events.iter().any(|e| matches!(e, ChatEventKind::PermissionRequest { .. })) || !sh.backend.edits_free() {
+        return;
+    }
+    let Ok(ctx) = judge::Ctx::new(&root, sh.session_id.as_deref()) else { return };
+    let mut extra = Out::default();
+    let mut done: Vec<(String, ChatEventKind)> = Vec::new();
+    for e in &o.events {
+        let ChatEventKind::PermissionRequest { request_id, tool, .. } = e else { continue };
+        let Some(ask) = sh.backend.shell_request(request_id) else { continue };
+        let Ok(v) = judge::judge(&ask.command, ask.cwd.as_deref(), &ctx, ask.rewrite) else { continue };
+        if sh.backend.allow_judged(request_id, v.rewritten.as_deref(), &mut extra).is_ok() {
+            done.push((request_id.clone(), ChatEventKind::AutoAllowed { request_id: request_id.clone(), tool: tool.clone(), command: ask.command, reason: v.reason }));
+        }
+    }
+    if done.is_empty() {
+        return;
+    }
+    let asks = o.events.iter().filter(|e| matches!(e, ChatEventKind::PermissionRequest { .. } | ChatEventKind::Question { .. })).count();
+    let all = asks == done.len();
+    for e in std::mem::take(&mut o.events) {
+        let auto = match &e {
+            ChatEventKind::PermissionRequest { request_id, .. } => done.iter().position(|d| &d.0 == request_id),
+            _ => None,
+        };
+        match (auto, &e) {
+            (Some(i), _) => o.events.push(done.remove(i).1),
+            // Nothing is left waiting for the person: the chat never shows as needing them.
+            (None, ChatEventKind::State { state: ChatState::WaitingPermission }) if all => {}
+            _ => o.events.push(e),
+        }
+    }
+    o.writes.extend(extra.writes);
+    o.events.extend(extra.events);
 }
 
 /// A cheap, cloneable read handle on a chat's events, usable without holding
@@ -1026,6 +1114,9 @@ impl Chat {
             let _ = std::fs::remove_file(p);
         }
         r.map(|mut c| {
+            if let Some(on) = opts.safe_commands {
+                lock(&c.shared).judge = Some(JudgeCfg { on, root: opts.cwd.clone() });
+            }
             c.launch = Self::launch_record(&opts, &args, mcp, ladder_root);
             c.opts = Some(opts);
             c.mcp = mcp.to_vec();
@@ -1215,6 +1306,7 @@ impl Chat {
             trace: std::env::var_os("COOOL_CHAT_TRACE").and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok()),
             open_failed: false,
             limit: limit::LimitTrack::default(),
+            judge: None,
         })),
         };
         let epoch = lock(&shared).epoch;
@@ -1577,6 +1669,23 @@ impl Chat {
         }
         let call = json!({"call": "respond_permission", "request_id": request_id, "allow": true, "remember": remember});
         self.with_backend(call, |b, o| b.respond_permission_remember(request_id, remember, o))
+    }
+
+    /// CHAT_SPEC "Harmless file commands": turns the safe-commands judge on or off for this chat from now on (the
+    /// Settings switch; a restart keeps it).
+    pub fn set_safe_commands(&mut self, on: bool) -> Result<()> {
+        if let Some(o) = self.opts.as_mut() {
+            o.safe_commands = Some(on);
+        }
+        if let Some(r) = self.host_call(host::Call::SafeCommands { on }) {
+            return r.map(|_| ());
+        }
+        let mut sh = lock(&self.shared);
+        match sh.judge.as_mut() {
+            Some(j) => j.on = on,
+            None => sh.judge = Some(JudgeCfg { on, root: self.cwd.clone() }),
+        }
+        Ok(())
     }
 
     /// Answer a [`ChatEventKind::Question`]: for each question, in order, the
@@ -2076,6 +2185,83 @@ mod tests {
         assert_eq!((v["type"].as_str(), v["level"].as_str(), v["needs_terminal"].as_bool()), (Some("notice"), Some("info"), Some(true)));
     }
 
+    /// A Shared around `backend`, with the judge on in `root` (or off).
+    fn judged(backend: Box<dyn Backend>, root: &str, on: bool) -> Shared {
+        let mut sh = Shared::mirror(&ChatInfo { id: 1, provider: Provider::Claude, cwd: root.into(), session_id: None, model: String::new(), permission_mode: String::new(), state: ChatState::Working, running: true, account: None, limit: None });
+        sh.backend = backend;
+        sh.judge = Some(JudgeCfg { on, root: root.into() });
+        sh
+    }
+
+    fn judge_dir(tag: &str) -> std::path::PathBuf {
+        let d = std::path::PathBuf::from(format!("/private/tmp/coool-judge-chat-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("proj/src")).unwrap();
+        std::fs::create_dir_all(d.join("proj/renders")).unwrap();
+        std::fs::write(d.join("proj/src/a.txt"), "a").unwrap();
+        d
+    }
+
+    #[test]
+    fn harmless_claude_requests_are_allowed_once_by_the_judge_and_others_still_ask() {
+        let d = judge_dir("claude");
+        let proj = d.join("proj").canonicalize().unwrap();
+        let p = proj.to_str().unwrap();
+        let ask = |id: &str, cmd: &str| json!({"type": "control_request", "request_id": id, "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": cmd, "description": "copy"}}}).to_string();
+        let run = |mode: &str, on: bool, cmd: &str| {
+            let opts = ChatOptions { provider: Provider::Claude, cwd: p.into(), resume: None, model: None, permission_mode: Some(mode.into()), ladder: None, context: None, account: None, fork: None, safe_commands: Some(on) };
+            let mut sh = judged(Box::new(claude::Claude::new(&opts)), p, on);
+            let mut o = Out::default();
+            sh.backend.on_line(&ask("r1", cmd), &mut o);
+            judge_requests(&mut sh, &mut o);
+            o
+        };
+        let cp = format!("cd {p}; cp src/a.txt renders/b.txt");
+        let o = run("acceptEdits", true, &cp);
+        assert!(!o.events.iter().any(|e| matches!(e, ChatEventKind::PermissionRequest { .. } | ChatEventKind::State { state: ChatState::WaitingPermission })), "{:?}", o.events);
+        let auto = o.events.iter().find_map(|e| if let ChatEventKind::AutoAllowed { command, reason, tool, .. } = e { Some((command.clone(), reason.clone(), tool.clone())) } else { None }).unwrap();
+        assert_eq!(auto, (cp.clone(), "copies a file from the project to renders/b.txt".into(), "Bash".into()));
+        let w: Value = serde_json::from_str(o.writes.last().unwrap()).unwrap();
+        assert_eq!(w["response"]["response"]["behavior"], "allow");
+        assert_eq!(w["response"]["response"]["updatedInput"]["command"], format!("builtin cd -- {p} && /bin/cp src/a.txt renders/b.txt"));
+        assert_eq!(w["response"]["response"]["updatedInput"]["description"], "copy", "the rest of the input is kept");
+        assert!(w["response"]["response"].get("updatedPermissions").is_none(), "never an always");
+        // Still the person's: rm, the judge off, a mode that asks before edits, plan mode.
+        for (mode, on, cmd) in [("acceptEdits", true, format!("cd {p}; rm src/a.txt")), ("acceptEdits", false, cp.clone()), ("default", true, cp.clone()), ("plan", true, cp.clone())] {
+            let o = run(mode, on, &cmd);
+            assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::PermissionRequest { .. })), "{mode} {on} {cmd}");
+            assert!(!o.events.iter().any(|e| matches!(e, ChatEventKind::AutoAllowed { .. })));
+            assert!(o.writes.is_empty());
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn codex_command_approvals_go_through_the_same_judge() {
+        let d = judge_dir("codex");
+        let proj = d.join("proj").canonicalize().unwrap();
+        let p = proj.to_str().unwrap();
+        let opts = ChatOptions { provider: Provider::Codex, cwd: p.into(), resume: None, model: None, permission_mode: Some("on-request".into()), ladder: None, context: None, account: None, fork: None, safe_commands: Some(true) };
+        let mut sh = judged(Box::new(codex::Codex::new(&opts)), p, true);
+        let mut o = Out::default();
+        sh.backend.start(&mut o);
+        sh.backend.on_line(r#"{"id":1,"result":{}}"#, &mut o);
+        sh.backend.on_line(r#"{"id":3,"result":{"thread":{"id":"t1"},"model":"m","approvalPolicy":"on-request","sandbox":{"type":"workspaceWrite"}}}"#, &mut o);
+        let ask = |id: u64, cmd: &str| json!({"jsonrpc": "2.0", "id": id, "method": "item/commandExecution/requestApproval", "params": {"threadId": "t1", "itemId": "e", "command": cmd, "cwd": p}}).to_string();
+        let mut o = Out::default();
+        sh.backend.on_line(&ask(40, "/bin/zsh -lc 'cp src/a.txt renders/c.txt'"), &mut o);
+        judge_requests(&mut sh, &mut o);
+        assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::AutoAllowed { reason, .. } if reason == "copies a file from the project to renders/c.txt")), "{:?}", o.events);
+        let w: Value = serde_json::from_str(o.writes.last().unwrap()).unwrap();
+        assert_eq!((w["id"].as_u64(), w["result"]["decision"].as_str()), (Some(40), Some("accept")));
+        let mut o = Out::default();
+        sh.backend.on_line(&ask(41, "/bin/zsh -lc 'cp src/a.txt renders/c.txt; rm -rf src'"), &mut o);
+        judge_requests(&mut sh, &mut o);
+        assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::PermissionRequest { .. })));
+        assert!(o.writes.is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn slash_command_parsing() {
         assert_eq!(slash_command("/model sonnet"), Some(("model", "sonnet")));
@@ -2106,7 +2292,7 @@ mod tests {
             Provider::Codex => vec![Tier { role: Role::Small, model: "gpt-5.6-luna".into(), label: "GPT-5.6-Luna".into() }],
             Provider::OpenCode | Provider::Antigravity => Vec::new(),
         };
-        ChatOptions { provider, cwd: cwd.into(), resume: None, model: None, permission_mode: None, ladder: on.then(|| Ladder { tiers, max_parallel: 3, verify_tests: true, ..Default::default() }), context: None, account: None, fork: None }
+        ChatOptions { provider, cwd: cwd.into(), resume: None, model: None, permission_mode: None, ladder: on.then(|| Ladder { tiers, max_parallel: 3, verify_tests: true, ..Default::default() }), context: None, account: None, fork: None, safe_commands: None }
     }
 
     /// OpenCode and Antigravity chats: off unless the gate is on; on, what they can't do is refused by name, and the
@@ -2451,7 +2637,7 @@ mod tests {
 
     #[test]
     fn missing_folder_is_an_error_not_a_spawn() {
-        let opts = ChatOptions { provider: Provider::Claude, cwd: "/definitely/not/here".into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: None, fork: None };
+        let opts = ChatOptions { provider: Provider::Claude, cwd: "/definitely/not/here".into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: None, fork: None, safe_commands: None };
         assert!(Chat::start(0, opts, "coool", &[], None).is_err());
     }
 
@@ -2618,7 +2804,7 @@ mod tests {
         if std::env::var_os("COOOL_PLATFORM_TEST_KEY").is_some() {
             return;
         }
-        let opts = ChatOptions { provider: Provider::Claude, cwd: "/tmp".into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: Some("doesnotexist000".into()), fork: None };
+        let opts = ChatOptions { provider: Provider::Claude, cwd: "/tmp".into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: Some("doesnotexist000".into()), fork: None, safe_commands: None };
         let e = Chat::start(0, opts, "coool", &[], None).err().expect("no key, no start");
         assert!(format!("{e:#}").contains("Keychain"), "{e:#}");
     }

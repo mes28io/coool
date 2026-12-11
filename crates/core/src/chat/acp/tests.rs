@@ -5,7 +5,7 @@ use super::*;
 use std::collections::HashMap;
 
 fn opts(cwd: &str) -> ChatOptions {
-    ChatOptions { provider: Provider::Codex, cwd: cwd.into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: None, fork: None }
+    ChatOptions { provider: Provider::Codex, cwd: cwd.into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: None, fork: None, safe_commands: None }
 }
 
 /// Replays a captured exchange (`>> ` lines coool's side wrote, `<< ` lines the agent wrote) through the backend.

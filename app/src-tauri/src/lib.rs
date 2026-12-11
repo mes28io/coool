@@ -1017,6 +1017,10 @@ fn start_chat(app: AppHandle, core: State<'_, Arc<Core>>, opts: ChatOptions) -> 
 /// Starts a chat (the page's New session, or coool Remote's `start`).
 fn start_chat_with(app: &AppHandle, core: &Core, opts: ChatOptions) -> Res<usize> {
     let mut opts = opts;
+    // CHAT_SPEC "Harmless file commands": the Settings switch, unless the caller chose.
+    if opts.safe_commands.is_none() {
+        opts.safe_commands = Some(settings::load(core.selftest.as_ref()).safe_commands);
+    }
     opts.ladder = opts.ladder.map(|l| launch_ladder(core, opts.provider, opts.model.as_deref(), l));
     opts.cwd = private_alias(&expand_tilde(&opts.cwd));
     check_launch(opts.provider, &opts.cwd)?;
@@ -1054,6 +1058,26 @@ fn start_chat_with(app: &AppHandle, core: &Core, opts: ChatOptions) -> Res<usize
     // The chat row (and a pending tab) shows up right away.
     core.publish(app);
     Ok(id)
+}
+
+/// The safe-commands switch reaches every running chat at once (a hosted one through its host, the hub let go).
+fn set_safe_commands_everywhere(core: &Core, on: bool) {
+    let (mut proxies, ids) = {
+        let hub = core.hub.lock().unwrap();
+        let infos = hub.chats();
+        let proxies: Vec<coool_core::chat::Chat> = infos.iter().filter_map(|i| hub.chat(i.id).and_then(|c| c.host_proxy())).collect();
+        let ids: Vec<usize> = infos.iter().map(|i| i.id).collect();
+        (proxies, ids)
+    };
+    for c in proxies.iter_mut() {
+        let _ = c.set_safe_commands(on);
+    }
+    let mut hub = core.hub.lock().unwrap();
+    for id in ids {
+        if let Some(c) = hub.chat_mut(id).filter(|c| !c.is_hosted()) {
+            let _ = c.set_safe_commands(on);
+        }
+    }
 }
 
 /// A Ladder about to launch (a new chat, or a restart's renewed one): what only the backend knows, set now.
@@ -1599,12 +1623,16 @@ struct AppPrefs {
     /// "When a chat hits its usage limit": "ask" or "auto" (CHAT_SPEC "Usage limits"). Absent in a `prefs_set`: left as it is.
     #[serde(default)]
     limit_resume: Option<String>,
+    /// "Allow harmless file commands without asking" (CHAT_SPEC "Harmless file commands"). Absent in a `prefs_set`:
+    /// left as it is.
+    #[serde(default)]
+    safe_commands: Option<bool>,
 }
 
 #[tauri::command(async)]
 fn prefs_get(core: State<'_, Arc<Core>>) -> AppPrefs {
     let s = settings::load(core.selftest.as_ref());
-    AppPrefs { confirm_quit: s.confirm_quit, prevent_sleep: s.prevent_sleep, notify: s.notify, open_with: s.open_with, building: s.building, lid: Some(s.lid), menubar: Some(s.menubar), keep_chats: Some(s.keep_chats), limit_resume: Some(s.limit_resume) }
+    AppPrefs { confirm_quit: s.confirm_quit, prevent_sleep: s.prevent_sleep, notify: s.notify, open_with: s.open_with, building: s.building, lid: Some(s.lid), menubar: Some(s.menubar), keep_chats: Some(s.keep_chats), limit_resume: Some(s.limit_resume), safe_commands: Some(s.safe_commands) }
 }
 
 /// Saves and applies them at once (the power assertion is taken or released right here, and so is the lid hold).
@@ -1638,6 +1666,12 @@ fn prefs_set(core: State<'_, Arc<Core>>, prefs: AppPrefs) -> Res<()> {
         let l = if l == "auto" { l } else { "ask".to_string() };
         core.limit_auto.store(l == "auto", Ordering::Relaxed);
         s.limit_resume = l;
+    }
+    if let Some(on) = prefs.safe_commands
+        && on != s.safe_commands
+    {
+        s.safe_commands = on;
+        set_safe_commands_everywhere(&core, on);
     }
     s.confirm_quit = prefs.confirm_quit;
     s.prevent_sleep = prefs.prevent_sleep;
@@ -2034,6 +2068,9 @@ mod settings {
         /// "When a chat hits its usage limit": "ask" (the default) or "auto" (resume at reset automatically).
         #[serde(default = "ask")]
         pub limit_resume: String,
+        /// "Allow harmless file commands without asking" (CHAT_SPEC "Harmless file commands"): on by default.
+        #[serde(default = "yes")]
+        pub safe_commands: bool,
     }
 
     fn ask() -> String {
@@ -2050,7 +2087,7 @@ mod settings {
 
     impl Default for Settings {
         fn default() -> Self {
-            Settings { insights: false, show_automation: false, pilot_log: true, confirm_quit: true, prevent_sleep: false, lid: Default::default(), notify: Default::default(), open_with: system(), onboarded: false, building: Vec::new(), update_checks: true, update_clis: false, menubar: Default::default(), keep_chats: true, limit_resume: ask() }
+            Settings { insights: false, show_automation: false, pilot_log: true, confirm_quit: true, prevent_sleep: false, lid: Default::default(), notify: Default::default(), open_with: system(), onboarded: false, building: Vec::new(), update_checks: true, update_clis: false, menubar: Default::default(), keep_chats: true, limit_resume: ask(), safe_commands: true }
         }
     }
 

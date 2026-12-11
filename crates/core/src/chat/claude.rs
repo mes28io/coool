@@ -1681,6 +1681,28 @@ impl Backend for Claude {
         Ok(())
     }
 
+    fn edits_free(&self) -> bool {
+        matches!(self.permission_mode.as_str(), "acceptEdits" | "bypassPermissions")
+    }
+
+    fn shell_request(&self, request_id: &str) -> Option<super::ShellAsk> {
+        let p = self.perms.get(request_id).filter(|p| !p.question && p.tool == "Bash")?;
+        let command = p.input["command"].as_str()?.to_string();
+        Some(super::ShellAsk { command, cwd: None, rewrite: true })
+    }
+
+    fn allow_judged(&mut self, request_id: &str, command: Option<&str>, o: &mut Out) -> Result<()> {
+        let Some(p) = self.perms.remove(request_id) else { bail!("no pending permission request {request_id}") };
+        let mut input = p.input;
+        if let Some(c) = command {
+            input["command"] = json!(c);
+        }
+        o.write(&json!({"type": "control_response", "response": {"subtype": "success", "request_id": request_id, "response": {"behavior": "allow", "updatedInput": input}}}));
+        self.after_answer(o);
+        o.ev(ChatEventKind::State { state: self.working_or_idle() });
+        Ok(())
+    }
+
     fn respond_question(&mut self, request_id: &str, answers: &[Vec<String>], o: &mut Out) -> Result<()> {
         if !self.perms.get(request_id).is_some_and(|p| p.question) {
             bail!("no pending question {request_id}");
@@ -1728,7 +1750,7 @@ mod tests {
     use crate::chat::testutil::replay;
 
     fn opts() -> ChatOptions {
-        ChatOptions { provider: Provider::Claude, cwd: "/work".into(), resume: None, model: Some("haiku".into()), permission_mode: None, ladder: None, context: None, account: None, fork: None }
+        ChatOptions { provider: Provider::Claude, cwd: "/work".into(), resume: None, model: Some("haiku".into()), permission_mode: None, ladder: None, context: None, account: None, fork: None, safe_commands: None }
     }
 
     fn kinds(evs: &[ChatEventKind]) -> Vec<String> {
