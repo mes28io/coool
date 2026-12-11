@@ -12,6 +12,7 @@ import { loadImage, pickFiles, useAttach, useDrafts, type Draft } from "../lib/a
 import { type Attachment, colorize, fmtSize, gridOf, TONE_VAR, toneOf, typeLabel, type AttachPreview } from "../lib/attachRules";
 import type { Provider } from "../lib/types";
 import { IBack, IClip, IClose, ICopy, IFile, IFit, IForward, IFolderOpen, IImage, IZoomIn, IZoomOut } from "./icons";
+import { useFullscreen } from "../lib/fullscreen";
 import { Chip, cx, ease } from "./primitives";
 import { AttachedMedia } from "./Media";
 import { mediaKind } from "../lib/mediaRules";
@@ -473,6 +474,8 @@ function Lightbox({ items, start, onClose }: { items: ViewImage[]; start: number
   });
   const scale = zoom ?? fitScale();
   const pct = Math.round(scale * 100);
+  // The window's traffic lights sit at the top left (not in full screen): the file pill starts to their right.
+  const inset = !useFullscreen();
   return (
     <motion.div
       ref={overlayRef}
@@ -487,7 +490,7 @@ function Lightbox({ items, start, onClose }: { items: ViewImage[]; start: number
     >
       <div className="absolute inset-0 bg-[var(--backdrop)] backdrop-blur-[14px]" onClick={onClose} />
       {/* top bar */}
-      <div className="relative z-10 flex h-[52px] shrink-0 items-center gap-3 px-4">
+      <div className={cx("relative z-10 flex h-[52px] shrink-0 items-center gap-3 pr-4 transition-[padding] duration-200", inset ? "pl-[84px]" : "pl-4")}>
         <div className="flex min-w-0 items-center gap-2 rounded-[11px] border border-hairline bg-raised px-3 py-1.5 shadow-pop">
           <IImage size={14} className="shrink-0 text-faint" />
           <span className="truncate text-small font-medium text-fg" title={img?.path ?? img?.name}>
