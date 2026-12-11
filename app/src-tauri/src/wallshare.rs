@@ -119,14 +119,104 @@ pub fn git_config_files(home: &str) -> Vec<String> {
     vec![format!("{h}/.gitconfig"), format!("{h}/.config/git/config"), format!("{h}/.config/git/credentials"), format!("{h}/.git-credentials")]
 }
 
-/// Whether a repository's own git setting can carry a credential: a credential helper or setting, an extra HTTP
-/// header or cookie file, a URL rewrite or any value with a user or password in a URL (the global screening's
-/// credential rules, [`git_key_ok`], without its include and alias rules: a repository's own are ordinary).
+/// Whether a credential helper's value is only the name of an installed helper and its plain options (`osxkeychain`,
+/// `store`, `cache --timeout=3600`, `manager`): no shell (`!…`), nothing but short words. That names where
+/// credentials are kept and holds none; a shell helper can carry a token in its text.
+pub fn plain_helper(v: &str) -> bool {
+    let v = v.trim();
+    !v.starts_with('!') && v.len() <= 200 && v.split_whitespace().all(|w| w.len() <= 40 && w.chars().all(|c| c.is_ascii_alphanumeric() || "-_.=/~:".contains(c)))
+}
+
+/// Whether a repository's own git setting can carry a credential: a credential helper but a plain one
+/// ([`plain_helper`]), an extra HTTP header or cookie file, a URL rewrite or any value with a user or password in a
+/// URL (the global screening's credential rules, [`git_key_ok`], without its include and alias rules: a repository's
+/// own are ordinary). A repository whose config names `osxkeychain` stays readable, so git works in a lane.
 pub fn repo_key_secret(key: &str, value: &str) -> bool {
     let k = key.to_ascii_lowercase();
     let section = k.split('.').next().unwrap_or("");
     let name = k.rsplit('.').next().unwrap_or("");
-    section == "credential" || (section == "http" && matches!(name, "extraheader" | "cookiefile" | "proxyauthmethod")) || (section == "url" && has_userinfo(key)) || has_userinfo(value)
+    let credential = section == "credential" && !(name == "helper" && plain_helper(value) && !has_userinfo(key));
+    credential || (section == "http" && matches!(name, "extraheader" | "cookiefile" | "proxyauthmethod")) || (section == "url" && has_userinfo(key)) || has_userinfo(value)
+}
+
+/// The files a settings file includes (`include.path`, every `includeIf.<condition>.path`, whatever the condition),
+/// from its `--list -z --no-includes` text, resolved as git does: `~/` from `home`, relative to the file's folder.
+/// Err when one can't be resolved here (`~user/`, an empty path, a character no profile can hold).
+fn includes(list_z: &str, file: &std::path::Path, home: &std::path::Path) -> Result<Vec<std::path::PathBuf>, ()> {
+    let mut v = Vec::new();
+    for rec in list_z.split('\0').filter(|r| !r.is_empty()) {
+        let (key, value) = rec.split_once('\n').unwrap_or((rec, ""));
+        let k = key.to_ascii_lowercase();
+        if !((k.starts_with("include.") || k.starts_with("includeif.")) && k.ends_with(".path")) {
+            continue;
+        }
+        let p = if let Some(rest) = value.strip_prefix("~/") {
+            home.join(rest)
+        } else if value.starts_with('~') || value.is_empty() {
+            return Err(());
+        } else if value.starts_with('/') {
+            std::path::PathBuf::from(value)
+        } else {
+            file.parent().ok_or(())?.join(value)
+        };
+        if crate::view3d::wall::sb_str(&p.to_string_lossy()).is_none() {
+            return Err(());
+        }
+        v.push(p);
+    }
+    Ok(v)
+}
+
+/// One settings file screened ([`repo_key_secret`]), and the files it includes, to git's depth (10): each that holds
+/// a credential, or can't be read or parsed, goes in `out`; the including file too when an include can't be resolved
+/// or the chain is deeper.
+fn screen_config(git: Option<&str>, p: &std::path::Path, home: &std::path::Path, depth: usize, out: &mut Vec<String>) {
+    if std::fs::symlink_metadata(p).is_err() {
+        return;
+    }
+    // Where the sandbox sees it: the real path (no `..`, no symlink).
+    let real = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let p = real.as_path();
+    let ps = p.to_string_lossy().into_owned();
+    if out.contains(&ps) {
+        return;
+    }
+    if depth > 10 {
+        out.push(ps);
+        return;
+    }
+    let text = std::fs::read(p).ok();
+    let lines_bad = text.as_ref().is_none_or(|t| String::from_utf8_lossy(t).lines().any(|l| !l.trim_start().starts_with(['#', ';']) && has_userinfo(l)));
+    let parsed = git.and_then(|git| {
+        std::process::Command::new(git)
+            .arg("config")
+            .arg("--file")
+            .arg(p)
+            .args(["--list", "-z", "--no-includes"])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+    });
+    if lines_bad || parsed.as_deref().is_none_or(repo_list_has_secret) {
+        out.push(ps.clone());
+    }
+    let Some(list) = parsed else { return };
+    match includes(&list, p, home) {
+        Ok(inc) => {
+            for i in inc {
+                screen_config(git, &i, home, depth + 1, out);
+            }
+        }
+        Err(()) if !out.contains(&ps) => out.push(ps),
+        Err(()) => {}
+    }
 }
 
 /// Whether a repository's settings file, as `git config --list -z` read it, holds a credential ([`repo_key_secret`]).
@@ -137,38 +227,18 @@ pub fn repo_list_has_secret(list_z: &str) -> bool {
     })
 }
 
-/// A repository's own settings files that hold a credential (`config`, `config.worktree` in its git folders):
-/// screened like the global settings ([`repo_key_secret`], read with `git config --file <f> --list -z
-/// --no-includes`, which runs nothing). Fails closed: a file that can't be read or parsed, or no git to parse it, is
-/// listed too. A wall keeps them unreadable and says so.
+/// A repository's own settings files that hold a credential (`config`, `config.worktree` in its git folders, and
+/// every file they include, followed as git does): screened like the global settings ([`repo_key_secret`], read with
+/// `git config --file <f> --list -z --no-includes`, which runs nothing). Fails closed: a file that can't be read or
+/// parsed, or no git to parse it, is listed too, and so is a file whose includes can't be resolved. A wall keeps them
+/// unreadable and says so.
 pub fn repo_configs_with_secrets(git_dirs: &[String]) -> Vec<String> {
     let git = ["/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git"].into_iter().find(|g| std::path::Path::new(g).exists());
+    let home = crate::lanewall::real_home().unwrap_or_default();
     let mut v = Vec::new();
     for g in git_dirs {
         for f in ["config", "config.worktree"] {
-            let p = format!("{}/{f}", g.trim_end_matches('/'));
-            if std::fs::symlink_metadata(&p).is_err() {
-                continue;
-            }
-            let text = std::fs::read(&p).ok();
-            let lines_bad = text.as_ref().is_none_or(|t| String::from_utf8_lossy(t).lines().any(|l| !l.trim_start().starts_with(['#', ';']) && has_userinfo(l)));
-            let parsed = git.and_then(|git| {
-                std::process::Command::new(git)
-                    .args(["config", "--file", &p, "--list", "-z", "--no-includes"])
-                    .env_clear()
-                    .env("PATH", "/usr/bin:/bin")
-                    .env("GIT_CONFIG_NOSYSTEM", "1")
-                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                    .stdin(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .output()
-                    .ok()
-                    .filter(|o| o.status.success())
-                    .and_then(|o| String::from_utf8(o.stdout).ok())
-            });
-            if lines_bad || parsed.as_deref().is_none_or(repo_list_has_secret) {
-                v.push(p);
-            }
+            screen_config(git, &std::path::Path::new(g.trim_end_matches('/')).join(f), &home, 0, &mut v);
         }
     }
     v
@@ -198,7 +268,9 @@ mod tests {
             ("userinfo", "[remote \"origin\"]\n\turl = https://tok@github.com/x/y\n", true),
             ("extraheader", "[http]\n\textraHeader = Authorization: Bearer DUMMY\n", true),
             ("scoped-header", "[http \"https://h/\"]\n\textraheader = AUTH DUMMY\n", true),
-            ("helper", "[credential]\n\thelper = store\n", true),
+            ("plain-helper", "[credential]\n\thelper = osxkeychain\n\thelper = cache --timeout=3600\n", false),
+            ("shell-helper", "[credential]\n\thelper = \"!f() { echo password=DUMMY; }; f\"\n", true),
+            ("token-helper", "[credential]\n\thelper = store --token ghp_DUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMYDUMMY1234\n", true),
             ("scoped-helper", "[credential \"https://h\"]\n\tusername = me\n", true),
             ("insteadof", "[url \"https://u:pw@h/\"]\n\tinsteadOf = https://h/\n", true),
             ("broken", "[core\n\tbare = false\n", true),
@@ -219,6 +291,38 @@ mod tests {
         std::fs::create_dir_all(u.join("config")).unwrap();
         assert_eq!(repo_configs_with_secrets(&[u.to_string_lossy().into_owned()]).len(), 1);
         assert!(repo_configs_with_secrets(&[d.join("none").to_string_lossy().into_owned()]).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Included settings files are screened too, as git follows them (relative to the including file, any
+    /// condition); an include that can't be resolved hides the file that names it.
+    #[test]
+    fn included_settings_files_are_screened() {
+        let d = std::path::PathBuf::from(format!("/private/tmp/coool-wallshare-inc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let g = d.join("repo/.git");
+        std::fs::create_dir_all(&g).unwrap();
+        let s = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
+        let found = |cfg: &str| {
+            std::fs::write(g.join("config"), cfg).unwrap();
+            let mut v = repo_configs_with_secrets(&[s(g.clone())]);
+            v.sort();
+            v
+        };
+        std::fs::write(d.join("repo/creds.gitconfig"), "[http]\n\textraHeader = Authorization: Bearer DUMMY\n").unwrap();
+        std::fs::write(d.join("repo/plain.gitconfig"), "[core]\n\tautocrlf = input\n[include]\n\tpath = deeper.gitconfig\n").unwrap();
+        std::fs::write(d.join("repo/deeper.gitconfig"), "[remote \"o\"]\n\turl = https://tok@h/x\n").unwrap();
+        assert!(found("[core]\n\tbare = false\n").is_empty());
+        assert_eq!(found("[include]\n\tpath = ../creds.gitconfig\n"), [s(d.join("repo/creds.gitconfig"))]);
+        assert_eq!(found("[includeIf \"gitdir:/nowhere/\"]\n\tpath = ../creds.gitconfig\n"), [s(d.join("repo/creds.gitconfig"))], "any condition");
+        // Followed to the end of the chain, from a plain file.
+        assert_eq!(found("[include]\n\tpath = ../plain.gitconfig\n"), [s(d.join("repo/deeper.gitconfig"))]);
+        // A file that can't be resolved here: the including file is hidden.
+        assert_eq!(found("[include]\n\tpath = ~someone/x\n"), [s(g.join("config"))]);
+        // A missing included file is nothing (git skips it too).
+        assert!(found("[include]\n\tpath = ../missing.gitconfig\n").is_empty());
+        // A secret config's own includes are followed too.
+        assert_eq!(found("[credential]\n\thelper = \"!echo password=DUMMY\"\n[include]\n\tpath = ../creds.gitconfig\n"), [s(g.join("config")), s(d.join("repo/creds.gitconfig"))]);
         let _ = std::fs::remove_dir_all(&d);
     }
 

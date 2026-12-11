@@ -103,12 +103,8 @@ pub fn protected(rel: &Path) -> Option<&'static str> {
     None
 }
 
-/// A name as the Mac's file system compares it (case-insensitive APFS): lowercased, with the letters whose case fold is
-/// an ASCII letter mapped to it (KELVIN SIGN `K` lowercases to `k`; LATIN SMALL LETTER LONG S `ſ` folds to `s`), so
-/// `.ENV`, `Claude.md` or `.gitmodules` spelled with such a letter is the name it opens.
-pub fn fold(s: &str) -> String {
-    s.to_lowercase().chars().map(|c| if c == 'ſ' { 's' } else { c }).collect()
-}
+/// A name as the Mac's file system compares it: the walls' one folding spec ([`super::walls::FOLDS`]).
+pub use super::walls::fold;
 
 /// The example files of `.env*` that hold no secrets, by convention: the only exceptions to [`secret`].
 pub use super::walls::ENV_EXAMPLES;
