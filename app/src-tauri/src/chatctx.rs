@@ -92,8 +92,13 @@ fn inputs(core: &Core, st: &ContextState, t: &Target, home: &Path) -> Inputs {
             None => {
                 let project = Some(Path::new(&t.cwd));
                 let conns = prefs::connections::read(home, project);
-                let conn = if t.provider == Provider::Claude { conns.claude } else { conns.codex };
-                let m: Vec<UserMcp> = conn.mcp.into_iter().map(|s| UserMcp { name: s.name, scope: s.scope, file: s.file, disabled: s.disabled }).collect();
+                // OpenCode's and Antigravity's own MCP settings aren't read yet: none listed.
+                let conn = match t.provider {
+                    Provider::Claude => conns.claude.mcp,
+                    Provider::Codex => conns.codex.mcp,
+                    Provider::OpenCode | Provider::Antigravity => Vec::new(),
+                };
+                let m: Vec<UserMcp> = conn.into_iter().map(|s| UserMcp { name: s.name, scope: s.scope, file: s.file, disabled: s.disabled }).collect();
                 let p = if t.provider == Provider::Claude { prefs::connections::enabled_plugins(home, project) } else { Vec::new() };
                 cache.insert(key, (Instant::now(), p.clone(), m.clone()));
                 (p, m)

@@ -14,6 +14,7 @@ import { contextWindow, modelLabel } from "../lib/models";
 import { ModelsBreakdown } from "./Models";
 import { PERMISSION_MODES } from "./ChatComposer";
 import { cx, ease, Segmented } from "./primitives";
+import { isLegacyProvider, planUsage as planUsageOf, PROVIDER_NAME } from "../lib/providers";
 import { ExtraPlanBlocks, UsageBlock } from "./Usage";
 import { useStore } from "../store";
 
@@ -123,7 +124,7 @@ function StatusTab({ chat }: { chat: Chat }) {
   const w = contextWindow(chat.model, chat.contextWindow);
   return (
     <div className="flex flex-col p-3.5">
-      <Row k="Agent" v={chat.provider === "claude" ? "Claude Code" : "Codex"} />
+      <Row k="Agent" v={PROVIDER_NAME[chat.provider]} />
       <Row k="Model" v={chat.model ? `${modelLabel(chat.model)}  ·  ${chat.model}` : "not reported yet"} />
       <Row k="Permissions" v={mode ? `${mode.label} (${mode.id})` : (chat.permissionMode ?? "default")} />
       <Row k="Folder" v={homeShort(chat.cwd)} mono />
@@ -151,13 +152,15 @@ function UsageTab({ chat }: { chat: Chat }) {
     return { main: m.main, agents: m.agents.map((a) => ({ key: a.tool, label: a.label, models: a.models })) };
   }, [chat]);
   const turns = chat.items.filter((i) => i.kind === "turn").length;
-  const planUsage = useStore((s) => s.usage[chat.provider]);
+  const plan = useStore((s) => planUsageOf(s.usage, chat.provider));
   return (
     <div>
       {/* The plan windows for this chat's provider, the same rows as the rail popover. */}
-      <div className="border-b border-hairline px-3 pb-1 pt-1.5">
-        <UsageBlock provider={chat.provider} usage={planUsage} bare />
-      </div>
+      {isLegacyProvider(chat.provider) && (
+        <div className="border-b border-hairline px-3 pb-1 pt-1.5">
+          <UsageBlock provider={chat.provider} usage={plan} bare />
+        </div>
+      )}
       {/* The helper-only plans this chat's helpers may use (installed ones only). */}
       <div className="border-b border-hairline px-3 empty:hidden">
         <ExtraPlanBlocks bare />

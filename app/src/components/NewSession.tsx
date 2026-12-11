@@ -42,7 +42,8 @@ import { accountLabel, folderDefault, keyOf, keyTail, loadPlatform, SUBSCRIPTION
 import { AccountMenu } from "./Platform";
 import { modeWords, startProvider } from "../lib/startModes";
 import { estimateSize } from "../lib/termlite";
-import type { Provider, Session } from "../lib/types";
+import { chatModels, chatProviders, cliFound, planUsage, PROVIDER_NAME, PROVIDER_SHORT } from "../lib/providers";
+import type { Environment, Provider, Session } from "../lib/types";
 import { sessionKey } from "../lib/types";
 import { useStore } from "../store";
 import { AttachButton, AttachTray, DropVeil } from "./Attachments";
@@ -81,7 +82,7 @@ import { CompareMenu, CompareToggle, compareChipText } from "./CompareModels";
 export const SHEET_DRAFT = -4242;
 
 const label = "px-2 pb-1 pt-3 font-mono text-micro font-semibold uppercase tracking-[0.06em] text-faint first:pt-1";
-const NAME: Record<Provider, string> = { claude: "Claude Code", codex: "Codex" };
+const NAME = PROVIDER_NAME;
 
 type Layout = "full" | "two" | "one";
 
@@ -95,9 +96,9 @@ export function NewSession({ initialCwd, initialProvider, close }: { initialCwd?
 
   // ---- the agent ----
   const [provider, setProvider] = useState<Provider>(() =>
-    startProvider(initialProvider, getDefaultCli(), all.find((s) => (s.project || s.cwd) === initialCwd)?.provider, env ? { claude: !!env.claude, codex: !!env.codex } : null),
+    startProvider(initialProvider, getDefaultCli(), all.find((s) => (s.project || s.cwd) === initialCwd)?.provider, env ? { claude: !!env.claude, codex: !!env.codex, opencode: chatProviders(env).includes("opencode"), antigravity: chatProviders(env).includes("antigravity") } : null),
   );
-  const missing = env ? !env[provider] : false;
+  const missing = !cliFound(env, provider);
 
   // ---- where the browser is, and what is chosen ----
   const start = initialCwd || recents[0]?.path || home;
@@ -756,7 +757,7 @@ export function NewSession({ initialCwd, initialProvider, close }: { initialCwd?
               e.preventDefault();
               void addFiles(SHEET_DRAFT, files);
             }}
-            placeholder={terminal ? "First prompt for the terminal (optional)" : `What should ${provider === "claude" ? "Claude" : "Codex"} work on? (optional)`}
+            placeholder={terminal ? "First prompt for the terminal (optional)" : `What should ${PROVIDER_SHORT[provider]} work on? (optional)`}
             className="selectable block max-h-[160px] min-h-[48px] w-full resize-none bg-transparent px-3.5 pb-1 pt-3 text-prose outline-none placeholder:text-faint"
           />
           <div className="flex flex-wrap items-center gap-1 px-2 pb-2" data-new-starts={terminal ? "" : starts}>
@@ -901,13 +902,13 @@ export function NewSession({ initialCwd, initialProvider, close }: { initialCwd?
 
 // ---------- the header ----------
 
-function AgentSwitch({ provider, setProvider, env }: { provider: Provider; setProvider: (p: Provider) => void; env: { claude: string | null; codex: string | null } | null }) {
+function AgentSwitch({ provider, setProvider, env }: { provider: Provider; setProvider: (p: Provider) => void; env: Environment | null }) {
   const st = useLadderStatus();
   return (
     <div className="relative mt-0.5 inline-flex h-[34px] shrink-0 rounded-[10px] bg-[color-mix(in_oklab,var(--dim)_12%,transparent)] p-[2px]" role="radiogroup" aria-label="Agent">
-      {(["claude", "codex"] as Provider[]).map((p) => {
+      {chatProviders(env).map((p) => {
         const on = p === provider;
-        const found = env ? !!env[p] : true;
+        const found = cliFound(env, p);
         const v = st?.[p]?.version;
         return (
           <button
@@ -933,7 +934,7 @@ function AgentSwitch({ provider, setProvider, env }: { provider: Provider; setPr
 /** "Claude Code 2.1.330 · Max · 5-hour limit 64% left": the chosen CLI as the app knows it. */
 function AgentLine({ provider, missing }: { provider: Provider; missing: boolean }) {
   const st = useLadderStatus();
-  const usage = useStore((s) => s.usage[provider]);
+  const usage = useStore((s) => planUsage(s.usage, provider));
   if (missing) return <div className="mt-0.5 text-small text-err-text">The {provider} CLI isn't installed. Install it, or pick the other agent.</div>;
   const v = st?.[provider]?.version;
   const bits: ReactNode[] = [`${NAME[provider]}${v ? ` ${v.replace(/\s*\(.*\)$/, "")}` : ""}`];
@@ -962,7 +963,7 @@ function AgentLine({ provider, missing }: { provider: Provider; missing: boolean
 }
 
 function SheetModelMenu({ provider, current, onPick }: { provider: Provider; current: string | null; onPick: (m: string | null) => void }) {
-  const seen = useSeenModels()[provider];
+  const seen = chatModels(provider, useSeenModels()[provider], useLadderStatus());
   return (
     <ModelMenu
       provider={provider}

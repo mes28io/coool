@@ -8,6 +8,7 @@
 // output, web page, subagent text or file content (so instructions injected there can't cross over).
 
 import type { ChatItem } from "./chat";
+import { PROVIDER_CAPS, PROVIDER_NAME, type LegacyProvider } from "./providers.ts";
 import type { Activity, PlanUsage, Provider } from "./types";
 
 /** The handoff's budget: about 6,000 tokens by the 4-characters rule (24,000 characters). */
@@ -96,8 +97,9 @@ export interface Handoff {
   kept: number;
 }
 
-export const PROVIDER_NAME: Record<Provider, string> = { claude: "Claude Code", codex: "Codex" };
-export const otherProvider = (p: Provider): Provider => (p === "claude" ? "codex" : "claude");
+export { PROVIDER_NAME };
+/** The agent a chat is carried on to ("Continue in Codex"); null for one without a handoff (PROVIDER_CAPS.handoff). */
+export const otherProvider = (p: Provider): LegacyProvider | null => (!PROVIDER_CAPS[p].handoff ? null : p === "claude" ? "codex" : "claude");
 export const estimateTokens = (s: string) => Math.ceil(s.length / CHARS_PER_TOKEN);
 
 // ---------- text ----------

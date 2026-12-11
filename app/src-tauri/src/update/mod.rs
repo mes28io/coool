@@ -926,10 +926,12 @@ fn up(app: &AppHandle) -> Arc<Updater> {
 /// Before a chat or terminal session starts: wait (bounded) for the launch step, and for an update of its CLI.
 pub fn hold(app: &AppHandle, provider: coool_core::model::Provider) {
     let i = match provider {
-        coool_core::model::Provider::Claude => 0,
-        coool_core::model::Provider::Codex => 1,
+        coool_core::model::Provider::Claude => Some(0),
+        coool_core::model::Provider::Codex => Some(1),
+        // coool doesn't update these CLIs: only the launch step is waited for.
+        coool_core::model::Provider::OpenCode | coool_core::model::Provider::Antigravity => None,
     };
-    up(app).gate.wait(Some(i), CLI_HOLD_MAX);
+    up(app).gate.wait(i, CLI_HOLD_MAX);
 }
 
 /// Checks coool; `Err` (quietly) when offline.

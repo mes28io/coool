@@ -11,6 +11,7 @@
 //!   `models.availableModels`, `session/set_mode` with `default | accept-edits | plan`; never `auto`).
 
 use super::Flavor;
+use crate::model::{Provider, Unsupported};
 use serde_json::{Value, json};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,9 +68,32 @@ pub fn launch(flavor: Flavor, cwd: &str, port: u16, password: &str) -> Launch {
     }
 }
 
+/// The command that runs `l` inside coool's wall (program, arguments), or why there is none. An ACP chat never runs
+/// its CLI bare: OpenCode has no sandbox and agy's covers only its shell commands (APP_SPEC "Ladder 3.3").
+///
+/// None yet: the lane wall (app/src-tauri/src/lanewall.rs) runs one-shot lanes only. For an ACP chat it needs:
+/// - an `acp` argument shape per tool: `opencode acp --cwd <the wall's folder> --port <n>` and `agy acp` (no other
+///   flag; `--dangerously-skip-permissions`, `--sandbox`, `--add-dir`, `--agent` refused);
+/// - stdin from the caller (a pipe: the protocol's requests), where lanes get `/dev/null`;
+/// - `OPENCODE_SERVER_PASSWORD` and `OPENCODE_CONFIG_CONTENT` passed by name (the env allowlist drops them; the first
+///   must not ride on the command line), and agy's no-commands rule (the lane wall's `AGY_SETTINGS`)
+///   given the way `agy acp` reads settings;
+/// - the coool executable as the program (a path, not a `&'static str`), which `core` gets from the app.
+pub fn walled(provider: Provider, _launch: &Launch) -> Result<(&'static str, Vec<String>), Unsupported> {
+    Err(Unsupported { provider, what: "starting inside coool's wall" })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_bare_acp_launch() {
+        for (f, p) in [(Flavor::OpenCode, Provider::OpenCode), (Flavor::Antigravity, Provider::Antigravity)] {
+            let e = walled(p, &launch(f, "/tmp", 0, "pw")).unwrap_err();
+            assert_eq!(e, Unsupported { provider: p, what: "starting inside coool's wall" });
+        }
+    }
 
     #[test]
     fn opencode_launch() {

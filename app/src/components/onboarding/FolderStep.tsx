@@ -3,13 +3,13 @@
 
 import { api } from "../../lib/backend";
 import { folderName, homeShort } from "../../lib/format";
-import type { Provider } from "../../lib/types";
+import { chatProviders, cliFound, PROVIDER_NAME } from "../../lib/providers";
 import { useStore } from "../../store";
 import { ICheck, IFolder } from "../icons";
 import { Button, cx, ProviderMark } from "../primitives";
 import type { StepProps } from "./types";
 
-const NAME: Record<Provider, string> = { claude: "Claude Code", codex: "Codex" };
+const NAME = PROVIDER_NAME;
 
 export function FolderStep({ ctx }: StepProps) {
   const toast = useStore((s) => s.toast);
@@ -61,8 +61,8 @@ export function FolderStep({ ctx }: StepProps) {
       )}
 
       <div className="flex flex-col gap-1.5 pt-1" data-onb-clis>
-        {(["claude", "codex"] as Provider[]).map((p) => {
-          const found = ctx.env ? !!ctx.env[p] : null;
+        {chatProviders(ctx.env).map((p) => {
+          const found = ctx.env ? cliFound(ctx.env, p) : null;
           return (
             <div key={p} className="flex items-center gap-2 text-small" data-onb-cli={p} data-found={found === null ? "" : String(found)}>
               <ProviderMark provider={p} size={13} className={found === false ? "opacity-50" : undefined} />

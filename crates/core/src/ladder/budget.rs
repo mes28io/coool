@@ -179,6 +179,8 @@ fn cost(p: Provider, model: &str) -> Option<u8> {
     Some(match p {
         Provider::Claude => r.saturating_sub(1).max(1),
         Provider::Codex => r + 1,
+        // `rank` knows none of theirs.
+        Provider::OpenCode | Provider::Antigravity => return None,
     })
 }
 
@@ -221,12 +223,10 @@ fn account(i: &Inputs, c: LaneCli) -> Value {
 
 fn models(i: &Inputs) -> Value {
     let own = |t: &super::Tier, p: Provider| json!({ "role": t.role.word(), "model": t.model, "label": t.label, "provider": p.label(), "relative_cost": cost(p, &t.model), "caps": i.caps.compact(LaneCli::of(p), &t.model, p == i.provider) });
-    let other = match i.provider {
-        Provider::Claude => Provider::Codex,
-        Provider::Codex => Provider::Claude,
-    };
     let mut v: Vec<Value> = i.ladder.tiers.iter().map(|t| own(t, i.provider)).collect();
-    v.extend(i.ladder.cross.iter().map(|t| own(t, other)));
+    if let Some(other) = super::cross(i.provider) {
+        v.extend(i.ladder.cross.iter().map(|t| own(t, other)));
+    }
     // Helper-only CLIs: no cost scale of their own (each plan has its own allowance).
     for e in i.ladder.offered() {
         v.extend(e.tiers.iter().map(|t| json!({ "role": t.role.word(), "model": t.model, "label": t.label, "provider": e.cli.word(), "relative_cost": Value::Null, "caps": i.caps.compact(e.cli, &t.model, false) })));
@@ -440,17 +440,15 @@ pub fn report(i: &Inputs) -> Value {
 /// One line of planning advice from the numbers (the playbook's section 7, applied).
 fn advice(i: &Inputs) -> String {
     let mut out = Vec::new();
-    let other = match i.provider {
-        Provider::Claude => Provider::Codex,
-        Provider::Codex => Provider::Claude,
-    };
     match i.fullest(i.provider) {
         Some((x, w, r)) if x >= 100.0 - i.reserve => out.push(format!("{} {w} is at {x:.0}% (reserve {:.0}%): don't start new work on it; resets {}", i.provider.label(), i.reserve, r.map(|r| until(i.now_ms, r)).unwrap_or("at an unknown time".into()))),
         Some((x, w, _)) if x >= TIGHT_PERCENT => out.push(format!("{} {w} is at {x:.0}%: plan narrow (cheaper tiers, one helper at a time)", i.provider.label())),
         Some((x, _, _)) if x < 50.0 => out.push(format!("{} has room ({x:.0}% used at most)", i.provider.label())),
         _ => {}
     }
-    if !i.ladder.cross.is_empty() || i.ladder.image.is_some() {
+    if let Some(other) = super::cross(i.provider)
+        && (!i.ladder.cross.is_empty() || i.ladder.image.is_some())
+    {
         match i.fullest(other) {
             Some((x, w, r)) if x >= 100.0 - i.reserve => out.push(format!("{} {w} is at {x:.0}%: no {} lanes until it resets {}", other.label(), other.label(), r.map(|r| until(i.now_ms, r)).unwrap_or("later".into()))),
             Some((x, _, _)) if x < 50.0 => out.push(format!("{} has room ({x:.0}%)", other.label())),
@@ -638,12 +636,10 @@ const ROUTES: &[(&str, &[Role])] = &[("mid", &[Role::Mid]), ("peer", &[Role::Pee
 /// Every lane the chat has: (its CLI, the tier).
 fn all_lanes(i: &Inputs) -> Vec<(LaneCli, &Tier)> {
     let own = LaneCli::of(i.provider);
-    let other = LaneCli::of(match i.provider {
-        Provider::Claude => Provider::Codex,
-        Provider::Codex => Provider::Claude,
-    });
     let mut v: Vec<(LaneCli, &Tier)> = i.ladder.tiers.iter().filter(|t| t.role != Role::Same).map(|t| (own, t)).collect();
-    v.extend(i.ladder.cross.iter().map(|t| (other, t)));
+    if let Some(other) = super::cross(i.provider) {
+        v.extend(i.ladder.cross.iter().map(|t| (LaneCli::of(other), t)));
+    }
     for e in i.ladder.offered() {
         v.extend(e.tiers.iter().map(|t| (e.cli, t)));
     }
@@ -930,6 +926,9 @@ pub fn mode_level(p: Provider, mode: &str) -> u8 {
         (Provider::Claude, "bypassPermissions") => 3,
         (Provider::Codex, "on-request" | "on-failure") => 2,
         (Provider::Codex, "never") => 3,
+        (Provider::OpenCode | Provider::Antigravity, "plan") => 0,
+        // coool's ACP policy answers edits inside the project and refuses the agent's own shell: never level 3.
+        (Provider::OpenCode, "build") | (Provider::Antigravity, "accept-edits") => 2,
         // default, dontAsk, manual, untrusted, unknown: asks.
         _ => 1,
     }
@@ -945,6 +944,12 @@ pub fn mode_at(p: Provider, level: u8) -> &'static str {
         (Provider::Codex, 0 | 1) => "untrusted",
         (Provider::Codex, 2) => "on-request",
         (Provider::Codex, _) => "never",
+        // The ACP chats' modes (`chat::acp::Flavor::modes`); never Antigravity's `auto`.
+        (Provider::OpenCode, 0) => "plan",
+        (Provider::OpenCode, _) => "build",
+        (Provider::Antigravity, 0) => "plan",
+        (Provider::Antigravity, 1) => "default",
+        (Provider::Antigravity, _) => "accept-edits",
     }
 }
 
@@ -956,6 +961,8 @@ pub fn within(from_p: Provider, from: &str, to_p: Provider, to: &str) -> bool {
     let f = rank(from_p, from).unwrap_or(match from_p {
         Provider::Claude => 4,
         Provider::Codex => 3,
+        // No rank by name: nothing can be shown to be within it.
+        Provider::OpenCode | Provider::Antigravity => return false,
     });
     let Some(t) = rank(to_p, to) else { return false };
     match (from_p, to_p) {

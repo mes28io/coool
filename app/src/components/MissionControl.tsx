@@ -36,6 +36,7 @@ import { resumeInto } from "./SessionView";
 import { RecentSkeleton, Skel } from "./Skeletons";
 import { Wordmark } from "./Wordmark";
 import { countRender } from "../lib/perfCount";
+import { PROVIDER_NAME } from "../lib/providers";
 
 interface Project {
   path: string;
@@ -460,7 +461,7 @@ function StartingRow({ p, chat, first }: { p?: PtyInfo; chat?: ChatInfo; first: 
         <StatusDot status={ready ? "idle" : "starting"} size={8} />
       </Node>
       <span className="flex min-w-0 flex-1 items-baseline gap-2">
-        <span className="shrink-0 truncate text-base text-fg">New {info.provider === "claude" ? "Claude Code" : "Codex"} {chat ? "chat" : "session"}</span>
+        <span className="shrink-0 truncate text-base text-fg">New {PROVIDER_NAME[info.provider]} {chat ? "chat" : "session"}</span>
         <span className="min-w-0 truncate text-small text-dim">{ready ? "Ready for a first prompt" : chat ? "Starting" : "Waiting for the transcript"}</span>
       </span>
       <Age ms={p ? p.started : null} />

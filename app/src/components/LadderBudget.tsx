@@ -6,11 +6,11 @@ import { useClock } from "../lib/clock";
 import { useLadderStatus } from "../lib/ladder";
 import { budgetLine } from "../lib/ladderTiers";
 import { budgetExtraLine, extraPlanRows } from "../lib/planRows";
-import type { Provider } from "../lib/types";
+import { PROVIDER_SHORT, type LegacyProvider } from "../lib/providers";
 import { useStore } from "../store";
 import { ExtraMark, ProviderMark } from "./primitives";
 
-const NAME: Record<Provider, string> = { claude: "Claude", codex: "Codex" };
+const NAME = PROVIDER_SHORT;
 
 export function LadderBudget({ reserve, compact }: { reserve: number; compact?: boolean }) {
   const usage = useStore((s) => s.usage);
@@ -19,7 +19,7 @@ export function LadderBudget({ reserve, compact }: { reserve: number; compact?: 
   const now = useClock((n) => Math.floor(n / 60_000) * 60_000);
   return (
     <div className="flex flex-col gap-1" data-ladder-budget>
-      {(["claude", "codex"] as Provider[]).map((p) => {
+      {(["claude", "codex"] as LegacyProvider[]).map((p) => {
         const cli = st?.[p];
         const line = budgetLine(usage[p], reserve, now, cli ? { installed: cli.installed, loggedIn: cli.logged_in } : null);
         return (

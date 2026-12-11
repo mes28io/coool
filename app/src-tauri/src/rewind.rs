@@ -172,6 +172,7 @@ fn sources(core: &Core, t: &Target) -> Vec<Source> {
     let kind = match t.provider {
         Provider::Claude => RKind::Claude,
         Provider::Codex => RKind::Codex,
+        Provider::OpenCode | Provider::Antigravity => return Vec::new(),
     };
     let mut out = Vec::new();
     if let Some(p) = hub.transcript_path(t.provider, &t.session_id, None) {
@@ -348,6 +349,7 @@ fn prepare(core: &Core, t: &Target, at: u64) -> Res<Ctx> {
         let bytes = match t.provider {
             Provider::Claude => std::fs::read(path),
             Provider::Codex => coool_core::rollout::read(&path),
+            Provider::OpenCode | Provider::Antigravity => return Err("This chat's conversation can't be rewound: only its files can go back."),
         }
         .map_err(|_| "This chat's transcript can't be read.")?;
         keep_at = Some(conversation_cut(t.provider, &bytes, plan.ts)?);
@@ -376,6 +378,8 @@ fn conversation_cut(provider: Provider, transcript: &[u8], ts: u64) -> Result<(S
             }
             Ok((cut.turn.ok_or("Codex's history doesn't record that turn's id, so the conversation can't be cut there.")?, cut.prev))
         }
+        // ProviderCaps::rewind_conversation.
+        Provider::OpenCode | Provider::Antigravity => Err("This chat's conversation can't be rewound: only its files can go back."),
     }
 }
 
@@ -394,6 +398,7 @@ fn same_boundary(core: &Core, t: &Target, ctx: &Ctx) -> bool {
     let bytes = match t.provider {
         Provider::Claude => std::fs::read(path),
         Provider::Codex => coool_core::rollout::read(&path),
+        Provider::OpenCode | Provider::Antigravity => return false,
     };
     bytes.ok().and_then(|b| conversation_cut(t.provider, &b, ctx.plan.ts).ok()) == ctx.keep_at
 }
@@ -464,6 +469,7 @@ fn settled_from_history(core: &Core, key: &str, w: &coool_core::changes::Rewound
             }
         }
         Provider::Codex => codex_settled(&coool_core::rollout::read(&path).ok()?, cut, w.cut_keep.as_deref()),
+        Provider::OpenCode | Provider::Antigravity => None,
     }
 }
 
@@ -690,7 +696,7 @@ pub fn rewind_apply(app: tauri::AppHandle, core: tauri::State<'_, Arc<Core>>, ta
         let id = target.chat.ok_or("no live chat")?;
         let (at, dropped) = ctx.keep_at.clone().ok_or("no place to cut the conversation")?;
         let provider = target.provider;
-        let agent = if provider == Provider::Codex { "Codex" } else { "Claude Code" };
+        let agent = provider.name();
         // The conversation as it is right now: a turn that finished while the files were going back would be dropped
         // with the cut, unseen.
         if !same_boundary(&core, &target, &ctx) {
@@ -735,6 +741,8 @@ pub fn rewind_apply(app: tauri::AppHandle, core: tauri::State<'_, Arc<Core>>, ta
                 (Provider::Claude, _) => claude_resumed(&core, id, Duration::from_secs(3)).map(|_| false),
                 (Provider::Codex, Some(t)) => codex_reverted(&core, id, t),
                 (Provider::Codex, None) => Err("coool couldn't ask Codex to drop the turns".into()),
+                // `Hub::rewind_chat_in` refuses them first.
+                (p @ (Provider::OpenCode | Provider::Antigravity), _) => Err(coool_core::model::Unsupported { provider: p, what: "rewinding the conversation" }.to_string()),
             });
         match r {
             Ok(answered) => {

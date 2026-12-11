@@ -2,6 +2,9 @@
 // next (send and go to next, ⌘] / ⌘[), and the New session sheet's "same prompt, several models" (the picks, their
 // cap, when a start is refused, the titles and worktree names of the set). lib/flow.ts wires it; tests: flowRules.test.ts.
 
+import type { Provider } from "./types.ts";
+import { PROVIDER_SHORT } from "./providers.ts";
+
 // ---------- which chat is next ----------
 
 /** A chat the queue may hold, as the sidebar knows it now. */
@@ -58,7 +61,7 @@ export const COMPARE_CAP = 4;
 
 /** One chosen model: which CLI, and its model id (null: the CLI's default). */
 export interface ModelPick {
-  provider: "claude" | "codex";
+  provider: Provider;
   model: string | null;
 }
 
@@ -85,7 +88,7 @@ export function compareProblem(d: { picks: number; repo: boolean; terminal: bool
 
 /** "Opus", "Sonnet 4.5", "GPT-6.2", "Codex" (its default): the short name a set's titles carry. */
 export function pickLabel(p: ModelPick, label: (id: string) => string): string {
-  if (!p.model) return p.provider === "claude" ? "Claude" : "Codex";
+  if (!p.model) return PROVIDER_SHORT[p.provider];
   const l = label(p.model);
   return /^gpt-/i.test(l) ? `GPT-${l.slice(4)}` : l;
 }

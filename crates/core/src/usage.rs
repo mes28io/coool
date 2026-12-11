@@ -963,6 +963,8 @@ impl UsageMonitor {
         let s = match provider {
             Provider::Claude => &mut g.claude.sched,
             Provider::Codex => &mut g.codex.sched,
+            // Not tracked here: OpenCode Go's meters are the Ladder's (`crate::opencode_go`), Antigravity's unread.
+            Provider::OpenCode | Provider::Antigravity => return,
         };
         s.forced = true;
         s.last_file_ms = 0;
@@ -988,6 +990,7 @@ impl UsageMonitor {
             let s = match p {
                 Provider::Claude => &mut g.claude.sched,
                 Provider::Codex => &mut g.codex.sched,
+                Provider::OpenCode | Provider::Antigravity => continue,
             };
             if !s.file_busy && now.saturating_sub(s.last_file_ms) >= FILE_EVERY_MS {
                 s.file_busy = true;
@@ -1029,6 +1032,7 @@ impl UsageMonitor {
 
     fn read_files(&self, p: Provider) {
         match p {
+            Provider::OpenCode | Provider::Antigravity => {}
             Provider::Claude => {
                 let path = claude_config_path();
                 let cur = path.as_deref().and_then(sig);
@@ -1086,6 +1090,7 @@ impl UsageMonitor {
 
     fn probe(&self, p: Provider) {
         match p {
+            Provider::OpenCode | Provider::Antigravity => {}
             Provider::Claude => {
                 let r = probe_claude();
                 let now = now_ms();
@@ -1127,6 +1132,7 @@ impl UsageMonitor {
 
     fn compose(g: &Inner, p: Provider, now: u64) -> Option<PlanUsage> {
         let mut u = match p {
+            Provider::OpenCode | Provider::Antigravity => return None,
             Provider::Claude => {
                 let c = &g.claude;
                 let mut u = match &c.full {

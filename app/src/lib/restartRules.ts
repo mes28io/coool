@@ -3,6 +3,8 @@
 
 import type { ChatItem } from "./chat";
 import type { ChatLadder } from "./ladder";
+import { PROVIDER_SHORT } from "./providers.ts";
+import type { Provider } from "./types.ts";
 
 /**
  * The Ladder a restart sends (APP_SPEC "Ladder 3.1"): built now, from today's Settings and CLIs, as a new chat on the
@@ -62,7 +64,7 @@ export function restartOffer(items: readonly ChatItem[]): string | null {
 }
 
 /** The confirmation's words while a turn runs. */
-export function restartAsk(provider: string): { title: string; body: string } {
-  const cli = provider === "codex" ? "Codex" : "Claude";
+export function restartAsk(provider: Provider): { title: string; body: string } {
+  const cli = PROVIDER_SHORT[provider];
   return { title: `${cli} is working. Restart anyway?`, body: "The current step is stopped. The conversation, its folder and settings stay, and it picks up from its transcript." };
 }

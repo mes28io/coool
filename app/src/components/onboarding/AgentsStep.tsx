@@ -9,6 +9,7 @@ import { api, isMac } from "../../lib/backend";
 import { chatDefaultsNow, defaultCliNow, loadAppPrefs, restoreChatDefaults, setChatDefault, setDefaultCli, updateAppPrefs, useAppPrefs, useChatDefaults, useDefaultCli, useSeenModels } from "../../lib/prefs";
 import { START_MODES } from "../../lib/startModes";
 import { loginBlocked as loginBlockedOf, loginOn as loginOnOf, loginText, useLoginItem } from "../../lib/systemPerms";
+import { chatProviders, cliFound, PROVIDER_NAME } from "../../lib/providers";
 import type { Provider } from "../../lib/types";
 import { PERMISSION_MODES } from "../ChatComposer";
 import { LadderOnboardingRow } from "../LadderOnboarding";
@@ -18,16 +19,16 @@ import { Select, Switch, type Option } from "../settings/ui";
 import { restoreStep, useRestorePoint } from "./keep";
 import type { StepProps } from "./types";
 
-const NAME: Record<Provider, string> = { claude: "Claude Code", codex: "Codex" };
+const NAME = PROVIDER_NAME;
 
 /** Skip: the new-chat defaults, the keep-awake switch and the login item as they were when the step first showed. */
 export const skipAgents = () => restoreStep("agents");
 
 export function AgentsStep({ ctx }: StepProps) {
   const env = ctx.env;
-  const found = (["claude", "codex"] as Provider[]).filter((p) => !!env?.[p]);
+  const found = chatProviders(env).filter((p) => !!env && cliFound(env, p));
   // Until the backend answered, or with neither CLI on PATH, both (the choices apply once one is installed).
-  const shown: Provider[] = found.length ? found : ["claude", "codex"];
+  const shown: Provider[] = found.length ? found : chatProviders(env);
   const cli = useDefaultCli();
   const [prefs] = useAppPrefs();
   const { login, on: loginOn, blocked, busy, err, set: setLogin } = useLoginItem();
@@ -58,14 +59,14 @@ export function AgentsStep({ ctx }: StepProps) {
 
   return (
     <div className="flex flex-col gap-4">
-      {env && found.length === 2 ? (
+      {env && found.length >= 2 ? (
         <div className="flex items-center gap-3 px-1" data-onb-cli-choice={cli ?? ""}>
           <span className="min-w-0 flex-1 text-base text-fg">Start new chats with</span>
           <Segmented<Provider>
             size="sm"
             value={cli ?? "claude"}
             onChange={setDefaultCli}
-            options={(["claude", "codex"] as Provider[]).map((p) => ({
+            options={found.map((p) => ({
               value: p,
               label: (
                 <>
@@ -120,7 +121,7 @@ function CliDefaults({ provider, first }: { provider: Provider; first: boolean }
   const seen = useSeenModels()[provider];
   const models = modelChoices(provider, seen, d.model);
   const modes: Option<string>[] = [
-    { value: DEFAULT, label: "As the CLI is set up", hint: provider === "claude" ? "Claude Code’s own settings decide" : "~/.codex/config.toml decides" },
+    { value: DEFAULT, label: "As the CLI is set up", hint: provider === "claude" ? "Claude Code’s own settings decide" : provider === "codex" ? "~/.codex/config.toml decides" : "The CLI’s own settings decide" },
     ...START_MODES[provider].map((m) => ({ value: m.id, label: m.label, hint: provider === "claude" ? `--permission-mode ${m.cli}` : `approval policy: ${m.cli}` })),
   ];
   // A riskier mode chosen in Settings shows as it is (it is not offered here).

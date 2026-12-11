@@ -12,6 +12,7 @@
 
 import type { AgentCardData } from "./agentCards";
 import type { Agent, AgentState, LaneInfo, Provider } from "./types";
+import { PROVIDER_SHORT } from "./providers.ts";
 
 /** What Claude Code returns for an `Agent` call launched with `run_in_background`. */
 export const ASYNC_ACK = /^\s*Async agent launched/i;
@@ -103,7 +104,7 @@ export function lanesByCall(lanes: LaneInfo[] | null | undefined): Record<string
 }
 
 /** Which CLI a helper's provider word is ("Codex", "Claude"). */
-export const providerWord = (p: Provider) => (p === "codex" ? "Codex" : "Claude");
+export const providerWord = (p: Provider) => PROVIDER_SHORT[p];
 
 /**
  * A background `Agent` call's card. `own`: the card its own transcript gives (state, steps, tokens, span), when the

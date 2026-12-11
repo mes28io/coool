@@ -8,6 +8,7 @@ import { copyText } from "../lib/contextMenu";
 import { extraPlanRows, isSignInError, refreshAllowed, SIGN_IN, type PlanRow } from "../lib/planRows";
 import { useNow } from "../lib/clock";
 import { ago } from "../lib/format";
+import { PROVIDER_SHORT, type LegacyProvider } from "../lib/providers";
 import type { PlanUsage, Provider, ResetOutcome, UsageWindow } from "../lib/types";
 import { useStore } from "../store";
 import { ICheck, ICopy, IExternal, IRefresh } from "./icons";
@@ -167,7 +168,7 @@ function useRefresh(provider: Provider, fetched: number | null) {
   return { st, start };
 }
 
-export const NAME = { claude: "Claude", codex: "Codex" } as const;
+export const NAME = PROVIDER_SHORT;
 
 /**
  * One provider's plan and limits. `full` (the Settings page): the extra-usage meter as its own row and, for Codex,
@@ -361,9 +362,9 @@ function creditLine(c: NonNullable<PlanUsage["credits"]>): string | null {
 }
 
 /** Providers whose CLI is installed (all of them until the environment is known). */
-export function useUsageProviders(only?: Provider): Provider[] {
+export function useUsageProviders(only?: Provider): LegacyProvider[] {
   const env = useStore((s) => s.env);
-  const list: Provider[] = ["claude", "codex"];
+  const list: LegacyProvider[] = ["claude", "codex"];
   return list.filter((p) => (only ? p === only : true) && (!env || env[p] !== null));
 }
 

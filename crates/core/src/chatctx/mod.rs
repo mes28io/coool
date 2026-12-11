@@ -490,6 +490,8 @@ impl TranscriptScan {
         tail.for_each_line(|l| match provider {
             Provider::Claude => claude_line(facts, l),
             Provider::Codex => codex_line(facts, l),
+            // No transcript coool reads yet (ProviderCaps::history): no facts.
+            Provider::OpenCode | Provider::Antigravity => {}
         });
         &self.facts
     }
@@ -642,6 +644,8 @@ fn coool_items(launch: &Launch, provider: Provider) -> Vec<Item> {
     let (texts, via) = match provider {
         Provider::Claude => (appended_prompts(&launch.args), "--append-system-prompt"),
         Provider::Codex => (launch.developer_instructions.iter().cloned().collect(), "developer instructions"),
+        // ACP chats get coool's words at `session/new` (not recorded in the launch yet).
+        Provider::OpenCode | Provider::Antigravity => (Vec::new(), ""),
     };
     for t in texts {
         for (i, (heading, body)) in sections(&t).into_iter().enumerate() {
@@ -694,6 +698,7 @@ fn coool_items(launch: &Launch, provider: Provider) -> Vec<Item> {
             note: Some(match provider {
                 Provider::Claude => "Claude Code lists these tools by name at start and loads a tool's definition when the agent searches for it.".into(),
                 Provider::Codex => "Codex sends every tool's definition with each request.".into(),
+                p @ (Provider::OpenCode | Provider::Antigravity) => format!("{} gets these tools over ACP at the session's start.", p.name()),
             }),
             text: None,
         });
@@ -1055,6 +1060,7 @@ pub fn overview(provider: Provider, cwd: &Path, home: &Path, inputs: &Inputs) ->
     match provider {
         Provider::Claude => claude(home, cwd, inputs, &mut ov),
         Provider::Codex => codex(home, cwd, inputs, &mut ov),
+        p @ (Provider::OpenCode | Provider::Antigravity) => ov.notes.push(crate::model::Unsupported { provider: p, what: "the context map" }.to_string()),
     }
     if let Some(l) = &inputs.launch {
         ov.items.extend(coool_items(l, provider));

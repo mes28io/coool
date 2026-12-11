@@ -59,8 +59,9 @@ export const LADDER_DEFAULTS: LadderPrefs = {
   on: true,
   maxParallel: 4,
   verifyTests: true,
-  cap: { claude: "mid", codex: "mid" },
-  pick: { claude: {}, codex: {} },
+  // OpenCode and Antigravity don't lead a Ladder (PROVIDER_CAPS.ladderLead): their entries are never read.
+  cap: { claude: "mid", codex: "mid", opencode: "mid", antigravity: "mid" },
+  pick: { claude: {}, codex: {}, opencode: {}, antigravity: {} },
   same: true,
   cross: true,
   image: true,
@@ -250,12 +251,13 @@ export const ladderOn = (own: ChatLadder | undefined, p: LadderPrefs = prefs.get
  * as `same` (when on), the cheaper tiers, the other CLI's lanes (when it is installed and on) and the image lane.
  */
 export function ladderOptions(provider: Provider, lead: string | null, seen: Record<Provider, ModelChoice[]>, own?: ChatLadder, p: LadderPrefs = prefs.get(), st: LadderStatus | null = status.get()): LadderOptions | null {
+  if (provider !== "claude" && provider !== "codex") return null; // only Claude and Codex lead a Ladder (PROVIDER_CAPS.ladderLead)
   if (!ladderOn(own, p)) return null;
   const mine = seen[provider] ?? [];
   const tiers: LadderTier[] = tierTable(provider, lead, mine, { cap: own?.cap ?? p.cap[provider], pick: p.pick[provider] });
   const same = p.same ? sameTier(provider, lead, mine) : null;
   if (same && tiers.length) tiers.unshift(same);
-  const other: Provider = provider === "claude" ? "codex" : "claude";
+  const other = provider === "claude" ? "codex" : "claude";
   // The other CLI counts once the backend says it is installed (or, before it answered, once it reported models).
   const otherOk = st ? st[other].installed && st[other].logged_in !== false : (seen[other] ?? []).length > 0;
   const otherSeen = other === "codex" ? (seen.codex?.length ? seen.codex : (st?.codex_models ?? [])) : (seen.claude ?? []);

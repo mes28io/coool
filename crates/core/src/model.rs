@@ -8,30 +8,150 @@ fn epoch_ms<S: Serializer>(t: &SystemTime, s: S) -> Result<S::Ok, S::Error> {
     s.serialize_u64(t.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0))
 }
 
+/// A chat provider. Serialized as its [`Provider::label`] (`claude`, `codex`, `opencode`, `antigravity`: the same
+/// words as the Ladder's [`crate::ladder::LaneCli`]). OpenCode and Antigravity chats run over ACP
+/// (`crate::chat::acp`) and are behind [`Provider::enabled`] until they can launch inside coool's wall.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
     Claude,
     Codex,
+    OpenCode,
+    Antigravity,
+}
+
+/// What a provider's chats can do in coool (one row per provider: [`Provider::caps`]). Sites that can't serve a
+/// provider check this and say so, instead of matching on providers one by one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct ProviderCaps {
+    /// coool has a chat backend for it (Claude: stream-json; Codex: app-server; the others: ACP).
+    pub chat: bool,
+    /// A terminal session of its CLI (`crate::pty`).
+    pub terminal: bool,
+    /// coool lists its past sessions from the CLI's own files (`history`, the hub's scan, insights).
+    pub history: bool,
+    /// A chat can be reopened by its session id.
+    pub resume: bool,
+    /// A message sent mid-turn reaches the running turn (otherwise it waits for the turn's end).
+    pub steer: bool,
+    /// A chat can be forked into a new session.
+    pub fork: bool,
+    /// The conversation can be rewound to an earlier message (files rewind separately, through coool's checkpoints).
+    pub rewind_conversation: bool,
+    /// A chat can be carried over to another provider with its context (handoff / carry on).
+    pub handoff: bool,
+    /// coool reads its plan's usage and limits (the meter, `Limit` events' reset times).
+    pub limits: bool,
+    /// It can lead a Ladder (budget, spawn helpers on it as full chats).
+    pub ladder_lead: bool,
 }
 
 impl Provider {
+    /// Every provider, in the order pickers show them. Tables keyed by provider are tested against this.
+    pub const ALL: [Provider; 4] = [Provider::Claude, Provider::Codex, Provider::OpenCode, Provider::Antigravity];
+
+    /// Its id: `claude`, `codex`, `opencode`, `antigravity` (as serialized).
     pub fn label(self) -> &'static str {
         match self {
             Provider::Claude => "claude",
             Provider::Codex => "codex",
+            Provider::OpenCode => "opencode",
+            Provider::Antigravity => "antigravity",
         }
     }
-    pub fn binary(self) -> &'static str {
-        self.label()
+    /// As shown: "Claude Code", "Codex", "OpenCode", "Antigravity".
+    pub fn name(self) -> &'static str {
+        match self {
+            Provider::Claude => "Claude Code",
+            Provider::Codex => "Codex",
+            Provider::OpenCode => "OpenCode",
+            Provider::Antigravity => "Antigravity",
+        }
     }
+    /// The CLI: `claude`, `codex`, `opencode`, `agy`.
+    pub fn binary(self) -> &'static str {
+        match self {
+            Provider::Antigravity => "agy",
+            p => p.label(),
+        }
+    }
+    pub fn parse(s: &str) -> Option<Provider> {
+        Provider::ALL.into_iter().find(|p| p.label() == s)
+    }
+    /// The TUI's provider switch: Claude Code and Codex only (the TUI has no ACP chats).
     pub fn toggle(self) -> Self {
         match self {
             Provider::Claude => Provider::Codex,
-            Provider::Codex => Provider::Claude,
+            Provider::Codex | Provider::OpenCode | Provider::Antigravity => Provider::Claude,
         }
     }
+    pub fn caps(self) -> ProviderCaps {
+        match self {
+            Provider::Claude | Provider::Codex => ProviderCaps {
+                chat: true,
+                terminal: true,
+                history: true,
+                resume: true,
+                steer: true,
+                fork: true,
+                rewind_conversation: true,
+                handoff: true,
+                limits: true,
+                ladder_lead: true,
+            },
+            // ACP: one prompt at a time (no steering), `session/load` resumes but there is no fork or rewind; coool
+            // doesn't read these CLIs' session stores yet. OpenCode Go's usage is read (`crate::opencode_go`).
+            Provider::OpenCode | Provider::Antigravity => ProviderCaps {
+                chat: true,
+                terminal: false,
+                history: false,
+                resume: true,
+                steer: false,
+                fork: false,
+                rewind_conversation: false,
+                handoff: false,
+                limits: self == Provider::OpenCode,
+                ladder_lead: false,
+            },
+        }
+    }
+    /// Whether chats on it may be started (pickers, settings, the Ladder's spawn targets). OpenCode and Antigravity
+    /// stay off until their chats launch inside coool's wall; a debug build turns them on with `COOOL_ACP_CHATS=1`.
+    pub fn enabled(self) -> bool {
+        self.enabled_when(acp_chats_on())
+    }
+    /// [`Self::enabled`] with the ACP switch given.
+    fn enabled_when(self, acp: bool) -> bool {
+        match self {
+            Provider::Claude | Provider::Codex => true,
+            Provider::OpenCode | Provider::Antigravity => acp,
+        }
+    }
+    /// The providers a new chat may be started on now (what pickers list: the app's `environment.chat_providers`).
+    pub fn enabled_all() -> Vec<Provider> {
+        Provider::ALL.into_iter().filter(|p| p.enabled()).collect()
+    }
 }
+
+/// `COOOL_ACP_CHATS=1` in a debug build; always off in a release build.
+fn acp_chats_on() -> bool {
+    cfg!(debug_assertions) && std::env::var("COOOL_ACP_CHATS").is_ok_and(|v| v == "1")
+}
+
+/// A typed refusal for a provider a site can't serve yet (instead of a panic or a silent fallback to Claude Code).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unsupported {
+    pub provider: Provider,
+    pub what: &'static str,
+}
+
+impl std::fmt::Display for Unsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} chats don't support {} yet", self.provider.name(), self.what)
+    }
+}
+
+impl std::error::Error for Unsupported {}
 
 /// How a session was started (see `docs/APP_SPEC.md`, "Who started it").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, serde::Deserialize)]
@@ -372,5 +492,88 @@ impl Session {
             return crate::util::one_line(p, 60);
         }
         std::path::Path::new(&self.cwd).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| "untitled".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every variant, by an exhaustive match: a new provider fails to compile here until it is in [`Provider::ALL`].
+    fn index(p: Provider) -> usize {
+        match p {
+            Provider::Claude => 0,
+            Provider::Codex => 1,
+            Provider::OpenCode => 2,
+            Provider::Antigravity => 3,
+        }
+    }
+
+    #[test]
+    fn all_lists_every_provider_once_in_order() {
+        let idx: Vec<usize> = Provider::ALL.iter().map(|p| index(*p)).collect();
+        assert_eq!(idx, (0..Provider::ALL.len()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn names_ids_and_binaries() {
+        let rows: Vec<(&str, &str, &str)> = Provider::ALL.iter().map(|p| (p.label(), p.name(), p.binary())).collect();
+        assert_eq!(rows, [("claude", "Claude Code", "claude"), ("codex", "Codex", "codex"), ("opencode", "OpenCode", "opencode"), ("antigravity", "Antigravity", "agy")]);
+        for p in Provider::ALL {
+            // Serialized as its id, parsed back, and the same word as the Ladder's lanes use.
+            assert_eq!(serde_json::to_value(p).unwrap(), serde_json::json!(p.label()));
+            assert_eq!(serde_json::from_value::<Provider>(serde_json::json!(p.label())).unwrap(), p);
+            assert_eq!(Provider::parse(p.label()), Some(p));
+            assert_eq!(crate::ladder::LaneCli::of(p).word(), p.label());
+            assert_eq!(crate::ladder::LaneCli::of(p).bin(), p.binary());
+        }
+        assert_eq!(Provider::parse("gemini"), None);
+        assert!(serde_json::from_value::<Provider>(serde_json::json!("OpenCode")).is_err());
+    }
+
+    #[test]
+    fn capability_table() {
+        for p in [Provider::Claude, Provider::Codex] {
+            let c = p.caps();
+            assert!(c.chat && c.terminal && c.history && c.resume && c.steer && c.fork && c.rewind_conversation && c.handoff && c.limits && c.ladder_lead, "{p:?}");
+        }
+        for p in [Provider::OpenCode, Provider::Antigravity] {
+            let c = p.caps();
+            assert!(c.chat && c.resume, "{p:?}");
+            assert!(!c.terminal && !c.history && !c.steer && !c.fork && !c.rewind_conversation && !c.handoff && !c.ladder_lead, "{p:?}");
+        }
+        assert!(Provider::OpenCode.caps().limits && !Provider::Antigravity.caps().limits);
+        // Only the Ladder's leads have a cross provider.
+        for p in Provider::ALL {
+            assert_eq!(crate::ladder::cross(p).is_some(), p.caps().ladder_lead, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn the_gate_hides_the_acp_providers() {
+        for p in Provider::ALL {
+            let legacy = matches!(p, Provider::Claude | Provider::Codex);
+            assert_eq!(p.enabled_when(false), legacy, "{p:?}");
+            assert!(p.enabled_when(true), "{p:?}");
+        }
+        if std::env::var_os("COOOL_ACP_CHATS").is_none() {
+            assert_eq!(Provider::enabled_all(), [Provider::Claude, Provider::Codex]);
+        }
+        let e = Unsupported { provider: Provider::OpenCode, what: "forking a conversation" };
+        assert_eq!(e.to_string(), "OpenCode chats don't support forking a conversation yet");
+    }
+
+    #[test]
+    fn stored_claude_and_codex_round_trip_unchanged() {
+        // A chat's options as coool stores them (the chat host, restarts): byte for byte the same after a round trip.
+        for text in [
+            r#"{"provider":"claude","cwd":"/p","resume":"abc","model":"opus","permission_mode":"default","ladder":null,"context":null}"#,
+            r#"{"provider":"codex","cwd":"/p","resume":null,"model":null,"permission_mode":"on-request","ladder":null,"context":null}"#,
+        ] {
+            let o: crate::chat::ChatOptions = serde_json::from_str(text).unwrap();
+            assert_eq!(serde_json::to_string(&o).unwrap(), text);
+        }
+        let ps: Vec<Provider> = serde_json::from_str(r#"["claude","codex"]"#).unwrap();
+        assert_eq!(serde_json::to_string(&ps).unwrap(), r#"["claude","codex"]"#);
     }
 }

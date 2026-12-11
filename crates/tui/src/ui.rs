@@ -55,6 +55,7 @@ fn provider_color(t: Theme, p: Provider) -> ratatui::style::Color {
     match p {
         Provider::Claude => t.claude,
         Provider::Codex => t.codex,
+        Provider::OpenCode | Provider::Antigravity => t.dim,
     }
 }
 

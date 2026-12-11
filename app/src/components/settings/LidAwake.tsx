@@ -14,6 +14,7 @@ import { useStore } from "../../store";
 import { IAlert, ICheck } from "../icons";
 import { Button } from "../primitives";
 import { ErrorLine, errText, Note, Row, Select, Switch, Tag, type Option } from "./ui";
+import { PROVIDER_SHORT } from "../../lib/providers";
 
 const DEFAULTS: LidPrefs = { enabled: false, only_on_power: true, min_battery: 20, max_hours: 8, grace_mins: 2 };
 
@@ -24,7 +25,7 @@ function useAskingChats(): { id: number; title: string }[] {
     useShallow((st) =>
       Object.values(st.chats)
         .filter((c) => c.running && c.state !== "idle" && asksBeforeActing(c.permissionMode))
-        .map((c) => `${c.id}\u0000${chatTitle(c) || `${c.provider === "codex" ? "Codex" : "Claude"} in ${folderName(c.cwd)}`}`),
+        .map((c) => `${c.id}\u0000${chatTitle(c) || `${PROVIDER_SHORT[c.provider]} in ${folderName(c.cwd)}`}`),
     ),
   );
   const sessions = useStore((st) => st.sessions);

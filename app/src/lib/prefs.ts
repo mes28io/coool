@@ -5,6 +5,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { api } from "./backend";
 import type { AppPrefs, InstalledApp } from "./settingsTypes";
+import { PROVIDERS } from "./providers";
 import type { Provider } from "./types";
 
 // ---------- a tiny external store ----------
@@ -49,11 +50,11 @@ const writeJson = (k: string, v: unknown) => {
 export type ChatDefaults = Record<Provider, { model: string | null; mode: string | null }>;
 const DEFAULTS_KEY = "coool.chatDefaults";
 const chatDefaults = store<ChatDefaults>(
-  () => readJson(DEFAULTS_KEY, { claude: { model: null, mode: null }, codex: { model: null, mode: null } }),
+  () => readJson(DEFAULTS_KEY, { claude: { model: null, mode: null }, codex: { model: null, mode: null }, opencode: { model: null, mode: null }, antigravity: { model: null, mode: null } }),
   (v) => writeJson(DEFAULTS_KEY, v),
 );
 let ignored = false;
-const NONE: ChatDefaults = { claude: { model: null, mode: null }, codex: { model: null, mode: null } };
+const NONE: ChatDefaults = { claude: { model: null, mode: null }, codex: { model: null, mode: null }, opencode: { model: null, mode: null }, antigravity: { model: null, mode: null } };
 /** The defaults new chats start with (none during a self-test, see `ignoreChatDefaults`). */
 export const getChatDefaults = () => (ignored ? NONE : chatDefaults.get());
 /** The self-test's chats start as its steps say, whatever the person chose (`false`: a scenario that tests the defaults). */
@@ -75,7 +76,7 @@ const defaultCli = store<Provider | null>(
   () => {
     try {
       const v = localStorage.getItem(CLI_KEY);
-      return v === "claude" || v === "codex" ? v : null;
+      return PROVIDERS.find((p) => p === v) ?? null;
     } catch {
       return null;
     }
@@ -98,7 +99,7 @@ export const setDefaultCli = defaultCli.set;
 /** Models a provider's chats reported (`ready.models`), remembered so the default can be picked before a chat runs. */
 const SEEN_KEY = "coool.seenModels";
 const seenModels = store<Record<Provider, { id: string; label: string }[]>>(
-  () => readJson(SEEN_KEY, { claude: [], codex: [] }),
+  () => readJson(SEEN_KEY, { claude: [], codex: [], opencode: [], antigravity: [] }),
   (v) => writeJson(SEEN_KEY, v),
 );
 export const useSeenModels = seenModels.use;

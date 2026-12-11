@@ -13,7 +13,7 @@ import { type Chat, useChats } from "../lib/chat";
 import { score } from "../lib/fuzzy";
 import { fmtTokens } from "../lib/format";
 import { modelColor, modelLabel, tokTotal } from "../lib/models";
-import type { CommandKind } from "../lib/types";
+import type { CommandKind, Provider } from "../lib/types";
 import { IArrowUp, ICaret, ICheck, ITerminal } from "./icons";
 import { InfoPanel, type InfoTab } from "./InfoPanel";
 import { useInfoRequest } from "../lib/infoRequest";
@@ -38,6 +38,7 @@ import { clearNotes, reviewNotesOf, useReviewNotes, useReviewSend } from "../lib
 import { withReviewNotes } from "../lib/reviewRules";
 import { ReviewChips } from "./ReviewNotes";
 import { goNextAfterSend } from "../lib/flow";
+import { PROVIDER_NAME, PROVIDER_SHORT } from "../lib/providers";
 
 type Native = "model" | "clear" | "context" | "status" | "usage" | "mode" | "changes" | "restart";
 /** Handled here and never sent (CHAT_SPEC "Slash commands"). `only`: for one provider. */
@@ -60,7 +61,7 @@ const nativeFor = (name: string, provider: string) => {
 };
 
 /** Permission modes per provider. Names are the CLI's own, passed through untouched. */
-export const PERMISSION_MODES: Record<string, { id: string; label: string; description: string }[]> = {
+export const PERMISSION_MODES: Record<Provider, { id: string; label: string; description: string }[]> = {
   claude: [
     { id: "default", label: "Ask", description: "Ask before edits and commands" },
     { id: "acceptEdits", label: "Accept edits", description: "Edit files freely, ask before commands" },
@@ -73,6 +74,17 @@ export const PERMISSION_MODES: Record<string, { id: string; label: string; descr
     { id: "untrusted", label: "Untrusted", description: "Ask before anything not known to be safe" },
     { id: "on-request", label: "On request", description: "The model decides when to ask" },
     { id: "never", label: "Never ask", description: "Never ask for approval" },
+  ],
+  // ACP chats (crates/core/src/chat/acp.rs `Flavor::modes`): coool's policy answers their requests (edits in the
+  // project yes, their own shell no). Antigravity's `auto` is never offered.
+  opencode: [
+    { id: "build", label: "Build", description: "Edit files in the project; no commands of its own" },
+    { id: "plan", label: "Plan", description: "Read and plan only, change nothing" },
+  ],
+  antigravity: [
+    { id: "default", label: "Ask", description: "Read freely; coool answers its edit requests" },
+    { id: "accept-edits", label: "Accept edits", description: "Edit files in the project; no commands of its own" },
+    { id: "plan", label: "Plan", description: "Read and plan only, change nothing" },
   ],
 };
 
@@ -402,7 +414,7 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
         ? "Answer the request above first"
         : working
           ? "Tell the agent more while it works…"
-          : `Message ${chat.provider === "claude" ? "Claude" : "Codex"}…  (/ for commands)`;
+          : `Message ${PROVIDER_SHORT[chat.provider]}…  (/ for commands)`;
 
   return (
     <div className={cx("composer-dock shrink-0 pb-3", compact ? "px-3" : "px-6")}>
@@ -684,7 +696,7 @@ export function Caret() {
  * The permission mode menu (the composer's chip, and the New session sheet's before the chat starts). `onSandbox`:
  * Codex's sandbox modes too (a running chat only); `def`: a "CLI's default" row (the sheet).
  */
-export function ModeMenu({ provider, current, lidOn, onPick, onSandbox, def }: { provider: string; current: string | null; lidOn: boolean; onPick: (id: string) => void; onSandbox?: (m: { id: string; label: string }) => void; def?: { label: string; description: string; onPick: () => void } }) {
+export function ModeMenu({ provider, current, lidOn, onPick, onSandbox, def }: { provider: Provider; current: string | null; lidOn: boolean; onPick: (id: string) => void; onSandbox?: (m: { id: string; label: string }) => void; def?: { label: string; description: string; onPick: () => void } }) {
   const modes = PERMISSION_MODES[provider] ?? [];
   return (
     <div className="p-1">
@@ -761,7 +773,7 @@ function ModelPicker({ chat, current, onPick }: { chat: Chat; current: string | 
 }
 
 /** The model menu (the composer's chip, and the New session sheet before a chat exists: `ready` false, `listed` the models this CLI reported before). */
-export function ModelMenu({ provider, listed, used = {}, ready, current, onPick, before }: { provider: string; listed: { id: string; label: string }[]; used?: Chat["models"]; ready: boolean; current: string | null; onPick: (m: string) => void; before?: React.ReactNode }) {
+export function ModelMenu({ provider, listed, used = {}, ready, current, onPick, before }: { provider: Provider; listed: { id: string; label: string }[]; used?: Chat["models"]; ready: boolean; current: string | null; onPick: (m: string) => void; before?: React.ReactNode }) {
   const [custom, setCustom] = useState("");
   const chat = { provider, ready, modelOptions: listed };
   const options = listed.length ? listed : current ? [{ id: current, label: modelLabel(current) }] : [];
@@ -786,7 +798,7 @@ export function ModelMenu({ provider, listed, used = {}, ready, current, onPick,
         <div className="px-2.5 py-1.5 text-small leading-[17px] text-dim" data-model-list-unknown>
           {!chat.ready
             ? "The list of models comes once the chat has started. You can type a model id below meanwhile."
-            : `${chat.provider === "claude" ? "Claude Code" : "Codex"} didn’t list its models${current ? "" : " or say which one this chat uses"}. Type a model id below to switch.`}
+            : `${PROVIDER_NAME[chat.provider]} didn’t list its models${current ? "" : " or say which one this chat uses"}. Type a model id below to switch.`}
         </div>
       )}
       <form

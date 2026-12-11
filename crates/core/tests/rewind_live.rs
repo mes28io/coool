@@ -57,6 +57,7 @@ fn opts(provider: Provider, cwd: &Path) -> ChatOptions {
     let (model, mode) = match provider {
         Provider::Claude => ("haiku", "bypassPermissions"),
         Provider::Codex => (CODEX_MODEL, "never"),
+        p @ (Provider::OpenCode | Provider::Antigravity) => panic!("no live rewind test for {p:?}: it can't rewind"),
     };
     ChatOptions { provider, cwd: cwd.to_string_lossy().into_owned(), resume: None, model: Some(model.into()), permission_mode: Some(mode.into()), ladder: None, context: None, account: None, fork: None }
 }
@@ -148,6 +149,7 @@ fn transcript(provider: Provider, sid: &str) -> PathBuf {
         let f = match provider {
             Provider::Claude => find(&home.join(".claude/projects"), &format!("{sid}.jsonl"), 1),
             Provider::Codex => find(&home.join(".codex/sessions"), &format!("{sid}.jsonl"), 3),
+            Provider::OpenCode | Provider::Antigravity => None,
         };
         if let Some(f) = f {
             return f;
@@ -170,6 +172,7 @@ fn history(provider: Provider, path: &Path) -> Vec<u8> {
     match provider {
         Provider::Claude => std::fs::read(path).unwrap(),
         Provider::Codex => coool_core::rollout::read(path).unwrap(),
+        Provider::OpenCode | Provider::Antigravity => Vec::new(),
     }
 }
 

@@ -1,0 +1,89 @@
+// The chat providers: their order, names and what each can do. Mirrors crates/core/src/model.rs (`Provider`,
+// `ProviderCaps`); sites that branch on provider for a feature check PROVIDER_CAPS instead of matching one by one.
+
+import type { Environment, PlanUsage, PlanUsages, Provider } from "./types";
+
+/** Every provider, in the order pickers show them. */
+export const PROVIDERS: readonly Provider[] = ["claude", "codex", "opencode", "antigravity"];
+
+/** The two providers every build has chats on, and the only ones with CLI paths, plan usage and start modes. */
+export type LegacyProvider = "claude" | "codex";
+
+export const isLegacyProvider = (p: Provider): p is LegacyProvider => p === "claude" || p === "codex";
+
+export const PROVIDER_NAME: Record<Provider, string> = {
+  claude: "Claude Code",
+  codex: "Codex",
+  opencode: "OpenCode",
+  antigravity: "Antigravity",
+};
+
+/** The short form for running text ("Claude", not "Claude Code"). */
+export const PROVIDER_SHORT: Record<Provider, string> = { ...PROVIDER_NAME, claude: "Claude" };
+
+export interface ProviderCaps {
+  chat: boolean;
+  terminal: boolean;
+  history: boolean;
+  resume: boolean;
+  steer: boolean;
+  fork: boolean;
+  rewindConversation: boolean;
+  handoff: boolean;
+  limits: boolean;
+  ladderLead: boolean;
+}
+
+const FULL: ProviderCaps = { chat: true, terminal: true, history: true, resume: true, steer: true, fork: true, rewindConversation: true, handoff: true, limits: true, ladderLead: true };
+const ACP: ProviderCaps = { chat: true, terminal: false, history: false, resume: true, steer: false, fork: false, rewindConversation: false, handoff: false, limits: false, ladderLead: false };
+
+export const PROVIDER_CAPS: Record<Provider, ProviderCaps> = {
+  claude: FULL,
+  codex: FULL,
+  opencode: { ...ACP, limits: true },
+  antigravity: ACP,
+};
+
+/** The providers a new chat may be started on now: the backend's list (older backends: Claude and Codex), in picker order. */
+export function chatProviders(env: Environment | null | undefined): Provider[] {
+  const on = env?.chat_providers;
+  if (!on) return ["claude", "codex"];
+  return PROVIDERS.filter((p) => on.includes(p));
+}
+
+/** The CLI's path from the environment; null for a provider without one in it (the new ones) or one not installed. */
+export function cliPath(env: Pick<Environment, "claude" | "codex"> | null | undefined, p: Provider): string | null {
+  return env && isLegacyProvider(p) ? env[p] : null;
+}
+
+/**
+ * Whether a picker may offer the provider: Claude and Codex need their CLI found (everything is offered until the
+ * environment is known). The environment has no path for the new ones; the backend only lists them in
+ * `chat_providers` when they can start a chat, so being listed is what counts.
+ */
+export function cliFound(env: Pick<Environment, "claude" | "codex"> | null | undefined, p: Provider): boolean {
+  if (!env || !isLegacyProvider(p)) return true;
+  return !!env[p];
+}
+
+/** What the Ladder's status lists for the providers it reads models of (`opencode models opencode-go`, `agy models`). */
+export interface ListedModels {
+  opencode_models?: { id: string; label: string }[];
+  antigravity_models?: { id: string; label: string }[];
+}
+
+/**
+ * The models a new chat on `p` can pick before it runs: what its chats reported (`ready.models`), else, for OpenCode
+ * and Antigravity, what the Ladder's status listed.
+ */
+export function chatModels(p: Provider, seen: { id: string; label: string }[] | undefined, st: ListedModels | null | undefined): { id: string; label: string }[] {
+  if (seen?.length) return seen;
+  if (p === "opencode") return st?.opencode_models ?? [];
+  if (p === "antigravity") return st?.antigravity_models ?? [];
+  return seen ?? [];
+}
+
+/** A provider's plan usage; null for one coool reads none for here (the new ones) or while it is unknown. */
+export function planUsage(u: PlanUsages | null | undefined, p: Provider): PlanUsage | null {
+  return u && isLegacyProvider(p) ? u[p] : null;
+}

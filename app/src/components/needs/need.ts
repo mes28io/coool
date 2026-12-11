@@ -7,6 +7,7 @@ import { permKind, type NeedKind } from "../../lib/needs";
 import { sessionKey } from "../../lib/types";
 import { permDetail } from "../Chat";
 import type { Needed } from "./useNeedsYou";
+import { PROVIDER_SHORT } from "../../lib/providers";
 
 export type Perm = Extract<ChatItem, { kind: "permission" }>;
 export type Ask = Extract<ChatItem, { kind: "question" }>;
@@ -35,7 +36,7 @@ export function readNeed(n: Needed, chat: Chat | null): Need {
   const { s, a } = n;
   const perm = chat?.running ? pendingPermission(chat) : null;
   const ask = chat?.running && !perm ? pendingQuestion(chat) : null;
-  const who = s.provider === "codex" ? "Codex" : "Claude";
+  const who = PROVIDER_SHORT[s.provider];
   const base = { ...n, key: sessionKey(s), chat, perm, ask, who };
   if (perm) {
     const kind = permKind(perm.tool, perm.input);

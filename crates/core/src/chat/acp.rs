@@ -30,8 +30,7 @@ pub(crate) mod policy;
 #[cfg(test)]
 mod tests;
 
-#[allow(unused_imports)]
-pub(crate) use launch::{Launch, free_port, launch, opencode_config, password};
+pub(crate) use launch::{free_port, launch, password, walled};
 use policy::{Policy, Verdict};
 
 /// Which ACP agent a chat runs.

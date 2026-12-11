@@ -59,6 +59,7 @@ import { countRender } from "../lib/perfCount";
 import { useLayout, useLayoutMode } from "../lib/layout";
 import { BESIDE_CHAT_MIN, defaultFrac, fracOf, panelAxis, stackHeight, type Axis } from "../lib/layoutRules";
 import { PlatformBadge } from "./Platform";
+import { PROVIDER_NAME, PROVIDER_SHORT } from "../lib/providers";
 
 // xterm.js is only needed once a terminal is shown: keep it out of the main chunk.
 const TerminalView = lazy(() => import("./TerminalView").then((m) => ({ default: m.TerminalView })));
@@ -532,7 +533,7 @@ export function SessionView({
   const provider: Provider = session?.provider ?? chat?.provider ?? startingChat?.provider ?? starting?.provider ?? "claude";
   const cwd = session?.cwd ?? chat?.cwd ?? startingChat?.cwd ?? starting?.cwd ?? "";
   const chatLive = !!chat?.running;
-  const title = session ? displayTitle(session) : (chat && chatTitle(chat)) || `New ${provider === "claude" ? "Claude Code" : "Codex"} chat`;
+  const title = session ? displayTitle(session) : (chat && chatTitle(chat)) || `New ${PROVIDER_NAME[provider]} chat`;
   const cmpTitle = splitCompareTitle(title);
   const external = !!session && !hasTerm && !isChat;
   const model = chat?.model ?? session?.model ?? null;
@@ -585,7 +586,7 @@ export function SessionView({
           // permissions and instructions again (what "restart Claude Code" asks for), right here.
           <span className="contents" data-restart-button={restarting ? "busy" : "idle"}>
             <IconButton
-              title={restarting ? "Restarting…" : `Restart ${chat.provider === "claude" ? "Claude Code" : "Codex"} on this conversation: it reads its settings, MCP servers and ${chat.provider === "claude" ? "CLAUDE.md" : "AGENTS.md"} again (or type /restart)`}
+              title={restarting ? "Restarting…" : `Restart ${PROVIDER_NAME[chat.provider]} on this conversation: it reads its settings, MCP servers and ${chat.provider === "claude" ? "CLAUDE.md" : "AGENTS.md"} again (or type /restart)`}
               onClick={() => askRestart(chat.id)}
               disabled={restarting}
             >
@@ -883,7 +884,7 @@ function ExternalNotice({ session, leaf, compact }: { session: Session; leaf: st
     if (textKey === draftKey) setDraft(draftKey, text);
   }, [draftKey, textKey, text]);
   const [busy, setBusy] = useState(false);
-  const cli = session.provider === "codex" ? "Codex" : "Claude";
+  const cli = PROVIDER_SHORT[session.provider];
   // An ended session is just a chat you can keep writing in: the first message reopens it and is sent.
   // Review notes made in the Changes panel on this session's diffs ride on the message that reopens it.
   const notes = useReviewNotes(draftKey);
