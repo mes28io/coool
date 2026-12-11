@@ -100,7 +100,8 @@ fn s(v: &[&str]) -> Vec<String> {
 
 /// git in `dir`, asking for nothing; reads take no optional locks.
 pub fn git(dir: &Path, args: &[&str], limit: Duration) -> Result<Out> {
-    let mut a = s(&["-c", "core.fsmonitor=false", "--no-optional-locks"]);
+    let mut a = s(&crate::gitcfg::NO_AUTO_MAINTENANCE);
+    a.extend(s(&["-c", "core.fsmonitor=false", "--no-optional-locks"]));
     a.extend(s(args));
     exec("git", dir, &a, &[("GIT_TERMINAL_PROMPT", "0"), ("GIT_EDITOR", "true"), ("GIT_OPTIONAL_LOCKS", "0"), ("LC_ALL", "C")], limit)
 }
@@ -254,7 +255,7 @@ fn index_tree(gd: &Path) -> Option<String> {
     let o = made.ok().and_then(|_| {
         let c = copy.to_string_lossy().into_owned();
         let gds = gd.to_string_lossy().into_owned();
-        exec("git", gd, &s(&["-c", "core.fsmonitor=false", "write-tree"]), &[("GIT_DIR", gds.as_str()), ("GIT_INDEX_FILE", c.as_str()), ("GIT_TERMINAL_PROMPT", "0"), ("LC_ALL", "C")], READ_LIMIT).ok()
+        exec("git", gd, &s(&["-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "gc.autoDetach=false", "-c", "core.fsmonitor=false", "write-tree"]), &[("GIT_DIR", gds.as_str()), ("GIT_INDEX_FILE", c.as_str()), ("GIT_TERMINAL_PROMPT", "0"), ("LC_ALL", "C")], READ_LIMIT).ok()
     });
     let _ = std::fs::remove_dir_all(&dir);
     o.filter(|o| o.ok).map(|o| o.stdout.trim().to_string()).filter(|t| !t.is_empty())

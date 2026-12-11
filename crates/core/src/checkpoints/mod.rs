@@ -232,6 +232,7 @@ pub enum Cfg {
 fn command(dir: &Path, args: &[&str], env: &[(&str, &str)], cfg: Cfg) -> Command {
     crate::changes::git::SPAWNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut c = Command::new("git");
+    crate::gitcfg::quiet(&mut c);
     c.arg("-c").arg("core.fsmonitor=false").arg("-c").arg("core.hooksPath=/dev/null").arg("-C").arg(dir).args(args);
     #[allow(unused_mut)]
     let mut names: Vec<std::ffi::OsString> = std::env::vars_os().map(|(k, _)| k).collect();

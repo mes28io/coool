@@ -1038,3 +1038,12 @@ fn the_pr_head_on_the_remote_is_the_commit_reviewed() {
     let o = offers(&s);
     assert!(o.iter().all(|x| x.why.as_deref().is_some_and(|w| w.contains("couldn't count"))), "{o:?}");
 }
+
+#[test]
+fn git_calls_run_without_automatic_maintenance() {
+    let o = super::run::git(&std::env::temp_dir(), &["config", "--get-regexp", "^(gc\\.auto|gc\\.autodetach|maintenance\\.auto)$"], Duration::from_secs(10)).unwrap();
+    assert!(o.ok, "{}", o.stderr);
+    for want in ["gc.auto 0", "gc.autodetach false", "maintenance.auto false"] {
+        assert!(o.stdout.contains(want), "{want} in {}", o.stdout);
+    }
+}

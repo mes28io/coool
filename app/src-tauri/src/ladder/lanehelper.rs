@@ -450,7 +450,7 @@ pub struct Lanes {
 /// `git status --porcelain` of a folder as (path, status and the file's size and time), None when it isn't in a
 /// repository.
 fn git_state(dir: &str) -> Option<HashMap<String, String>> {
-    let out = Command::new("git").args(["-C", dir, "status", "--porcelain=v1", "--untracked-files=all", "-z"]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let out = Command::new("git").args(coool_core::gitcfg::NO_AUTO_MAINTENANCE).args(["-C", dir, "status", "--porcelain=v1", "--untracked-files=all", "-z"]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     if !out.status.success() {
         return None;
     }

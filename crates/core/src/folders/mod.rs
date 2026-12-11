@@ -503,6 +503,7 @@ fn git(dir: &Path, args: &[&str], within: Duration) -> Result<String, String> {
         return Err("coool doesn't run git inside a 3D engine's data folder (.davids)".into());
     }
     let mut c = Command::new("git");
+    crate::gitcfg::quiet(&mut c);
     c.arg("-c").arg("core.fsmonitor=false").arg("-C").arg(dir).args(args);
     c.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut ch = c.spawn().map_err(|e| format!("couldn't run git: {e}"))?;

@@ -22,18 +22,26 @@ pub struct GitInfo {
 /// `git` processes started (the perf scenarios count them).
 pub static SPAWNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// The `git` command for one call in `dir` (stdio is set by the caller).
+fn command(dir: &Path, args: &[&str]) -> Command {
+    let mut c = Command::new("git");
+    // A folder's own config can name a program in `core.fsmonitor`, which `git status` would run (a project's
+    // config can be written by a 3D script inside the engine's wall only for the engine's own repository, and never
+    // `config`: this is for every other folder).
+    crate::gitcfg::quiet(&mut c);
+    c.arg("-c").arg("core.fsmonitor=false").arg("-C").arg(dir).arg("--no-optional-locks").args(args);
+    // Never ask for anything (a credential, an editor).
+    c.env("GIT_TERMINAL_PROMPT", "0").env("GIT_EDITOR", "true");
+    c
+}
+
 fn run(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Result<(bool, String, String)> {
     if crate::project::in_engine_data(dir) {
         bail!("coool doesn't run git inside a 3D engine's data folder (.davids)");
     }
     SPAWNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let mut c = Command::new("git");
-    // A folder's own config can name a program in `core.fsmonitor`, which `git status` would run (a project's
-    // config can be written by a 3D script inside the engine's wall only for the engine's own repository, and never
-    // `config`: this is for every other folder).
-    c.arg("-c").arg("core.fsmonitor=false").arg("-C").arg(dir).arg("--no-optional-locks").args(args).stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
-    // Never ask for anything (a credential, an editor).
-    c.env("GIT_TERMINAL_PROMPT", "0").env("GIT_EDITOR", "true");
+    let mut c = command(dir, args);
+    c.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut ch = c.spawn().context("couldn't run git")?;
     if let Some(i) = input {
         ch.stdin.take().unwrap().write_all(i)?;
@@ -209,6 +217,13 @@ pub fn commit(top: &Path, message: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_runs_without_automatic_maintenance() {
+        let c = command(Path::new("."), &["status"]);
+        let a: Vec<String> = c.get_args().map(|s| s.to_string_lossy().into_owned()).collect();
+        assert!(crate::gitcfg::has_all(&a), "{a:?}");
+    }
 
     #[test]
     fn busy_states_from_the_git_dir() {

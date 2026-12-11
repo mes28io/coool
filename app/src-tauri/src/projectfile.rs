@@ -436,6 +436,7 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
         return None;
     }
     let out = Command::new("git")
+        .args(coool_core::gitcfg::NO_AUTO_MAINTENANCE)
         .args(["-c", "core.fsmonitor=false", "-C"])
         .arg(dir)
         .args(args)
@@ -963,6 +964,14 @@ pub fn worktree_clean(project: String, path: String) -> crate::Res<Outcome> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_runs_without_automatic_maintenance() {
+        let o = git(&std::env::temp_dir(), &["config", "--get-regexp", "^(gc\\.auto|gc\\.autodetach|maintenance\\.auto)$"]).unwrap();
+        for want in ["gc.auto 0", "gc.autodetach false", "maintenance.auto false"] {
+            assert!(o.contains(want), "{want} in {o}");
+        }
+    }
 
     #[test]
     fn parses_the_example() {
