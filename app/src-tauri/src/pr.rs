@@ -108,12 +108,11 @@ pub struct Pushed {
 /// person saw (`seen`: branch, commit, remote, push URL, remote branch; `run::push_seen`).
 #[tauri::command(async)]
 pub fn pr_push(cwd: String, confirm_default: Option<bool>, seen: Seen) -> Res<Pushed> {
-    let (s, plan) = run::push_seen(&dir(&cwd)?, &seen, confirm_default.unwrap_or(false))?;
+    let (s, plan, message) = run::push_seen(&dir(&cwd)?, &seen, confirm_default.unwrap_or(false))?;
     if let (Some(m), Some(k)) = (PRS.lock().unwrap().as_mut(), pr_key(&s)) {
         m.remove(&k);
     }
-    let what = if plan.commits == 1 { "1 commit".to_string() } else { format!("{} commits", plan.commits) };
-    Ok(Pushed { message: format!("Pushed {what} to {}/{}{}", plan.remote, plan.dst, if plan.set_upstream { " (now its upstream)" } else { "" }), remote: plan.remote, branch: plan.dst, commits: plan.commits })
+    Ok(Pushed { message, remote: plan.remote, branch: plan.dst, commits: plan.commits })
 }
 
 /// The PR text the sheet starts with. `subject`: the commit about to be made (Commit, push and open a PR).
@@ -153,13 +152,8 @@ pub fn pr_create(app: AppHandle, cwd: String, chat: Option<usize>, session: Opti
     let (Some(repo), Some(head), Some(base), Some(key)) = (s.pr_repo.clone(), s.pr_head.clone(), s.pr_base.clone(), pr_key(&s)) else {
         return Err("coool can't tell which GitHub repository, head or base branch the pull request would use, so it opens none".into());
     };
-    if s.upstream_branch.is_none() || s.ahead > 0 {
-        return Err("Push the branch first".into());
-    }
-    // The PR's head on GitHub is the commit reviewed here: the upstream has nothing this branch doesn't.
-    if s.behind > 0 {
-        return Err(format!("Nothing was sent: {}/{} has {} this branch doesn't, so a pull request would carry changes you haven't seen here. Pull (or rebase) first, then look again.", s.remote.as_deref().unwrap_or("the remote"), s.push_branch().unwrap_or("?"), if s.behind == 1 { "1 commit".to_string() } else { format!("{} commits", s.behind) }));
-    }
+    // Pushed, counted, and the upstream known to have nothing this branch doesn't (unknown counts as no).
+    pr::pr_gate(&s)?;
     if let Some(p) = &s.pr {
         return Err(format!("This branch already has pull request #{}", p.number));
     }
@@ -168,6 +162,9 @@ pub fn pr_create(app: AppHandle, cwd: String, chat: Option<usize>, session: Opti
         return Err("Write a title first".into());
     }
     let body: String = body.chars().take(60_000).collect();
+    // Last: GitHub's copy of the head branch is the commit reviewed here (another push may have landed since the last
+    // fetch), read from the push URL shown.
+    run::confirm_remote_head(&s)?;
     let url = run::pr_create(Path::new(&s.root), &repo, &base, &head, &title, &body, draft.unwrap_or(false)).map_err(|e| e.to_string())?;
     let number = url.rsplit('/').next().and_then(|n| n.parse::<u64>().ok());
     let info = match number.map(|n| run::pr_view(Path::new(&s.root), &repo, n)) {

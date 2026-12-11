@@ -26,6 +26,27 @@ pub enum Gh {
     Ready,
 }
 
+/// A push URL in full (a credential may be in it): only ever an argument to git. Its Debug is redacted and it is
+/// never serialized (the fields holding it are `#[serde(skip)]`).
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct SecretUrl(String);
+
+impl SecretUrl {
+    pub fn new(u: impl Into<String>) -> Self {
+        SecretUrl(u.into())
+    }
+    /// The URL itself, to pass to git: never into a message.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for SecretUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SecretUrl({:?})", redact_url(&self.0))
+    }
+}
+
 /// A repository as the ship actions see it (local reads; `gh` and `pr` filled in by the caller).
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct RepoState {
@@ -45,6 +66,10 @@ pub struct RepoState {
     /// That URL in full, keyed with this launch's secret ([`crate::util::keyed_hash`]): what an offer is checked
     /// against, so a change of credential or of anything else counts, while the URL itself stays here.
     pub remote_url_id: Option<String>,
+    /// That URL in full: what the push (and the PR's `ls-remote` check) goes to, so it goes where was shown, not
+    /// wherever the remote's name points by then. Never serialized; redacted in Debug.
+    #[serde(skip)]
+    pub push_url: Option<SecretUrl>,
     /// How many URLs a push to `remote` goes to (several `pushurl` / `url` entries: git pushes to each; coool doesn't).
     pub push_urls: u32,
     /// The push URL is on github.com.
@@ -66,10 +91,13 @@ pub struct RepoState {
     pub upstream_branch: Option<String>,
     /// The upstream's remote-tracking ref exists locally.
     pub upstream_known: bool,
-    /// Commits a push would send.
+    /// Commits a push would send (0 when `ahead_known` is false: then it isn't known).
     pub ahead: u32,
+    /// `ahead` was counted (git answered). False: coool couldn't count, and offers no push or PR.
+    pub ahead_known: bool,
     /// Commits the upstream has that the branch doesn't (a PR from it would carry commits nobody reviewed here).
-    pub behind: u32,
+    /// None: unknown (no upstream, no remote-tracking ref for it, or the count failed).
+    pub behind: Option<u32>,
     /// The tree of what is staged (`git write-tree` of a copy of the index): what a commit from here would hold.
     pub index_tree: Option<String>,
     /// Commits on the branch that the remote's default branch doesn't have (what a PR would contain).
@@ -433,15 +461,29 @@ pub fn offers(s: &RepoState) -> Vec<Offer> {
         }
         return v;
     }
+    if !s.ahead_known && s.branch.is_some() && s.head.is_some() {
+        // A count that failed is unknown, not zero: the buttons show, disabled, with why.
+        v.push(Offer { kind: ActionKind::Push, label: format!("Push to {dst}{new_branch}"), why: Some(push_blocker(s).unwrap_or_else(uncounted)), confirm_default: to_default });
+        if !has_pr && !s.on_default() {
+            v.push(Offer { kind: ActionKind::OpenPr, label: format!("Open a pull request into {into}"), why: Some(pr_blocker(s).unwrap_or_else(uncounted)), confirm_default: false });
+        }
+        return v;
+    }
     if s.ahead > 0 {
         let to = if has_pr { format!(" (updates #{})", s.pr.as_ref().map(|p| p.number).unwrap_or(0)) } else { String::new() };
         v.push(Offer { kind: ActionKind::Push, label: format!("Push {} to {dst}{new_branch}{to}", plural(s.ahead, "commit")), why: push_blocker(s), confirm_default: to_default });
     }
     if !has_pr && !s.on_default() && s.over_default > 0 {
         let label = if s.ahead > 0 { format!("Push {} and open a pull request into {into}", plural(s.ahead, "commit")) } else { format!("Open a pull request into {into}") };
-        v.push(Offer { kind: ActionKind::OpenPr, label, why: pr_blocker(s), confirm_default: false });
+        // Pushed already: what the upstream has must be known to be nothing more (checked again at the click).
+        let why = pr_blocker(s).or_else(|| if s.ahead == 0 { pr_gate(s).err() } else { None });
+        v.push(Offer { kind: ActionKind::OpenPr, label, why, confirm_default: false });
     }
     v
+}
+
+fn uncounted() -> String {
+    "coool couldn't count the commits this branch has that its remote doesn't, so it offers no push or pull request: look at the branch in a terminal (git status)".into()
 }
 
 /// The push a ship button runs.
@@ -459,6 +501,9 @@ pub struct PushPlan {
     /// The commit that goes (the one shown, or the one this click made): pushed by its id, never by the branch's name,
     /// so a commit that lands on the branch after the check doesn't go with it.
     pub sha: String,
+    /// The push URL shown ([`RepoState::push_url`]): the push goes there, not to the remote's name.
+    #[serde(skip)]
+    pub url: SecretUrl,
 }
 
 /// What a push would do now, or why it can't happen. `confirmed_default`: the person took the second step for a push
@@ -480,17 +525,58 @@ pub fn push_plan(s: &RepoState, confirmed_default: bool) -> Result<PushPlan, Str
         return Err(format!("{dst} is the repository's default branch: confirm the push to {remote}/{dst} first"));
     }
     let sha = s.head.clone().filter(|h| h.len() >= 40 && h.chars().all(|c| c.is_ascii_hexdigit())).ok_or("This branch has no commit to push yet")?;
-    Ok(PushPlan { remote, branch, dst, set_upstream: s.upstream_branch.is_none(), to_default, commits: s.ahead, sha })
+    if !s.ahead_known {
+        return Err(uncounted());
+    }
+    let url = s.push_url.clone().filter(|u| !u.expose().is_empty()).ok_or_else(|| format!("coool can't tell where a push to {remote} goes (it has no push URL)"))?;
+    if url.expose().starts_with('-') || url.expose().chars().any(|c| c.is_control()) {
+        return Err(format!("coool doesn't push to a URL like {}", redact_url(url.expose())));
+    }
+    Ok(PushPlan { remote, branch, dst, set_upstream: s.upstream_branch.is_none(), to_default, commits: s.ahead, sha, url })
+}
+
+/// The line after a push. A first push makes the remote branch the branch's upstream; when git couldn't write that
+/// (`upstream_error`), it says so rather than claiming it.
+pub fn pushed_message(p: &PushPlan, upstream_error: Option<&str>) -> String {
+    let what = if p.commits == 1 { "1 commit".to_string() } else { format!("{} commits", p.commits) };
+    let to = format!("{}/{}", p.remote, p.dst);
+    match (p.set_upstream, upstream_error) {
+        (true, Some(e)) => format!("Pushed {what} to {to}, but coool couldn't make it the branch's upstream ({}). Set it with git branch -u {to}.", redact_text(e)),
+        (true, None) => format!("Pushed {what} to {to} (now its upstream)"),
+        _ => format!("Pushed {what} to {to}"),
+    }
+}
+
+/// Whether a pull request may open from this state as far as the local reads tell: the branch is pushed (an upstream,
+/// nothing ahead, counted) and its upstream is known to have nothing this branch doesn't. What GitHub really has is
+/// checked right before `gh pr create` ([`run::confirm_remote_head`]).
+pub fn pr_gate(s: &RepoState) -> Result<(), String> {
+    if !s.ahead_known {
+        return Err(uncounted());
+    }
+    let Some(ub) = s.upstream_branch.as_deref() else { return Err("Push the branch first".into()) };
+    let up = format!("{}/{ub}", s.remote.as_deref().unwrap_or("the remote"));
+    if s.behind.is_none() {
+        return Err(format!("Nothing was sent: coool can't tell whether {up} has commits this branch doesn't (there's no up-to-date copy of it here: run git fetch), so it opens no pull request."));
+    }
+    if s.ahead > 0 {
+        return Err("Push the branch first".into());
+    }
+    match s.behind {
+        None | Some(0) => Ok(()),
+        Some(n) => Err(format!("Nothing was sent: {up} has {} this branch doesn't, so a pull request would carry changes you haven't seen here. Pull (or rebase) first, then look again.", plural(n, "commit"))),
+    }
 }
 
 /// `git push` arguments for a plan: the exact commit shown, by its id (`<sha>:refs/heads/<dst>`), never `--force`,
 /// never a `+` refspec, never tags, never a submodule's commits (`--recurse-submodules=check` beats
 /// `push.recurseSubmodules=on-demand`: a branch whose submodule commits aren't on the submodule's remote is refused,
-/// and nothing is pushed). The explicit refspec also makes `push.default` and `remote.<name>.push` irrelevant;
-/// `remote.<name>.mirror` makes git refuse a refspec. A branch with no upstream gets it set afterwards
-/// ([`run::push`]: `-u` takes a branch, not a commit id).
+/// and nothing is pushed). It goes to the push URL that was shown (`p.url`), not to the remote's name, so a remote
+/// changed after the check can't redirect it ([`run::push`] checks the name still points there); with a URL,
+/// `push.default`, `remote.<name>.push` and `remote.<name>.mirror` don't apply, and the explicit refspec is all
+/// that goes. A branch with no upstream gets it set afterwards ([`run::push`]: `-u` takes a branch, not a commit id).
 pub fn push_args(p: &PushPlan) -> Vec<String> {
-    vec!["push".to_string(), "--no-follow-tags".into(), "--recurse-submodules=check".into(), p.remote.clone(), format!("{}:refs/heads/{}", p.sha, p.dst)]
+    vec!["push".to_string(), "--no-follow-tags".into(), "--recurse-submodules=check".into(), p.url.expose().to_string(), format!("{}:refs/heads/{}", p.sha, p.dst)]
 }
 
 /// gh's `--repo` for "owner/name": github.com named, so neither `gh repo set-default`, the remotes' order, `GH_REPO`
