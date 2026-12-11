@@ -12,7 +12,8 @@
 //! nothing they couldn't do directly: every name the helper creates is either checked when it creates it or
 //! created exclusively (`O_EXCL`, `RENAME_EXCL`, so a file made meanwhile at that name makes it fail), its staging
 //! names are random, and an entry slipped into a folder during a move lands where the file tools could have written
-//! it themselves.
+//! it themselves. That includes a secret-named file added to a folder after the helper scanned it for a move: the
+//! file tools could write that name at the destination directly.
 //!
 //! The guarantee is a name policy: coool never creates, writes, moves or reads files with protected or secret names
 //! ([`write_bar`], [`secret_name`]), never writes outside the project and never reads outside the project but the
@@ -34,7 +35,10 @@
 //! - No environment (no `PATH`, no settings, no `$HOME`: the home folder is the account's, from the user database)
 //!   and no other program.
 //! - The project folder must be canonical, at least two levels deep, not the home folder or above it, not a
-//!   credential folder.
+//!   credential folder, not the grants' folder, inside or above it: by identity ([`root_refusal`], device and inode
+//!   of each folder opened on the way), so another spelling of the home folder is the home folder.
+//! - A copy or a move never carries a regular file with an execute bit. A `cp`/`mv` grant says whether its
+//!   destination was an existing folder; a change is refused.
 //! - Each path is absolute without `.` or `..` and reached from an open descriptor of the project (or a grant's
 //!   source folder), one component at a time with `openat(O_NOFOLLOW | O_DIRECTORY)`: a symlink anywhere is refused.
 //! - Every name created, written, moved from or moved to (each folder `mkdir -p` makes, every entry a recursive copy
@@ -82,6 +86,34 @@ pub fn credential(home: &Path, p: &Path) -> bool {
     let Ok(rel) = p.strip_prefix(home) else { return false };
     let first = rel.components().next().map(|c| fold(&c.as_os_str().to_string_lossy())).unwrap_or_default();
     CREDENTIAL_DIRS.contains(&first.as_str())
+}
+
+/// (device, inode) of `p`, links followed; None if it can't be read.
+pub fn id_of(p: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()))
+}
+
+/// The (device, inode) of `p` and of each of its ancestors that can be read.
+pub fn ids_up(p: &Path) -> Vec<(u64, u64)> {
+    p.ancestors().filter_map(id_of).collect()
+}
+
+/// Why a folder may never be a project, by identity, not spelling (`/System/Volumes/Data/Users/x` is `/Users/x`):
+/// `chain` is the (device, inode) of the folder (first) and of each of its ancestors. The home folder or above it,
+/// inside a credential folder, the grants' folder, inside it or above it.
+pub fn root_refusal(chain: &[(u64, u64)], sys: &Sys) -> Option<String> {
+    let Some(me) = chain.first() else { return Some("the project folder can't be read".into()) };
+    if ids_up(&sys.home).contains(me) {
+        return Some("the project folder is the home folder or above it".into());
+    }
+    if CREDENTIAL_DIRS.iter().filter_map(|c| id_of(&sys.home.join(c))).any(|id| chain.contains(&id)) {
+        return Some("the project folder is in a credential folder".into());
+    }
+    if ids_up(&sys.grants).contains(me) || id_of(&sys.grants).is_some_and(|g| chain.contains(&g)) {
+        return Some("the project folder holds or is in coool's grants".into());
+    }
+    None
 }
 
 /// A name that usually holds a secret: `.env*` but the examples ([`secret`]), private keys, token files.
@@ -216,6 +248,10 @@ pub struct Grant {
     pub from: Vec<PathBuf>,
     /// The paths, absolute (a destination folder keeps its trailing `/`).
     pub args: Vec<String>,
+    /// `cp`/`mv`: whether the destination was an existing folder when the judge looked (things land in it under
+    /// their own names) or not (one source lands under that name). Required for both; a change is refused.
+    #[serde(default)]
+    pub into: Option<bool>,
     pub expires_ms: u64,
 }
 
@@ -227,7 +263,7 @@ impl Grant {
                 f.push(c);
             }
         }
-        Grant { v: GRANT_VERSION, op: op.name().into(), flags: f, count, root: root.to_path_buf(), from, args, expires_ms: 0 }
+        Grant { v: GRANT_VERSION, op: op.name().into(), flags: f, count, root: root.to_path_buf(), from, args, into: None, expires_ms: 0 }
     }
 }
 
@@ -413,6 +449,7 @@ pub struct Req {
     pub flags: String,
     pub count: Option<(bool, u64)>,
     pub operands: Vec<String>,
+    pub into: Option<bool>,
 }
 
 fn req_of(g: &Grant) -> Result<Req, String> {
@@ -441,7 +478,10 @@ fn req_of(g: &Grant) -> Result<Req, String> {
     if g.args.len() < min || g.args.len() > max {
         return Err(format!("{} with {} paths", op.name(), g.args.len()));
     }
-    Ok(Req { op, root: g.root.clone(), from: g.from.clone(), flags: g.flags.clone(), count, operands: g.args.clone() })
+    if matches!(op, Op::Cp | Op::Mv) != g.into.is_some() {
+        return Err("the grant doesn't say what its destination was".into());
+    }
+    Ok(Req { op, root: g.root.clone(), from: g.from.clone(), flags: g.flags.clone(), count, operands: g.args.clone(), into: g.into })
 }
 
 /// Does `req`, checking everything (see the module's header).
@@ -474,7 +514,11 @@ fn open_root(root: &Path, sys: &Sys) -> Result<D, String> {
     if credential(&sys.home, root) {
         return Err("the project folder is a credential folder".into());
     }
-    D::open_abs(root)
+    // The same by identity, from the descriptors it opened on the way.
+    let (d, mut chain) = D::open_abs_ids(root)?;
+    chain.reverse();
+    bar(root_refusal(&chain, sys))?;
+    Ok(d)
 }
 
 /// A grant's source folder: a session's tool-results folder (`~/.claude/projects/<p>/<session>/tool-results`) or a
@@ -576,6 +620,11 @@ struct D {
 impl D {
     /// An absolute path, each component opened from the one before without following a link.
     fn open_abs(p: &Path) -> Result<D, String> {
+        Ok(Self::open_abs_ids(p)?.0)
+    }
+
+    /// [`D::open_abs`], with the (device, inode) of `/` and of each folder opened on the way, in order.
+    fn open_abs_ids(p: &Path) -> Result<(D, Vec<(u64, u64)>), String> {
         let slash = CString::new("/").expect("no NUL");
         // SAFETY: a NUL-terminated path.
         let fd = unsafe { libc::open(slash.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
@@ -584,14 +633,18 @@ impl D {
         }
         // SAFETY: a descriptor just opened, owned from here.
         let mut d = D { fd: unsafe { OwnedFd::from_raw_fd(fd) } };
+        let mut ids = vec![d.id()?];
         for c in p.components() {
             match c {
                 Component::RootDir => {}
-                Component::Normal(n) => d = d.sub(n).map_err(|e| format!("{}: {e}", p.display()))?,
+                Component::Normal(n) => {
+                    d = d.sub(n).map_err(|e| format!("{}: {e}", p.display()))?;
+                    ids.push(d.id()?);
+                }
                 _ => return Err(format!("{} isn't a plain path", p.display())),
             }
         }
-        Ok(d)
+        Ok((d, ids))
     }
 
     fn try_clone(&self) -> Result<D, String> {
@@ -892,7 +945,11 @@ impl Ctx<'_> {
         let wants_dir = o.ends_with('/');
         if let Some((name, parent)) = comps.split_last() {
             let (pdir, mut chain) = walk(self.root, parent)?;
+            let was_dir = self.req.into == Some(true);
             match pdir.stat(name)? {
+                Some(st) if kind(&st) == Kind::Dir && !was_dir => return Err(format!("{} became a folder after coool allowed this", show(&comps))),
+                Some(st) if kind(&st) != Kind::Dir && was_dir => return Err(format!("{} is no longer a folder", show(&comps))),
+                None if was_dir => return Err(format!("{} is no longer a folder", show(&comps))),
                 Some(st) if kind(&st) == Kind::Dir => {
                     let dir = pdir.sub(name)?;
                     chain.push(dir.id()?);
@@ -902,6 +959,9 @@ impl Ctx<'_> {
                 _ if wants_dir || srcs > 1 => return Err(format!("{} isn't a folder", show(&comps))),
                 _ => return Ok(Dest { dir: pdir, chain, rel: parent.to_vec(), name: Some(name.clone()) }),
             }
+        }
+        if self.req.into != Some(true) {
+            return Err("the project folder as a destination name".into());
         }
         let (dir, chain) = walk(self.root, &[])?;
         Ok(Dest { dir, chain, rel: Vec::new(), name: None })
@@ -938,6 +998,7 @@ impl Ctx<'_> {
             }
             let tree = match kind(&st) {
                 Kind::File if st.st_nlink != 1 => return Err(format!("{o} is hard-linked elsewhere")),
+                Kind::File if exec_bit(&st) => return Err(format!("{o} is executable (a copy would be a new program)")),
                 Kind::File => {
                     count.scan(st.st_size as u64)?;
                     match dest.dir.stat(&tname)? {
@@ -1021,6 +1082,7 @@ impl Ctx<'_> {
             let st = sdir.stat(name)?.ok_or_else(|| format!("{o} doesn't exist"))?;
             match kind(&st) {
                 Kind::File if st.st_nlink != 1 => return Err(format!("{} is hard-linked elsewhere", show(&comps))),
+                Kind::File if exec_bit(&st) => return Err(format!("{} is executable (moving it would make a new program there)", show(&comps))),
                 Kind::File => count.scan(0)?,
                 Kind::Dir => {
                     let src = sdir.sub(name)?;
@@ -1216,6 +1278,11 @@ impl Ctx<'_> {
     }
 }
 
+/// A regular file with any execute bit: a copy or a move would put a new program at its destination.
+fn exec_bit(st: &libc::stat) -> bool {
+    (st.st_mode as u32) & 0o111 != 0
+}
+
 fn wc_line(l: bool, w: bool, c: bool, n: (u64, u64, u64), name: &str) -> String {
     let mut s = String::new();
     if l {
@@ -1298,6 +1365,7 @@ fn scan(src: &D, target: Option<&D>, trel: &[OsString], count: &mut Count, old: 
             Kind::Link => return Err(format!("{} is a symlink", show(&to))),
             Kind::Other => return Err(format!("{} is a special file", show(&to))),
             Kind::File if st.st_nlink != 1 => return Err(format!("{} is hard-linked elsewhere", show(&to))),
+            Kind::File if exec_bit(&st) => return Err(format!("{} is executable", show(&to))),
             Kind::File => count.scan(st.st_size as u64)?,
             Kind::Dir => count.scan(0)?,
         }
@@ -1374,6 +1442,9 @@ fn copy_file(sdir: &D, sname: &OsStr, tdir: &D, tname: &OsStr, keep: bool, no_cl
     }
     if st.st_nlink != 1 {
         return Err("the source is hard-linked elsewhere".into());
+    }
+    if exec_bit(&st) {
+        return Err("the source is executable".into());
     }
     let replace = match tdir.stat(tname)? {
         None => false,

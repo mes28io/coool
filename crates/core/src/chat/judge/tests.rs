@@ -55,6 +55,8 @@ fn fx() -> Fx {
     w(&proj.join("withenv/.env.local"), "SECRET=2");
     w(&proj.join("hlsrc/x.txt"), "x");
     std::fs::create_dir_all(proj.join("renders")).unwrap();
+    w(&proj.join("bin/run.sh"), "#!/bin/sh");
+    std::fs::set_permissions(proj.join("bin/run.sh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     symlink(home.join(".ssh"), proj.join("link_out")).unwrap();
     symlink(home.join(".ssh/id_rsa"), proj.join("link_file")).unwrap();
     symlink(proj.join("src/a.txt"), proj.join("link_in")).unwrap();
@@ -177,6 +179,15 @@ const TABLE: &[(&str, bool)] = &[
     ("cd {P} && cp -a src renders/", false),
     ("cd {P} && cp -RL src renders/", false),
     ("cd {P} && tail -f src/a.txt", false),
+    // `~//private/tmp/...` is under the home folder, not the project (the rewrite never reuses the words).
+    ("ls ~/{P}", false),
+    ("stat ~/{P}/src/a.txt", false),
+    // Executable files: a copy or a move would put a new program in place.
+    ("cd {P} && cp bin/run.sh renders/", false),
+    ("cd {P} && cp -R bin renders/", false),
+    ("cd {P} && mv bin/run.sh renders/", false),
+    ("cd {P} && mv bin renders/", false),
+    ("cd {P} && cat bin/run.sh", true),
     // Reads coool's helper doesn't do itself.
     ("cd {P} && diff src/a.txt src/b.txt", false),
     ("cd {P} && file src/a.txt", false),
@@ -338,7 +349,11 @@ fn writes_and_reads_run_through_the_file_helper_with_a_plain_reason() {
     assert_eq!((grant(&v).flags.as_str(), grant(&v).count.as_deref()), ("c", Some("5")));
     // What reads no contents runs as the system's program, re-quoted.
     let v = judge(&fill(&f, "cd {P} && ls -la 'renders'"), &f.ctx).unwrap();
-    assert_eq!(v.command(&f.ctx).unwrap(), format!("builtin cd -- {p} && /bin/ls -la renders"));
+    assert_eq!(v.command(&f.ctx).unwrap(), format!("builtin cd -- {p} && /bin/ls -l -a -- {p}/renders"));
+    // The paths checked, never the agent's words: `~//x` is the home folder's x, not /x.
+    let v = judge(&fill(&f, "cd {P} && stat link_in"), &f.ctx).unwrap();
+    assert_eq!(v.command(&f.ctx).unwrap(), format!("builtin cd -- {p} && /usr/bin/stat -- {p}/src/a.txt"));
+    assert!(judge(&fill(&f, "ls ~/{P}"), &f.ctx).is_err());
     let v = judge("echo -n hi", &f.ctx).unwrap();
     assert_eq!(v.command(&f.ctx).unwrap(), "/bin/echo -n hi");
 }

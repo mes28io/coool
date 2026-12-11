@@ -104,8 +104,14 @@ impl Ctx {
         if safefs::credential(&home, &root) {
             return Err("the chat's folder is a credential folder".into());
         }
-        // An executable the chat could replace is no helper.
-        let exe = exe.filter(|e| e.is_absolute() && !e.starts_with(&root));
+        // The same by identity (another spelling of the home folder is the home folder), and never coool's grants.
+        let sys = safefs::Sys { home: home.clone(), temps: temps.clone(), grants: grants.clone() };
+        if let Some(why) = safefs::root_refusal(&safefs::ids_up(&root), &sys) {
+            return Err(why);
+        }
+        // An executable the chat could replace is no helper (inside the project, under any spelling).
+        let root_id = safefs::id_of(&root);
+        let exe = exe.filter(|e| e.is_absolute() && !e.starts_with(&root) && !e.parent().is_some_and(|p| root_id.is_some_and(|r| safefs::ids_up(p).contains(&r))));
         Ok(Ctx { root, home, tool_results, temps, exe, grants })
     }
 
@@ -515,7 +521,8 @@ impl Ctx {
         }
         let abs = if w.tilde {
             match t.strip_prefix("~/") {
-                Some(rest) => self.home.join(rest),
+                // `~//x` is the home folder's `x`, as the shell spells it (never the absolute `/x`).
+                Some(rest) => self.home.join(rest.trim_start_matches('/')),
                 None => self.home.clone(),
             }
         } else if t.starts_with('~') {
@@ -664,6 +671,9 @@ fn entry_bar(rel: &Path, m: &std::fs::Metadata, to: &Path, from: Option<&Path>) 
     if ft.is_file() && m.nlink() > 1 {
         return Err(format!("it holds a hard-linked file ({})", rel.display()));
     }
+    if ft.is_file() && m.mode() & 0o111 != 0 {
+        return Err(format!("it holds an executable file ({})", rel.display()));
+    }
     if rel.file_name().is_some_and(secret_name) {
         return Err(format!("it holds {} (may hold secrets)", rel.display()));
     }
@@ -752,11 +762,32 @@ fn system_line(ctx: &Ctx, name: &str, args: &[Word]) -> Result<String, String> {
 }
 
 /// The file helper's grant for `op` (refused when the helper isn't available: the person decides).
-fn helper(ctx: &Ctx, op: safefs::Op, from: Vec<PathBuf>, flags: &str, count: Option<String>, paths: Vec<String>) -> Result<Plan, String> {
+/// `into`: cp/mv, whether the destination was an existing folder now (the helper refuses if that changed).
+fn helper(ctx: &Ctx, op: safefs::Op, from: Vec<PathBuf>, flags: &str, count: Option<String>, into: Option<bool>, paths: Vec<String>) -> Result<Plan, String> {
     if ctx.exe.is_none() {
         return Err("coool's file helper isn't available here".into());
     }
-    Ok(Plan::Helper(safefs::Grant::new(op, flags, count, &ctx.root, from, paths)))
+    let mut g = safefs::Grant::new(op, flags, count, &ctx.root, from, paths);
+    g.into = into;
+    Ok(Plan::Helper(g))
+}
+
+/// `ls`/`stat` with their options one by one and the resolved paths.
+fn look_line(name: &str, flags: &str, paths: &[String]) -> Result<String, String> {
+    let mut line = system_path(name).ok_or_else(|| format!("no system {name}"))?;
+    let mut seen = String::new();
+    for c in flags.chars() {
+        if !seen.contains(c) {
+            seen.push(c);
+            line.push_str(&format!(" -{c}"));
+        }
+    }
+    line.push_str(" --");
+    for p in paths {
+        line.push(' ');
+        line.push_str(&quote(p));
+    }
+    Ok(line)
 }
 
 /// A resolved path for the helper (absolute, canonical up to the last component), keeping a trailing `/`.
@@ -788,7 +819,8 @@ fn check(p: &Parsed, ctx: &Ctx, cwd: Option<&Path>, args: &[Word]) -> Result<(St
                 _ => "compares",
             };
             // Contents are read by the helper itself, through the project's open folder; `ls`/`stat` read none.
-            let plan = if file { helper(ctx, op(name)?, Vec::new(), &p.flags, p.count.clone(), paths)? } else { Plan::Shell(system_line(ctx, name, args)?) };
+            // `ls`/`stat` get the very paths checked here, resolved and absolute, never the agent's words.
+            let plan = if file { helper(ctx, op(name)?, Vec::new(), &p.flags, p.count.clone(), None, paths)? } else { Plan::Shell(look_line(name, &p.flags, &paths)?) };
             Ok((format!("{verb} {}", list(&shown, " and ")), plan))
         }
         Ops::Write => {
@@ -803,7 +835,7 @@ fn check(p: &Parsed, ctx: &Ctx, cwd: Option<&Path>, args: &[Word]) -> Result<(St
                 paths.push(helper_path(&r.path, w));
             }
             let reason = if name == "mkdir" { format!("makes the folder{} {}", if shown.len() > 1 { "s" } else { "" }, list(&shown, ", ")) } else { format!("creates or touches {}", list(&shown, ", ")) };
-            Ok((reason, helper(ctx, op(name)?, Vec::new(), &p.flags, None, paths)?))
+            Ok((reason, helper(ctx, op(name)?, Vec::new(), &p.flags, None, None, paths)?))
         }
         Ops::Copy => check_copy(p, ctx, cwd),
         Ops::Move => check_move(p, ctx, cwd),
@@ -873,6 +905,10 @@ fn check_copy(p: &Parsed, ctx: &Ctx, cwd: Option<&Path>) -> Result<(String, Plan
         if m.is_file() && m.nlink() > 1 {
             return Err(format!("{} is hard-linked elsewhere", s.text));
         }
+        // A copy keeps the execute bits: a new program in the project is the person's call.
+        if m.is_file() && m.mode() & 0o111 != 0 {
+            return Err(format!("{} is executable (a copy would be a new program)", s.text));
+        }
         if !m.is_dir() && !m.is_file() {
             return Err(format!("{} is a special file", s.text));
         }
@@ -905,7 +941,7 @@ fn check_copy(p: &Parsed, ctx: &Ctx, cwd: Option<&Path>) -> Result<(String, Plan
     let what = if folders > 0 { if srcs.len() == 1 { "a folder".to_string() } else { format!("{} items", srcs.len()) } } else if srcs.len() == 1 { "a file".to_string() } else { format!("{} files", srcs.len()) };
     let src_from = if origins.len() == 1 { origins[0] } else { "several places" };
     let to = if into_dir { format!("into {}", dir_show(ctx, &d.path)) } else { format!("to {}", ctx.show(&d.path)) };
-    Ok((format!("copies {what} from {src_from} {to}"), helper(ctx, safefs::Op::Cp, from, &p.flags, None, paths)?))
+    Ok((format!("copies {what} from {src_from} {to}"), helper(ctx, safefs::Op::Cp, from, &p.flags, None, Some(into_dir), paths)?))
 }
 
 fn dir_show(ctx: &Ctx, p: &Path) -> String {
@@ -931,6 +967,9 @@ fn check_move(p: &Parsed, ctx: &Ctx, cwd: Option<&Path>) -> Result<(String, Plan
         if m.file_type().is_symlink() {
             return Err(format!("{} is a symlink", s.text));
         }
+        if m.is_file() && m.mode() & 0o111 != 0 {
+            return Err(format!("{} is executable (moving it would make a new program there)", s.text));
+        }
         let target = if into_dir { d.path.join(landing_name(s, &r.path)?) } else { d.path.clone() };
         if let Some(why) = ctx.write_bar(&target) {
             return Err(why);
@@ -946,7 +985,7 @@ fn check_move(p: &Parsed, ctx: &Ctx, cwd: Option<&Path>) -> Result<(String, Plan
         paths.push(r.path.to_string_lossy().into_owned());
     }
     paths.push(helper_path(&d.path, dest[0]));
-    Ok((format!("moves {}", list(&shown, ", ")), helper(ctx, safefs::Op::Mv, Vec::new(), &p.flags, None, paths)?))
+    Ok((format!("moves {}", list(&shown, ", ")), helper(ctx, safefs::Op::Mv, Vec::new(), &p.flags, None, Some(into_dir), paths)?))
 }
 
 #[cfg(test)]

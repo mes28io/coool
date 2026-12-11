@@ -60,7 +60,11 @@ fn fx() -> Fx {
 
 impl Fx {
     fn grant(&self, op: &str, from: &[&Path], flags: &str, count: Option<&str>, ops: &[String]) -> String {
-        let g = Grant::new(Op::parse(op).unwrap(), flags, count.map(String::from), &self.proj, from.iter().map(|p| p.to_path_buf()).collect(), ops.to_vec());
+        let mut g = Grant::new(Op::parse(op).unwrap(), flags, count.map(String::from), &self.proj, from.iter().map(|p| p.to_path_buf()).collect(), ops.to_vec());
+        // As the judge records it: whether the destination is a folder now.
+        if matches!(op, "cp" | "mv") {
+            g.into = Some(std::fs::symlink_metadata(ops.last().unwrap()).is_ok_and(|m| m.is_dir()));
+        }
         issue(&self.sys.grants, &g).unwrap()
     }
     /// A write: its line.
@@ -541,6 +545,90 @@ fn shared_predicates() {
     for (p, bad) in [("renders/x.png", false), ("a/.git/x", true), ("a/CLAUDE.md/x", true), ("a/.claude/x", true), ("a/.env.d/x", true), (".husky/x", true), ("a/b", false), ("s\u{212a}ills/x", true), ("a/\u{17f}kills", false), ("a/.gitmodule\u{17f}", true)] {
         assert_eq!(write_bar(Path::new(p)).is_some(), bad, "{p}");
     }
+}
+
+#[test]
+fn a_second_spelling_of_the_home_folder_is_the_home_folder() {
+    let f = fx();
+    let go = |root: &Path| {
+        let id = issue(&f.sys.grants, &Grant::new(Op::Mkdir, "", None, root, vec![], vec![root.join("zz").to_string_lossy().into_owned()])).unwrap();
+        run(&[id], &f.sys, &mut Vec::new())
+    };
+    // coool's grants' folder (or a folder inside it) is never a project, whatever its path looks like.
+    std::fs::create_dir_all(f.sys.grants.join("inner")).unwrap();
+    std::fs::set_permissions(&f.sys.grants, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(go(&f.sys.grants).is_err() && go(&f.sys.grants.join("inner")).is_err());
+    assert!(!f.sys.grants.join("zz").exists());
+    // The Data volume's spelling of the same folders (/System/Volumes/Data/private/tmp/... is /private/tmp/...).
+    let alias = |p: &Path| Path::new("/System/Volumes/Data").join(p.strip_prefix("/").unwrap());
+    let ah = alias(&f.home);
+    if ah.canonicalize().ok().as_deref() != Some(ah.as_path()) || id_of(&ah) != id_of(&f.home) {
+        eprintln!("no second spelling of {} on this system: skipped", f.home.display());
+        return;
+    }
+    assert_ne!(ah, f.home);
+    assert!(go(&ah).unwrap_err().contains("home folder"));
+    assert!(go(&alias(&f.home.join(".ssh"))).unwrap_err().contains("credential"));
+    assert!(go(&alias(&f.base)).is_err());
+    assert!(!f.home.join("zz").exists() && !f.home.join(".ssh/zz").exists());
+    let judge = |root: &Path| crate::chat::judge::Ctx::with(root.to_str().unwrap(), f.home.clone(), None, vec![], None, f.sys.grants.clone());
+    assert!(judge(&ah).is_err() && judge(&alias(&f.home.join(".ssh"))).is_err() && judge(&alias(&f.sys.grants)).is_err());
+    // The project itself under that spelling is still a project.
+    assert!(go(&alias(&f.proj)).is_ok() && judge(&alias(&f.proj)).is_ok());
+    // An executable inside the project under the other spelling is no helper.
+    let ctx = crate::chat::judge::Ctx::with(f.proj.to_str().unwrap(), f.home.clone(), None, vec![], Some(alias(&f.proj).join("coool")), f.sys.grants.clone()).unwrap();
+    assert!(ctx.exe.is_none());
+}
+
+#[test]
+fn executables_are_never_copied_or_moved() {
+    let f = fx();
+    std::fs::write(f.proj.join("src/run.sh"), "#!/bin/sh").unwrap();
+    for mode in [0o755, 0o744, 0o654, 0o641] {
+        std::fs::set_permissions(f.proj.join("src/run.sh"), std::fs::Permissions::from_mode(mode)).unwrap();
+        assert!(f.run("cp", &[], "", &[f.p("src/run.sh"), f.p("renders/")]).is_err(), "{mode:o}");
+        assert!(f.run("mv", &[], "", &[f.p("src/run.sh"), f.p("renders/x")]).is_err(), "{mode:o}");
+        // Inside a folder copied or moved.
+        assert!(f.run("cp", &[], "R", &[f.p("src"), f.p("renders/")]).is_err(), "{mode:o}");
+        assert!(f.run("mv", &[], "", &[f.p("src"), f.p("renders/")]).is_err(), "{mode:o}");
+    }
+    assert_eq!(std::fs::read_dir(f.proj.join("renders")).unwrap().count(), 0);
+    // Folders' own execute bits don't count; a plain file still copies.
+    std::fs::remove_file(f.proj.join("src/run.sh")).unwrap();
+    f.run("cp", &[], "R", &[f.p("src"), f.p("renders/")]).unwrap();
+    // Reading an executable is fine.
+    std::fs::set_permissions(f.proj.join("src/a.txt"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(f.read("cat", "", None, &["src/a.txt"]).unwrap().0, "a");
+}
+
+#[test]
+fn a_destination_that_changed_kind_after_the_judge_is_refused() {
+    let f = fx();
+    // `cp src/a.txt renders/b` with no renders/b: a folder made there meanwhile doesn't take the copy.
+    let id = f.grant("cp", &[], "", None, &[f.p("src/a.txt"), f.p("renders/b")]);
+    std::fs::create_dir(f.proj.join("renders/b")).unwrap();
+    assert!(f.redeem(&id).unwrap_err().contains("became a folder"));
+    assert!(!f.proj.join("renders/b/a.txt").exists());
+    let id = f.grant("mv", &[], "", None, &[f.p("src/a.txt"), f.p("src/c")]);
+    std::fs::create_dir(f.proj.join("src/c")).unwrap();
+    assert!(f.redeem(&id).is_err());
+    assert!(f.proj.join("src/a.txt").exists());
+    // `cp src/a.txt out/` into a folder that is now a file, or gone.
+    std::fs::create_dir(f.proj.join("out")).unwrap();
+    let id = f.grant("cp", &[], "", None, &[f.p("src/a.txt"), f.p("out")]);
+    std::fs::remove_dir(f.proj.join("out")).unwrap();
+    std::fs::write(f.proj.join("out"), "mine").unwrap();
+    assert!(f.redeem(&id).unwrap_err().contains("no longer a folder"));
+    assert_eq!(std::fs::read_to_string(f.proj.join("out")).unwrap(), "mine");
+    std::fs::remove_file(f.proj.join("out")).unwrap();
+    std::fs::create_dir(f.proj.join("out")).unwrap();
+    let id = f.grant("cp", &[], "", None, &[f.p("src/a.txt"), f.p("out")]);
+    std::fs::remove_dir(f.proj.join("out")).unwrap();
+    assert!(f.redeem(&id).is_err(), "gone");
+    assert!(!f.proj.join("out").exists());
+    // A cp or mv grant that doesn't say: refused.
+    let id = issue(&f.sys.grants, &Grant::new(Op::Cp, "", None, &f.proj, vec![], vec![f.p("src/a.txt"), f.p("renders/")])).unwrap();
+    assert!(f.redeem(&id).is_err());
 }
 
 #[test]

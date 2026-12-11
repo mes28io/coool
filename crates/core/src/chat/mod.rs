@@ -2231,7 +2231,7 @@ mod tests {
         assert!(w["response"]["response"]["updatedInput"]["command"].as_str().unwrap().contains(" --coool-safe-fs "));
         let o = run("acceptEdits", true, &format!("cd {p} && ls src"));
         let w: Value = serde_json::from_str(o.writes.last().unwrap()).unwrap();
-        assert_eq!(w["response"]["response"]["updatedInput"]["command"], format!("builtin cd -- {p} && /bin/ls src"));
+        assert_eq!(w["response"]["response"]["updatedInput"]["command"], format!("builtin cd -- {p} && /bin/ls -- {p}/src"));
         let _ = std::fs::remove_dir_all(&grants);
         // Still the person's: rm, a chain, the judge off, a mode that asks before edits, plan mode.
         for (mode, on, cmd) in [("acceptEdits", true, format!("cd {p}; rm src/a.txt")), ("acceptEdits", true, format!("cd {p}; mkdir x && cp src/a.txt x/")), ("acceptEdits", false, cp.clone()), ("default", true, cp.clone()), ("plan", true, cp.clone())] {
