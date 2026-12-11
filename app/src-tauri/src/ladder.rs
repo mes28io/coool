@@ -549,8 +549,8 @@ pub fn parse_opencode_auth(out: &str) -> Vec<String> {
 
 /// OpenCode: `--version`, and whether `opencode auth list` names OpenCode Go (the plan its lanes use).
 fn opencode_status() -> budget::Cli {
-    let Some(v) = run(Command::new("opencode").arg("--version"), Duration::from_secs(15)) else { return budget::Cli::default() };
-    let names = run(Command::new("opencode").args(["auth", "list"]), Duration::from_secs(15)).map(|o| parse_opencode_auth(&o));
+    let Some(v) = walled("opencode", &["--version"], Duration::from_secs(15)) else { return budget::Cli::default() };
+    let names = walled("opencode", &["auth", "list"], Duration::from_secs(15)).map(|o| parse_opencode_auth(&o));
     let go = names.as_ref().map(|n| n.iter().any(|x| x.eq_ignore_ascii_case("opencode go")));
     budget::Cli { installed: true, version: version_of(&v), logged_in: go, plan: go.filter(|g| *g).map(|_| "OpenCode Go".to_string()) }
 }
@@ -567,12 +567,12 @@ pub fn parse_opencode_models(out: &str) -> Vec<ModelOption> {
 }
 
 fn opencode_models() -> Vec<ModelOption> {
-    run(Command::new("opencode").args(["models", "opencode-go"]), Duration::from_secs(30)).map(|o| parse_opencode_models(&o)).unwrap_or_default()
+    walled("opencode", &["models", "opencode-go"], Duration::from_secs(30)).map(|o| parse_opencode_models(&o)).unwrap_or_default()
 }
 
 /// `opencode stats --days 30`: what OpenCode spent through this Mac (local; no prompt is sent).
 fn opencode_spend() -> Option<budget::LocalSpend> {
-    run(Command::new("opencode").args(["stats", "--days", "30"]), Duration::from_secs(20)).and_then(|o| budget::parse_opencode_stats(&o, 30))
+    walled("opencode", &["stats", "--days", "30"], Duration::from_secs(20)).and_then(|o| budget::parse_opencode_stats(&o, 30))
 }
 
 /// Antigravity's Gemini model ids as `agy models` lists them (its output format isn't documented: any word that is a
@@ -598,9 +598,9 @@ fn says_signed_out(out: &str) -> bool {
 /// command and keeps its login in the Keychain, which coool never reads); its models; its limits when `agy usage`'s
 /// shape is recognised.
 fn agy_status() -> (budget::Cli, Vec<ModelOption>, Option<Vec<coool_core::usage::UsageWindow>>) {
-    let Some(v) = run(Command::new("agy").arg("--version"), Duration::from_secs(15)) else { return (budget::Cli::default(), Vec::new(), None) };
-    let usage = run_any(Command::new("agy").args(["usage", "--json"]), Duration::from_secs(20));
-    let models = run_any(Command::new("agy").arg("models"), Duration::from_secs(20));
+    let Some(v) = walled("agy", &["--version"], Duration::from_secs(15)) else { return (budget::Cli::default(), Vec::new(), None) };
+    let usage = walled_any("agy", &["usage", "--json"], Duration::from_secs(20));
+    let models = walled_any("agy", &["models"], Duration::from_secs(20));
     let ok = |r: &Option<(bool, String, String)>| r.as_ref().is_some_and(|x| x.0);
     let out_of = |r: &Option<(bool, String, String)>| r.as_ref().map(|x| format!("{}\n{}", x.1, x.2)).unwrap_or_default();
     // agy 1.5.28 says "Error: Please sign in to …" and may still exit 0: its words come first.
@@ -627,6 +627,17 @@ fn codex_models() -> Vec<ModelOption> {
 }
 
 /// Runs a command with a time limit; its stdout when it exits 0.
+/// An OpenCode or Antigravity status call, run as the installed CLI inside the status wall (`lanewall::status_command`):
+/// nothing a lane left in the tool's folders runs outside a wall. None when it can't be walled.
+fn walled_any(program: &str, args: &[&str], limit: Duration) -> Option<(bool, String, String)> {
+    let mut c = crate::lanewall::status_command(program, args)?;
+    run_any(&mut c.cmd, limit)
+}
+
+fn walled(program: &str, args: &[&str], limit: Duration) -> Option<String> {
+    walled_any(program, args, limit).filter(|r| r.0).map(|r| r.1)
+}
+
 fn run(cmd: &mut Command, limit: Duration) -> Option<String> {
     run_any(cmd, limit).filter(|r| r.0).map(|r| r.1)
 }

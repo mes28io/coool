@@ -1,6 +1,6 @@
 // The browser mock's answers for push and pull requests (lib/pr.ts without Tauri). Nothing leaves the page.
 // `?pr=ahead` (default): a branch 2 commits ahead with no PR; `?pr=open`: an open PR whose check fails after a few
-// seconds, then a comment arrives; `?pr=main`: on the default branch; `?pr=signedout`: gh not signed in.
+// seconds, then a comment arrives; `?pr=refuse`: Create is refused (the sheet shows why); `?pr=main`: on the default branch; `?pr=signedout`: gh not signed in.
 
 import type { PrDraft, PrInfo, ShipState, WatchEvent } from "./prRules";
 
@@ -88,6 +88,7 @@ export async function mockCall(cmd: string, args: Record<string, unknown>): Prom
         source: "template",
       } satisfies PrDraft;
     case "pr_create":
+      if (scene() === "refuse") throw new Error("Nothing was sent: the branch changed since you looked (fix/march-period then, side/switched now). Look at the offer again.");
       created = { ...PR, title: String(args.title), draft: !!args.draft };
       return created;
     case "pr_watch":

@@ -1,4 +1,5 @@
 // The sidebar's Recent view (APP_SPEC "Sidebar"): one flat list of sessions, newest activity first, no folders. The
+import { splitCompareTitle } from "../lib/flowRules";
 // store's sessions come first-hand (live state, child runs under their parent); the list then continues into History
 // (lib/history.ts `historyQuery`) in the same rows, so a session that leaves the store (older than a day) stays at
 // its place in time and nothing leaves without a trace. A pinned "Working" strip at the bottom lists what works or
@@ -46,7 +47,7 @@ import {
   type Place,
   type Subject,
 } from "../lib/triage";
-import { AutoTag, cx, ease, ProviderMark, StatusDot, type UiStatus } from "./primitives";
+import { AutoTag, CompareTag, ModelTag, cx, ease, ProviderMark, StatusDot, type UiStatus } from "./primitives";
 import { childItems, disclosure, OtherToolsLine, OverlapMark, Slot, useSelectedKey, type Item } from "./Sidebar";
 import { laneKey, lanesOf } from "../lib/laneHelpers";
 import { useLaneRows } from "../lib/laneHelpersLive";
@@ -517,6 +518,7 @@ function RecentRow({
 }) {
   const dot = status === "busy" || status === "starting" || status === "needs" || status === "idle";
   const name = folderName(project);
+  const cmp = splitCompareTitle(title);
   const quickLabel = quick?.kind === "back" ? "Move back to Recent" : "Settle: done with this chat (E)";
   return (
     <button
@@ -546,7 +548,10 @@ function RecentRow({
           {dot ? <StatusDot status={status} size={8} /> : <span className="tnum whitespace-nowrap text-faint">{age}</span>}
         </span>
       </span>
-      <span className={cx("min-w-0 truncate pl-6 text-base", selected ? "text-fg" : ended ? "text-fg/75 group-hover:text-fg" : "text-fg", auto && "opacity-80")}>{title}</span>
+      <span className="flex min-w-0 items-center gap-1.5 pl-6">
+        <span className={cx("min-w-0 truncate text-base", selected ? "text-fg" : ended ? "text-fg/75 group-hover:text-fg" : "text-fg", auto && "opacity-80")}>{cmp ? cmp.head : title}</span>
+        {cmp && <ModelTag model={cmp.model} />}
+      </span>
       <span className="flex min-w-0 items-center gap-1.5 pl-6 text-small leading-[18px] text-faint">
         <span className="min-w-0 flex-1 truncate">{path}</span>
         {missing && (
@@ -555,6 +560,7 @@ function RecentRow({
           </span>
         )}
         {auto && <AutoTag />}
+        {cmp && <CompareTag />}
         <ProviderMark provider={provider} size={12} className="opacity-80" />
       </span>
       {nest && (

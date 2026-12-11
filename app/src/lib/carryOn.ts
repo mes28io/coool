@@ -10,6 +10,8 @@ import type { MenuEntry } from "./contextMenu";
 import { newChat } from "./actions";
 import { useChats, type Chat, type ChatItem } from "./chat";
 import { noteLink } from "./chatLinks";
+import { nameWhenKnown } from "./compare";
+import { carriedTitle } from "./flowRules";
 import { displayTitle } from "./format";
 import { buildHandoff, carryReady, filesFromTurns, otherProvider, planOf, PROVIDER_NAME, turnsFromActivity, turnsFromItems, waitingOf, type HandoffFile } from "./handoff";
 import { ladderStatusNow } from "./ladder";
@@ -119,6 +121,12 @@ const lastTurn = (src: CarrySource): TurnItem | undefined => {
   return undefined;
 };
 
+/** The new chat is titled from the one it carries on ("<title> (continued)" / "<title> (fork)") once its session is known. */
+function named(id: number, provider: Provider, src: CarrySource, kind: "continue" | "fork") {
+  const t = carriedTitle(src.title, kind);
+  if (t) nameWhenKnown(id, provider, t);
+}
+
 function refuseBusy(src: CarrySource): boolean {
   if (!src.busy) return false;
   toast(`${PROVIDER_NAME[src.provider]} is still working in this chat. Stop it first, so two agents don't edit one folder.`, "error");
@@ -144,6 +152,7 @@ export async function continueOnOther(src: CarrySource, why?: string | null): Pr
     draft: h.text,
     started: (id) => {
       if (from) noteLink(from, id, "continue");
+      named(id, t.to, src, "continue");
       toast(`Handoff ready in the new ${PROVIDER_NAME[t.to]} chat: read it, then send${h.left ? ` (${h.left} earlier ${h.left === 1 ? "turn" : "turns"} left out)` : ""}.`);
     },
   });
@@ -195,6 +204,7 @@ export async function forkChat(src: CarrySource, turn: TurnItem | null, where: F
       draft: note ? `${note.replace(/\s+/g, " ").trim()}\n\n` : undefined,
       started: (id) => {
         if (from) noteLink(from, id, "fork");
+        named(id, src.provider, src, "fork");
         const rows = forkedHistory(src, turn);
         if (rows.length) useChats.getState().setEarlier(id, rows);
       },
@@ -209,6 +219,7 @@ export async function forkChat(src: CarrySource, turn: TurnItem | null, where: F
     draft: withSetupNote(h.text, note),
     started: (id) => {
       if (from) noteLink(from, id, "summary");
+      named(id, src.provider, src, "fork");
       toast("Forked from a summary: read it in the composer, then send.");
     },
   });

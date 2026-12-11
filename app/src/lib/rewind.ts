@@ -9,6 +9,7 @@ import { queueAgentNote } from "./changeNotes";
 import { type Chat, useChats } from "./chat";
 import { fillDraft } from "./drafts";
 import { type CheckpointsState, filesOnlyNote, type RewindPlan, stillThere, undoable } from "./rewindRules";
+import { undoTone } from "./rewindTone";
 
 const toast = (t: string, tone: "info" | "error" = "info") => useStore.getState().toast(t, tone);
 
@@ -85,7 +86,7 @@ export async function undoRewind(chatId: number) {
   const which = undoable(useRewind.getState().states[chatId]?.rewinds ?? []);
   try {
     const r = await api().rewindUndo(t, which?.to);
-    toast(r.message, r.ok ? "info" : "error");
+    toast(r.message, undoTone(r));
   } catch (e) {
     toast(String(e).replace(/^Error: /, ""), "error");
   }

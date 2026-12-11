@@ -509,7 +509,8 @@ export function applyEvents(c0: Chat, events: ChatEvent[]): Chat {
             const it = a[i];
             if (it.kind === "turn") break;
             if (it.kind === "tool") tools++;
-            if ((it.kind === "notice" && it.level === "error") || it.kind === "limit") failed = true;
+            // A usage limit is not a failure: its own notice says so, calmly (CHAT_SPEC "Usage limits").
+            if (it.kind === "notice" && it.level === "error") failed = true;
           }
           const out = c.tokens.output - c.turnOut0;
           its().push({ kind: "turn", key, ts: e.ts, durationMs: e.duration_ms, ok: e.ok, failed, tools, tokens: out > 0 ? out : null, ...(c.forkAt && e.ok ? { forkAt: c.forkAt } : {}) });

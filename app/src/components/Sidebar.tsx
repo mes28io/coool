@@ -1,4 +1,5 @@
 import { AnimatePresence, motion, useIsPresent } from "motion/react";
+import { splitCompareTitle } from "../lib/flowRules";
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useClock } from "../lib/clock";
@@ -21,7 +22,7 @@ import { useGitTrail } from "../lib/gitTrail";
 import { authorOf, overlaps, type Change, type OverlapSession } from "../lib/mission";
 import { agentOf, LEDGER_WINDOW_MS, publishOverlaps, useProjectChanges, useSessionOverlaps } from "../lib/projectChanges";
 import { Wordmark } from "./Wordmark";
-import { AutoTag, cx, ease, ProviderMark, spring, StatusDot } from "./primitives";
+import { AutoTag, ModelTag, cx, ease, ProviderMark, spring, StatusDot } from "./primitives";
 import { SidebarSkeleton } from "./Skeletons";
 import { reducedMotion } from "./StepRail";
 import { AnimateScope } from "../lib/motion";
@@ -653,6 +654,7 @@ function Row({
   mark?: ReactNode;
 }) {
   const dot = status === "busy" || status === "starting" || status === "needs" || status === "idle";
+  const cmp = splitCompareTitle(title);
   return (
     <button
       type="button"
@@ -687,7 +689,8 @@ function Row({
           </motion.span>
         </span>
       )}
-      <span className={cx("min-w-0 flex-1 truncate", auto && "opacity-80")}>{title}</span>
+      <span className={cx("min-w-0 flex-1 truncate", auto && "opacity-80")}>{cmp ? cmp.head : title}</span>
+      {cmp && <ModelTag model={cmp.model} className="ml-1.5" />}
       {auto && <AutoTag className="ml-1.5" />}
       {/* At rest the title runs up to the status dot (or the edge). On hover, age and provider slide in over the
           title's end on the row's own background, faded in from the left, so the title is never cut early. */}

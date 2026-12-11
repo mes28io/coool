@@ -529,6 +529,9 @@ impl Lanes {
     pub fn start(&self, parent: usize, plan: &Plan, req: &Req, cwd: &str, worktree: Option<(String, String)>, launcher: &Launcher, log_dir: Option<&Path>, setup: Option<PathBuf>, limit: Duration) -> Result<usize, String> {
         let id = self.next_id();
         let brief = lane_brief(&req.brief);
+        // The wall takes OpenCode's `--dir` only as the folder's canonical path (lanewall::opencode_args).
+        let canon = crate::view3d::wall::canonical(Path::new(cwd)).to_string_lossy().trim_end_matches('/').to_string();
+        let cwd = if canon.is_empty() { cwd } else { canon.as_str() };
         let args = wall_args(plan.cli, plan.write, cwd, &plan.model, &brief);
         let short = coool_core::util::one_line(&brief, 60);
         let command = std::iter::once(match launcher {

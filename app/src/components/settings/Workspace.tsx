@@ -255,6 +255,23 @@ export function Git() {
   const agents = (data?.list ?? []).filter((w) => !w.main);
   const removable = agents.filter((w) => w.removable);
   const pf = useLoad<ProjectFileStatus>(project ? `pf:${project}` : null, () => api().projectFileStatus(project!));
+  // coool.json is a file on disk: read it again when this page is opened over a kept answer and whenever the window is focused
+  // again (the person edits it in an editor, then comes back), so the approval shown is never an old one.
+  const reloadFile = pf.reload;
+  const kept = pf.data !== undefined;
+  useEffect(() => {
+    if (!project) return;
+    if (kept) reloadFile();
+    const again = () => document.visibilityState !== "hidden" && reloadFile();
+    window.addEventListener("focus", again);
+    document.addEventListener("visibilitychange", again);
+    return () => {
+      window.removeEventListener("focus", again);
+      document.removeEventListener("visibilitychange", again);
+    };
+    // `kept` is read once, on opening or when the project changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project, reloadFile]);
   const canClean = fileState(pf.data) === "approved" && (pf.data?.lists?.cleanup.length ?? 0) > 0;
   return (
     <>
