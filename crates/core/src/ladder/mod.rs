@@ -28,6 +28,8 @@
 //! single-agent discipline instead (plan, do, check, say what was checked).
 
 pub mod budget;
+pub mod caps;
+pub mod video;
 
 use crate::model::Provider;
 use serde::{Deserialize, Serialize};
@@ -244,7 +246,7 @@ impl Ladder {
 /// Which CLI runs a lane. Claude Code and Codex also lead chats; OpenCode and Antigravity (Google's `agy`, which
 /// replaced Gemini CLI for personal Google accounts) are helper-only lanes a lead runs from its shell, inside coool's
 /// wall (never a chat's [`Provider`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LaneCli {
     Claude,

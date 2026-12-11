@@ -15,6 +15,7 @@
 //!   permissions (never wider than the caller's; Bypass only when the caller runs in it and the person allowed it for
 //!   helpers).
 
+use super::caps::{Need, Source};
 use super::{ImageLane, LaneCli, Ladder, Role, Tier, rank};
 use crate::model::Provider;
 use crate::usage::{PlanUsage, UsageWindow};
@@ -109,6 +110,8 @@ pub struct Inputs {
     pub running: u32,
     /// Settings > Ladder "Keep in reserve" (percent of every window).
     pub reserve: f64,
+    /// What each model and lane can do ([`super::caps`]): probed, listed by its CLI, or a default.
+    pub caps: super::caps::Book,
 }
 
 impl Inputs {
@@ -217,7 +220,7 @@ fn account(i: &Inputs, c: LaneCli) -> Value {
 }
 
 fn models(i: &Inputs) -> Value {
-    let own = |t: &super::Tier, p: Provider| json!({ "role": t.role.word(), "model": t.model, "label": t.label, "provider": p.label(), "relative_cost": cost(p, &t.model) });
+    let own = |t: &super::Tier, p: Provider| json!({ "role": t.role.word(), "model": t.model, "label": t.label, "provider": p.label(), "relative_cost": cost(p, &t.model), "caps": i.caps.compact(LaneCli::of(p), &t.model) });
     let other = match i.provider {
         Provider::Claude => Provider::Codex,
         Provider::Codex => Provider::Claude,
@@ -226,7 +229,7 @@ fn models(i: &Inputs) -> Value {
     v.extend(i.ladder.cross.iter().map(|t| own(t, other)));
     // Helper-only CLIs: no cost scale of their own (each plan has its own allowance).
     for e in i.ladder.offered() {
-        v.extend(e.tiers.iter().map(|t| json!({ "role": t.role.word(), "model": t.model, "label": t.label, "provider": e.cli.word(), "relative_cost": Value::Null })));
+        v.extend(e.tiers.iter().map(|t| json!({ "role": t.role.word(), "model": t.model, "label": t.label, "provider": e.cli.word(), "relative_cost": Value::Null, "caps": i.caps.compact(e.cli, &t.model) })));
     }
     Value::Array(v)
 }
@@ -426,6 +429,7 @@ pub fn report(i: &Inputs) -> Value {
         "route": route(i),
         "image_generation": { "available": img.ok, "lane": i.ladder.image.as_ref().map(|l| format!("{} {}", l.provider.label(), l.model)), "why": img.reason },
         "video_understanding": { "available": vid.ok, "lane": i.ladder.video_model().map(|m| format!("antigravity {m}")), "why": vid.reason },
+        "caps_key": "in: inputs beyond text; lane: what its lane form can do; `?`: a default, not tested. For a piece that needs something, call `route` with its role and needs",
         "load": { "load1": (i.load.load1 * 100.0).round() / 100.0, "cores": i.load.cores, "thermal": i.load.thermal, "low_power": i.load.low_power, "on_battery": i.load.on_battery, "strained": i.load.strained() },
         "helpers": { "running": i.running, "parallel_cap_now": i.cap(), "max_depth": i.ladder.depth, "your_depth": i.ladder.helper.map(|h| h.depth).unwrap_or(0) },
         "reserve_percent": i.reserve,
@@ -476,6 +480,8 @@ pub enum Lane {
     Helper(LaneCli),
     /// A lane this coool no longer has (`gemini`, from an older chat's policy): always no, naming its replacement.
     Retired(&'static str, LaneCli),
+    /// A capability (`shell`, `image-input`, …): which lanes have it.
+    Need(Need),
 }
 
 impl Lane {
@@ -488,7 +494,7 @@ impl Lane {
             "opencode" | "opencode-go" | "opencode go" => Some(Lane::Helper(LaneCli::Opencode)),
             "antigravity" | "agy" | "google" => Some(Lane::Helper(LaneCli::Antigravity)),
             "gemini" | "gemini-cli" | "gemini cli" => Some(Lane::Retired("Gemini CLI", LaneCli::Antigravity)),
-            _ => None,
+            other => Need::parse(other).map(Lane::Need),
         }
     }
 }
@@ -689,6 +695,142 @@ pub fn route(i: &Inputs) -> Value {
     Value::Object(out)
 }
 
+/// What to do when no lane has a need.
+pub fn alternative(n: Need) -> &'static str {
+    match n {
+        Need::VideoInput => "extract frames with ffmpeg (`ffmpeg -i <video> -vf fps=1 <scratch>/frame-%03d.png`) and read them as images",
+        Need::AudioInput => "ask the person for a transcript, or do without the audio",
+        Need::ImageOutput => "draw an SVG yourself, or leave a placeholder and say so",
+        Need::Shell => "run the commands and tests yourself; a lane without a shell may still write the code",
+        Need::FileSearch => "find the files yourself and name every one by path in the brief",
+        Need::ImageInput | Need::PdfInput => "read it yourself, or describe it in words in the brief",
+        Need::Edit => "have the lane return the change as text and apply it yourself",
+        Need::Network => "fetch what it needs yourself and put it in the scratch folder",
+    }
+}
+
+/// `route` with needs: the lanes (of one role, or every lane) that can do every need, ranked tested first and then by
+/// room, like `budget`'s `route`; the ones that can't, with why; and the alternative when none can.
+pub fn route_for(i: &Inputs, role: Option<&str>, needs: &[Need]) -> Value {
+    let own = LaneCli::of(i.provider);
+    let roles: Vec<Role> = match role {
+        Some(r) => match ROUTES.iter().find(|(k, _)| *k == r) {
+            Some((_, rs)) => rs.to_vec(),
+            None => return json!({ "error": format!("unknown role {r:?} (mid, peer, exec, small, bulk, or none for every lane)") }),
+        },
+        None => vec![Role::Mid, Role::Peer, Role::Exec, Role::Small, Role::Bulk, Role::Same],
+    };
+    // Every (CLI, model) once, in role order.
+    let lanes = all_lanes(i);
+    let same: Vec<(LaneCli, &Tier)> = i.ladder.tiers.iter().filter(|t| t.role == Role::Same).map(|t| (own, t)).collect();
+    let mut picks: Vec<(LaneCli, &Tier)> = Vec::new();
+    for r in &roles {
+        for (c, t) in lanes.iter().chain(same.iter()).filter(|(_, t)| t.role == *r) {
+            if !picks.iter().any(|(x, y)| x == c && y.model == t.model) {
+                picks.push((*c, t));
+            }
+        }
+    }
+    let mut ok: Vec<(LaneCli, &Tier, Room, Vec<&'static str>)> = Vec::new();
+    let (mut cannot, mut left) = (Vec::new(), Vec::new());
+    for (c, t) in picks {
+        let mut missing = Vec::new();
+        let mut untested = Vec::new();
+        for n in needs {
+            let f = i.caps.can(c, &t.model, *n);
+            if !f.v {
+                missing.push(format!("no {} ({})", n.word(), if f.src.known() { f.src.word() } else { "default, not tested" }));
+            } else if !f.src.known() {
+                untested.push(n.word());
+            }
+        }
+        if !missing.is_empty() {
+            cannot.push(format!("{} `{}`: {}", c.word(), t.model, missing.join(", ")));
+            continue;
+        }
+        let r = room(i, c);
+        if !r.ok {
+            left.push(format!("{} `{}`: {}", c.word(), t.model, r.why));
+            continue;
+        }
+        ok.push((c, t, r, untested));
+    }
+    let keep_own = role == Some("mid") && !room(i, own).tight;
+    ok.sort_by(|a, b| {
+        let pin = |x: &(LaneCli, &Tier, Room, Vec<&str>)| keep_own && x.0 == own;
+        pin(b).cmp(&pin(a)).then(a.3.len().cmp(&b.3.len())).then(b.2.score.total_cmp(&a.2.score))
+    });
+    let order: Vec<Value> = ok.iter().map(|(c, t, r, u)| json!({ "provider": c.word(), "model": t.model, "role": t.role.word(), "untested": u, "usage_known": r.known })).collect();
+    let mut out = json!({ "needs": needs.iter().map(|n| n.word()).collect::<Vec<_>>(), "use": order });
+    if !cannot.is_empty() {
+        out["cannot"] = json!(cannot);
+    }
+    if !left.is_empty() {
+        out["left_out"] = json!(left);
+    }
+    if ok.is_empty() {
+        out["instead"] = json!(needs.iter().map(|n| alternative(*n)).collect::<Vec<_>>().join("; "));
+    } else if ok.iter().any(|x| !x.3.is_empty()) {
+        out["note"] = json!("`untested` needs are defaults: check that part of the result yourself");
+    }
+    out
+}
+
+/// `can video` with a file: the plan (watch as is, split, or shrink) with the exact commands, from what ffprobe said
+/// (`meta`; None: ffprobe isn't there or couldn't read it). `path` is the file, inside the chat's folder.
+pub fn video_plan(i: &Inputs, path: &str, meta: Option<&super::video::Meta>) -> Verdict {
+    use super::video::{self, Plan};
+    let base = preflight(i, Lane::Video);
+    if !base.ok {
+        return base;
+    }
+    let lim = i.caps.video_limit_mb();
+    let limit = lim.v as u64 * 1_000_000;
+    let lim_how = if lim.src == Source::Probed { "probed" } else { "default, not tested" };
+    let Some(m) = meta else {
+        return Verdict { ok: true, reason: format!("couldn't measure {path} (ffprobe is missing or it isn't a video file): if it is under {} MB, watch it as is. {}", lim.v, base.reason), instead: String::new() };
+    };
+    let model = i.ladder.video_model().unwrap_or("").to_string();
+    let p = std::path::Path::new(path);
+    let folder = p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "video".into());
+    let scratch = format!("{folder}/coool-video-{stem}");
+    let mb = m.bytes as f64 / 1e6;
+    let dur = m.duration_s.map(video::clock).unwrap_or_else(|| "unknown length".into());
+    let shrunk = format!("{scratch}/{stem}-720p.mp4");
+    let shrink = format!("mkdir -p {} && {}", video::q(&scratch), video::shrink_command(path, &shrunk, m.duration_s, limit));
+    let reason = match video::plan(m, limit) {
+        Plan::Watch => format!(
+            "{path} is {mb:.1} MB ({dur}), under the {} MB limit ({lim_how}): watch it as is. Run `{} read-only {} -- agy -p \"Watch the video file {path}. <question> Give timestamps.\" --model {model} --output-format text --print-timeout 240s < /dev/null`",
+            lim.v,
+            i.ladder.wall.trim(),
+            video::q(&folder)
+        ),
+        Plan::Split { part_s, parts } => {
+            if !i.ffmpeg {
+                return no(format!("{path} is {mb:.1} MB, over the {} MB limit ({lim_how}), and ffmpeg isn't installed to split it", lim.v), "ask the person to install ffmpeg (`brew install ffmpeg`), then call `can` with this path again; or ask for a shorter clip");
+            }
+            let alt = if parts > video::MANY_PARTS { format!(" That is {parts} lane runs: when fine detail doesn't matter, shrink it instead (one run): `{shrink}`, then call `can` again with the smaller file.") } else { format!(" Cheaper when fine detail doesn't matter: shrink it to one file under the limit with `{shrink}`, then call `can` again with that file.") };
+            format!(
+                "{path} is {mb:.1} MB ({dur}), over the {} MB limit ({lim_how}): split it into about {parts} parts of about {part_s} s (keyframe cuts, no re-encoding; the original is not touched). 1. Run `mkdir -p {} && {}`. 2. Call `video_parts` with `list` {} and your `question`: it gives each part's run command and offset (and the re-encode command for a part still over the limit). 3. Run the parts, at most {} at once. 4. Call `video_parts` again with `answers: true`: it joins the answers with timestamps shifted to the original. 5. `rm -r {}`.{alt}",
+                lim.v,
+                video::q(&scratch),
+                video::split_command(path, &scratch, part_s),
+                video::q(&format!("{scratch}/parts.csv")),
+                i.cap(),
+                video::q(&scratch),
+            )
+        }
+        Plan::Shrink { why } => {
+            if !i.ffmpeg {
+                return no(format!("{path} is {mb:.1} MB, over the {} MB limit ({lim_how}), and ffmpeg isn't installed to shrink it", lim.v), "ask the person to install ffmpeg (`brew install ffmpeg`), then call `can` with this path again");
+            }
+            format!("{path} is {mb:.1} MB ({dur}), over the {} MB limit ({lim_how}), and splitting won't do ({why}): shrink it first with `{shrink}`, then call `can` with `video` and the new file's path", lim.v)
+        }
+    };
+    Verdict { ok: true, reason, instead: String::new() }
+}
+
 /// The `can` tool.
 pub fn preflight(i: &Inputs, lane: Lane) -> Verdict {
     match lane {
@@ -725,13 +867,23 @@ pub fn preflight(i: &Inputs, lane: Lane) -> Verdict {
                 return no("Antigravity lanes are off for this chat (Settings > Ladder) or it has no Gemini model for them; Claude and GPT models can't watch video", instead);
             };
             let unknown = if v.reason.contains("usage unknown") { "; usage unknown: on its first limit or quota error stop (don't retry)" } else { "" };
-            Verdict { ok: true, reason: format!("Antigravity can watch a video file{unknown}. Run {cmd}. Copy the video inside <dir> first (the project or a scratch folder inside it) and name its path; read-only, no --mode"), instead: String::new() }
+            let lim = i.caps.video_limit_mb();
+            Verdict { ok: true, reason: format!("Antigravity can watch a video file{unknown}. Run {cmd}. Copy the video inside <dir> first (the project or a scratch folder inside it) and name its path; read-only, no --mode. Its reader refuses files over {} MB ({}): call `can` with `video` and the file's `path` for the exact plan (watch, split or shrink)", lim.v, if lim.src == Source::Probed { "probed" } else { "default, not tested" }), instead: String::new() }
         }
         Lane::Provider(p) => {
             let instead = if p == i.provider { "do the piece yourself or on a cheaper tier" } else { "use another lane `budget`'s `route` lists, or do it yourself" };
             provider_ok(i, p, instead)
         }
         Lane::Retired(old, new) => no(format!("{old} lanes were replaced by {} in this coool", new.name()), format!("call `can` with `{}` and use its lane if `budget` lists it, or another lane `budget`'s `route` lists", new.word())),
+        Lane::Need(n) => {
+            let r = route_for(i, None, &[n]);
+            let names: Vec<String> = r["use"].as_array().into_iter().flatten().map(|x| format!("{} `{}`{}", x["provider"].as_str().unwrap_or(""), x["model"].as_str().unwrap_or(""), if x["untested"].as_array().is_some_and(|a| !a.is_empty()) { " (default, not tested)" } else { "" })).collect();
+            if names.is_empty() {
+                let why: Vec<String> = ["cannot", "left_out"].iter().flat_map(|k| r[*k].as_array().cloned().unwrap_or_default()).filter_map(|x| x.as_str().map(String::from)).collect();
+                return no(format!("no lane of this chat has {}{}", n.word(), if why.is_empty() { String::new() } else { format!(": {}", why.join("; ")) }), alternative(n));
+            }
+            Verdict { ok: true, reason: format!("{} can: {}. `route` with the role and needs ranks them by room", n.word(), names.join(", ")), instead: String::new() }
+        }
         Lane::Helper(c) => {
             let v = cli_ok(i, c, "use another lane `budget`'s `route` lists, or do it yourself");
             if v.ok && !i.ladder.offered().any(|e| e.cli == c) {
@@ -883,6 +1035,7 @@ mod tests {
             load: Load { load1: 3.0, cores: 12, thermal: "nominal".into(), ..Default::default() },
             running: 0,
             reserve: DEFAULT_RESERVE,
+            caps: Default::default(),
         }
     }
 
@@ -1336,5 +1489,118 @@ mod tests {
         for unknown in ["", "not json", "{}", r#"{"plan":"AI Pro","credits":12}"#, r#"[{"name":"x"}]"#, r#"[{"name":"x","used_percent":250}]"#] {
             assert_eq!(parse_agy_usage(unknown, 0), None, "{unknown}");
         }
+    }
+
+    /// `spread()` with profiles: Claude's lane probed without a shell, Antigravity's probed with no shell or listing
+    /// and a 100 MB video reader, Codex's model list read.
+    fn with_caps() -> Inputs {
+        use crate::ladder::caps::{Book, Listed, Offered, Probe, ProbeResult, ProbeRun};
+        let mut i = spread();
+        let r = |p: Probe, ok: bool| ProbeResult { probe: p, ok: Some(ok), reply: String::new(), note: "real".into(), limit_mb: (p == Probe::VideoLimit).then_some(100), secs: 1.0 };
+        let probes = vec![
+            ProbeRun { cli: LaneCli::Claude, version: Some("0.171.0".into()), model: "haiku".into(), ran_ms: 1, error: None, results: vec![r(Probe::Image, true), r(Probe::Shell, false), r(Probe::ListFiles, true)] },
+            ProbeRun { cli: LaneCli::Antigravity, version: Some("0.171.0".into()), model: "gemini-4-hydrogen-medium".into(), ran_ms: 1, error: None, results: vec![r(Probe::Shell, false), r(Probe::ListFiles, false), r(Probe::Video, true), r(Probe::VideoLimit, true)] },
+            ProbeRun { cli: LaneCli::Codex, version: Some("0.171.0".into()), model: "gpt-6-luna".into(), ran_ms: 1, error: None, results: vec![r(Probe::Shell, true), r(Probe::Image, true)] },
+        ];
+        let codex = Listed { image: Some(true), video: Some(false), audio: Some(false), pdf: Some(false), context: Some(272_000) };
+        let mut offered: Vec<Offered> = ["opus", "sonnet", "haiku"].iter().map(|m| Offered { cli: LaneCli::Claude, model: m.to_string(), label: String::new(), listed: None }).collect();
+        offered.extend(["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-luna"].iter().map(|m| Offered { cli: LaneCli::Codex, model: m.to_string(), label: String::new(), listed: Some(codex.clone()) }));
+        offered.extend(["gemini-4-neon-xhigh", "gemini-4-hydrogen-medium"].iter().map(|m| Offered { cli: LaneCli::Antigravity, model: m.to_string(), label: String::new(), listed: None }));
+        offered.push(Offered { cli: LaneCli::Opencode, model: "opencode-go/kimi-k2.6".into(), label: String::new(), listed: Some(Listed { image: Some(true), video: Some(true), ..Default::default() }) });
+        offered.push(Offered { cli: LaneCli::Opencode, model: "opencode-go/deepseek-v4-pro".into(), label: String::new(), listed: Some(Listed { image: Some(false), video: Some(false), ..Default::default() }) });
+        let versions = LaneCli::ALL.iter().map(|c| (*c, "0.171.0".to_string())).collect();
+        i.caps = Book::build(&offered, &probes, &versions, Some(true), &Default::default());
+        i
+    }
+
+    fn provs(r: &Value) -> Vec<String> {
+        r["use"].as_array().unwrap().iter().map(|x| x["provider"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn route_with_needs_never_puts_a_lane_that_cannot_first() {
+        let mut i = with_caps();
+        i.usage_codex = Some(PlanUsage { windows: vec![win_len("5-hour", 30.0, 60, 300)], ..usage(Provider::Codex, "Plus", 0.0) });
+        // A piece that must run tests: Antigravity (probed: no shell) and Claude -p (probed: no shell) are out.
+        let r = route_for(&i, Some("exec"), &[Need::Shell]);
+        println!("ROUTE_NEEDS exec+shell {}", serde_json::to_string_pretty(&r).unwrap());
+        assert_eq!(provs(&r).first().map(String::as_str), Some("codex"), "{r}");
+        let all: Vec<String> = provs(&r);
+        assert!(!all.contains(&"antigravity".to_string()) && !all.contains(&"claude".to_string()), "{r}");
+        assert!(r["cannot"].as_array().unwrap().iter().any(|x| x.as_str().unwrap().starts_with("claude `haiku`: no shell (probed)")), "{r}");
+        assert_eq!(r["use"][0]["untested"].as_array().unwrap().len(), 0, "codex's shell was probed");
+        // A UI screenshot check: image input. OpenCode's peer (kimi, listed with images) can; deepseek can't.
+        let r = route_for(&i, None, &[Need::ImageInput]);
+        let models: Vec<&str> = r["use"].as_array().unwrap().iter().map(|x| x["model"].as_str().unwrap()).collect();
+        assert!(models.contains(&"opencode-go/kimi-k2.6") && !models.contains(&"opencode-go/deepseek-v4-pro"), "{r}");
+        // Tested lanes before untested ones: the probed/listed ones lead, the default-only Gemini image input comes later.
+        let first_untested = r["use"].as_array().unwrap().iter().position(|x| !x["untested"].as_array().unwrap().is_empty());
+        let last_tested = r["use"].as_array().unwrap().iter().rposition(|x| x["untested"].as_array().unwrap().is_empty());
+        assert!(first_untested.is_none_or(|f| last_tested.is_none_or(|l| l < f)), "{r}");
+        // Video: only Antigravity (probed) and the OpenCode model its list says takes video.
+        let r = route_for(&i, None, &[Need::VideoInput]);
+        println!("ROUTE_NEEDS any+video {}", serde_json::to_string(&r).unwrap());
+        assert!(provs(&r).iter().all(|p| p == "antigravity" || p == "opencode") && provs(&r).contains(&"antigravity".to_string()), "{r}");
+        assert_eq!(r["use"][0]["untested"].as_array().unwrap().len(), 0, "{r}");
+        // Nothing can: said so, with the alternative.
+        let r = route_for(&i, Some("bulk"), &[Need::VideoInput, Need::Shell]);
+        assert!(r["use"].as_array().unwrap().is_empty() && r["instead"].as_str().unwrap().contains("extract frames"), "{r}");
+        assert!(route_for(&i, Some("boss"), &[]).get("error").is_some());
+        // No needs: the same lanes as the plain route for that role.
+        let plain = route(&i);
+        assert_eq!(provs(&route_for(&i, Some("exec"), &[])), order(&plain, "exec"));
+    }
+
+    #[test]
+    fn can_answers_for_a_capability_and_budget_carries_compact_profiles() {
+        let i = with_caps();
+        assert_eq!(Lane::parse("shell"), Some(Lane::Need(Need::Shell)));
+        assert_eq!(Lane::parse("tests"), Some(Lane::Need(Need::Shell)));
+        let v = preflight(&i, Lane::Need(Need::Shell));
+        assert!(v.ok && v.reason.starts_with("shell can: codex `gpt-6.2-astra`"), "{v:?}");
+        let v = preflight(&i, Lane::Need(Need::AudioInput));
+        assert!(v.ok && v.reason.contains("antigravity") && v.reason.contains("(default, not tested)"), "{v:?}");
+        let mut none = with_caps();
+        none.ladder.extra.clear();
+        let v = preflight(&none, Lane::Need(Need::VideoInput));
+        assert!(!v.ok && v.instead.contains("extract frames"), "{v:?}");
+        let r = report(&i);
+        let m = r["models"].as_array().unwrap();
+        let luna = m.iter().find(|x| x["model"] == "gpt-6-luna").unwrap();
+        assert_eq!(luna["caps"], "in image; out image; lane shell files? edit?; ctx 272k; fast?; best bulk-mechanical image-generation?");
+        let agy = m.iter().find(|x| x["model"] == "gemini-4-hydrogen-medium").unwrap();
+        assert!(agy["caps"].as_str().unwrap().contains(" video audio? pdf? video≤100MB;") && agy["caps"].as_str().unwrap().contains("names-files-only"), "{}", agy["caps"]);
+        assert!(r["caps_key"].as_str().unwrap().contains("`?`: a default, not tested"));
+        let s = serde_json::to_string(&r["models"]).unwrap();
+        println!("BUDGET_MODELS {} chars, ~{} tokens", s.len(), s.len() / 4);
+        // The video verdict names the probed limit.
+        assert!(preflight(&i, Lane::Video).reason.contains("refuses files over 100 MB (probed)"));
+    }
+
+    #[test]
+    fn can_video_with_a_path_watches_splits_or_shrinks() {
+        use crate::ladder::video::Meta;
+        let mut i = with_caps();
+        i.ffmpeg = true;
+        let mb = 1_000_000;
+        let small = video_plan(&i, "/p/clip.mp4", Some(&Meta { bytes: 20 * mb, duration_s: Some(30.0), bitrate_bps: None }));
+        assert!(small.ok && small.reason.contains("under the 100 MB limit (probed): watch it as is"), "{small:?}");
+        let big = video_plan(&i, "/p/talk.mp4", Some(&Meta { bytes: 157 * mb, duration_s: Some(210.0), bitrate_bps: Some(6_000_000) }));
+        println!("CAN_VIDEO split {}", big.reason);
+        assert!(big.ok && big.reason.contains("split it into about 3 parts of about 100 s"), "{big:?}");
+        assert!(big.reason.contains("-c copy -f segment -segment_time 100") && big.reason.contains("'/p/coool-video-talk/parts.csv'") && big.reason.contains("`video_parts`") && big.reason.contains("rm -r '/p/coool-video-talk'"));
+        assert!(big.reason.contains("shrink it to one file under the limit"));
+        let hot = video_plan(&i, "/p/raw.mov", Some(&Meta { bytes: 2_000 * mb, duration_s: Some(60.0), bitrate_bps: None }));
+        assert!(hot.ok && hot.reason.contains("shrink it first"), "{hot:?}");
+        let mut nof = with_caps();
+        nof.ffmpeg = false;
+        let v = video_plan(&nof, "/p/talk.mp4", Some(&Meta { bytes: 157 * mb, duration_s: Some(210.0), bitrate_bps: None }));
+        assert!(!v.ok && v.instead.contains("brew install ffmpeg"), "{v:?}");
+        let v = video_plan(&i, "/p/x.bin", None);
+        assert!(v.ok && v.reason.starts_with("couldn't measure"), "{v:?}");
+        // No Antigravity: the plain no.
+        let mut off = with_caps();
+        off.ladder.extra.clear();
+        assert!(!video_plan(&off, "/p/talk.mp4", None).ok);
     }
 }
