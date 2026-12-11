@@ -1500,6 +1500,9 @@ impl Backend for Codex {
         Ok(())
     }
 
+    // Not judged (CHAT_SPEC "Harmless file commands"): Codex runs the command string it sent in its own shell, so an
+    // approval can't be bound to what runs; its requests always go to the person.
+
     fn respond_permission(&mut self, request_id: &str, allow: bool, always: bool, o: &mut Out) -> Result<()> {
         // `always`: only an option that stays inside this chat (never a saved rule).
         let chat_only = self.remember.get(request_id).and_then(|r| r.first()).filter(|(r, _)| !r.persistent()).map(|(r, _)| r.id.clone());
@@ -1572,7 +1575,7 @@ mod tests {
     use crate::chat::testutil::{replay, replay_full};
 
     fn opts() -> ChatOptions {
-        ChatOptions { provider: Provider::Codex, cwd: "/work".into(), resume: None, model: Some("gpt-5.6-luna".into()), permission_mode: Some("untrusted".into()), ladder: None, context: None, account: None, fork: None }
+        ChatOptions { provider: Provider::Codex, cwd: "/work".into(), resume: None, model: Some("gpt-5.6-luna".into()), permission_mode: Some("untrusted".into()), ladder: None, context: None, account: None, fork: None, safe_commands: None }
     }
 
     #[test]

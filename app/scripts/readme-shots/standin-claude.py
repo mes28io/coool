@@ -422,6 +422,71 @@ def lane_helper_turn(prompt, start):
     result(start)
 
 
+def helper_ask_lead_turn(prompt, start):
+    """The helper-ask self-test (app/src/selftestHelperAsk.ts), the lead: Ladder's `spawn` of a Claude helper (which
+    then asks for a command the person must answer), `wait` (expected back early with state needs_you), one plain
+    sentence about it, and `wait` again until the helper is done. Each result is said back with a marker."""
+    m = Mcp("coool-ladder")
+    try:
+        a = m.tool("spawn", {"model": "sonnet", "title": "Product renders", "brief": "renders helper demo: copy the latest render into renders/ and clear renders/old."})
+        hid = json.loads(a).get("helper") if a.startswith("{") else None
+        if hid is None:
+            text(f"SPAWN-FAILED {a}")
+            return
+        first = m.tool("wait", {"helpers": [hid]})
+        text(f"NEEDS-YOU {first}" if "needs_you" in first else f"NO-NEEDS-YOU {first}")
+        text("Product renders wants to delete renders/old (the old renders, inside this project); answer it under the wait step.")
+        second = m.tool("wait", {"helpers": [hid]})
+        text(f"HELPER-DONE {second}")
+    finally:
+        m.close()
+        result(start)
+
+
+def helper_ask_turn(prompt, start):
+    """The helper-ask self-test, the helper (its brief says "renders helper demo"): asks for a harmless copy from this
+    chat's own tool results (coool's judge answers it: allowed once, the command replaced by a call of coool's file
+    helper with a single-use grant, `coool --coool-safe-fs <grant id>`), then for an `rm -rf` inside the project (asked of the person). Each
+    allowed command runs, as coool returned it, in bash."""
+    import pwd
+    import re
+    import subprocess
+    # Claude Code's folder for this session's tool results (project key: every other character as `-`), under the
+    # account's own home: coool's judge and file helper take the home folder from the user database, never $HOME (the
+    # e2e's HOME is a throwaway one). helperask-e2e.sh removes this project's folder there afterwards.
+    account = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    shot = account / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(CWD)) / SID / "tool-results" / "render-1.png"
+    shot.parent.mkdir(parents=True, exist_ok=True)
+    shot.write_bytes(bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000"))
+    # The session's record beside it, as Claude Code keeps it: coool's judge finds this chat's tool-results folder
+    # from the one `<session>.jsonl` whose `cwd` is the project, never from a key derived from the path.
+    (shot.parents[2] / f"{SID}.jsonl").write_text(json.dumps({"type": "user", "sessionId": SID, "cwd": str(CWD)}) + "\n")
+    (CWD / "renders" / "old").mkdir(parents=True, exist_ok=True)
+    (CWD / "renders" / "old" / "v1.png").write_bytes(b"old")
+
+    def bash(cmd, why):
+        tid = f"toolu_{uuid.uuid4().hex[:24]}"
+        inp = {"command": cmd, "description": why}
+        assistant([{"type": "tool_use", "id": tid, "name": "Bash", "input": inp}], ctx=24_000)
+        a = ask("Bash", inp, tid, why)
+        registry("busy")
+        if a.get("behavior") != "allow":
+            tool_result(tid, "The user denied this tool call.", error=True)
+            return None
+        ran = (a.get("updatedInput") or {}).get("command") or cmd
+        r = subprocess.run(["/bin/bash", "-c", ran], cwd=str(CWD), capture_output=True, text=True, timeout=30)
+        tool_result(tid, (r.stdout + r.stderr).strip() or f"(exit {r.returncode})", error=r.returncode != 0)
+        return ran, r.returncode
+
+    text("Copying the latest render into renders/.")
+    copied = bash(f"cd {CWD} && cp {shot} renders/hero.png", "Copy the latest render into renders/")
+    text("Clearing the old renders.")
+    removed = bash(f"cd {CWD} && rm -rf renders/old", "Remove the old renders")
+    files = sorted(p.name for p in (CWD / "renders").iterdir()) if (CWD / "renders").exists() else []
+    text(f"RENDERS-DONE copy={json.dumps(copied)} remove={json.dumps(removed)} files={json.dumps(files)}")
+    result(start)
+
+
 def iphone_turn(prompt, start):
     thinking("Settings > General > About shows the iOS version; three taps from the home screen.")
     time.sleep(0.6)
@@ -706,7 +771,11 @@ def run_turn(prompt):
     status_line()
     low = prompt.lower()
     try:
-        if "lane helper demo" in low:
+        if "renders helper demo" in low:
+            helper_ask_turn(prompt, start)
+        elif "helper ask demo" in low:
+            helper_ask_lead_turn(prompt, start)
+        elif "lane helper demo" in low:
             lane_helper_turn(prompt, start)
         elif "media demo" in low:
             media_turn(prompt, start)

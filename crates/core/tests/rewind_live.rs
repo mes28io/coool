@@ -59,7 +59,7 @@ fn opts(provider: Provider, cwd: &Path) -> ChatOptions {
         Provider::Codex => (CODEX_MODEL, "never"),
         p @ (Provider::OpenCode | Provider::Antigravity) => panic!("no live rewind test for {p:?}: it can't rewind"),
     };
-    ChatOptions { provider, cwd: cwd.to_string_lossy().into_owned(), resume: None, model: Some(model.into()), permission_mode: Some(mode.into()), ladder: None, context: None, account: None, fork: None }
+    ChatOptions { provider, cwd: cwd.to_string_lossy().into_owned(), resume: None, model: Some(model.into()), permission_mode: Some(mode.into()), ladder: None, context: None, account: None, fork: None, safe_commands: None }
 }
 
 /// One chat's events as they come.

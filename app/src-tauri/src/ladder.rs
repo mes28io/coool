@@ -50,6 +50,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 /// `spawn` on OpenCode and Antigravity: a lane coool runs and shows as the lead's child.
+pub mod asks;
 pub mod lanehelper;
 
 pub const SERVER_NAME: &str = coool_core::ladder::SERVER;
@@ -62,6 +63,10 @@ const STATUS_TTL_MS: u64 = 10 * 60_000;
 const WAIT_MAX_S: u64 = 840;
 /// A helper's result is clipped to this many characters.
 const RESULT_MAX: usize = 12_000;
+/// A helper blocked on the person this long ends a `wait` early (so a quick approval doesn't interrupt it).
+const NEEDS_YOU_GRACE_MS: u64 = 20_000;
+/// What `wait` tells the lead to do about a helper that needs the person.
+const NEEDS_YOU_NEXT: &str = "This helper is blocked until the person answers it (in your chat or its own). Tell the person in one plain sentence what it asks and whether it looks safe (`risk`), then call `wait` again: it returns when the request is answered and the helper finishes, asks something new, or times out.";
 
 /// What a chat was launched with (for `budget`, `spawn` and the child's own Ladder).
 #[derive(Clone)]
@@ -90,6 +95,12 @@ struct Helper {
     /// Its turn ended: (ok, its last message).
     done: Option<(bool, String)>,
     collected: bool,
+    /// Its folder (for the risk of what it asks).
+    cwd: String,
+    /// What it waits on the person for now (permission requests, questions), oldest first.
+    asking: Vec<asks::Ask>,
+    /// The requests a `wait` already told its lead about: they don't end the next `wait` again.
+    reported: Vec<String>,
 }
 
 /// What the UI shows of a helper (ChatRow.helper).
@@ -356,6 +367,9 @@ impl State {
                 last_text: String::new(),
                 done: None,
                 collected: h["collected"].as_bool().unwrap_or(false),
+                cwd: opts.cwd.clone(),
+                asking: Vec::new(),
+                reported: Vec::new(),
             },
         );
     }
@@ -1389,7 +1403,7 @@ fn tools() -> Value {
         { "name": "route", "description": "The lanes for one piece by what it needs: `role` (mid, peer, exec, small, bulk; omit for every lane) and `needs` (shell, image-input, video-input, audio-input, pdf-input, file-search, edit, network, image-output). Returns the lanes that can do all of it, tested ones first then by room, with any need that is only a default (`untested`); the lanes that can't and why; and what to do when none can. Give the piece to the first.", "inputSchema": { "type": "object", "properties": { "role": { "type": "string" }, "needs": { "type": "array", "items": { "type": "string" } }, "detail": { "type": "boolean", "description": "also the full profile of each lane listed" } } } },
         { "name": "video_parts", "description": "After `can video` said to split a file and you ran its ffmpeg command: give `list` (the parts.csv it named) and your `question`. Returns each part's file, offset in the original and exact lane command, and the re-encode command for a part still over the limit. Once the parts' answers are written, call it again with `answers: true` to get them joined, timestamps shifted to the original.", "inputSchema": { "type": "object", "properties": { "list": { "type": "string" }, "question": { "type": "string" }, "answers": { "type": "boolean" } }, "required": ["list"] } },
         { "name": "spawn", "description": "Start a helper the person sees as your child and can stop. `claude` / `codex` (default: yours): a full coool chat; give a model at or below yours. `opencode` / `antigravity`: a one-shot lane coool runs inside its wall and the person watches live (no follow-ups); give a model that CLI lists (`budget`), read-only unless `write: true` and this chat may edit without asking. Give the whole brief. `worktree: true` gives it its own git worktree and branch (edits that must not collide; required for `write` while another helper runs in this folder). Refused past the depth or concurrency limit, when the provider can't take it, or when usage is under the reserve. Returns the helper id; collect its result with `wait`.", "inputSchema": { "type": "object", "properties": { "model": { "type": "string" }, "brief": { "type": "string" }, "provider": { "type": "string", "enum": ["claude", "codex", "opencode", "antigravity"] }, "worktree": { "type": "boolean" }, "write": { "type": "boolean", "description": "opencode / antigravity only: the lane may edit files in its folder" }, "title": { "type": "string" } }, "required": ["model", "brief"] } },
-        { "name": "wait", "description": "Wait for your helpers (all running ones, or the ids given) to finish their turn, up to `timeout_s` (default 600). Returns each one's last message (a lane: its answer, exit status and, for a write run, the files it changed), whether it ended ok, and its worktree and branch.", "inputSchema": { "type": "object", "properties": { "helpers": { "type": "array", "items": { "type": "integer" } }, "timeout_s": { "type": "integer" } } } },
+        { "name": "wait", "description": "Wait for your helpers (all running ones, or the ids given) to finish their turn, up to `timeout_s` (default 600). Returns each one's last message (a lane: its answer, exit status and, for a write run, the files it changed), whether it ended ok, and its worktree and branch. Returns early when a helper is blocked on the person (`state: needs_you`, with what it asks and a `risk` word): tell the person in one plain sentence what it needs and whether that looks safe, then call `wait` again (it won't return for the same request twice).", "inputSchema": { "type": "object", "properties": { "helpers": { "type": "array", "items": { "type": "integer" } }, "timeout_s": { "type": "integer" } } } },
         { "name": "helpers", "description": "Your helpers (chats and lanes): id, provider, model, state, worktree.", "inputSchema": { "type": "object", "properties": {} } },
         { "name": "stop", "description": "Stop one of your helpers (a lane: its whole process).", "inputSchema": { "type": "object", "properties": { "helper": { "type": "integer" } }, "required": ["helper"] } }
     ])
@@ -1487,7 +1501,7 @@ pub fn call(core: &Arc<Core>, chat: usize, name: &str, a: &Value) -> Result<Valu
             let list: Vec<Value> = h
                 .iter()
                 .filter(|(_, x)| x.parent == chat)
-                .map(|(id, x)| json!({ "helper": id, "provider": x.provider.label(), "model": x.model, "title": x.title, "state": if x.done.is_some() { "done" } else if hub.chat(*id).is_some_and(|c| c.is_running()) { "running" } else { "ended" }, "worktree": x.worktree.as_ref().map(|w| &w.0), "branch": x.worktree.as_ref().map(|w| &w.1) }))
+                .map(|(id, x)| json!({ "helper": id, "provider": x.provider.label(), "model": x.model, "title": x.title, "state": if x.done.is_some() { "done" } else if !x.asking.is_empty() { "needs_you" } else if hub.chat(*id).is_some_and(|c| c.is_running()) { "running" } else { "ended" }, "worktree": x.worktree.as_ref().map(|w| &w.0), "branch": x.worktree.as_ref().map(|w| &w.1) }))
                 .collect();
             drop((h, hub));
             Ok(Value::Array(list.into_iter().chain(st.lanes.listed(chat)).collect()))
@@ -1544,10 +1558,11 @@ fn spawn(core: &Arc<Core>, chat: usize, a: &Value) -> Result<Value, String> {
     let worktree = if a["worktree"].as_bool() == Some(true) { Some(make_worktree(st, &launched.cwd, chat, n).map_err(|e| e.to_string())?) } else { None };
     let cwd = worktree.as_ref().map(|w| w.0.clone()).unwrap_or_else(|| launched.cwd.clone());
     let ladder = child_ladder(&launched, &plan, chat);
-    let opts = ChatOptions { provider: plan.provider, cwd, resume: None, model: Some(plan.model.clone()), permission_mode: Some(plan.permission_mode.clone()), ladder: Some(ladder), context: launched.context.clone(), account: launched_account(core, chat), fork: None };
+    let opts = ChatOptions { provider: plan.provider, cwd, resume: None, model: Some(plan.model.clone()), permission_mode: Some(plan.permission_mode.clone()), ladder: Some(ladder), context: launched.context.clone(), account: launched_account(core, chat), fork: None, safe_commands: None };
     let app = st.app.get().ok_or("coool-ladder: not ready")?;
+    let opts_cwd = opts.cwd.clone();
     let id = crate::start_chat_with(app, core, opts)?;
-    st.helpers.lock().unwrap().insert(id, Helper { parent: chat, depth: plan.depth, provider: plan.provider, model: plan.model.clone(), title: title.clone(), worktree: worktree.clone(), started: Instant::now(), seq: 0, sent: false, last_text: String::new(), done: None, collected: false });
+    st.helpers.lock().unwrap().insert(id, Helper { parent: chat, depth: plan.depth, provider: plan.provider, model: plan.model.clone(), title: title.clone(), worktree: worktree.clone(), started: Instant::now(), seq: 0, sent: false, last_text: String::new(), done: None, collected: false, cwd: opts_cwd, asking: Vec::new(), reported: Vec::new() });
     drop(slot);
     // APP_SPEC "Project file": a new worktree of a project with a coool.json gets its setup before the helper's first
     // turn, on a thread so `spawn` answers at once; a failure or a skip reaches the helper as one line above its brief.
@@ -1757,6 +1772,7 @@ fn poll(core: &Core) {
         let Some(h) = hs.get_mut(&id) else { continue };
         h.seq = next;
         for e in evs {
+            track_asks(h, &e);
             match e.kind {
                 ChatEventKind::AssistantMessage { text, parent_tool_id: None, .. } if !text.trim().is_empty() => h.last_text = text,
                 ChatEventKind::TurnEnd { ok, .. } => h.done = Some((ok, h.last_text.clone())),
@@ -1770,6 +1786,23 @@ fn poll(core: &Core) {
             h.done = Some((false, format!("(the helper is no longer running) {}", h.last_text)));
         }
     }
+}
+
+/// Keeps what a helper waits on the person for: a permission request or a question until the chat moves on (any state
+/// but waiting), its turn ends or it exits.
+fn track_asks(h: &mut Helper, e: &coool_core::chat::ChatEvent) {
+    match &e.kind {
+        ChatEventKind::PermissionRequest { request_id, tool, summary, input, .. } => h.asking.push(asks::Ask { id: request_id.clone(), kind: "permission", tool: tool.clone(), summary: summary.clone(), input: input.clone(), questions: Vec::new(), since_ms: e.ts }),
+        ChatEventKind::Question { request_id, questions } => h.asking.push(asks::Ask { id: request_id.clone(), kind: "question", tool: "question".into(), summary: String::new(), input: Value::Null, questions: questions.iter().map(|q| q.question.clone()).collect(), since_ms: e.ts }),
+        ChatEventKind::State { state } if *state != ChatState::WaitingPermission => h.asking.clear(),
+        ChatEventKind::TurnEnd { .. } | ChatEventKind::Exited { .. } | ChatEventKind::Restarted => h.asking.clear(),
+        _ => {}
+    }
+}
+
+/// A helper waiting on the person for a request no `wait` reported yet, for at least the grace.
+fn newly_blocked(h: &Helper, now: u64) -> bool {
+    h.done.is_none() && h.asking.iter().any(|a| now.saturating_sub(a.since_ms) >= NEEDS_YOU_GRACE_MS && !h.reported.contains(&a.id))
 }
 
 fn wait(core: &Arc<Core>, chat: usize, a: &Value) -> Result<Value, String> {
@@ -1794,11 +1827,13 @@ fn wait(core: &Arc<Core>, chat: usize, a: &Value) -> Result<Value, String> {
     let t0 = Instant::now();
     loop {
         poll(core);
-        let all = {
+        let (all, blocked) = {
             let h = st.helpers.lock().unwrap();
-            mine.iter().all(|i| h.get(i).is_some_and(|x| x.done.is_some()))
-        } && lanes.iter().all(|i| st.lanes.is_done(*i));
-        if all || t0.elapsed() >= limit {
+            let now = now_ms();
+            (mine.iter().all(|i| h.get(i).is_some_and(|x| x.done.is_some())), mine.iter().any(|i| h.get(i).is_some_and(|x| newly_blocked(x, now))))
+        };
+        // A helper blocked on the person ends the wait early: the lead tells the person (APP_SPEC "Ladder").
+        if (all && lanes.iter().all(|i| st.lanes.is_done(*i))) || blocked || t0.elapsed() >= limit {
             break;
         }
         std::thread::sleep(Duration::from_millis(500));
@@ -1811,8 +1846,17 @@ fn wait(core: &Arc<Core>, chat: usize, a: &Value) -> Result<Value, String> {
             let Some(x) = h.get_mut(i) else { continue };
             let (state, ok, text) = match &x.done {
                 Some((ok, t)) => ("done", Some(*ok), t.clone()),
+                None if !x.asking.is_empty() => ("needs_you", None, String::new()),
                 None => ("running", None, String::new()),
             };
+            if state == "needs_you" {
+                let now = now_ms();
+                let asks: Vec<Value> = x.asking.iter().map(|a| asks::describe(a, &x.cwd)).collect();
+                let waiting = x.asking.first().map(|a| now.saturating_sub(a.since_ms) / 1000).unwrap_or(0);
+                x.reported.extend(x.asking.iter().map(|a| a.id.clone()));
+                out.push(json!({ "helper": i, "title": x.title, "state": state, "asks": asks, "waiting_s": waiting, "model": x.model, "seconds": x.started.elapsed().as_secs(), "next": NEEDS_YOU_NEXT }));
+                continue;
+            }
             if x.done.is_some() {
                 x.collected = true;
                 finished.push(*i);
@@ -1914,11 +1958,11 @@ mod tests {
     use coool_core::ladder::{Role, Tier};
 
     fn helper(parent: usize) -> Helper {
-        Helper { parent, depth: 1, provider: Provider::Claude, model: "haiku".into(), title: "t".into(), worktree: None, started: Instant::now(), seq: 0, sent: true, last_text: String::new(), done: None, collected: false }
+        Helper { parent, depth: 1, provider: Provider::Claude, model: "haiku".into(), title: "t".into(), worktree: None, started: Instant::now(), seq: 0, sent: true, last_text: String::new(), done: None, collected: false, cwd: "/p".into(), asking: Vec::new(), reported: Vec::new() }
     }
 
     fn opts(tools: bool) -> ChatOptions {
-        ChatOptions { provider: Provider::Claude, cwd: "/p".into(), resume: None, model: Some("sonnet".into()), permission_mode: None, ladder: Some(Ladder { tools, ..Default::default() }), context: None, account: None, fork: None }
+        ChatOptions { provider: Provider::Claude, cwd: "/p".into(), resume: None, model: Some("sonnet".into()), permission_mode: None, ladder: Some(Ladder { tools, ..Default::default() }), context: None, account: None, fork: None, safe_commands: None }
     }
 
     #[test]
@@ -2071,6 +2115,33 @@ mod tests {
         assert!(!st.chats.lock().unwrap().contains_key(&9));
         st.relaunched(4, &ChatOptions { ladder: None, ..opts(true) });
         assert!(st.chats.lock().unwrap()[&4].ladder.tools);
+    }
+
+    #[test]
+    fn a_helper_blocked_on_the_person_ends_a_wait_once_per_request() {
+        use coool_core::chat::ChatEvent;
+        let ev = |ts: u64, kind: ChatEventKind| ChatEvent { seq: 1, ts, kind };
+        let perm = |id: &str| ChatEventKind::PermissionRequest { request_id: id.into(), tool: "Bash".into(), summary: "Bash · rm -rf x".into(), input: json!({"command": "rm -rf x"}), remember: vec![] };
+        let mut h = helper(1);
+        track_asks(&mut h, &ev(1_000, perm("r1")));
+        track_asks(&mut h, &ev(1_000, ChatEventKind::State { state: ChatState::WaitingPermission }));
+        assert!(!newly_blocked(&h, 1_000 + NEEDS_YOU_GRACE_MS - 1), "a quick answer doesn't interrupt the wait");
+        assert!(newly_blocked(&h, 1_000 + NEEDS_YOU_GRACE_MS));
+        // Reported once: the next wait doesn't return for it again.
+        h.reported.push("r1".into());
+        assert!(!newly_blocked(&h, 1_000_000));
+        // Answered (the chat works again), then a new request: that one ends the next wait.
+        track_asks(&mut h, &ev(2_000, ChatEventKind::State { state: ChatState::Working }));
+        assert!(h.asking.is_empty());
+        track_asks(&mut h, &ev(3_000, perm("r2")));
+        assert!(newly_blocked(&h, 3_000 + NEEDS_YOU_GRACE_MS));
+        // A finished helper never needs the person.
+        h.done = Some((true, "ok".into()));
+        assert!(!newly_blocked(&h, 1_000_000));
+        // An auto-allowed request never blocks.
+        let mut h = helper(1);
+        track_asks(&mut h, &ev(1_000, ChatEventKind::AutoAllowed { request_id: "r3".into(), tool: "Bash".into(), command: "cp a b".into(), reason: "copies".into() }));
+        assert!(h.asking.is_empty());
     }
 
     #[test]

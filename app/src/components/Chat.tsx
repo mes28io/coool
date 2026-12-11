@@ -7,7 +7,8 @@ import { AnimatePresence, motion } from "motion/react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { answerPermission, answerQuestion, newChat, restartChat, useRestarting } from "../lib/actions";
 import { restartOffer } from "../lib/restartRules";
-import { type Chat, type ChatItem, chatTitle, useChats } from "../lib/chat";
+import { type Chat, type ChatItem, chatTitle, pendingPermission, pendingQuestion, useChats } from "../lib/chat";
+import { isLadderWait, waitedHelpers, waitLabel } from "../lib/ladderWait";
 import { clockTime, fmtElapsed, folderName, homeShort, shortDetail, stripToolName } from "../lib/format";
 import { permissionWhat, rowText, toolChips, toolRow, type ToolRow } from "../lib/toolNames";
 import { stripJudgeCheck } from "../lib/view3dJudge";
@@ -696,6 +697,8 @@ function ItemView({ item, chat, reaction, onOpenTerminal, onResume }: { item: Ch
       return <Approval item={item} chat={chat} />;
     case "question":
       return <QuestionCard item={item} chat={chat} />;
+    case "auto":
+      return <AutoAllowed item={item} />;
     case "notice":
       if ("rewound" in item) return <RewoundFold item={item as RewoundNotice} chatId={chat.id} />;
       return <Notice item={item} onOpenTerminal={PROVIDER_CAPS[chat.provider].terminal ? onOpenTerminal : undefined} />;
@@ -898,6 +901,8 @@ const ChatSteps = memo(function ChatSteps({ tools, chat, nested, latest }: { too
                       <AgentCard tool={t} chat={chat} kids={nested.get(t.id) ?? []} />
                     ) : isPilotTool(t.name) ? (
                       <PilotRun t={t} chat={chat.id} fresh={fresh} />
+                    ) : isLadderWait(t.name) ? (
+                      <LadderWait t={t} chat={chat} fresh={fresh} />
                     ) : (
                       <ToolStep t={t} cwd={chat.cwd} chat={chat.id} waiting={t.endTs === null && pendingTool === t.name} fresh={fresh} />
                     )}
@@ -981,6 +986,86 @@ function PilotRun({ t, chat, fresh }: { t: Tool; chat: number; fresh?: boolean }
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * A lead's `wait` (APP_SPEC "Ladder": "A helper that needs you"): "Waiting for <helper>", and while a helper it waits
+ * for is blocked on the person, that helper's own approval card (or question) right here, under the step. It is the
+ * helper's request in the helper's chat: answering it here answers it there, and both places update.
+ */
+function LadderWait({ t, chat, fresh }: { t: Tool; chat: Chat; fresh?: boolean }) {
+  const infos = useStore((st) => st.chatInfos);
+  const running = t.endTs === null;
+  const ids = useMemo(() => {
+    const helpers: Record<number, NonNullable<(typeof infos)[number]["helper"]>> = {};
+    for (const c of Object.values(infos)) if (c.helper) helpers[c.id] = c.helper;
+    return waitedHelpers(t.input, chat.id, helpers, running ? null : t.output);
+  }, [infos, t.input, chat.id, running, t.output]);
+  // Only the chats this step waits for: a stable key so unrelated chats' events don't render it again.
+  const helpers = useChats(
+    useShallowList((st) => ids.map((id) => st.chats[id]).filter((c): c is Chat => !!c)),
+  );
+  const asking = running ? helpers.filter((h) => pendingPermission(h) || pendingQuestion(h)) : [];
+  const title = (id: number) => infos[id]?.helper?.title || `helper ${id}`;
+  const label = waitLabel(
+    ids.map(title),
+    asking.map((h) => title(h.id)),
+    running,
+  );
+  const [open, setOpen] = useKept(`tool:${t.key}`, false);
+  const out = t.output;
+  const hasOut = !!out && !running;
+  return (
+    <div data-step-family="ladder-wait" data-needs-you={asking.length > 0 || undefined}>
+      <StepLine name={label} tool={t.name} detail="" active={running} waiting={asking.length > 0} failed={t.ok === false} soft fresh={fresh} stamp={clockTime(t.ts)} since={t.ts} onClick={hasOut ? () => setOpen(!open) : undefined} open={open} />
+      {asking.map((h) => {
+        const p = pendingPermission(h);
+        const q = pendingQuestion(h);
+        return (
+          <div key={h.id} className="mb-1.5 ml-[18px] mt-1" data-helper-ask={h.id}>
+            <div className="mb-1 flex items-center gap-1.5 px-1 text-small text-dim">
+              <ProviderMark provider={h.provider} size={12} />
+              <span className="font-medium text-fg/85">{title(h.id)}</span>
+              <span className="text-faint">· your helper asks, and waits for your answer</span>
+            </div>
+            {p ? <Approval item={p} chat={h} /> : q ? <QuestionCard item={q} chat={h} /> : null}
+          </div>
+        );
+      })}
+      <AnimatePresence initial={false}>
+        {open && hasOut && (
+          <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.2, ease }} className="overflow-hidden">
+            <pre className="selectable mb-1.5 ml-[6px] mt-0.5 max-h-[220px] overflow-auto whitespace-pre-wrap rounded-[8px] border border-hairline bg-[color-mix(in_oklab,var(--dim)_6%,transparent)] px-3 py-2 font-mono text-mono-small leading-[16px] text-dim">{out}</pre>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+/** A store selector returning a list, kept by identity while its items are the same objects. */
+function useShallowList<S, T>(sel: (s: S) => T[]): (s: S) => T[] {
+  const held = useRef<T[]>([]);
+  return (s: S) => {
+    const next = sel(s);
+    const h = held.current;
+    if (h.length === next.length && h.every((x, i) => x === next[i])) return h;
+    held.current = next;
+    return next;
+  };
+}
+
+/** CHAT_SPEC "Harmless file commands": the quiet trail line of a request coool's judge allowed by itself. */
+function AutoAllowed({ item }: { item: Extract<ChatItem, { kind: "auto" }> }) {
+  return (
+    <div className="flex min-w-0 items-center gap-2 px-1 text-small text-dim" data-auto-allowed={item.requestId} title={`${item.command}\n\nAllowed once by coool: ${item.reason}. Turn this off in Settings > General > Approvals.`}>
+      <ICheck size={13} className="shrink-0 text-faint" />
+      <span className="shrink-0 font-medium">coool allowed</span>
+      <span className="min-w-[60px] flex-1 truncate font-mono text-mono-small text-faint">{homeShort(item.command)}</span>
+      <span className="shrink-0 text-faint">·</span>
+      <span className="min-w-0 max-w-[60%] shrink-0 truncate">{item.reason}</span>
     </div>
   );
 }
