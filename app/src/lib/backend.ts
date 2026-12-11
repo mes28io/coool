@@ -168,6 +168,10 @@ export interface Backend extends SettingsBackend, FoldersBackend, HistoryBackend
   onPtyOutput(cb: (c: PtyChunk) => void): Unlisten;
   onPtyExit(cb: (id: number) => void): Unlisten;
   onConfirmQuit(cb: () => void): Unlisten;
+  /** The Edit menu's Undo (⌘Z): the page undoes a settle or snooze itself, or hands it back with `editUndo`. */
+  onMenuUndo?(cb: () => void): Unlisten;
+  /** The native undo (`undo:` up the responder chain), as the Edit menu's predefined Undo does it. */
+  editUndo?(): Promise<void>;
   /** Ask for a plan-usage reading now; the result arrives with a later `sessions` payload. */
   usageRefresh(provider: Provider): Promise<void>;
   /**
@@ -901,6 +905,8 @@ async function tauriBackend(): Promise<Backend> {
       ),
     onPtyExit: (cb) => sub<{ id: number }>("pty-exit", (p) => cb(p.id)),
     onConfirmQuit: (cb) => sub<null>("confirm-quit", () => cb()),
+    onMenuUndo: (cb) => sub<null>("menu-undo", () => cb()),
+    editUndo: () => soft<void>("edit_undo"),
     motionHints: () => soft<MotionHints>("motion_hints").catch(() => null),
     ladderStatus: () => soft<import("./ladder").LadderStatus>("ladder_status").catch(() => null),
     ladderRefresh: (cli) => soft<import("./ladder").LadderStatus>("ladder_refresh", { cli }),

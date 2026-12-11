@@ -2194,9 +2194,36 @@ fn build_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
         .separator()
         .item(&quit)
         .build()?;
-    let edit = SubmenuBuilder::new(app, "Edit").undo().redo().separator().cut().copy().paste().select_all().build()?;
+    // Undo is coool's own item, not the predefined one: a key equivalent in the menu is the menu's before the page
+    // sees it, so with the predefined Undo ⌘Z never reached the page's undo of a settle or snooze (lib/triage.ts). The
+    // page gets `menu-undo` and either undoes that or hands it back (`edit_undo`: the same `undo:` the predefined item
+    // sends, so text fields undo as before).
+    let undo = MenuItemBuilder::with_id("undo", "Undo").accelerator("CmdOrCtrl+Z").build(app)?;
+    let edit = SubmenuBuilder::new(app, "Edit").item(&undo).redo().separator().cut().copy().paste().select_all().build()?;
     let window = SubmenuBuilder::new(app, "Window").minimize().maximize().separator().fullscreen().build()?;
     MenuBuilder::new(app).items(&[&app_menu, &edit, &window]).build()
+}
+
+/// The Edit menu's Undo as the predefined item does it: `undo:` up the key window's responder chain (the focused text
+/// field's undo, in whichever webview has the focus). The page calls it for a ⌘Z it doesn't take itself.
+#[tauri::command]
+fn edit_undo(app: AppHandle) {
+    #[cfg(target_os = "macos")]
+    let _ = app.run_on_main_thread(|| {
+        use objc2::runtime::{AnyClass, AnyObject};
+        use objc2::{msg_send, sel};
+        let Some(cls) = AnyClass::get(c"NSApplication") else { return };
+        // SAFETY: on the main thread; `sharedApplication` returns the live NSApplication, and
+        // `sendAction:to:from:` takes a selector and two (nil) objects and returns a BOOL.
+        unsafe {
+            let ns_app: *mut AnyObject = msg_send![cls, sharedApplication];
+            if !ns_app.is_null() {
+                let _: bool = msg_send![ns_app, sendAction: sel!(undo:), to: std::ptr::null_mut::<AnyObject>(), from: std::ptr::null_mut::<AnyObject>()];
+            }
+        }
+    });
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
 }
 
 /// The menu while the Mac panel takes every key: no key equivalents at all (Cmd+Q, Cmd+H, Cmd+C, Cmd+M, Ctrl+Cmd+F...
@@ -2690,6 +2717,7 @@ pub fn run() {
             device::vm::mac_detach,
             device::vm::mac_input,
             mac_capture,
+            edit_undo,
             device::vm::mac_bind,
             device::vm::mac_network,
             device::gate::device_grants,
@@ -2839,6 +2867,8 @@ pub fn run() {
         .on_menu_event(|app, ev| {
             if ev.id() == "quit" {
                 request_quit(app);
+            } else if ev.id() == "undo" {
+                let _ = app.emit_to("main", "menu-undo", ());
             }
         })
         // A file dragged over a panel's own page (the browser, the 3D view: child webviews, which get the drag instead

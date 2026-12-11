@@ -6,6 +6,7 @@
 import { useEffect, useMemo } from "react";
 import { create } from "zustand";
 import { leaves, useStore } from "../store";
+import { api } from "./backend";
 import { chatNeeds, chatStatus, useChats } from "./chat";
 import { useClock } from "./clock";
 import { showMenu, type MenuEntry } from "./contextMenu";
@@ -383,6 +384,17 @@ export function useTriageKeys() {
       } else void showMenu(snoozeMenu(sub));
     };
     window.addEventListener("keydown", on);
-    return () => window.removeEventListener("keydown", on);
+    // ⌘Z is the Edit menu's (its key equivalent comes before the page): the menu asks the page, which takes it for the
+    // last settle or snooze under the same conditions as the key above, and otherwise hands it back as the native undo
+    // (a text field's, in whichever webview has the focus).
+    const off = api().onMenuUndo?.(() => {
+      const el = document.activeElement as HTMLElement | null;
+      if (document.hasFocus() && useTriage.getState().undo.length && !isTyping(el) && !overlayUp()) undoLast();
+      else void api().editUndo?.();
+    });
+    return () => {
+      window.removeEventListener("keydown", on);
+      off?.();
+    };
   }, []);
 }
