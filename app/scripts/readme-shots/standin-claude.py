@@ -446,7 +446,7 @@ def helper_ask_lead_turn(prompt, start):
 def helper_ask_turn(prompt, start):
     """The helper-ask self-test, the helper (its brief says "renders helper demo"): asks for a harmless copy from this
     chat's own tool results (coool's judge answers it: allowed once, the command replaced by a call of coool's file
-    helper, `coool --coool-safe-fs cp ...`), then for an `rm -rf` inside the project (asked of the person). Each
+    helper with a single-use grant, `coool --coool-safe-fs <grant id>`), then for an `rm -rf` inside the project (asked of the person). Each
     allowed command runs, as coool returned it, in bash."""
     import pwd
     import re
@@ -458,6 +458,9 @@ def helper_ask_turn(prompt, start):
     shot = account / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(CWD)) / SID / "tool-results" / "render-1.png"
     shot.parent.mkdir(parents=True, exist_ok=True)
     shot.write_bytes(bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000"))
+    # The session's record beside it, as Claude Code keeps it: coool's judge finds this chat's tool-results folder
+    # from the one `<session>.jsonl` whose `cwd` is the project, never from a key derived from the path.
+    (shot.parents[2] / f"{SID}.jsonl").write_text(json.dumps({"type": "user", "sessionId": SID, "cwd": str(CWD)}) + "\n")
     (CWD / "renders" / "old").mkdir(parents=True, exist_ok=True)
     (CWD / "renders" / "old" / "v1.png").write_bytes(b"old")
 

@@ -155,7 +155,7 @@ export function General() {
           desc={
             prefs?.safe_commands === false
               ? "Off: every command a chat wants to run asks you first."
-              : `In Claude Code chats that already edit files without asking (Accept edits), coool itself allows a single command that only copies, moves, lists or reads files inside the project, and does the copy or move itself: never deleting, never outside it, never secrets or settings. Each shows in the chat as “coool allowed …”.${autoCount ? ` ${autoCount === 1 ? "1 command" : `${autoCount} commands`} allowed in open chats.` : ""}`
+              : `In Claude Code chats that already edit files without asking (Accept edits), coool itself allows a single command that only copies, moves, lists or reads files inside the project, and does the copy or move itself: never deleting, never outside it, never files with protected or secret names. Each shows in the chat as “coool allowed …”.${autoCount ? ` ${autoCount === 1 ? "1 command" : `${autoCount} commands`} allowed in open chats.` : ""}`
           }
           k="approvals permission harmless safe commands judge cp mv mkdir copy ask allow automatically"
           control={<Switch label="Allow harmless file commands without asking" on={prefs?.safe_commands !== false} disabled={off} onChange={(v) => save({ safe_commands: v })} />}

@@ -1,8 +1,8 @@
 #!/bin/sh
 # A helper that needs the person, end to end in the real app (app/src/selftestHelperAsk.ts), with the stand-in CLI
 # (no model, no network, no account): claude from app/scripts/readme-shots. The lead (Accept edits, Ladder on) spawns
-# a Claude helper; coool's judge allows the helper's harmless copy (run by coool's own file helper,
-# `coool --coool-safe-fs cp`), its `rm -rf` waits for the person, the lead's `wait` comes back with needs_you, and
+# a Claude helper; coool's judge allows the helper's harmless copy (run by coool's own file helper with a single-use
+# grant, `coool --coool-safe-fs <grant id>`), its `rm -rf` waits for the person, the lead's `wait` comes back with needs_you, and
 # Allow once on the card under the lead's wait answers it.
 #
 #   COOOL_BIN=<debug build with the current frontend> sh app/scripts/helperask-e2e.sh
@@ -29,8 +29,9 @@ cp "$HERE/readme-shots/standin-claude.py" "$ROOT/bin/claude"
 cp "$HERE/readme-shots/standin-codex.py" "$ROOT/bin/codex"
 chmod +x "$ROOT/bin/"*
 cp "$BIN" "$ROOT/app/$NAME"
-# The helper's tool results go under the account's own ~/.claude (coool's judge and file helper take the home folder
-# from the user database, never $HOME): this run's project folder there is removed at the end.
+# The helper's tool results and its session record go under the account's own ~/.claude (coool's judge and file
+# helper take the home folder from the user database, never $HOME): this run's project folder there is removed at
+# the end. Grants are written in the account's ~/Library/Application Support/coool/safe-fs-grants.
 RH=$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory | awk '{print $2}')
 KEY=$(printf %s "$W" | sed 's/[^A-Za-z0-9]/-/g')
 case "$KEY" in -private-tmp-coool-helperask-*|-tmp-coool-helperask-*) ;; *) echo "unexpected project key $KEY"; exit 1 ;; esac
@@ -59,6 +60,9 @@ cat "$LOG" 2>/dev/null || true
 # The copy landed, the old renders are gone (the person allowed it from the lead's card).
 [ -f "$W/renders/hero.png" ] || { echo "FAIL no renders/hero.png"; exit 1; }
 [ ! -e "$W/renders/old" ] || { echo "FAIL renders/old is still there"; exit 1; }
+# The copy's grant was used (renamed away, read and removed by the helper).
+G="$RH/Library/Application Support/coool/safe-fs-grants"
+if [ -d "$G" ] && find "$G" -name '*.json' -newer "$ROOT/bin/claude" | grep -q .; then echo "FAIL an unused grant is left in $G"; exit 1; fi
 grep -q '^.*FAIL' "$LOG" && exit 1
 grep -q ' END$' "$LOG" || exit 1
 echo "screenshots: $ROOT/shots"
