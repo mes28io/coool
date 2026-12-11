@@ -183,6 +183,7 @@ pub fn begin(selftest: Option<&SelfTest>) -> Arc<Life> {
     let _ = LIFE.set(life.clone());
     install_panic_hook();
     install_backtrace_signal();
+    install_quit_signals(life.clone());
     life
 }
 
@@ -388,6 +389,74 @@ fn install_panic_hook() {
     }));
 }
 
+// ---------------------------------------------------------------- SIGTERM, SIGINT, SIGHUP: a clean quit
+
+/// Whether a signal that ends the app is a plain quit (`kill <pid>`, Ctrl-C, the terminal closing): it is, so the
+/// running marker goes and no relaunch or notice follows. SIGKILL can't be caught, and a crash (SEGV, ABRT, …) stays
+/// unclean.
+pub fn signal_is_clean_quit(sig: i32) -> bool {
+    matches!(sig, libc::SIGTERM | libc::SIGINT | libc::SIGHUP)
+}
+
+static QUIT_PIPE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+static APP: OnceLock<AppHandle> = OnceLock::new();
+
+/// Only a `write` of one byte to the self-pipe: async-signal-safe. A thread does the real work.
+extern "C" fn on_quit_signal(sig: libc::c_int) {
+    let fd = QUIT_PIPE.load(Ordering::Relaxed);
+    if fd >= 0 {
+        let b = sig as u8;
+        // SAFETY: write(2) is async-signal-safe; `b` lives through the call.
+        unsafe { libc::write(fd, &b as *const u8 as *const libc::c_void, 1) };
+    }
+}
+
+fn install_quit_signals(life: Arc<Life>) {
+    let mut fds = [0; 2];
+    // SAFETY: a plain pipe for the handler to write to and the thread to read from.
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return;
+    }
+    QUIT_PIPE.store(fds[1], Ordering::Relaxed);
+    let rd = fds[0];
+    let spawned = std::thread::Builder::new().name("coool-quit-signal".into()).spawn(move || {
+        let mut b = 0u8;
+        loop {
+            // SAFETY: reads one byte into `b`.
+            let n = unsafe { libc::read(rd, &mut b as *mut u8 as *mut libc::c_void, 1) };
+            if n == 1 {
+                break;
+            }
+            if n < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                return;
+            }
+        }
+        // The same clean-exit step as RunEvent::Exit (the marker goes first), then the app ends the usual way; a
+        // main thread that is stuck can't, so the process ends after a moment anyway.
+        life.dir.crumb(life.pid, "signal-quit", &format!("signal {b}"));
+        life.quit();
+        if let Some(app) = APP.get() {
+            app.exit(0);
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        // SAFETY: ends this process; the marker is already gone, so this is a clean end.
+        unsafe { libc::_exit(0) };
+    });
+    if spawned.is_err() {
+        return;
+    }
+    for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP].into_iter().filter(|s| signal_is_clean_quit(*s)) {
+        // SAFETY: installs a handler that only writes to the pipe.
+        unsafe {
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = on_quit_signal as *const () as usize;
+            sa.sa_flags = libc::SA_RESTART;
+            libc::sigemptyset(&mut sa.sa_mask);
+            libc::sigaction(sig, &sa, std::ptr::null_mut());
+        }
+    }
+}
+
 // ---------------------------------------------------------------- the main thread's stack, from the watchdog
 
 static FRAMES: Mutex<()> = Mutex::new(());
@@ -395,12 +464,16 @@ static mut STACK: [*mut libc::c_void; 128] = [std::ptr::null_mut(); 128];
 static STACK_LEN: AtomicUsize = AtomicUsize::new(0);
 static STACK_DONE: AtomicBool = AtomicBool::new(false);
 
+/// Async-signal-safe: `backtrace` into the preallocated buffer, two atomic stores. No allocation, no locks, no
+/// formatting (the watchdog thread symbolises and formats). errno is kept, so an interrupted call sees its own.
 extern "C" fn on_backtrace_signal(_: libc::c_int) {
     // SAFETY: only the main thread runs this (the watchdog signals it alone, under FRAMES), into a buffer nothing
-    // else touches until STACK_DONE is set. `backtrace` walks frame pointers and is safe enough in a handler here.
+    // else touches until STACK_DONE is set. `backtrace` was run once at install, so its lazy setup is done.
     unsafe {
+        let saved = *libc::__error();
         let n = libc::backtrace(std::ptr::addr_of_mut!(STACK) as *mut *mut libc::c_void, 128);
         STACK_LEN.store(n.max(0) as usize, Ordering::SeqCst);
+        *libc::__error() = saved;
     }
     STACK_DONE.store(true, Ordering::SeqCst);
 }
@@ -410,9 +483,13 @@ fn install_backtrace_signal() {
     unsafe {
         let mut sa: libc::sigaction = std::mem::zeroed();
         sa.sa_sigaction = on_backtrace_signal as *const () as usize;
+        // SA_RESTART: interrupted system calls resume (read, write, wait, …) instead of failing with EINTR.
         sa.sa_flags = libc::SA_RESTART;
         libc::sigemptyset(&mut sa.sa_mask);
         libc::sigaction(libc::SIGUSR2, &sa, std::ptr::null_mut());
+        // Warm up `backtrace` here, so its first-call setup (which may allocate) never runs inside the handler.
+        let mut warm = [std::ptr::null_mut::<libc::c_void>(); 4];
+        libc::backtrace(warm.as_mut_ptr(), 4);
     }
 }
 
@@ -478,12 +555,15 @@ fn sample_main(pid: u32, dir: &Dir) -> Option<String> {
 /// Starts the watchdog thread (in setup, once the app exists).
 pub fn spawn_watchdog(app: AppHandle, core: Arc<Core>) {
     let Some(life) = LIFE.get().cloned() else { return };
+    let _ = APP.set(app.clone());
     life.main_beat.store(life.ms(), Ordering::Relaxed);
     let _ = std::thread::Builder::new().name("coool-watchdog".into()).spawn(move || watchdog(app, core, life));
 }
 
 fn watchdog(app: AppHandle, core: Arc<Core>, life: Arc<Life>) {
     let mut hang: Option<PathBuf> = None;
+    // The last good ping before the main thread stalled (the beat doesn't move while it is stuck).
+    let mut hang_from: u64 = 0;
     let mut page_hang = false;
     let mut reloaded_at: Option<u64> = None;
     let mut killed_page = false;
@@ -510,6 +590,7 @@ fn watchdog(app: AppHandle, core: Arc<Core>, life: Arc<Life>) {
         }
         if main_age >= HANG_AFTER.as_millis() as u64 {
             if hang.is_none() {
+                hang_from = life.main_beat.load(Ordering::Relaxed);
                 hang = record_main_hang(&life, main_age / 1000);
             }
             if main_age >= END_AFTER.as_millis() as u64 && may_end(&life, &core) {
@@ -523,7 +604,8 @@ fn watchdog(app: AppHandle, core: Arc<Core>, life: Arc<Life>) {
             continue;
         }
         if let Some(p) = hang.take() {
-            let secs = main_age.max(HANG_AFTER.as_millis() as u64) / 1000;
+            // From the last good ping to the first good one after it.
+            let secs = hang_secs(hang_from, life.main_beat.load(Ordering::Relaxed));
             life.dir.mark_recovered(&p, secs);
             life.dir.crumb(life.pid, "hang-recovered", "main thread");
         }
@@ -563,6 +645,11 @@ fn watchdog(app: AppHandle, core: Arc<Core>, life: Arc<Life>) {
             kill_web_process(&app);
         }
     }
+}
+
+/// How long the main thread was silent: the last good ping before, the first good ping after (seconds, rounded).
+fn hang_secs(last_good_ms: u64, first_good_after_ms: u64) -> u64 {
+    (first_good_after_ms.saturating_sub(last_good_ms) + 500) / 1000
 }
 
 fn record_main_hang(life: &Arc<Life>, secs: u64) -> Option<PathBuf> {
@@ -697,4 +784,25 @@ pub fn life_selftest_info() -> serde_json::Value {
         "relaunches": l.dir.read_relaunches(),
         "deferred": l.deferred.lock().unwrap_or_else(|e| e.into_inner()).len(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_termination_signals_are_a_clean_quit() {
+        for s in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            assert!(signal_is_clean_quit(s));
+        }
+        for s in [libc::SIGKILL, libc::SIGSEGV, libc::SIGABRT, libc::SIGBUS, libc::SIGUSR2] {
+            assert!(!signal_is_clean_quit(s));
+        }
+    }
+
+    #[test]
+    fn a_hang_lasts_from_the_last_good_ping_to_the_first_one_after() {
+        assert_eq!(hang_secs(1_000, 31_200), 30);
+        assert_eq!(hang_secs(5_000, 4_000), 0);
+    }
 }
