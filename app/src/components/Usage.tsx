@@ -10,7 +10,7 @@ import { ago } from "../lib/format";
 import type { PlanUsage, Provider, ResetOutcome, UsageWindow } from "../lib/types";
 import { useStore } from "../store";
 import { ICheck, IExternal, IRefresh } from "./icons";
-import { Button, cx, IconButton, ProviderMark } from "./primitives";
+import { Button, cx, ExtraMark, IconButton, ProviderMark } from "./primitives";
 
 /** Meter colour: neutral below 75%, yellow from 75%, red from 90% or when the CLI says critical/limited. */
 export function usageTone(w: Pick<UsageWindow, "used_percent" | "severity">): "neutral" | "warn" | "bad" {
@@ -405,17 +405,20 @@ function ExtraPlanBlock({ r, bare, framed }: { r: PlanRow; bare?: boolean; frame
       .finally(() => extraBusy.delete(r.cli));
   };
   const note = st.state === "checking" ? "Checking…" : st.state === "error" ? st.text : r.checkedMs ? `Updated ${ago(r.checkedMs, now)}` : null;
-  return (
-    <section data-usage-provider={r.cli} className={cx(!bare && !framed && "px-3 py-2.5", framed && "rounded-[12px] border border-line bg-raised px-3 py-2.5")}>
+  const card = (
+    <section data-usage-provider={r.cli} className={cx(!bare && "px-3 py-2.5")}>
       <div className="flex h-[28px] items-center gap-2">
+        <ExtraMark cli={r.cli} size={15} />
         <span className="text-base font-medium text-fg">{r.name}</span>
         <span className="min-w-0 truncate text-small text-dim">{r.plan}</span>
-        <span className={cx("ml-auto shrink-0 text-small", r.state === "ready" ? "text-faint" : "text-dim")} data-usage-extra-state={r.state}>
-          {r.state === "ready" ? "Signed in" : STATE_WORD[r.state]}
+        <span className="ml-auto flex shrink-0 items-center gap-1">
+          <span className={cx("text-small", r.state === "ready" ? "text-faint" : "text-dim")} data-usage-extra-state={r.state}>
+            {r.state === "ready" ? "Signed in" : STATE_WORD[r.state]}
+          </span>
+          <IconButton title={`Refresh ${r.name} usage`} onClick={refresh} className="-mr-1 text-faint">
+            <IRefresh size={16} className={cx(busy && "spin")} />
+          </IconButton>
         </span>
-        <IconButton title={`Refresh ${r.name} usage`} onClick={refresh} className="-mr-1 text-faint">
-          <IRefresh size={16} className={cx(busy && "spin")} />
-        </IconButton>
       </div>
       {r.use.kind === "windows" ? (
         r.use.windows.map((w) => <UsageRow key={w.id} w={w} now={now} />)
@@ -432,6 +435,8 @@ function ExtraPlanBlock({ r, bare, framed }: { r: PlanRow; bare?: boolean; frame
       {note && <div className="pt-2 text-small text-faint">{note}</div>}
     </section>
   );
+  // Framed (Settings): the same frame and inset as the Claude and Codex cards (settings/Other.tsx).
+  return framed ? <div className="rounded-[12px] border border-line bg-raised px-1.5 py-0.5">{card}</div> : card;
 }
 
 /** Both providers, Claude first, with hairline dividers; then the helper-only plans that are installed. */
