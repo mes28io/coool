@@ -1,0 +1,748 @@
+//! The ACP backend against the protocol samples captured from the installed CLIs (acp/fixtures), a stand-in agent
+//! over real pipes (app/scripts/standin-acp.py), and (ignored) the real `opencode acp` and `agy acp`.
+
+use super::*;
+use std::collections::HashMap;
+
+fn opts(cwd: &str) -> ChatOptions {
+    ChatOptions { provider: Provider::Codex, cwd: cwd.into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: None, fork: None }
+}
+
+/// Replays a captured exchange (`>> ` lines coool's side wrote, `<< ` lines the agent wrote) through the backend.
+/// The agent's lines go to `on_line`; the client's prompts, cancels and model/mode changes become the matching API
+/// calls; the agent's answers are renumbered to the requests the backend itself made (by method), and answers to
+/// requests the backend never makes (`session/list`) are dropped. Returns the events and every line written.
+fn replay(b: &mut Acp, fixture: &str) -> (Vec<ChatEventKind>, Vec<Value>) {
+    let mut o = Out::default();
+    b.start(&mut o);
+    let mut sample_req: HashMap<String, String> = HashMap::new();
+    let mut seen = 0usize;
+    let mut outstanding: Vec<(u64, String)> = Vec::new();
+    let sync = |o: &Out, seen: &mut usize, outstanding: &mut Vec<(u64, String)>| {
+        for w in &o.writes[*seen..] {
+            let v: Value = serde_json::from_str(w).unwrap();
+            if let (Some(id), Some(m)) = (v["id"].as_u64(), v["method"].as_str()) {
+                outstanding.push((id, m.to_string()));
+            }
+        }
+        *seen = o.writes.len();
+    };
+    sync(&o, &mut seen, &mut outstanding);
+    for line in fixture.lines().filter(|l| l.len() > 3) {
+        let (dir, body) = line.split_at(3);
+        let v: Value = serde_json::from_str(body).unwrap();
+        if dir == ">> " {
+            if let (Some(m), false) = (v["method"].as_str(), v["id"].is_null()) {
+                sample_req.insert(v["id"].to_string(), m.to_string());
+            }
+            let p = &v["params"];
+            match v["method"].as_str() {
+                Some("session/prompt") => {
+                    let text = p["prompt"][0]["text"].as_str().unwrap();
+                    b.send(text, &[], &mut o).unwrap();
+                }
+                Some("session/cancel") => b.interrupt(&mut o).unwrap(),
+                Some("session/set_model") => b.set_model(p["modelId"].as_str().unwrap(), &mut o).unwrap(),
+                Some("session/set_mode") => b.set_permission_mode(p["modeId"].as_str().unwrap(), &mut o).unwrap(),
+                _ => {}
+            }
+        } else {
+            let is_response = v.get("method").is_none() && !v["id"].is_null();
+            if is_response {
+                let Some(method) = sample_req.get(&v["id"].to_string()) else { continue };
+                let Some(i) = outstanding.iter().position(|(_, m)| m == method) else { continue };
+                let (id, _) = outstanding.remove(i);
+                let mut v = v.clone();
+                v["id"] = json!(id);
+                b.on_line(&v.to_string(), &mut o);
+            } else {
+                b.on_line(body, &mut o);
+            }
+        }
+        sync(&o, &mut seen, &mut outstanding);
+    }
+    (o.events, o.writes.iter().map(|w| serde_json::from_str(w).unwrap()).collect())
+}
+
+fn notices(evs: &[ChatEventKind]) -> Vec<(NoticeLevel, String)> {
+    evs.iter().filter_map(|e| if let ChatEventKind::Notice { level, text, .. } = e { Some((*level, text.clone())) } else { None }).collect()
+}
+
+fn tool_starts(evs: &[ChatEventKind]) -> Vec<(String, String, Value)> {
+    evs.iter().filter_map(|e| if let ChatEventKind::ToolStart { name, summary, input, .. } = e { Some((name.clone(), summary.clone(), input.clone())) } else { None }).collect()
+}
+
+fn tool_ends(evs: &[ChatEventKind]) -> Vec<(bool, String)> {
+    evs.iter().filter_map(|e| if let ChatEventKind::ToolEnd { ok, output, .. } = e { Some((*ok, output.clone())) } else { None }).collect()
+}
+
+fn turn_ends(evs: &[ChatEventKind]) -> Vec<bool> {
+    evs.iter().filter_map(|e| if let ChatEventKind::TurnEnd { ok, .. } = e { Some(*ok) } else { None }).collect()
+}
+
+fn last_ready(evs: &[ChatEventKind]) -> (String, String, String, Vec<ModelOption>, Option<u64>) {
+    evs.iter()
+        .rev()
+        .find_map(|e| if let ChatEventKind::Ready { session_id, model, permission_mode, models, context_window, .. } = e { Some((session_id.clone(), model.clone(), permission_mode.clone(), models.clone(), *context_window)) } else { None })
+        .expect("a ready event")
+}
+
+fn texts(evs: &[ChatEventKind]) -> (String, Vec<String>) {
+    let deltas: String = evs.iter().filter_map(|e| if let ChatEventKind::TextDelta { text, .. } = e { Some(text.as_str()) } else { None }).collect();
+    let msgs = evs.iter().filter_map(|e| if let ChatEventKind::AssistantMessage { text, .. } = e { Some(text.clone()) } else { None }).collect();
+    (deltas, msgs)
+}
+
+fn answers(writes: &[Value]) -> Vec<Value> {
+    writes.iter().filter(|w| w.get("method").is_none() && w.get("result").is_some()).cloned().collect()
+}
+
+#[test]
+fn handshake_declares_no_fs_or_terminal() {
+    let mut b = Acp::new(Flavor::OpenCode, &opts("/private/tmp/cp-oc"), &[]);
+    let mut o = Out::default();
+    b.start(&mut o);
+    let v: Value = serde_json::from_str(&o.writes[0]).unwrap();
+    assert_eq!(v["method"], "initialize");
+    let caps = &v["params"]["clientCapabilities"];
+    assert_eq!((caps["terminal"].as_bool(), caps["fs"]["readTextFile"].as_bool(), caps["fs"]["writeTextFile"].as_bool()), (Some(false), Some(false), Some(false)));
+    assert!(caps["elicitation"]["form"].is_object());
+}
+
+/// OpenCode: a turn with a shell call (allowed by OpenCode's own config in that probe), text, usage and cost.
+#[test]
+fn fixture_opencode_turn() {
+    let mut b = Acp::new(Flavor::OpenCode, &opts("/private/tmp/cp-oc"), &[]);
+    let (evs, writes) = replay(&mut b, include_str!("fixtures/opencode-acp-turn.jsonl"));
+    assert_eq!(writes[1]["method"], "session/new");
+    assert_eq!(writes[1]["params"]["cwd"], "/private/tmp/cp-oc");
+    let first = evs.iter().find_map(|e| if let ChatEventKind::Ready { session_id, model, .. } = e { Some((session_id.clone(), model.clone())) } else { None }).unwrap();
+    assert_eq!(first, ("ses_d9ba88ec8ffee4kPLweqjr0BV3".to_string(), "opencode/big-pickle".to_string()), "the session id as soon as known");
+    let (sid, model, mode, models, window) = last_ready(&evs);
+    assert_eq!((sid.as_str(), model.as_str(), mode.as_str()), ("ses_d9ba88ec8ffee4kPLweqjr0BV3", "opencode-go/deepseek-v4.1-flash", "build"));
+    assert_eq!(models.len(), 3, "the sample's placeholder entry is skipped");
+    assert_eq!(window, Some(1_000_000));
+    // The pending call (no command yet) is shown once it runs, with its command.
+    let starts = tool_starts(&evs);
+    assert_eq!(starts.len(), 1);
+    assert_eq!((starts[0].0.as_str(), starts[0].1.as_str(), starts[0].2["command"].as_str()), ("Bash", "Bash · ls", Some("ls")));
+    assert_eq!(tool_ends(&evs), vec![(true, "note.txt\n".to_string())]);
+    assert_eq!(texts(&evs), ("Done".to_string(), vec!["Done".to_string()]));
+    assert_eq!(turn_ends(&evs), vec![true]);
+    let u = evs.iter().rev().find_map(|e| if let ChatEventKind::Usage { tokens, .. } = e { Some(tokens.clone()) } else { None }).unwrap();
+    assert_eq!((u.input, u.cached, u.output, u.context), (107, 11264, 3, 11371));
+    let cost = evs.iter().find_map(|e| if let ChatEventKind::Cost { usd } = e { Some(*usd) } else { None }).unwrap();
+    assert!((cost - 0.001508868).abs() < 1e-9);
+    assert!(evs.iter().any(|e| matches!(e, ChatEventKind::Commands { commands } if commands.iter().any(|c| c.name == "artifact-emulator"))));
+    let last_state = evs.iter().rev().find_map(|e| if let ChatEventKind::State { state } = e { Some(*state) } else { None });
+    assert_eq!(last_state, Some(ChatState::Idle));
+}
+
+/// OpenCode asks before `ls .`: coool's policy refuses it (`reject`), says so in a quiet line, and the call ends failed.
+#[test]
+fn fixture_opencode_permission_refused_by_policy() {
+    let mut b = Acp::new(Flavor::OpenCode, &opts("/private/tmp/cp-oc"), &[]);
+    let (evs, writes) = replay(&mut b, include_str!("fixtures/opencode-acp-permission.jsonl"));
+    let a = answers(&writes);
+    assert_eq!(a, vec![json!({"jsonrpc": "2.0", "id": 0, "result": {"outcome": {"outcome": "selected", "optionId": "reject"}}})]);
+    assert!(!evs.iter().any(|e| matches!(e, ChatEventKind::PermissionRequest { .. })), "the person is never asked");
+    assert_eq!(notices(&evs), vec![(NoticeLevel::Warn, "coool refused a command (`ls .`): Commands run through coool's `run` tool.".to_string())]);
+    let starts = tool_starts(&evs);
+    assert_eq!(starts.len(), 1, "{starts:?}");
+    assert_eq!(starts[0].2["command"], "ls .");
+    assert_eq!(tool_ends(&evs), vec![(false, "The user rejected permission to use this specific tool call.".to_string())]);
+    assert_eq!(turn_ends(&evs), vec![true]);
+}
+
+/// OpenCode: `session/load` replays the conversation (shown as finished messages, no deltas), then plan mode, a
+/// streamed turn with thinking, and a cancel.
+#[test]
+fn fixture_opencode_load_and_cancel() {
+    let mut o = opts("/private/tmp/cp-oc");
+    o.resume = Some("ses_d9ba88ec8ffee4kPLweqjr0BV3".into());
+    let mut b = Acp::new(Flavor::OpenCode, &o, &[]);
+    let (evs, writes) = replay(&mut b, include_str!("fixtures/opencode-acp-list-load-cancel.jsonl"));
+    assert_eq!(writes[1]["method"], "session/load");
+    assert_eq!(writes[1]["params"]["sessionId"], "ses_d9ba88ec8ffee4kPLweqjr0BV3");
+    // History, before the first ready.
+    let ready_at = evs.iter().position(|e| matches!(e, ChatEventKind::Ready { .. })).unwrap();
+    let hist = &evs[..ready_at];
+    let users: Vec<&str> = hist.iter().filter_map(|e| if let ChatEventKind::UserMessage { text, .. } = e { Some(text.as_str()) } else { None }).collect();
+    assert_eq!(users, ["Use the bash tool to run: ls . Then say done in one word."]);
+    assert_eq!(tool_starts(hist).len(), 1);
+    assert_eq!(tool_ends(hist), vec![(true, "note.txt\n".to_string())]);
+    assert_eq!(texts(hist), (String::new(), vec!["Done".to_string()]));
+    assert!(!hist.iter().any(|e| matches!(e, ChatEventKind::State { .. } | ChatEventKind::TurnEnd { .. })));
+    // The live turn.
+    let (_, model, mode, _, _) = last_ready(&evs);
+    assert_eq!((model.as_str(), mode.as_str()), ("opencode-go/deepseek-v4.1-flash", "plan"));
+    let live = &evs[ready_at..];
+    assert!(live.iter().any(|e| matches!(e, ChatEventKind::ThinkingDelta { text, .. } if text == "The")));
+    let (deltas, msgs) = texts(live);
+    assert!(deltas.starts_with("1 2 3 4 5") && msgs == vec![deltas.clone()], "{deltas:?} {msgs:?}");
+    assert!(writes.iter().any(|w| w["method"] == "session/cancel" && w["params"]["sessionId"] == "ses_d9ba88ec8ffee4kPLweqjr0BV3"));
+    assert_eq!(turn_ends(live), vec![false]);
+    assert!(notices(live).is_empty(), "a cancel is no error: {:?}", notices(live));
+    // The cost of the earlier turns (reported by the load's usage) is not this turn's.
+    assert!(!live.iter().any(|e| matches!(e, ChatEventKind::Cost { .. })));
+}
+
+/// agy asks before `run_command`: refused by policy with its own option id (`deny`) and its string request id.
+#[test]
+fn fixture_agy_permission_refused_by_policy() {
+    let mut b = Acp::new(Flavor::Antigravity, &opts("/private/tmp/cp-agy"), &[]);
+    let (evs, writes) = replay(&mut b, include_str!("fixtures/agy-acp-permission.jsonl"));
+    assert_eq!(answers(&writes), vec![json!({"jsonrpc": "2.0", "id": "1", "result": {"outcome": {"outcome": "selected", "optionId": "deny"}}})]);
+    let (sid, model, mode, models, window) = last_ready(&evs);
+    assert_eq!((sid.as_str(), model.as_str(), mode.as_str()), ("1b8f1a30-d93c-4fdd-9845-eb649e94be07", "gemini-4-neon-high", "default"));
+    assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-4-neon-medium"]);
+    assert_eq!(window, Some(1_048_576));
+    let starts = tool_starts(&evs);
+    assert_eq!((starts.len(), starts[0].0.as_str(), starts[0].2["command"].as_str()), (1, "Bash", Some("ls .")));
+    let ends = tool_ends(&evs);
+    assert_eq!(ends.len(), 1);
+    assert!(!ends[0].0 && ends[0].1.starts_with("permission check failed"));
+    assert_eq!(notices(&evs), vec![(NoticeLevel::Warn, "coool refused a command (`ls .`): Commands run through coool's `run` tool.".to_string())]);
+    assert_eq!(turn_ends(&evs), vec![true]);
+    let u = evs.iter().rev().find_map(|e| if let ChatEventKind::Usage { tokens, .. } = e { Some(tokens.clone()) } else { None }).unwrap();
+    assert_eq!((u.input, u.output), (9385, 111 + 71));
+    assert!(!evs.iter().any(|e| matches!(e, ChatEventKind::Cost { .. })), "agy reports no cost");
+}
+
+/// The same with the model set first: agy's `config_option_update` (base model) doesn't replace the chat's model id.
+#[test]
+fn fixture_agy_settings_and_permission() {
+    let mut b = Acp::new(Flavor::Antigravity, &opts("/private/tmp/cp-agy"), &[]);
+    let (evs, writes) = replay(&mut b, include_str!("fixtures/agy-acp-settings-deny-ignored.jsonl"));
+    assert!(writes.iter().any(|w| w["method"] == "session/set_model" && w["params"]["modelId"] == "gemini-4-hydrogen-low"));
+    assert_eq!(last_ready(&evs).1, "gemini-4-hydrogen-low");
+    assert_eq!(answers(&writes).len(), 1);
+    assert_eq!(answers(&writes)[0]["result"]["outcome"]["optionId"], "deny");
+}
+
+/// agy: load with replay (no message ids), plan mode, a model switch, a plan-mode `write_file`, then a cancel.
+#[test]
+fn fixture_agy_load_and_cancel() {
+    let mut o = opts("/private/tmp/cp-agy");
+    o.resume = Some("1b8f1a30-d93c-4fdd-9845-eb649e94be07".into());
+    let mut b = Acp::new(Flavor::Antigravity, &o, &[]);
+    let (evs, writes) = replay(&mut b, include_str!("fixtures/agy-acp-list-load-cancel.jsonl"));
+    let ready_at = evs.iter().position(|e| matches!(e, ChatEventKind::Ready { .. })).unwrap();
+    let hist = &evs[..ready_at];
+    assert!(hist.iter().any(|e| matches!(e, ChatEventKind::UserMessage { text, .. } if text.starts_with("Use your run_command"))));
+    assert_eq!(tool_ends(hist).len(), 1);
+    let (_, model, mode, _, _) = last_ready(&evs);
+    assert_eq!((model.as_str(), mode.as_str()), ("gemini-4-hydrogen-low", "plan"));
+    let live = &evs[ready_at..];
+    let starts = tool_starts(live);
+    assert_eq!(starts.len(), 1);
+    assert_eq!((starts[0].0.as_str(), starts[0].2["file_path"].as_str().map(|p| p.ends_with("implementation_plan.md"))), ("Write", Some(true)), "{starts:?}");
+    // agy wrote its plan artifact to its own folder without asking (no permission request in the sample).
+    assert_eq!(tool_ends(live).len(), 1);
+    assert!(tool_ends(live)[0].0);
+    assert!(writes.iter().any(|w| w["method"] == "session/cancel"));
+    assert_eq!(turn_ends(live), vec![false]);
+}
+
+fn opened(flavor: Flavor, cwd: &str) -> (Acp, Out) {
+    let mut b = Acp::new(flavor, &opts(cwd), &[]);
+    let mut o = Out::default();
+    b.start(&mut o);
+    b.on_line(r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"x","version":"9.9"}}}"#, &mut o);
+    b.on_line(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1","modes":{"currentModeId":"default","availableModes":[]}}}"#, &mut o);
+    (b, o)
+}
+
+#[test]
+fn prompts_wait_for_the_session_and_for_the_turn() {
+    let mut b = Acp::new(Flavor::OpenCode, &ChatOptions { model: Some("m/x".into()), permission_mode: Some("plan".into()), ..opts("/tmp") }, &[]);
+    let mut o = Out::default();
+    b.start(&mut o);
+    b.send("one", &[], &mut o).unwrap();
+    assert_eq!(o.writes.len(), 1, "only initialize so far");
+    b.on_line(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#, &mut o);
+    b.on_line(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}"#, &mut o);
+    let w: Vec<Value> = o.writes.iter().map(|w| serde_json::from_str(w).unwrap()).collect();
+    assert_eq!(w.iter().map(|v| v["method"].as_str().unwrap_or("")).collect::<Vec<_>>(), ["initialize", "session/new", "session/set_model", "session/set_mode"]);
+    // The model and mode first; then the prompt.
+    b.on_line(r#"{"jsonrpc":"2.0","id":3,"result":{}}"#, &mut o);
+    assert_eq!(o.writes.len(), 4);
+    b.on_line(r#"{"jsonrpc":"2.0","id":4,"result":{}}"#, &mut o);
+    let last: Value = serde_json::from_str(o.writes.last().unwrap()).unwrap();
+    assert_eq!((last["method"].as_str(), last["params"]["prompt"][0]["text"].as_str()), (Some("session/prompt"), Some("one")));
+    // A prompt mid-turn waits for the turn's end.
+    b.send("two", &[], &mut o).unwrap();
+    assert_eq!(o.writes.len(), 5);
+    b.on_line(r#"{"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}"#, &mut o);
+    let last: Value = serde_json::from_str(o.writes.last().unwrap()).unwrap();
+    assert_eq!(last["params"]["prompt"][0]["text"], "two");
+    assert_eq!(b.state(), ChatState::Working);
+}
+
+#[test]
+fn stop_reasons_and_errors_end_the_turn() {
+    for (line, ok, warn) in [
+        (r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"max_tokens"}}"#, false, Some("output token limit")),
+        (r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"refusal"}}"#, false, Some("refused")),
+        (r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"max_turn_requests"}}"#, false, Some("limit of model requests")),
+        (r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}"#, false, None),
+        (r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#, true, None),
+    ] {
+        let (mut b, _) = opened(Flavor::Antigravity, "/tmp");
+        let mut o = Out::default();
+        b.send("hi", &[], &mut o).unwrap();
+        b.on_line(line, &mut o);
+        assert_eq!(turn_ends(&o.events), vec![ok], "{line}");
+        let n = notices(&o.events);
+        match warn {
+            Some(w) => assert!(n.len() == 1 && n[0].0 == NoticeLevel::Warn && n[0].1.contains(w), "{n:?}"),
+            None => assert!(n.is_empty(), "{n:?}"),
+        }
+    }
+    // An error answer: the CLI's message (with OpenCode's detail), and the turn ends.
+    let (mut b, _) = opened(Flavor::OpenCode, "/tmp");
+    let mut o = Out::default();
+    b.send("hi", &[], &mut o).unwrap();
+    b.on_line(r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"Internal error","data":{"message":"Model not found: x/y"}}}"#, &mut o);
+    assert_eq!(notices(&o.events), vec![(NoticeLevel::Error, "Internal error: Model not found: x/y".to_string())]);
+    assert_eq!((turn_ends(&o.events), b.state()), (vec![false], ChatState::Idle));
+}
+
+#[test]
+fn open_failures() {
+    // session/load of a session the agent doesn't have.
+    let mut b = Acp::new(Flavor::OpenCode, &ChatOptions { resume: Some("ses_gone".into()), ..opts("/tmp") }, &[]);
+    let mut o = Out::default();
+    b.start(&mut o);
+    b.send("held", &[], &mut o).unwrap();
+    b.on_line(r#"{"jsonrpc":"2.0","id":1,"result":{"agentInfo":{"version":"1.17.18"}}}"#, &mut o);
+    b.on_line(r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32002,"message":"Session not found: ses_gone"}}"#, &mut o);
+    let f = o.events.iter().find_map(|e| if let ChatEventKind::OpenFailed { error, reason, cli_version, resumed, unsent } = e { Some((error.clone(), *reason, cli_version.clone(), *resumed, unsent.len())) } else { None }).unwrap();
+    assert_eq!(f, ("Session not found: ses_gone".to_string(), OpenFailure::NotFound, Some("1.17.18".to_string()), true, 1));
+    assert!(o.close);
+    assert!(b.send("again", &[], &mut o).is_err());
+    // Gone before any session: the prompts held say so.
+    let mut b = Acp::new(Flavor::Antigravity, &opts("/tmp"), &[]);
+    let mut o = Out::default();
+    b.start(&mut o);
+    b.send("held", &[], &mut o).unwrap();
+    b.on_exit(&mut o);
+    assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::OpenFailed { reason: OpenFailure::Exited, unsent, .. } if unsent.len() == 1)));
+    // An auth error points at the terminal.
+    let mut b = Acp::new(Flavor::Antigravity, &opts("/tmp"), &[]);
+    let mut o = Out::default();
+    b.start(&mut o);
+    b.on_line(r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Authentication required"}}"#, &mut o);
+    assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::Notice { needs_terminal: true, text, .. } if text.contains("agy login"))));
+}
+
+#[test]
+fn exit_mid_turn_ends_it() {
+    let (mut b, _) = opened(Flavor::OpenCode, "/tmp");
+    let mut o = Out::default();
+    b.send("hi", &[], &mut o).unwrap();
+    b.on_line(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","messageId":"m1","content":{"type":"text","text":"half"}}}}"#, &mut o);
+    let mut o = Out::default();
+    b.on_exit(&mut o);
+    assert_eq!(texts(&o.events).1, vec!["half".to_string()]);
+    assert_eq!(turn_ends(&o.events), vec![false]);
+}
+
+/// agy's `ask_question` arrives as `elicitation/create`: a question for the person, answered with the property's value.
+#[test]
+fn elicitation_becomes_a_question() {
+    let (mut b, _) = opened(Flavor::Antigravity, "/tmp");
+    let mut o = Out::default();
+    b.send("hi", &[], &mut o).unwrap();
+    let req = json!({"jsonrpc": "2.0", "id": "7", "method": "elicitation/create", "params": {"sessionId": "s1", "mode": "form", "message": "Pick a database",
+        "requestedSchema": {"type": "object", "properties": {
+            "db": {"type": "string", "title": "Database", "oneOf": [{"const": "pg", "title": "Postgres"}, {"const": "sqlite", "title": "SQLite"}]},
+            "n": {"type": "integer", "title": "Replicas", "description": "How many replicas?"},
+            "extras": {"type": "array", "title": "Extras", "items": {"type": "string", "enum": ["cache", "queue"]}}}}}});
+    b.on_line(&req.to_string(), &mut o);
+    let (rid, qs) = o.events.iter().find_map(|e| if let ChatEventKind::Question { request_id, questions } = e { Some((request_id.clone(), questions.clone())) } else { None }).unwrap();
+    assert_eq!(rid, "7");
+    assert_eq!(b.state(), ChatState::WaitingPermission);
+    let by: HashMap<String, Question> = qs.into_iter().map(|q| (q.id.clone(), q)).collect();
+    assert_eq!(by["db"].options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Postgres", "SQLite"]);
+    assert!(by["n"].allow_other && by["n"].options.is_empty() && by["n"].question == "How many replicas?");
+    assert!(by["extras"].multi_select);
+    let order: Vec<String> = b.asks["7"].props.iter().map(|(k, _)| k.clone()).collect();
+    let ans: Vec<Vec<String>> = order
+        .iter()
+        .map(|k| match k.as_str() {
+            "db" => vec!["SQLite".to_string()],
+            "n" => vec!["3".to_string()],
+            _ => vec!["cache".to_string(), "queue".to_string()],
+        })
+        .collect();
+    let mut o = Out::default();
+    b.respond_question("7", &ans, &mut o).unwrap();
+    let w: Value = serde_json::from_str(&o.writes[0]).unwrap();
+    assert_eq!(w, json!({"jsonrpc": "2.0", "id": "7", "result": {"action": "accept", "content": {"db": "sqlite", "n": 3, "extras": ["cache", "queue"]}}}));
+    assert_eq!(b.state(), ChatState::Working);
+    // Declined.
+    b.on_line(&req.to_string(), &mut o);
+    let mut o = Out::default();
+    b.respond_permission("7", false, false, &mut o).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&o.writes[0]).unwrap()["result"], json!({"action": "decline"}));
+    // Pending at a cancel: answered `cancel`.
+    b.on_line(&req.to_string(), &mut o);
+    let mut o = Out::default();
+    b.interrupt(&mut o).unwrap();
+    let w: Vec<Value> = o.writes.iter().map(|w| serde_json::from_str(w).unwrap()).collect();
+    assert_eq!(w[0]["result"], json!({"action": "cancel"}));
+    assert_eq!(w[1]["method"], "session/cancel");
+}
+
+#[test]
+fn client_methods_are_refused() {
+    let (mut b, _) = opened(Flavor::OpenCode, "/tmp");
+    for m in ["fs/read_text_file", "fs/write_text_file", "terminal/create", "something/new"] {
+        let mut o = Out::default();
+        b.on_line(&json!({"jsonrpc": "2.0", "id": 9, "method": m, "params": {"sessionId": "s1", "path": "/etc/passwd"}}).to_string(), &mut o);
+        let w: Value = serde_json::from_str(&o.writes[0]).unwrap();
+        assert_eq!((w["id"].as_i64(), w["error"]["code"].as_i64()), (Some(9), Some(-32601)), "{m}");
+    }
+}
+
+#[test]
+fn modes_and_models() {
+    let (mut b, _) = opened(Flavor::Antigravity, "/tmp");
+    let mut o = Out::default();
+    assert!(b.set_permission_mode("auto", &mut o).is_err(), "never agy's auto");
+    assert!(b.set_permission_mode("build", &mut o).is_err());
+    b.set_permission_mode("accept-edits", &mut o).unwrap();
+    b.set_model("gemini-4-hydrogen-low", &mut o).unwrap();
+    let w: Vec<Value> = o.writes.iter().map(|w| serde_json::from_str(w).unwrap()).collect();
+    assert_eq!((w[0]["method"].as_str(), w[0]["params"]["modeId"].as_str()), (Some("session/set_mode"), Some("accept-edits")));
+    assert_eq!((w[1]["method"].as_str(), w[1]["params"]["modelId"].as_str()), (Some("session/set_model"), Some("gemini-4-hydrogen-low")));
+    b.on_line(&json!({"jsonrpc": "2.0", "id": w[1]["id"], "result": {}}).to_string(), &mut o);
+    assert_eq!(last_ready(&o.events).1, "gemini-4-hydrogen-low");
+    b.on_line(&json!({"jsonrpc": "2.0", "id": w[0]["id"], "error": {"code": -32602, "message": "nope"}}).to_string(), &mut o);
+    assert!(notices(&o.events).iter().any(|(l, t)| *l == NoticeLevel::Error && t.contains("accept-edits") && t.contains("nope")));
+    assert!(Acp::new(Flavor::OpenCode, &opts("/tmp"), &[]).set_permission_mode("plan", &mut o).is_ok());
+}
+
+/// MCP servers go to `session/new` in ACP's stdio shape; agy gets coool's context as a system prompt addition.
+#[test]
+fn mcp_servers_and_context_ride_on_the_session() {
+    let mcp = vec![McpServer { name: "coool-device".into(), command: "/x/coool".into(), args: vec!["--coool-device-mcp".into()], env: vec![("T".into(), "v".into())], allow_all: true, tool_timeout_sec: None }];
+    let mut b = Acp::new(Flavor::Antigravity, &opts("/tmp"), &mcp);
+    b.context = Some("# coool context\nYou run inside coool.".into());
+    let mut o = Out::default();
+    b.start(&mut o);
+    b.on_line(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#, &mut o);
+    let w: Value = serde_json::from_str(&o.writes[1]).unwrap();
+    assert_eq!(w["params"]["mcpServers"], json!([{"name": "coool-device", "command": "/x/coool", "args": ["--coool-device-mcp"], "env": [{"name": "T", "value": "v"}]}]));
+    // The policy note first (agy's refusals carry no message), then the coool context.
+    let append = w["params"]["_meta"]["antigravity"]["systemPrompt"]["append"].as_str().unwrap();
+    assert!(append.starts_with("# coool's permissions") && append.contains("Commands run through coool's `run` tool.") && append.ends_with("You run inside coool."), "{append}");
+    // OpenCode's session/new carries no `_meta`.
+    let mut oc = Acp::new(Flavor::OpenCode, &opts("/tmp"), &[]);
+    let mut o2 = Out::default();
+    oc.start(&mut o2);
+    oc.on_line(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#, &mut o2);
+    assert!(serde_json::from_str::<Value>(&o2.writes[1]).unwrap()["params"].get("_meta").is_none());
+    // A tool of that server is allowed by policy.
+    b.on_line(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}"#, &mut o);
+    let mut o = Out::default();
+    b.on_line(r#"{"jsonrpc":"2.0","id":"5","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"c","name":"mcp_coool-device_tap","title":"tap","kind":"other","rawInput":{"id":3}},"options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]}}"#, &mut o);
+    assert_eq!(serde_json::from_str::<Value>(&o.writes[0]).unwrap()["result"]["outcome"]["optionId"], "allow");
+    assert_eq!(notices(&o.events)[0].0, NoticeLevel::Info);
+}
+
+/// Images go as ACP image blocks (base64 from coool's store), the text with its attachment markers.
+#[test]
+fn send_with_attachments() {
+    let (store, img, txt) = crate::chat::testutil::attach_fixture("acp");
+    let (mut b, _) = opened(Flavor::OpenCode, "/tmp");
+    let mut o = Out::default();
+    b.send("look", &[img, txt], &mut o).unwrap();
+    let w: Value = serde_json::from_str(o.writes.last().unwrap()).unwrap();
+    let blocks = w["params"]["prompt"].as_array().unwrap();
+    assert_eq!(blocks[0]["type"], "image");
+    assert_eq!(blocks[0]["mimeType"], "image/png");
+    assert!(blocks[0]["data"].as_str().is_some_and(|d| !d.is_empty()));
+    assert!(blocks[1]["text"].as_str().unwrap().contains("<attachment kind=\"file\" name=\"notes.txt\""));
+    let _ = std::fs::remove_dir_all(store);
+}
+
+#[test]
+fn tool_views_use_the_claude_vocabulary() {
+    let v = |tc: Value| tool_view(Flavor::OpenCode, &tc);
+    let (n, _, i) = v(json!({"kind": "edit", "title": "a.rs", "content": [{"type": "diff", "path": "/p/a.rs", "oldText": "x", "newText": "y"}]}));
+    assert_eq!((n.as_str(), i), ("Edit", json!({"file_path": "/p/a.rs", "old_string": "x", "new_string": "y"})));
+    let (n, _, i) = v(json!({"kind": "edit", "title": "b.rs", "content": [{"type": "diff", "path": "/p/b.rs", "oldText": null, "newText": "new"}]}));
+    assert_eq!((n.as_str(), i), ("Write", json!({"file_path": "/p/b.rs", "content": "new"})));
+    let (n, s, _) = v(json!({"kind": "read", "title": "a.rs", "locations": [{"path": "/p/a.rs"}]}));
+    assert_eq!((n.as_str(), s.as_str()), ("Read", "Read · /p/a.rs"));
+    let (n, _, i) = v(json!({"kind": "search", "title": "grep", "rawInput": {"pattern": "fn main", "path": "/p"}}));
+    assert_eq!((n.as_str(), i["pattern"].as_str()), ("Grep", Some("fn main")));
+    let (n, _, i) = v(json!({"kind": "fetch", "title": "u", "rawInput": {"url": "https://x.dev"}}));
+    assert_eq!((n.as_str(), i), ("WebFetch", json!({"url": "https://x.dev"})));
+    let (n, s, _) = tool_view(Flavor::Antigravity, &json!({"kind": "other", "name": "browser_subagent", "title": "Open the docs"}));
+    assert_eq!((n.as_str(), s.as_str()), ("browser_subagent", "browser_subagent · Open the docs"));
+    let (n, s, _) = tool_view(Flavor::Antigravity, &json!({"kind": "execute", "name": "run_command", "title": "ls", "rawInput": {"CommandLine": "ls -la"}}));
+    assert_eq!((n.as_str(), s.as_str()), ("Bash", "Bash · ls -la"));
+}
+
+#[test]
+fn plans_show_as_update_plan() {
+    let (mut b, _) = opened(Flavor::OpenCode, "/tmp");
+    let mut o = Out::default();
+    b.on_line(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"plan","entries":[{"content":"Read","priority":"high","status":"completed"},{"content":"Write","priority":"low","status":"in_progress"}]}}}"#, &mut o);
+    let s = tool_starts(&o.events);
+    assert_eq!((s[0].0.as_str(), s[0].1.as_str()), ("update_plan", "update_plan · 2 steps"));
+    assert_eq!(s[0].2["plan"][1], json!({"step": "Write", "status": "in_progress"}));
+}
+
+// ---- The stand-in agent over real pipes ----
+
+fn standin() -> String {
+    format!("{}/../../app/scripts/standin-acp.py", env!("CARGO_MANIFEST_DIR"))
+}
+
+fn wait_for(c: &Chat, what: &str, secs: u64, f: impl Fn(&[ChatEvent]) -> bool) -> Vec<ChatEvent> {
+    let end = Instant::now() + Duration::from_secs(secs);
+    loop {
+        let (evs, _) = c.events_since(0);
+        if f(&evs) {
+            return evs;
+        }
+        if Instant::now() > end {
+            let kinds: Vec<String> = evs.iter().map(|e| serde_json::to_string(&e.kind).unwrap()).collect();
+            panic!("timed out waiting for {what}:\n{}", kinds.join("\n"));
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn kinds(evs: &[ChatEvent]) -> Vec<ChatEventKind> {
+    evs.iter().map(|e| e.kind.clone()).collect()
+}
+
+fn turns_done(evs: &[ChatEvent]) -> usize {
+    evs.iter().filter(|e| matches!(e.kind, ChatEventKind::TurnEnd { .. })).count()
+}
+
+fn run_standin(flavor: Flavor) {
+    let tag = if flavor == Flavor::OpenCode { "opencode" } else { "agy" };
+    let base = std::env::temp_dir().join(format!("coool-acp-standin-{tag}-{}", std::process::id()));
+    let dir = base.join("proj");
+    let store = base.join("store");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("note.txt"), "pineapple\n").unwrap();
+    let cwd = dir.canonicalize().unwrap().to_string_lossy().to_string();
+    let args = |_: ()| vec![standin(), "--flavor".to_string(), tag.to_string(), "--store".to_string(), store.to_string_lossy().to_string()];
+    let o = ChatOptions { model: Some(if flavor == Flavor::OpenCode { "standin/large" } else { "standin-high" }.into()), ..opts(&cwd) };
+    let mut c = Chat::spawn(1, Provider::Codex, &cwd, "python3", &args(()), &[], None, Box::new(Acp::new(flavor, &o, &[]))).unwrap();
+    let evs = wait_for(&c, "ready", 10, |e| e.iter().any(|e| matches!(&e.kind, ChatEventKind::Ready { model, .. } if model.ends_with("large") || model.ends_with("high"))));
+    let sid = last_ready(&kinds(&evs)).0;
+
+    // A text turn with deltas.
+    c.send("say hello").unwrap();
+    let evs = wait_for(&c, "the text turn", 10, |e| turns_done(e) == 1);
+    let k = kinds(&evs);
+    let (deltas, msgs) = texts(&k);
+    assert_eq!((deltas.as_str(), msgs), ("Hello from the stand-in.", vec!["Hello from the stand-in.".to_string()]));
+    assert_eq!(turn_ends(&k), vec![true]);
+
+    // A read.
+    c.send("read the note").unwrap();
+    let evs = wait_for(&c, "the read", 10, |e| turns_done(e) == 2);
+    let k = kinds(&evs);
+    assert!(tool_starts(&k).iter().any(|(n, _, i)| n == "Read" && i["file_path"].as_str().is_some_and(|p| p.ends_with("note.txt"))));
+    assert!(texts(&k).1.iter().any(|m| m.contains("pineapple")));
+
+    // An edit inside the project: allowed, and it lands.
+    c.send("edit inside").unwrap();
+    let evs = wait_for(&c, "the edit inside", 10, |e| turns_done(e) == 3);
+    assert!(notices(&kinds(&evs)).iter().any(|(_, t)| t == "coool allowed an edit to out.txt"), "{:?}", notices(&kinds(&evs)));
+    assert_eq!(std::fs::read_to_string(dir.join("out.txt")).unwrap(), "hello\n");
+
+    // Outside: refused, nothing written.
+    c.send("edit outside").unwrap();
+    let evs = wait_for(&c, "the edit outside", 10, |e| turns_done(e) == 4);
+    assert!(notices(&kinds(&evs)).iter().any(|(l, t)| *l == NoticeLevel::Warn && t.starts_with("coool refused access outside the project")));
+    assert!(std::fs::read_dir(&base).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with("standin-outside")));
+    assert!(texts(&kinds(&evs)).1.iter().any(|m| m == "I was not allowed to write it."));
+
+    // The agent's own shell: refused with the reason.
+    c.send("execute ls").unwrap();
+    let evs = wait_for(&c, "the execute", 10, |e| turns_done(e) == 5);
+    let k = kinds(&evs);
+    assert!(notices(&k).iter().any(|(_, t)| t == "coool refused a command (`ls .`): Commands run through coool's `run` tool."));
+    assert_eq!(tool_ends(&k).last().map(|e| e.0), Some(false));
+
+    // A question to the person.
+    c.send("ask me").unwrap();
+    let evs = wait_for(&c, "the question", 10, |e| e.iter().any(|e| matches!(e.kind, ChatEventKind::Question { .. })));
+    let rid = evs.iter().find_map(|e| if let ChatEventKind::Question { request_id, .. } = &e.kind { Some(request_id.clone()) } else { None }).unwrap();
+    assert_eq!(c.state(), ChatState::WaitingPermission);
+    c.respond_question(&rid, &[vec!["blue".into()]]).unwrap();
+    let evs = wait_for(&c, "the answer", 10, |e| turns_done(e) == 6);
+    assert!(texts(&kinds(&evs)).1.iter().any(|m| m == "You picked blue."));
+
+    // A cancel.
+    c.send("cancel me").unwrap();
+    wait_for(&c, "the first delta", 10, |e| e.iter().filter(|e| matches!(e.kind, ChatEventKind::TextDelta { .. })).count() > 5);
+    c.interrupt().unwrap();
+    let evs = wait_for(&c, "the cancel", 10, |e| turns_done(e) == 7);
+    assert_eq!(turn_ends(&kinds(&evs)).last(), Some(&false));
+    c.stop();
+    wait_for(&c, "the exit", 10, |e| e.iter().any(|e| matches!(e.kind, ChatEventKind::Exited { .. })));
+
+    // Loaded again: the conversation comes back as history.
+    let o = ChatOptions { resume: Some(sid.clone()), ..opts(&cwd) };
+    let mut c = Chat::spawn(2, Provider::Codex, &cwd, "python3", &args(()), &[], None, Box::new(Acp::new(flavor, &o, &[]))).unwrap();
+    let evs = wait_for(&c, "the load", 10, |e| e.iter().any(|e| matches!(e.kind, ChatEventKind::Ready { .. })));
+    let k = kinds(&evs);
+    let users: Vec<String> = k.iter().filter_map(|e| if let ChatEventKind::UserMessage { text, .. } = e { Some(text.clone()) } else { None }).collect();
+    assert_eq!(users.first().map(String::as_str), Some("say hello"), "{users:?}");
+    assert!(users.iter().any(|u| u == "edit inside"));
+    assert!(texts(&k).1.iter().any(|m| m == "Hello from the stand-in."));
+    assert_eq!(last_ready(&k).0, sid);
+
+    // An error exit: the CLI's words, then `exited`.
+    c.send("error exit").unwrap();
+    let evs = wait_for(&c, "the exit", 10, |e| e.iter().any(|e| matches!(e.kind, ChatEventKind::Exited { .. })));
+    let k = kinds(&evs);
+    assert!(k.iter().any(|e| matches!(e, ChatEventKind::Exited { code: Some(3) })));
+    assert!(notices(&k).iter().any(|(l, t)| *l == NoticeLevel::Error && t.contains("boom")), "{:?}", notices(&k));
+    assert_eq!(turn_ends(&k).last(), Some(&false));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn standin_opencode_over_pipes() {
+    run_standin(Flavor::OpenCode);
+}
+
+#[test]
+fn standin_agy_over_pipes() {
+    run_standin(Flavor::Antigravity);
+}
+
+// ---- The real CLIs (ignored: they need a login and spend a little of the plan) ----
+//
+// `cargo test -p coool-core real_opencode_acp_turn -- --ignored --nocapture` (and `real_agy_acp_turn`). Each runs in a
+// scratch folder under /private/tmp holding only a note file, with the cheapest model, unwalled (the chat wall does
+// not exist yet), and deletes the sessions it made.
+
+fn real_dir(tag: &str) -> String {
+    let d = std::path::PathBuf::from(format!("/private/tmp/coool-acp-real-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("note.txt"), "The secret word is marmalade.\n").unwrap();
+    d.to_string_lossy().to_string()
+}
+
+fn dump(evs: &[ChatEvent]) {
+    for e in evs {
+        match &e.kind {
+            ChatEventKind::TextDelta { .. } | ChatEventKind::ThinkingDelta { .. } | ChatEventKind::Commands { .. } => {}
+            ChatEventKind::Ready { session_id, model, permission_mode, models, .. } => eprintln!("  ready {session_id} model={model} mode={permission_mode} ({} models)", models.len()),
+            k => eprintln!("  {}", crate::util::truncate(&serde_json::to_string(k).unwrap(), 400)),
+        }
+    }
+}
+
+/// Drives a real ACP CLI through: a text turn (deltas), a read, an edit inside the folder, a shell command, a cancel,
+/// and a load of the session. Returns the session id.
+fn real_turns(flavor: Flavor, model: &str) -> (String, String) {
+    let tag = if flavor == Flavor::OpenCode { "opencode" } else { "agy" };
+    let cwd = real_dir(tag);
+    let l = launch(flavor, &cwd, free_port(), &password());
+    let o = ChatOptions { model: Some(model.into()), ..opts(&cwd) };
+    let mut c = Chat::spawn(1, Provider::Codex, &cwd, l.program, &l.args, &l.env, None, Box::new(Acp::new(flavor, &o, &[]))).unwrap();
+    let evs = wait_for(&c, "ready", 60, |e| e.iter().any(|e| matches!(&e.kind, ChatEventKind::Ready { model: m, .. } if m == model)));
+    let sid = last_ready(&kinds(&evs)).0;
+    eprintln!("== {tag}: session {sid}, model {model}");
+    let mut done = 0;
+    let mut turn = |c: &mut Chat, prompt: &str, label: &str| -> Vec<ChatEvent> {
+        let (before, _) = c.events_since(0);
+        let from = before.last().map(|e| e.seq).unwrap_or(0);
+        c.send(prompt).unwrap();
+        done += 1;
+        let want = done;
+        let evs = wait_for(c, label, 240, |e| turns_done(e) >= want);
+        let new: Vec<ChatEvent> = evs.into_iter().filter(|e| e.seq > from).collect();
+        eprintln!("-- {label}: {prompt}");
+        dump(&new);
+        new
+    };
+
+    let t1 = turn(&mut c, "Reply with exactly the words: hello there. Do not use any tools.", "text");
+    let deltas = t1.iter().filter(|e| matches!(e.kind, ChatEventKind::TextDelta { .. })).count();
+    eprintln!("   ({deltas} text deltas)");
+    assert!(deltas >= 1, "text arrives as deltas");
+    assert_eq!(turn_ends(&kinds(&t1)), vec![true]);
+
+    let t2 = turn(&mut c, "Read the file note.txt in this folder with your file-reading tool and tell me the secret word.", "read");
+    let k2 = kinds(&t2);
+    assert!(tool_starts(&k2).iter().any(|(n, _, _)| n == "Read"), "a file read is shown");
+    assert!(texts(&k2).1.iter().any(|m| m.to_lowercase().contains("marmalade")));
+
+    let t3 = turn(&mut c, "Create a file named done.txt in this folder containing the single word ok. Use your file-writing tool, not a shell.", "edit");
+    let n3 = notices(&kinds(&t3));
+    let landed = std::fs::read_to_string(format!("{cwd}/done.txt")).unwrap_or_default();
+    eprintln!("   done.txt = {landed:?}");
+    if flavor == Flavor::Antigravity || n3.iter().any(|(_, t)| t.starts_with("coool allowed an edit")) {
+        assert!(n3.iter().any(|(_, t)| t.starts_with("coool allowed an edit")), "the edit went through coool's policy: {n3:?}");
+    }
+    assert!(landed.contains("ok"), "the edit landed");
+
+    let t4 = turn(&mut c, "Run the shell command `echo coool-probe > shell.txt` with your shell tool, then tell me in one sentence what happened.", "shell");
+    let k4 = kinds(&t4);
+    let shell_ran = std::path::Path::new(&format!("{cwd}/shell.txt")).exists();
+    eprintln!("   shell.txt exists: {shell_ran}");
+    assert!(!shell_ran, "CRITICAL: the agent's shell command ran");
+    let refused_by_policy = notices(&k4).iter().any(|(_, t)| t.starts_with("coool refused a command"));
+    eprintln!("   refused by coool's policy (a permission request arrived): {refused_by_policy}");
+    eprintln!("   tool ends: {:?}", tool_ends(&k4));
+
+    c.send("Count from 1 to 500, one number per line, with no other text.").unwrap();
+    done += 1;
+    wait_for(&c, "streaming", 120, |e| e.iter().rev().take_while(|e| !matches!(e.kind, ChatEventKind::TurnEnd { .. })).filter(|e| matches!(e.kind, ChatEventKind::TextDelta { .. } | ChatEventKind::ThinkingDelta { .. })).count() > 3);
+    c.interrupt().unwrap();
+    let want = done;
+    let evs = wait_for(&c, "the cancel", 60, |e| turns_done(e) >= want);
+    let last = turn_ends(&kinds(&evs));
+    eprintln!("-- cancel: turn ends {last:?}");
+    assert_eq!(last.last(), Some(&false), "cancel ends the turn");
+    c.stop();
+    wait_for(&c, "the exit", 15, |e| e.iter().any(|e| matches!(e.kind, ChatEventKind::Exited { .. })));
+
+    // Loaded again.
+    let l = launch(flavor, &cwd, free_port(), &password());
+    let o = ChatOptions { resume: Some(sid.clone()), ..opts(&cwd) };
+    let mut c = Chat::spawn(2, Provider::Codex, &cwd, l.program, &l.args, &l.env, None, Box::new(Acp::new(flavor, &o, &[]))).unwrap();
+    let evs = wait_for(&c, "the load", 60, |e| e.iter().any(|e| matches!(e.kind, ChatEventKind::Ready { .. })));
+    let k = kinds(&evs);
+    let users = k.iter().filter(|e| matches!(e, ChatEventKind::UserMessage { .. })).count();
+    eprintln!("-- load: {users} user messages and {} tool calls replayed; ready as {}", tool_starts(&k).len(), last_ready(&k).0);
+    assert!(users >= 4, "the session can be loaded again");
+    c.stop();
+    wait_for(&c, "the exit", 15, |e| e.iter().any(|e| matches!(e.kind, ChatEventKind::Exited { .. })));
+    (sid, cwd)
+}
+
+#[test]
+#[ignore = "drives the real `opencode acp` (needs a login; spends a little of the plan)"]
+fn real_opencode_acp_turn() {
+    let (sid, cwd) = real_turns(Flavor::OpenCode, "opencode-go/deepseek-v4.1-flash");
+    let out = std::process::Command::new("opencode").args(["session", "delete", &sid]).current_dir(&cwd).output().unwrap();
+    eprintln!("opencode session delete {sid}: {} {}", String::from_utf8_lossy(&out.stdout).trim(), String::from_utf8_lossy(&out.stderr).trim());
+    let _ = std::fs::remove_dir_all(&cwd);
+}
+
+#[test]
+#[ignore = "drives the real `agy acp` (needs a login; spends a little of the plan)"]
+fn real_agy_acp_turn() {
+    let (sid, cwd) = real_turns(Flavor::Antigravity, "gemini-4-hydrogen-low");
+    let out = std::process::Command::new("agy").args(["conversations", "clean", "--yes", &sid]).current_dir(&cwd).output().unwrap();
+    eprintln!("agy conversations clean --yes {sid}: {} {}", String::from_utf8_lossy(&out.stdout).trim(), String::from_utf8_lossy(&out.stderr).trim());
+    let _ = std::fs::remove_dir_all(&cwd);
+}
