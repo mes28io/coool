@@ -48,12 +48,20 @@ env -i HOME="$H" USER="${USER:-demo}" LOGNAME="${LOGNAME:-demo}" TMPDIR="${TMPDI
   COOOL_SELFTEST_BACKGROUND=1 COOOL_CHAT_HOST_DIR="$HOSTDIR" COOOL_TEST_RELAUNCH=1 \
   "$ROOT/app/$NAME" >> "$ROOT/logs/app.out" 2>&1 &
 
-ready() { grep -c 'RELAUNCH-READY' "$LOG" 2>/dev/null || true; }
+# Every launch starts the self-test log afresh (selftest.rs empties COOOL_SELFTEST_LOG): its lines are gathered into
+# $ALL as they appear (each line carries its time, so a line already gathered is never added twice).
+ALL="$ROOT/logs/all-launches.log"
+: > "$ALL"
+gather() {
+  [ -f "$LOG" ] || return 0
+  while IFS= read -r line; do grep -qxF -- "$line" "$ALL" || printf '%s\n' "$line" >> "$ALL"; done < "$LOG"
+}
+ready() { gather; grep -c 'RELAUNCH-READY' "$ALL" 2>/dev/null || true; }
 # Waits for the n-th RELAUNCH-READY line; prints it.
 wait_ready() { # <n> <seconds>
   i=0
   while [ $i -lt "$2" ]; do
-    if [ "$(ready)" -ge "$1" ]; then grep 'RELAUNCH-READY' "$LOG" | sed -n "${1}p"; return 0; fi
+    if [ "$(ready)" -ge "$1" ]; then grep 'RELAUNCH-READY' "$ALL" | sed -n "${1}p"; return 0; fi
     sleep 1
     i=$((i + 1))
   done
@@ -82,9 +90,10 @@ else
 fi
 grep -q 'not relaunched (two relaunches' "$LIFE/breadcrumbs.log" 2>/dev/null && ok "the host's breadcrumb says why" || bad "no loop-guard breadcrumb"
 
-echo "--- self-test log"
-grep -E 'PASS|FAIL|WARN|SUMMARY' "$LOG" || true
-grep -q 'FAIL' "$LOG" && fails=$((fails + 1))
+echo "--- self-test log (every launch)"
+gather
+grep -E 'PASS|FAIL|WARN|SUMMARY|RELAUNCH-READY' "$ALL" || true
+grep -q 'FAIL' "$ALL" && fails=$((fails + 1))
 
 # Cleanup: the host this run started (its folder is ours), then anything left under $ROOT.
 for f in "$HOSTDIR"/*.json; do
