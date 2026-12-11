@@ -10,7 +10,7 @@ import type { Provider } from "../../lib/types";
 import { useStore } from "../../store";
 import { IExternal, IRefresh } from "../icons";
 import { Button, IconButton, ProviderMark } from "../primitives";
-import { fileState, lastRun, runLine, type ProjectFileStatus, type ProjectRun } from "../../lib/projectFileRules";
+import { approveRowText, fileState, lastRun, runLine, type ProjectFileStatus, type ProjectRun } from "../../lib/projectFileRules";
 import { ConfirmButton, ErrorLine, errText, fmtBytes, Group, Mono, Note, Row, Select, Tag, useLoad, useSearching, type Option } from "./ui";
 
 // ---------- the project ----------
@@ -99,17 +99,20 @@ function ProjectFile({ project, pf, set }: { project: string; pf: ProjectFileSta
   };
   const tag = { none: <Tag tone="off">none</Tag>, empty: <Tag tone="off">empty</Tag>, refused: <Tag tone="err">refused</Tag>, waiting: <Tag tone="warn">not approved</Tag>, approved: <Tag tone="ok">approved</Tag> }[state];
   const lists = pf?.lists;
+  // The lists live inside the same row as Approve, so a search can never show the button without every command it
+  // approves; the row matches any word of any command.
   const block = (title: string, attr: string, items: string[] | undefined, what: string) =>
     items && items.length > 0 ? (
-      <Row attr={attr} label={title} k={`coool.json ${items.join(" ")}`} desc={what} dense>
-        <div className="flex flex-col gap-1">
-          {items.map((c, i) => (
-            <Mono key={i} className="rounded-[6px] border border-line bg-bg px-2 py-1 text-fg/90">
-              {c}
-            </Mono>
-          ))}
+      <div data-attr={attr} className="flex flex-col gap-1">
+        <div className="text-small text-fg">
+          {title} <span className="text-dim">· {what}</span>
         </div>
-      </Row>
+        {items.map((c, i) => (
+          <Mono key={i} className="whitespace-pre-wrap rounded-[6px] border border-line bg-bg px-2 py-1 text-fg/90">
+            {c}
+          </Mono>
+        ))}
+      </div>
     ) : null;
   const lastSetup = pf?.runs.filter((r) => r.kind === "setup").sort((a, b) => b.at - a.at)[0];
   return (
@@ -119,7 +122,7 @@ function ProjectFile({ project, pf, set }: { project: string; pf: ProjectFileSta
       footer={
         state === "none"
           ? undefined
-          : "coool runs these only after you approve them here, and asks again whenever the file's lists change. Agents can't approve. Commands run in the worktree with your PATH, without secret-looking environment variables, at most 15 min per setup command and 5 min per cleanup command."
+          : "Setup and cleanup commands run walled off from your files and logins: they can only change the worktree and the package caches, and use the network. They can't read your ~/.npmrc, so a private registry needs its token passed another way (for example a project .npmrc listed under copy). coool asks again when the lists change or the folder holds another repository. Agents can't approve. At most 15 min per setup command and 5 min per cleanup command."
       }
     >
       <Row
@@ -130,7 +133,7 @@ function ProjectFile({ project, pf, set }: { project: string; pf: ProjectFileSta
             {pf && tag}
           </span>
         }
-        k="coool.json project file setup cleanup copy approve"
+        k={approveRowText(lists)}
         desc={
           !pf ? (
             "…"
@@ -159,12 +162,12 @@ function ProjectFile({ project, pf, set }: { project: string; pf: ProjectFileSta
         }
       >
         {state === "refused" && <Note tone="err">coool won’t run this file: {pf?.error}</Note>}
-        {state === "waiting" && <Note tone="warn">Read the commands below. Once you approve, coool runs them by itself in the worktrees it makes and cleans.</Note>}
+        {state === "waiting" && <Note tone="warn">Once you approve, coool runs these by itself in the worktrees it makes and cleans, walled off from your files and logins.</Note>}
+        {block("Setup", "project-file-setup", lists?.setup, "runs in each new worktree coool makes, before the agent starts")}
+        {block("Copy", "project-file-copy", lists?.copy, "copied from the main checkout into each new worktree")}
+        {block("Cleanup", "project-file-cleanup", lists?.cleanup, "runs when coool removes a worktree, or on Clean")}
         <ErrorLine>{err}</ErrorLine>
       </Row>
-      {block("Setup", "project-file-setup", lists?.setup, "Runs in each new worktree coool makes, before the agent starts.")}
-      {block("Copy", "project-file-copy", lists?.copy, "Copied from the main checkout into each new worktree.")}
-      {block("Cleanup", "project-file-cleanup", lists?.cleanup, "Runs when coool removes a worktree, or on Clean.")}
       {lastSetup && <Row attr="project-file-last" label="Last setup" k="setup log" desc={<RunLine kind="setup" r={lastSetup} />} dense />}
     </Group>
   );

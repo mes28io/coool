@@ -780,6 +780,7 @@ dependencies = [
  "coool-whisper",
  "cpal",
  "dirs",
+ "hmac",
  "libc",
  "minisign",
  "minisign-verify",
