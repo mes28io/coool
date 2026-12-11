@@ -8,6 +8,9 @@ import { TitleInput, useTitleEdit } from "./TitleEdit";
 import { onContext } from "../lib/contextMenu";
 import { projectMenu } from "../lib/menus/chatWired";
 import { attention, sameAttention, useChatDigest, useUnseen, type Attention, type ChatDigest } from "../lib/live";
+import { laneIdOf, laneKey, lanesOf } from "../lib/laneHelpers";
+import { useLaneRows } from "../lib/laneHelpersLive";
+import { laneItems } from "./LaneHelperRows";
 import type { ChatInfo, PtyInfo, Session, Status } from "../lib/types";
 import type { UiStatus } from "./primitives";
 import { sessionKey } from "../lib/types";
@@ -159,6 +162,8 @@ export function useSelectedKey(): string | null {
     const tab = st.tabs.find((t) => t.id === st.activeTab);
     if (!tab) return null;
     const leaf = leaves(tab.root).find((l) => l.id === tab.focus);
+    // A lane helper's pane: its row is the selected one.
+    if (leaf?.target?.kind === "session" && laneIdOf(leaf.target.key) !== null) return leaf.target.key;
     const r = resolveTarget(leaf?.target ?? null, st);
     if (r.session) return sessionKey(r.session);
     if (r.starting) return `pty:${r.starting.id}`;
@@ -435,6 +440,7 @@ const ProjectGroup = memo(function ProjectGroup({ p: all, selected, digest, froz
   const kidsOpen = useStore((s) => s.kidsOpen);
   // "Show N more jobs" under each parent row, by parent key.
   const [allJobs, setAllJobs] = useState<Record<string, boolean>>({});
+  const laneRows = useLaneRows();
   const onlyEnded = p.live.length + p.starting.length + p.startingChats.length === 0;
   const Folder = collapsed ? IFolder : IFolderOpen;
 
@@ -456,12 +462,15 @@ const ProjectGroup = memo(function ProjectGroup({ p: all, selected, digest, froz
     const att = attention(s, digest);
     const kids = p.children.get(s.id) ?? [];
     const key = sessionKey(s);
+    // Its OpenCode / Antigravity lane helpers nest with its other helpers (LaneHelperRows.tsx).
+    const lanes = lanesOf(laneRows, s);
     // Running subagents are not listed in the sidebar (owner's call): they show in the chat header's agents chip and on Home.
-    const liveKids = kids.some((k) => attention(k, digest).status !== "ended");
+    const liveKids = kids.some((k) => attention(k, digest).status !== "ended") || lanes.some((l) => l.state === "running");
     // Open by default while anything in the block is live (or the open chat is in it); the person's choice wins.
-    const open = kidsOpen[key] ?? (liveKids || kids.some((k) => sessionKey(k) === selected));
-    const out: Item[] = [{ key, el: <SessionRow s={s} att={att} selected={selected === key} auto={showAutomation && s.origin === "automation"} nest={kids.length ? (open ? "open" : "closed") : undefined} /> }];
+    const open = kidsOpen[key] ?? (liveKids || kids.some((k) => sessionKey(k) === selected) || lanes.some((l) => laneKey(l.id) === selected));
+    const out: Item[] = [{ key, el: <SessionRow s={s} att={att} selected={selected === key} auto={showAutomation && s.origin === "automation"} nest={kids.length || lanes.length ? (open ? "open" : "closed") : undefined} /> }];
     if (open && kids.length) out.push(...childItems(key, kids, selected, digest, !!allJobs[key], (all) => setAllJobs((m) => ({ ...m, [key]: all }))));
+    if (open && lanes.length) out.push(...laneItems(lanes, selected));
     return out;
   };
   const items: Item[] = [

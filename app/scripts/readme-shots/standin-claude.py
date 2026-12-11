@@ -405,6 +405,23 @@ def browser_turn(prompt, start):
     result(start)
 
 
+def lane_helper_turn(prompt, start):
+    """The lane-helper self-test (app/src/selftestLaneHelper.ts): Ladder's `spawn` on OpenCode, then on Antigravity,
+    each `wait`ed for. The second runs until the test presses Stop in its pane. Models: what the stand-in CLIs list."""
+    m = Mcp("coool-ladder")
+    try:
+        a = m.tool("spawn", {"provider": "opencode", "model": "opencode-go/kimi-k3", "title": "Quick lane check", "brief": "Say LANE-ANSWER and nothing else."})
+        ida = json.loads(a).get("helper") if a.startswith("{") else None
+        ra = m.tool("wait", {"helpers": [ida]} if ida else {})
+        b = m.tool("spawn", {"provider": "antigravity", "model": "gemini-3.5-pro", "title": "Slow lane", "brief": "Count slowly, one number a second."})
+        idb = json.loads(b).get("helper") if b.startswith("{") else None
+        rb = m.tool("wait", {"helpers": [idb]} if idb else {})
+        text(f"LANES first: {ra}\nLANES second: {rb}")
+    finally:
+        m.close()
+    result(start)
+
+
 def iphone_turn(prompt, start):
     thinking("Settings > General > About shows the iOS version; three taps from the home screen.")
     time.sleep(0.6)
@@ -689,7 +706,9 @@ def run_turn(prompt):
     status_line()
     low = prompt.lower()
     try:
-        if "media demo" in low:
+        if "lane helper demo" in low:
+            lane_helper_turn(prompt, start)
+        elif "media demo" in low:
             media_turn(prompt, start)
         elif "what happens in the recording" in low:
             frames_turn(prompt, start)

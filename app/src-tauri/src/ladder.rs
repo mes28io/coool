@@ -48,6 +48,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
+/// `spawn` on OpenCode and Antigravity: a lane coool runs and shows as the lead's child.
+pub mod lanehelper;
+
 pub const SERVER_NAME: &str = coool_core::ladder::SERVER;
 pub const PROXY_FLAG: &str = "--coool-ladder-mcp";
 const SOCKET_ENV: &str = "COOOL_LADDER_SOCKET";
@@ -190,6 +193,8 @@ pub struct State {
     go_asked_ms: Mutex<u64>,
     /// Serialises spawns, so two concurrent calls can't both take the last slot.
     spawning: Mutex<()>,
+    /// Lane helpers: `spawn` on OpenCode or Antigravity ([`lanehelper`]).
+    pub lanes: lanehelper::Lanes,
     /// The capability probes' cache and the person's changes to defaults ([`Caps`]); read from the data folder once.
     caps: Mutex<Option<Caps>>,
     /// The CLIs whose probes run now.
@@ -333,6 +338,7 @@ impl State {
                 c.stop();
             }
         }
+        self.lanes.reap(|p| hub.chat(p).is_some_and(|c| c.is_running()) || hub.is_restarting(p));
     }
 
     /// The CLIs' status now (cached; refreshed in the background when old, or right away when never read).
@@ -647,7 +653,7 @@ impl State {
         let running = {
             let hub = core.hub.lock().unwrap();
             self.helpers.lock().unwrap().iter().filter(|(id, h)| h.done.is_none() && hub.chat(**id).is_some_and(|c| c.is_running())).count() as u32
-        };
+        } + self.lanes.running();
         let i = Inputs {
             now_ms: now_ms(),
             provider: l.provider,
@@ -1068,11 +1074,12 @@ pub fn start(core: &Arc<Core>, app: &AppHandle, dir: &Path) -> Result<(), String
     Ok(())
 }
 
-/// Removes this process's socket (on quit).
+/// Removes this process's socket and stops its lane helpers (on quit: they are this process's children).
 pub fn cleanup(core: &Core) {
     if let Some(p) = core.ladder.socket.get() {
         let _ = std::fs::remove_file(p);
     }
+    core.ladder.lanes.stop_all();
 }
 
 /// Runs in the chat's CLI as its `coool-ladder` MCP server process.
@@ -1112,7 +1119,7 @@ fn serve(core: Arc<Core>, conn: UnixStream) {
     }
 }
 
-const INSTRUCTIONS: &str = "Ladder's planning tools (coool). Call `budget` before planning a job of several parts: your model, each account's plan and usage with reset times (Claude, Codex, OpenCode, Antigravity), the models on each provider with a relative cost, `route` (per role, the lanes ranked by room), image generation, machine load and the parallel cap. Call `can` before any image or cross-provider request and don't send it when it says no. `spawn` starts a helper as a full coool chat the person can see (its own worktree on request); `wait` returns its last message.";
+const INSTRUCTIONS: &str = "Ladder's planning tools (coool). Call `budget` before planning a job of several parts: your model, each account's plan and usage with reset times (Claude, Codex, OpenCode, Antigravity), the models on each provider with a relative cost, `route` (per role, the lanes ranked by room), image generation, machine load and the parallel cap. Call `can` before any image or cross-provider request and don't send it when it says no. `spawn` starts a helper the person can see: a full coool chat on Claude or Codex (its own worktree on request), or a one-shot OpenCode or Antigravity lane coool runs inside its wall; `wait` returns its last message or answer.";
 
 fn tools() -> Value {
     json!([
@@ -1120,10 +1127,10 @@ fn tools() -> Value {
         { "name": "can", "description": "Preflight before a request: `image` (image generation through Codex), `video` (watching a video file through an Antigravity lane; give `path` for the exact plan: watch, split into parts under the reader's size limit, or shrink), `codex`, `claude`, `opencode` or `antigravity` (a cross-provider lane or helper), or a capability (`shell`, `image-input`, `video-input`, `audio-input`, `pdf-input`, `file-search`, `edit`, `network`, `image-output`: which lanes have it). Returns ok, the reason (with the exact lane form when it names one), and what to do instead. Never send the request when ok is false.", "inputSchema": { "type": "object", "properties": { "what": { "type": "string" }, "path": { "type": "string", "description": "with `video`: the video file, inside this chat's folder" } }, "required": ["what"] } },
         { "name": "route", "description": "The lanes for one piece by what it needs: `role` (mid, peer, exec, small, bulk; omit for every lane) and `needs` (shell, image-input, video-input, audio-input, pdf-input, file-search, edit, network, image-output). Returns the lanes that can do all of it, tested ones first then by room, with any need that is only a default (`untested`); the lanes that can't and why; and what to do when none can. Give the piece to the first.", "inputSchema": { "type": "object", "properties": { "role": { "type": "string" }, "needs": { "type": "array", "items": { "type": "string" } }, "detail": { "type": "boolean", "description": "also the full profile of each lane listed" } } } },
         { "name": "video_parts", "description": "After `can video` said to split a file and you ran its ffmpeg command: give `list` (the parts.csv it named) and your `question`. Returns each part's file, offset in the original and exact lane command, and the re-encode command for a part still over the limit. Once the parts' answers are written, call it again with `answers: true` to get them joined, timestamps shifted to the original.", "inputSchema": { "type": "object", "properties": { "list": { "type": "string" }, "question": { "type": "string" }, "answers": { "type": "boolean" } }, "required": ["list"] } },
-        { "name": "spawn", "description": "Start a helper as a full coool chat (shown to the person as your child, stoppable). Give an explicit model at or below yours, and the whole brief. `worktree: true` gives it its own git worktree and branch (for edits that must not collide). Refused past the depth or concurrency limit, when the provider can't take it, or when usage is under the reserve. Returns the helper id; collect its result with `wait`.", "inputSchema": { "type": "object", "properties": { "model": { "type": "string" }, "brief": { "type": "string" }, "provider": { "type": "string", "enum": ["claude", "codex"] }, "worktree": { "type": "boolean" }, "title": { "type": "string" } }, "required": ["model", "brief"] } },
-        { "name": "wait", "description": "Wait for your helpers (all running ones, or the ids given) to finish their turn, up to `timeout_s` (default 600). Returns each one's last message, whether it ended ok, and its worktree and branch.", "inputSchema": { "type": "object", "properties": { "helpers": { "type": "array", "items": { "type": "integer" } }, "timeout_s": { "type": "integer" } } } },
-        { "name": "helpers", "description": "Your helpers: id, model, state, worktree.", "inputSchema": { "type": "object", "properties": {} } },
-        { "name": "stop", "description": "Stop one of your helpers.", "inputSchema": { "type": "object", "properties": { "helper": { "type": "integer" } }, "required": ["helper"] } }
+        { "name": "spawn", "description": "Start a helper the person sees as your child and can stop. `claude` / `codex` (default: yours): a full coool chat; give a model at or below yours. `opencode` / `antigravity`: a one-shot lane coool runs inside its wall and the person watches live (no follow-ups); give a model that CLI lists (`budget`), read-only unless `write: true` and this chat may edit without asking. Give the whole brief. `worktree: true` gives it its own git worktree and branch (edits that must not collide; required for `write` while another helper runs in this folder). Refused past the depth or concurrency limit, when the provider can't take it, or when usage is under the reserve. Returns the helper id; collect its result with `wait`.", "inputSchema": { "type": "object", "properties": { "model": { "type": "string" }, "brief": { "type": "string" }, "provider": { "type": "string", "enum": ["claude", "codex", "opencode", "antigravity"] }, "worktree": { "type": "boolean" }, "write": { "type": "boolean", "description": "opencode / antigravity only: the lane may edit files in its folder" }, "title": { "type": "string" } }, "required": ["model", "brief"] } },
+        { "name": "wait", "description": "Wait for your helpers (all running ones, or the ids given) to finish their turn, up to `timeout_s` (default 600). Returns each one's last message (a lane: its answer, exit status and, for a write run, the files it changed), whether it ended ok, and its worktree and branch.", "inputSchema": { "type": "object", "properties": { "helpers": { "type": "array", "items": { "type": "integer" } }, "timeout_s": { "type": "integer" } } } },
+        { "name": "helpers", "description": "Your helpers (chats and lanes): id, provider, model, state, worktree.", "inputSchema": { "type": "object", "properties": {} } },
+        { "name": "stop", "description": "Stop one of your helpers (a lane: its whole process).", "inputSchema": { "type": "object", "properties": { "helper": { "type": "integer" } }, "required": ["helper"] } }
     ])
 }
 
@@ -1206,7 +1213,10 @@ pub fn call(core: &Arc<Core>, chat: usize, name: &str, a: &Value) -> Result<Valu
             let limit = i.caps.video_limit_mb().v as u64 * 1_000_000;
             Ok(coool_core::ladder::video::parts_plan(&parts, &sizes, limit, &i.ladder.wall, &d, &model, a["question"].as_str().unwrap_or("Describe what happens."), i.cap()))
         }
-        "spawn" => spawn(core, chat, a),
+        "spawn" => match a["provider"].as_str().and_then(lanehelper::lane_cli) {
+            Some(cli) => lanehelper::spawn(core, chat, cli, a),
+            None => spawn(core, chat, a),
+        },
         "wait" => wait(core, chat, a),
         "helpers" => {
             poll(core);
@@ -1218,10 +1228,17 @@ pub fn call(core: &Arc<Core>, chat: usize, name: &str, a: &Value) -> Result<Valu
                 .filter(|(_, x)| x.parent == chat)
                 .map(|(id, x)| json!({ "helper": id, "provider": x.provider.label(), "model": x.model, "title": x.title, "state": if x.done.is_some() { "done" } else if hub.chat(*id).is_some_and(|c| c.is_running()) { "running" } else { "ended" }, "worktree": x.worktree.as_ref().map(|w| &w.0), "branch": x.worktree.as_ref().map(|w| &w.1) }))
                 .collect();
-            Ok(Value::Array(list))
+            drop((h, hub));
+            Ok(Value::Array(list.into_iter().chain(st.lanes.listed(chat)).collect()))
         }
         "stop" => {
             let hid = a["helper"].as_u64().ok_or("stop: `helper` is required")? as usize;
+            if lanehelper::Lanes::is_lane(hid) {
+                if !st.lanes.owned_by(chat, hid) {
+                    return Err(format!("stop: helper {hid} is not one of yours"));
+                }
+                return Ok(json!(if st.lanes.stop(hid) { format!("helper {hid} stopped (its whole process)") } else { format!("helper {hid} had already ended") }));
+            }
             st.owns(chat, &[hid]).map_err(|e| format!("stop: {e}"))?;
             core.with_chat(hid, |c| {
                 c.stop();
@@ -1249,7 +1266,7 @@ fn spawn(core: &Arc<Core>, chat: usize, a: &Value) -> Result<Value, String> {
         None => None,
         Some("claude") => Some(Provider::Claude),
         Some("codex") => Some(Provider::Codex),
-        Some(p) => return Err(format!("spawn: unknown provider {p:?}")),
+        Some(p) => return Err(format!("spawn: unknown provider {p:?} (claude, codex, opencode or antigravity)")),
     };
     let req = SpawnReq { provider, model: a["model"].as_str().unwrap_or("").to_string() };
     let _one = st.spawning.lock().unwrap();
@@ -1347,16 +1364,20 @@ fn child_ladder(l: &Launched, plan: &budget::SpawnPlan, parent: usize) -> Ladder
 
 /// `git worktree add` of the caller's repository into coool's helper folder, on a new branch.
 fn make_worktree(st: &State, cwd: &str, chat: usize, n: usize) -> Result<(String, String), String> {
+    make_worktree_in(&st.dir.get().cloned().ok_or("coool-ladder: no data folder")?.join("helpers"), cwd, chat, n)
+}
+
+/// The same, under `base`.
+fn make_worktree_in(base: &Path, cwd: &str, chat: usize, n: usize) -> Result<(String, String), String> {
     if coool_core::project::in_engine_data(Path::new(cwd)) {
         return Err("spawn: coool doesn't run git inside a 3D engine's data folder (.davids)".into());
     }
     let top = run(Command::new("git").args(["-C", cwd, "rev-parse", "--show-toplevel"]), Duration::from_secs(10)).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).ok_or("spawn: `worktree` needs the project to be a git repository")?;
-    let base = st.dir.get().cloned().ok_or("coool-ladder: no data folder")?.join("helpers");
     let name = Path::new(&top).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "project".into());
     let stamp = now_ms() % 1_000_000;
     let path = base.join(format!("{name}-{chat}-{n}-{stamp}"));
     let branch = format!("coool-helper/{chat}-{n}-{stamp}");
-    std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(base).map_err(|e| e.to_string())?;
     let out = Command::new("git").args(["-C", &top, "worktree", "add", "-q", "-b", &branch]).arg(&path).arg("HEAD").output().map_err(|e| e.to_string())?;
     if !out.status.success() {
         return Err(format!("spawn: git worktree add failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
@@ -1405,15 +1426,20 @@ fn poll(core: &Core) {
 
 fn wait(core: &Arc<Core>, chat: usize, a: &Value) -> Result<Value, String> {
     let st = &core.ladder;
-    let mine: Vec<usize> = match a["helpers"].as_array() {
+    // Lane helpers (OpenCode, Antigravity) are waited for alongside the chats.
+    let (lanes, mine): (Vec<usize>, Vec<usize>) = match a["helpers"].as_array() {
         Some(ids) => {
             let ids: Vec<usize> = ids.iter().filter_map(|v| v.as_u64().map(|x| x as usize)).collect();
-            st.owns(chat, &ids).map_err(|e| format!("wait: {e}"))?;
-            ids
+            let (lanes, chats): (Vec<usize>, Vec<usize>) = ids.into_iter().partition(|i| lanehelper::Lanes::is_lane(*i));
+            if let Some(bad) = lanes.iter().find(|i| !st.lanes.owned_by(chat, **i)) {
+                return Err(format!("wait: helper {bad} is not one of yours"));
+            }
+            st.owns(chat, &chats).map_err(|e| format!("wait: {e}"))?;
+            (lanes, chats)
         }
-        None => st.helpers.lock().unwrap().iter().filter(|(_, h)| h.parent == chat && !h.collected).map(|(id, _)| *id).collect(),
+        None => (st.lanes.uncollected(chat), st.helpers.lock().unwrap().iter().filter(|(_, h)| h.parent == chat && !h.collected).map(|(id, _)| *id).collect()),
     };
-    if mine.is_empty() {
+    if mine.is_empty() && lanes.is_empty() {
         return Ok(json!("no helpers to wait for"));
     }
     let limit = Duration::from_secs(a["timeout_s"].as_u64().unwrap_or(600).clamp(1, WAIT_MAX_S));
@@ -1423,7 +1449,7 @@ fn wait(core: &Arc<Core>, chat: usize, a: &Value) -> Result<Value, String> {
         let all = {
             let h = st.helpers.lock().unwrap();
             mine.iter().all(|i| h.get(i).is_some_and(|x| x.done.is_some()))
-        };
+        } && lanes.iter().all(|i| st.lanes.is_done(*i));
         if all || t0.elapsed() >= limit {
             break;
         }
@@ -1459,6 +1485,7 @@ fn wait(core: &Arc<Core>, chat: usize, a: &Value) -> Result<Value, String> {
             Ok(())
         });
     }
+    out.extend(lanes.iter().filter_map(|i| st.lanes.result(*i)));
     Ok(Value::Array(out))
 }
 

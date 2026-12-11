@@ -215,6 +215,17 @@ export interface Shell {
   background?: boolean;
   /** What it does for the session's helpers, in plain words ("waiting for 2 Codex helpers"); crates/core/src/lanes.rs. */
   label?: string;
+  /** The helper lane it runs, read from the command (lanes.rs `shell_lane`): its CLI, model and brief. */
+  lane?: ShellLane;
+}
+
+/** A shell's lane: `count` launches (a loop counts each); `brief` may read "prompt from /tmp/brief.md". */
+export interface ShellLane {
+  cli: "codex" | "claude" | "opencode" | "antigravity";
+  model: string | null;
+  brief: string;
+  cwd: string | null;
+  count: number;
 }
 
 /**

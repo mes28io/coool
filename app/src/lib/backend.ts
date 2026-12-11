@@ -258,6 +258,12 @@ export interface Backend extends SettingsBackend, FoldersBackend, HistoryBackend
   ladderStatus(): Promise<import("./ladder").LadderStatus | null>;
   /** A usage view's refresh button: reads that helper-only CLI again now (ignored within a few seconds of its last read). */
   ladderRefresh(cli: "opencode" | "antigravity"): Promise<import("./ladder").LadderStatus>;
+  /** Ladder's lane helpers (`spawn` on OpenCode or Antigravity; lib/laneHelpers.ts). Optional: an older build has none. */
+  laneHelpers?(): Promise<import("./laneHelpers").LaneHelperRow[]>;
+  /** A lane helper's transcript from byte offset `from`. */
+  laneHelperLog?(id: number, from: number): Promise<import("./laneHelpers").LaneLogChunk>;
+  /** Stops a lane helper (its whole process); false when it had already ended. */
+  laneHelperStop?(id: number): Promise<boolean>;
   onMotionHints(cb: (h: MotionHints) => void): Unlisten;
   /** Ladder's capability profiles: the book (probed / listed / default / set facts) and the last probe runs. */
   ladderCaps(): Promise<import("./ladderCaps").CapsView>;
@@ -917,6 +923,9 @@ async function tauriBackend(): Promise<Backend> {
     motionHints: () => soft<MotionHints>("motion_hints").catch(() => null),
     ladderStatus: () => soft<import("./ladder").LadderStatus>("ladder_status").catch(() => null),
     ladderRefresh: (cli) => soft<import("./ladder").LadderStatus>("ladder_refresh", { cli }),
+    laneHelpers: () => soft<import("./laneHelpers").LaneHelperRow[]>("lane_helpers"),
+    laneHelperLog: (id, from) => soft<import("./laneHelpers").LaneLogChunk>("lane_helper_log", { id, from }),
+    laneHelperStop: (id) => soft<boolean>("lane_helper_stop", { id }),
     ladderCaps: () => soft<import("./ladderCaps").CapsView>("ladder_caps"),
     ladderCapsSet: (key, field, value) => soft<import("./ladderCaps").CapsView>("ladder_caps_set", { key, field, value }),
     ladderCapsTest: (cli) => soft<import("./ladderCaps").CapsView>("ladder_caps_test", { cli }),

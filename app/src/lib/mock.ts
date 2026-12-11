@@ -4,6 +4,7 @@
 // fake terminal stream. Also the demo for coool.sh.
 
 import { mockCtx } from "./mockChatContext";
+import { mockLaneHelpers } from "./mockLaneHelpers";
 import { mockExplain, runWhyDemo } from "./mockWhy";
 import { NotAvailable, type Backend, type ChatBatch, type PtyChunk } from "./backend";
 import { AGENTS_DEMO_ID, AGENTS_JOBS_ID, AGENTS_SHELLS_ID } from "./agentsDemo";
@@ -220,6 +221,7 @@ let deviceGrants: { project: string; devices: ("browser" | "iphone" | "mac")[]; 
 ];
 
 export function mockBackend(): Backend {
+  const laneHelperMock = mockLaneHelpers();
   // Stable across reloads (refreshed every 6h) so "seen" state, which compares session times, survives a reload in the browser demo.
   const now = (() => {
     try {
@@ -984,7 +986,17 @@ export function mockBackend(): Backend {
     add(session({ provider: "codex", id: "lanejob1", cwd: `${wt}/bench`, project: p3d, origin: "automation", parent: lightId, title: "Read the brief at /tmp/p3d/brief-bench.md", model: "gpt-6.2-sol", status: "busy", current: "exec_command · pnpm -C packages/bench test", tokens: tok(180_000, 9_800, 40_000), activity: history("p3d", ["Read the brief at /tmp/p3d/brief-bench.md and carry it out exactly."], now - 3000, 1, 6), updated: now - 3000, lane: bench }), "p3d", 2);
     add(session({ provider: "codex", id: "lanejob2", cwd: `${wt}/tasks`, project: p3d, origin: "automation", parent: lightId, title: "Read the brief at /tmp/p3d/brief-tasks.md", model: "gpt-6.2-sol", status: "ended", tokens: tok(120_000, 7_100, 30_000), activity: history("p3d", ["Read the brief at /tmp/p3d/brief-tasks.md and carry it out exactly."], now - 75_000, 1, 5), updated: now - 75_000, lane: tasks }), "p3d");
     lightSession.lanes = [bench, tasks, sum];
-    lightSession.shells = [...(lightSession.shells ?? []), { pid: 40630, command: "until grep -q '^exit' /tmp/p3d/log-tasks.txt && grep -q '^exit' /tmp/p3d/log-bench.txt; do sleep 20; done", description: "Wait until both Codex helpers finish", label: "waiting for 2 Codex helpers", started: now - 5 * 60_000, cpu: 0, idle_loop: true, background: true }];
+    lightSession.shells = [...(lightSession.shells ?? []), { pid: 40630, command: "until grep -q '^exit' /tmp/p3d/log-tasks.txt && grep -q '^exit' /tmp/p3d/log-bench.txt; do sleep 20; done", description: "Wait until both Codex helpers finish", label: "waiting for 2 Codex helpers", started: now - 5 * 60_000, cpu: 0, idle_loop: true, background: true },
+      // A lane the lead ran by hand: its brief written with a here-document, then the walled `opencode run` on it.
+      {
+        pid: 40640,
+        command: `cat > /tmp/p3d/brief-review.md <<'EOF'\nReview rig/src/probe.rs for unchecked divisions.\nDon't edit anything; answer with file:line and the fix.\nEOF\n'/Applications/coool.app/Contents/MacOS/coool' --coool-lane-wall read-only "${p3d}" -- opencode run -m opencode-go/kimi-k3 --dir "${p3d}" --agent plan --format default "$(cat /tmp/p3d/brief-review.md)" < /dev/null > /tmp/p3d/oc-review.txt`,
+        description: "Review probe.rs for unchecked divisions",
+        started: now - 50_000,
+        cpu: 3,
+        background: true,
+        lane: { cli: "opencode", model: "opencode-go/kimi-k3", brief: "prompt from /tmp/p3d/brief-review.md", cwd: p3d, count: 1 },
+      }];
   }
   const shellsId = AGENTS_SHELLS_ID;
   const docs = add(
@@ -1763,6 +1775,7 @@ export function mockBackend(): Backend {
       }
       emitSessions();
     },
+    ...laneHelperMock,
     async stopShell(pid) {
       await delay(150);
       const l = live.find((x) => x.s.shells?.some((sh) => sh.pid === pid));

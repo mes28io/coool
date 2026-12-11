@@ -60,7 +60,7 @@
     "allow-onboarding-seen", "allow-onboarding-set-seen", "allow-cli-status", "allow-connections",
     "allow-open-config-file", "allow-worktrees-list", "allow-worktree-remove", "allow-project-file-status", "allow-project-file-approve", "allow-project-file-revoke", "allow-worktree-prepare", "allow-worktree-clean","allow-storage-status",
     "allow-storage-clear", "allow-history-query", "allow-history-status", "allow-history-open", "allow-history-earlier",
-    "allow-history-folder", "allow-history-make-folder", "allow-sim-erase", "allow-trace-sessions", "allow-motion-hints", "allow-ladder-status", "allow-ladder-refresh", "allow-ladder-caps", "allow-ladder-caps-set", "allow-ladder-caps-test","allow-glass-set",
+    "allow-history-folder", "allow-history-make-folder", "allow-sim-erase", "allow-trace-sessions", "allow-motion-hints", "allow-ladder-status", "allow-ladder-refresh", "allow-lane-helpers", "allow-lane-helper-log", "allow-lane-helper-stop", "allow-ladder-caps", "allow-ladder-caps-set", "allow-ladder-caps-test","allow-glass-set",
     "allow-artifact-status", "allow-artifact-window",
     "allow-browser-open", "allow-browser-bounds", "allow-browser-navigate", "allow-browser-go", "allow-browser-poll",
     "allow-browser-close", "allow-browser-open-external",

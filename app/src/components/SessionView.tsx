@@ -28,6 +28,8 @@ import type { HistoryFolder } from "../lib/history";
 import { TitleInput, useTitleEdit } from "./TitleEdit";
 import type { Provider, Session } from "../lib/types";
 import { sessionKey } from "../lib/types";
+import { laneIdOf } from "../lib/laneHelpers";
+import { stopLaneHelper } from "../lib/laneHelpersLive";
 import { BROWSER_CHAT_MIN, BROWSER_MIN, CHANGES_MIN, CONTEXT_MIN, DEVICE_MIN, MAC_MIN, VIEW3D_MIN, resolveTarget, useStore, type Target, type ViewMode } from "../store";
 import { liveTime, Timeline, ThinkingRow } from "./Activity";
 import { AgentsButton } from "./AgentsButton";
@@ -544,7 +546,9 @@ export function SessionView({
     st.focusAgent(c.ref);
   };
   const onStopCard = (c: AgentCardData) => {
-    const k = useStore.getState().sessions.find((x) => sessionKey(x) === c.ref);
+    const lane = laneIdOf(c.ref);
+    if (lane !== null && c.cli) return void stopLaneHelper(lane);
+    const k =useStore.getState().sessions.find((x) => sessionKey(x) === c.ref);
     if (k) askStop(k, k.managed, displayTitle(k), k.chat ?? null);
   };
 

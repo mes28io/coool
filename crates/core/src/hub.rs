@@ -487,6 +487,9 @@ impl Hub {
                 (Status::Ended, _) | (_, None) => Vec::new(),
                 (_, Some(pid)) => found.get(&pid).cloned().unwrap_or_default(),
             };
+            for sh in &mut s.shells {
+                sh.lane = crate::lanes::shell_lane(&sh.command);
+            }
             if !s.shells.is_empty() && !s.lanes.is_empty() {
                 let lanes = match s.provider {
                     Provider::Claude => self.claude.lanes(&s.id),

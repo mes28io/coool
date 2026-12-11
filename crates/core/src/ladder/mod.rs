@@ -561,7 +561,7 @@ fn budget_lines(l: &Ladder) -> String {
             s.push_str("\n- A piece that needs a shell (tests), image, video or PDF input, file search or image output: call `route` with its role and `needs`; never give it to a lane that can't.");
         }
         if l.depth > l.helper.map(|h| h.depth).unwrap_or(0) + 1 {
-            s.push_str(" `spawn` starts a helper as a visible coool chat (its own worktree), and `wait` returns its result.");
+            s.push_str(" `spawn` starts a helper you see (coool chat, OpenCode or Antigravity lane); `wait` gets it.");
         }
     }
     if has_lanes(l) || l.image.is_some() || l.tools {
@@ -782,6 +782,8 @@ mod tests {
         assert!(p.contains("call `budget` (coool-ladder"));
         assert!(p.contains("call `can`. If it says no, don't send the request"));
         assert!(p.contains("`spawn` starts a helper"));
+        // OpenCode and Antigravity go through `spawn` too (when to prefer it is in the playbook).
+        assert!(p.contains("(coool chat, OpenCode or Antigravity lane)"), "{p}");
         assert!(p.contains("A piece that needs a shell (tests), image, video or PDF input, file search or image output: call `route` with its role and `needs`; never give it to a lane that can't."), "{p}");
         assert!(p.contains("run a usage limit out mid-way"));
         assert!(p.contains("coool-ladder:playbook"));
@@ -997,6 +999,9 @@ mod tests {
         for form in ["opencode run -m <model> --dir", "--agent <plan|build>", "agy -p \"<brief>\" --model <model> [--mode accept-edits] --output-format text", "`agy models`", "codex exec -m <model>", "claude -p --model <alias>", "usage unknown", "This is a rule, not a hint"] {
             assert!(pb.contains(form), "{form}");
         }
+        // `spawn` on OpenCode / Antigravity: preferred when the person should watch or the piece edits files.
+        assert!(pb.contains("a one-shot OpenCode/Antigravity lane in coool's wall"), "spawn lanes in the playbook");
+        assert!(pb.contains("the shell form above stays valid"));
         assert!(!pb.contains("--auto ") && !pb.contains("--dangerously") && !pb.contains("gemini -m") && !pb.contains("Gemini CLI"));
     }
 

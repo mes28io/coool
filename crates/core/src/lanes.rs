@@ -162,12 +162,43 @@ enum Tok {
     Redir(&'static str),
 }
 
+/// A here-document's delimiter word after `<<` / `<<-` (quotes and backslashes removed), and where it ends.
+fn here_word(c: &[char], mut i: usize) -> (String, usize) {
+    while i < c.len() && (c[i] == ' ' || c[i] == '\t') {
+        i += 1;
+    }
+    let mut d = String::new();
+    while i < c.len() && !c[i].is_whitespace() && !";|&<>()".contains(c[i]) {
+        if !matches!(c[i], '\'' | '"' | '\\') {
+            d.push(c[i]);
+        }
+        i += 1;
+    }
+    (d, i)
+}
+
+/// The index of the newline that ends a here-document's body starting at `i` (the line after its `<<`), or the end.
+fn here_end(c: &[char], mut i: usize, delim: &str, tabs: bool) -> usize {
+    while i < c.len() {
+        let end = c[i..].iter().position(|&x| x == '\n').map(|k| i + k).unwrap_or(c.len());
+        let line: String = c[i..end].iter().collect();
+        let line = line.trim_end_matches('\r');
+        if (if tabs { line.trim_start_matches('\t') } else { line }) == delim {
+            return end;
+        }
+        i = end + 1;
+    }
+    c.len()
+}
+
 fn tokens(s: &str) -> Vec<Tok> {
     let c: Vec<char> = s.chars().collect();
     let mut out = Vec::new();
     let mut w = String::new();
     let mut in_word = false;
     let mut i = 0;
+    // Here-documents whose bodies start after this line: (delimiter, `<<-`).
+    let mut heres: Vec<(String, bool)> = Vec::new();
     let flush = |w: &mut String, in_word: &mut bool, out: &mut Vec<Tok>| {
         if *in_word {
             out.push(Tok::Word(std::mem::take(w)));
@@ -181,6 +212,10 @@ fn tokens(s: &str) -> Vec<Tok> {
             '\n' => {
                 flush(&mut w, &mut in_word, &mut out);
                 out.push(Tok::Op(";"));
+                // A here-document's body is text, not commands (a brief's apostrophe must not open a quote).
+                for (d, tabs) in std::mem::take(&mut heres) {
+                    i = here_end(&c, i + 1, &d, tabs);
+                }
             }
             '#' if !in_word => {
                 while i < c.len() && c[i] != '\n' {
@@ -284,9 +319,18 @@ fn tokens(s: &str) -> Vec<Tok> {
                         out.push(Tok::Redir("<<<"));
                         i += 2;
                     } else if c.get(i + 1) == Some(&'<') {
-                        // A here-document: its body is not words of the command.
+                        // A here-document: its delimiter is the redirection's word; its body is skipped at the
+                        // end of this line.
                         out.push(Tok::Redir("<<"));
                         i += 1;
+                        let tabs = c.get(i + 1) == Some(&'-');
+                        let (d, end) = here_word(&c, i + 1 + tabs as usize);
+                        if !d.is_empty() {
+                            out.push(Tok::Word(d.clone()));
+                            heres.push((d, tabs));
+                            i = end;
+                            continue;
+                        }
                     } else {
                         out.push(Tok::Redir("<"));
                     }
@@ -580,6 +624,32 @@ fn brief_line(s: &str) -> String {
     crate::util::one_line(s, 160)
 }
 
+/// The file a prompt argument reads its text from: `$(cat <file>)`, `$(< <file>)` or the backquoted form.
+fn cat_file(p: &str) -> Option<String> {
+    let p = p.trim();
+    let inner = p.strip_prefix("$(").and_then(|r| r.strip_suffix(')')).or_else(|| p.strip_prefix('`').and_then(|r| r.strip_suffix('`')))?.trim();
+    let f = inner.strip_prefix("cat ").or_else(|| inner.strip_prefix('<'))?.trim().trim_matches(|c| c == '"' || c == '\'');
+    (!f.is_empty() && !f.contains(char::is_whitespace) && !f.contains(['$', '(', ')', '|', ';', '&'])).then(|| f.to_string())
+}
+
+/// What the Jobs panel shows of a shell that starts helpers (crates/core/src/shells.rs `Shell::lane`): the first one,
+/// and how many it starts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ShellLane {
+    pub cli: LaneCli,
+    pub model: Option<String>,
+    pub brief: String,
+    pub cwd: Option<String>,
+    pub count: u32,
+}
+
+/// The helpers a shell's command starts, as one [`ShellLane`]; None when it starts none.
+pub fn shell_lane(cmd: &str) -> Option<ShellLane> {
+    let v = parse(cmd, None);
+    let f = v.first()?;
+    Some(ShellLane { cli: f.cli.or(f.provider.map(LaneCli::of))?, model: f.model.clone(), brief: f.brief.clone(), cwd: f.cwd.clone(), count: v.len() as u32 })
+}
+
 /// Every helper `cmd` starts (see the module docs). `cwd`: the folder the command runs in, when known.
 pub fn parse(cmd: &str, cwd: Option<&str>) -> Vec<Launch> {
     if !["codex", "claude", "opencode", "agy"].iter().any(|w| cmd.contains(w)) {
@@ -675,7 +745,10 @@ pub fn parse(cmd: &str, cwd: Option<&str>) -> Vec<Launch> {
         };
         let raw = match prompt.as_deref() {
             Some("-") | None => from_stdin().unwrap_or_default(),
-            Some(p) => p.to_string(),
+            Some(p) => match cat_file(p) {
+                Some(f) => format!("prompt from {}", crate::util::home_short(&f)),
+                None => p.to_string(),
+            },
         };
         let base_launch = Launch {
             provider: cli.provider(),
@@ -1046,6 +1119,7 @@ mod tests {
             "timeout 30 nice -n 5 env A=1 codex exec --model=y 'q' | tee >(cat) $(echo hi) `date` <<< 'x' &> /dev/null",
             "claude -p --tools \"\" --model haiku \\\n \"a \\\"quoted\\\" prompt\" <<EOF\nbody\nEOF",
             "timeout", "nice -n", "env", "codex", "claude -p", "for", "for x in", "( ( ) ) & &", "cd", "\\", "'", "\"", "$(", "`",
+            "cat <<-'E' > /tmp/x\n\tdon't\n\tE\nagy -p \"$(< /tmp/x)\" --model m", "cat <<", "cat <<\n", "x <<E\n", "<<-",
         ];
         for c in cmds {
             for (i, _) in c.char_indices() {
@@ -1203,5 +1277,30 @@ mod tests {
         for c in ["agy", "agy models", "agy usage --json", "opencode", "opencode models opencode-go", "opencode auth list", "echo opencode run", "agy --version", "gemini -p hi"] {
             assert!(parse(c, None).is_empty(), "{c}");
         }
+    }
+
+    /// A lead writes its brief to a file with a here-document, then runs the lane on it: the body (apostrophes, a
+    /// line that names a CLI) is text, and the brief reads as the file it came from.
+    #[test]
+    fn a_here_document_brief_then_the_lane() {
+        let cmd = "cat > /tmp/s/brief.md <<'EOF'\nDon't touch src/main.rs. Don't run `opencode run` yourself.\ncodex exec -m x 'not a launch'\nEOF\n'/Applications/coool.app/Contents/MacOS/coool' --coool-lane-wall read-only \"/tmp/wt/a\" -- opencode run -m opencode-go/glm-5.2 --dir \"/tmp/wt/a\" --agent plan --format default \"$(cat /tmp/s/brief.md)\" < /dev/null > /tmp/s/out.txt";
+        let l = one(cmd);
+        assert_eq!((l.cli, l.model.as_deref(), l.cwd.as_deref()), (Some(LaneCli::Opencode), Some("opencode-go/glm-5.2"), Some("/tmp/wt/a")));
+        assert_eq!(l.brief, "prompt from /tmp/s/brief.md");
+        // `<<-` strips tabs before the delimiter; an unquoted delimiter; a later command still counts.
+        let v = parse("cat <<-END > /tmp/b\n\tit's here\n\tEND\nagy -p \"$(< /tmp/b)\" --model gemini-4-hydrogen-low", None);
+        assert_eq!(v.len(), 1);
+        assert_eq!((v[0].cli, v[0].brief.as_str()), (Some(LaneCli::Antigravity), "prompt from /tmp/b"));
+        // A here-document fed to the lane itself.
+        let v = parse("codex exec -m gpt-6-luna - <<EOF\nwrite it\nEOF", None);
+        assert_eq!(v[0].brief, "prompt from a here-document");
+        // The shell's summary for the Jobs panel.
+        let s = shell_lane(cmd).unwrap();
+        assert_eq!((s.cli, s.model.as_deref(), s.count, s.brief.as_str()), (LaneCli::Opencode, Some("opencode-go/glm-5.2"), 1, "prompt from /tmp/s/brief.md"));
+        assert!(shell_lane("cat > /tmp/x <<EOF\nopencode run hi\nEOF").is_none(), "only a here-document: no lane");
+        assert_eq!(shell_lane("for m in a b; do codex exec -m $m 'x' & done").map(|s| (s.cli, s.count)), Some((LaneCli::Codex, 2)));
+        assert_eq!(cat_file("`cat '/tmp/a b'`"), None);
+        assert_eq!(cat_file("$(cat \"/tmp/ab.md\")").as_deref(), Some("/tmp/ab.md"));
+        assert_eq!(cat_file("$(cat /tmp/a | head)"), None);
     }
 }

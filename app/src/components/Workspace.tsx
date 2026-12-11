@@ -12,6 +12,9 @@ import { IClose, ISearch, ISplitDown, ISplitRight } from "./icons";
 import { MissionControl } from "./MissionControl";
 import { cx, ease, IconButton, Kbd, ProviderMark, spring, StatusDot } from "./primitives";
 import { SessionView } from "./SessionView";
+import { LaneHelperView } from "./LaneHelperView";
+import { laneIdOf } from "../lib/laneHelpers";
+import { useLaneHelpers } from "../lib/laneHelpersLive";
 import { countRender } from "../lib/perfCount";
 import { useLayoutMode } from "../lib/layout";
 import { splitDir } from "../lib/layoutRules";
@@ -124,7 +127,11 @@ function TabChipBody({ tab, active, index }: { tab: Tab; active: boolean; index:
   );
   // Any pane in this tab blocked on the person marks the whole tab.
   const anyNeeds = useChats((st) => panes.some((p) => p.target?.kind === "chat" && needsAnswer(st.chats[p.target.id])));
-  const title = r.session
+  const laneId = leaf.target?.kind === "session" ? laneIdOf(leaf.target.key) : null;
+  const lane = useLaneHelpers((st) => (laneId === null ? null : (st.rows.find((x) => x.id === laneId) ?? null)));
+  const title = laneId !== null
+    ? (lane?.title ?? "Helper")
+    : r.session
     ? displayTitle(r.session)
     : chatBits.title
       ? chatBits.title
@@ -137,7 +144,11 @@ function TabChipBody({ tab, active, index }: { tab: Tab; active: boolean; index:
             : "Empty pane";
   const exited = useStore((st) => (r.pty !== null ? !!st.exited[r.pty] : false));
   const needs = !!att?.needs || chatBits.needs || anyNeeds;
-  const status = needs
+  const status = lane
+    ? lane.state === "running"
+      ? "busy"
+      : "ended"
+    : needs
     ? "needs"
     : r.session
       ? (att?.status === "idle" && !unseen ? "ended" : (att?.status ?? r.session.status))
@@ -245,9 +256,13 @@ function Pane({ tab, leaf }: { tab: Tab; leaf: Leaf }) {
   const closePane = useStore((s) => s.closePane);
   const split = tab.root.type === "split";
   const focused = tab.focus === leaf.id;
+  // An OpenCode / Antigravity lane helper's read-only pane (components/LaneHelperView.tsx).
+  const lane = leaf.target?.kind === "session" ? laneIdOf(leaf.target.key) : null;
   return (
     <div className="relative h-full w-full" onMouseDownCapture={() => !focused && focusPane(tab.id, leaf.id)}>
-      {leaf.target ? (
+      {lane !== null ? (
+        <LaneHelperView id={lane} compact={split} onClosePane={() => closePane(leaf.id)} />
+      ) : leaf.target ? (
         <SessionView target={leaf.target} leaf={leaf.id} focused={focused} compact={split} onClosePane={split ? () => closePane(leaf.id) : undefined} />
       ) : (
         <PanePicker leaf={leaf} />

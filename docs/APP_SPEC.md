@@ -604,6 +604,39 @@ The content area is a `Surface`, so a second kind can come: the engine drawing w
 
 **Ladder** (the name is one constant: `LADDER` in `app/src/lib/ladderTiers.ts`, `NAME` in `crates/core/src/ladder/mod.rs`): the chat's own model leads and checks; cheaper models do the pieces, several at once, and results are checked before they are reported. coool hands every chat it starts a short delegation policy and a tier table at launch, through the CLI's own per-launch mechanisms (CHAT_SPEC "Ladder (launch)"); nothing in `~/.claude`, `~/.codex` or the project changes, and sessions run in the person's own terminal are never touched. On by default for new chats.
 
+### Ladder 3.6 (2026-12-11): `spawn` on OpenCode and Antigravity
+
+A lead can `spawn` an OpenCode or Antigravity helper the person can watch. These are not chats: they take no follow-ups, keep no session list and can't be resumed. coool runs the lane once inside its wall and shows it as the lead's child (`app/src-tauri/src/ladder/lanehelper.rs`).
+
+- **The call.** `spawn {provider: "opencode"|"antigravity", model, brief, title?, worktree?, write?}`.
+  - The checks are the same as for a chat helper: the depth and concurrency limits (lane helpers count toward the parallel cap), the `can` preflight, and the model must be one the provider lists.
+  - It runs read-only unless `write` is true and the lead may edit without asking (Accept edits or Bypass). With other helpers working in the same folder, `write` also needs `worktree: true`.
+  - `worktree: true` makes a worktree under the account's private temp folder (`coool-lane-worktrees`), because the wall refuses coool's own data folder. A project with `coool.json` gets its setup run there first.
+- **The command** is the policy's lane form through the wall (`coool --coool-lane-wall <read-only|workspace-write> <dir> -- …`):
+  - OpenCode: `opencode run -m M --dir D --agent plan|build --format default BRIEF`.
+  - Antigravity: `agy -p BRIEF --model M [--mode accept-edits] --output-format text --print-timeout 840s`.
+  - stdin is `/dev/null`, there is never a bypass flag, and a brief that starts with `-` gets a "Brief:" line first.
+  - Only the plain text formats are streamed. Antigravity's text mode prints its answer only at the end, so its pane shows nothing until then.
+- **The run.** It is its own process group.
+  - stdout and stderr stream with colour codes stripped. coool keeps the last 256 KiB of the transcript in memory, the last 64 KiB of stdout for the answer, and at most 4 MiB in the log file (`<data>/ladder/lane-helpers/`).
+  - Stop, the lead's `stop`, quitting coool, or the lead ending all send TERM to the group, then KILL after 3 s.
+  - The time limit is 14 minutes. Its message says to split the piece or run it from the shell.
+- **The result.** `wait` (the lane ids alongside chat ids; with no ids, every uncollected helper) returns `{helper, kind: "lane", provider, model, state: done|failed|stopped, ok, exit, seconds, result, error, access, changed, worktree, branch, log}`.
+  - `result` is the answer (stdout). A run that failed or was stopped and printed nothing to stdout falls back to its transcript.
+  - `changed` lists the files a write run changed: git status before and after the run.
+  - `helpers` lists lane helpers with their state. Lane helpers end with the app; nothing about them is saved.
+- **In the app.** Each lane helper is a nested row under its lead in the sidebar (Projects and Recent), with the CLI's mark, its title and a state dot; the model and age show on hover.
+  - In the lead's Jobs panel it is a card with the mark, the model in words, `opencode run`/`agy -p` and its access, its last line, and Stop.
+  - Both open a read-only pane (`lane:<id>`, `components/LaneHelperView.tsx`). The pane shows the title, the CLI, model and access, a state pill and Stop. Below that are the line "This helper runs once and reports back to <lead>.", the brief, the streamed transcript, and once it ends the exit, duration, changed files and log path. It has no composer.
+  - The backend commands are `lane_helpers`, `lane_helper_log(id, from)` (a byte offset) and `lane_helper_stop(id)`.
+- **Shell lanes in Jobs.** A lane the lead runs from its own shell shows on the shell's card as the CLI's mark, its model, and the Bash call's description (else the brief). The raw command sits behind "Command". `lanes.rs` reads here-documents as text, and a brief read from a file shows as "prompt from <file>".
+- **The policy.** The spawn sentence only names both kinds; the policy's token limit leaves no room for more. The playbook says to prefer `spawn` for OpenCode/Antigravity when the piece edits files or the person should watch, and that the shell form stays valid.
+- **Tests.**
+  - `cargo test -p coool-app --lib lanehelper` covers the command and the wall check, the checks, colour stripping, the caps, the run and `wait`'s shape, failure, stop and the time limit, and a write run's changed files.
+  - Ignored real runs `real_lane_helper_opencode` and `real_lane_helper_antigravity` check the answer, the first output before exit, and that Stop leaves no process behind.
+  - `app/src/lib/laneHelpers.test.ts` covers the pure UI rules.
+  - The self-test `lane-helper` runs through `app/scripts/lanehelper-e2e.sh` with the stand-in CLIs, in the sandbox Mac only.
+
 ### Ladder 3.5 (2026-12-11): capability profiles; videos over the size limit
 
 Owner: "the orchestrator of ladder gonna have the knowledge of the models plan, their current usage, and in the ladder we are gonna make sure their capabilities too". Plans and usage were there; capabilities were not. And a video over Antigravity's 100 MB reader limit must be split ("yes also it should split tho").

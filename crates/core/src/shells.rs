@@ -75,6 +75,10 @@ pub struct Shell {
     /// helper"), when its command only waits on helpers' output files or starts helpers (see [`crate::lanes`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// The helpers its command starts (`codex exec`, `claude -p`, the walled `opencode run` / `agy -p`), as the Jobs
+    /// panel shows them: provider, model and brief, the raw command behind a disclosure ([`crate::lanes::shell_lane`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lane: Option<crate::lanes::ShellLane>,
 }
 
 /// A Bash tool call as the transcript records it (see `claude::ParseState`).
@@ -731,7 +735,7 @@ impl Shells {
                 let key = (p.pid, p.start_ms);
                 alive.insert(key);
                 let e = self.seen.entry(key).or_insert_with(|| Seen {
-                    shell: Shell { pid: p.pid, command: cmd.clone(), description: None, started: p.start_ms, cpu: 0, output: None, tail: Vec::new(), idle_loop: false, background: false, label: None },
+                    shell: Shell { pid: p.pid, command: cmd.clone(), description: None, started: p.start_ms, cpu: 0, output: None, tail: Vec::new(), idle_loop: false, background: false, label: None, lane: None },
                     session_pid: t.pid,
                     session_pgid,
                     pgid: p.pgid,
@@ -1021,7 +1025,7 @@ mod tests {
         assert!(s.hot("a", 10, false) && !s.hot("b", 11, false));
         assert!(s.wants("a", 10, false), "coming on screen: walked at once");
         assert!(!s.wants("b", 11, false), "cold and walked just now");
-        let shell = Shell { pid: 99, command: "sleep 9".into(), description: None, started: 1, cpu: 0, output: None, tail: Vec::new(), idle_loop: false, background: true, label: None };
+        let shell = Shell { pid: 99, command: "sleep 9".into(), description: None, started: 1, cpu: 0, output: None, tail: Vec::new(), idle_loop: false, background: true, label: None, lane: None };
         s.seen.insert((99, 1), Seen { shell, session_pid: 11, session_pgid: 0, pgid: 99, cpu: HashMap::new(), low_since: None, tail_key: None });
         assert!(s.hot("b", 11, false), "had a shell at the last walk");
         // A pass that walks nothing keeps the other sessions' shells.

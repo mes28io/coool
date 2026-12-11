@@ -164,6 +164,8 @@ export function withLane(card: AgentCardData, l: LaneInfo, model: string | null,
     active: running ? card.active : -1,
     lastAt: l.ended ?? Math.max(card.lastAt, l.started),
     ...(card.handoff ? {} : { handoff: l.brief || null, handoffFull: l.brief || null }),
+    // OpenCode / Antigravity: the card shows that CLI's mark, not the stand-in provider's.
+    ...(l.cli === "opencode" || l.cli === "antigravity" ? { cli: l.cli } : {}),
   };
 }
 
