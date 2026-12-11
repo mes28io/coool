@@ -119,6 +119,8 @@ export function extraPlanRows(st: LadderStatus | null, now: number = Date.now())
       if (ws.length) {
         use = { kind: "windows", windows: byLength(ws) };
         note = { text: s ? spendLine(s) : "", link: OPENCODE_CONSOLE };
+        // The last reading stays when a newer one failed; "Updated … ago" tells its age.
+        if (st?.opencode_usage_error) limitsError = `Couldn't update the limits: ${st.opencode_usage_error}`;
       } else {
         use = s ? { kind: "line", text: spendLine(s), link: OPENCODE_CONSOLE } : { kind: "line", text: "Usage can't be read from here", link: OPENCODE_CONSOLE };
         if (st?.opencode_usage_error) limitsError = `Couldn't read the limits: ${st.opencode_usage_error}`;

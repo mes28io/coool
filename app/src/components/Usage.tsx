@@ -376,6 +376,10 @@ export function useUsageProviders(only?: Provider): LegacyProvider[] {
 export function ExtraPlanBlocks({ bare, framed }: { bare?: boolean; framed?: boolean }) {
   const st = useLadderStatus();
   const rows = extraPlanRows(st);
+  // Opening a usage view reads a stale OpenCode / Antigravity reading again (the backend decides; the answer arrives as `ladder-status`).
+  useEffect(() => {
+    void api().ladderUsageOpened?.().catch(() => {});
+  }, []);
   if (!rows.length) return null;
   return (
     <>

@@ -639,6 +639,11 @@ impl Lanes {
         Some(v)
     }
 
+    /// When the newest lane helper on `cli` ended (ms; 0: none has).
+    pub fn last_ended_ms(&self, cli: LaneCli) -> u64 {
+        self.map.lock().unwrap().values().filter(|h| h.cli == cli).filter_map(|h| h.run.lock().unwrap().ended_ms).max().unwrap_or(0)
+    }
+
     /// `helpers`' entries for a chat's lane helpers.
     pub fn listed(&self, chat: usize) -> Vec<Value> {
         self.map
