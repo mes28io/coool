@@ -1352,6 +1352,14 @@ mod tests {
     }
 
     #[test]
+    fn codex_plan_names() {
+        // `planType` as the app server and the rollout files say it; an unknown one is only title-cased, never guessed.
+        for (raw, shown) in [("plus", "Plus"), ("pro", "Pro"), ("prolite", "Pro Lite"), ("go", "Go"), ("free", "Free"), ("team", "Team"), ("business", "Business")] {
+            assert_eq!(codex_plan(raw), shown);
+        }
+    }
+
+    #[test]
     fn codex_rollout_newest_per_limit() {
         let extra = r#"{"timestamp":"2026-11-14T15:10:00.000Z","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{}}}
 {"timestamp":"2026-11-14T15:11:00.000Z","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"limit_id":"codex_bengal","limit_name":"GPT-Bengal","primary":{"used_percent":40.0,"window_minutes":300,"resets_at":1794679069},"secondary":null}}}

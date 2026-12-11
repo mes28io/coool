@@ -198,12 +198,10 @@ export interface LadderStatus {
   antigravity_models?: ModelChoice[];
   /** Antigravity's limits from `agy usage --json`; null: not read, or a shape coool doesn't recognise. */
   antigravity_usage?: import("./types").UsageWindow[] | null;
-  /** OpenCode Go's 5-hour, weekly and monthly limits from opencode.ai; null: not read (off, not signed in, or failed). */
+  /** OpenCode Go's 5-hour, weekly and monthly limits from opencode.ai; null: not read (not signed in, or failed). */
   opencode_usage?: import("./types").UsageWindow[] | null;
   /** Why the last reading of OpenCode Go's limits failed (never the key). */
   opencode_usage_error?: string | null;
-  /** Settings > Usage "Read OpenCode Go's limits" is on. Absent from an older backend. */
-  opencode_limits?: boolean;
   /** `ffmpeg` is on the login PATH (`can video`'s alternative: frames read as images). Absent from an older backend. */
   ffmpeg?: boolean;
   checked_ms: number;

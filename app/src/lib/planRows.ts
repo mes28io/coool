@@ -19,8 +19,16 @@ export const SETUP: Record<ExtraCli, { install: string; signIn: string; signInNo
   antigravity: { install: "curl -fsSL https://antigravity.google/cli/install.sh | bash", signIn: "agy", signInNote: "the first run opens Google sign-in in your browser" },
 };
 
-/** The plan a CLI's lanes run on, as shown. */
-export const PLAN_NAME: Record<ExtraCli, string> = { opencode: "OpenCode Go", antigravity: "Google AI plan" };
+/** Where each CLI signs in, as a command and the words around it (the Usage cards' warning line when it isn't signed in). */
+export const SIGN_IN: Record<"claude" | "codex" | "opencode" | "antigravity", { cmd: string; before: string; after: string }> = {
+  claude: { cmd: "claude auth login", before: "Run", after: "in a terminal, then refresh." },
+  codex: { cmd: "codex login", before: "Run", after: "in a terminal, then refresh." },
+  opencode: { cmd: "opencode auth login", before: "Run", after: "in a terminal and choose OpenCode Go, then refresh." },
+  antigravity: { cmd: "agy", before: "Run", after: "in a terminal and sign in with Google, then refresh." },
+};
+
+/** Whether a usage error line says the sign-in is missing or has run out (Claude's and Codex's readings carry no state of their own). */
+export const isSignInError = (e: string | null | undefined): boolean => !!e && /not signed in|signed out|sign in|log ?in|logged in|authenticat|unauthori[sz]ed|expired/i.test(e);
 
 export type CliState = "unchecked" | "missing" | "signed-out" | "unknown" | "ready";
 
@@ -58,7 +66,8 @@ export type PlanUse = { kind: "windows"; windows: UsageWindow[] } | { kind: "lin
 export interface PlanRow {
   cli: ExtraCli;
   name: string;
-  plan: string;
+  /** The plan as the CLI names it ("OpenCode Go"); null when it doesn't say (Antigravity's `agy` has no tier): nothing is shown, never a guess. */
+  plan: string | null;
   state: CliState;
   use: PlanUse;
   /** When this CLI was last read (its own time, else the whole status's); null: not known. */
@@ -100,7 +109,7 @@ export function extraPlanRows(st: LadderStatus | null, now: number = Date.now())
     const state = cliState(st, cli);
     if (state === "unchecked" || state === "missing") continue;
     const c = st?.[cli];
-    const plan = c?.plan || PLAN_NAME[cli];
+    const plan = c?.plan || null;
     let use: PlanUse;
     let note: PlanRow["note"];
     let limitsError: string | undefined;
@@ -128,10 +137,11 @@ export function extraPlanRows(st: LadderStatus | null, now: number = Date.now())
 export function budgetExtraLine(r: PlanRow): string {
   if (r.state === "signed-out") return "not signed in";
   if (r.state === "unknown") return "sign-in unknown";
+  const who = r.plan ?? r.name;
   if (r.use.kind === "windows") {
     const top = r.use.windows.filter((w) => w.used_percent !== null).sort((a, b) => (b.used_percent ?? 0) - (a.used_percent ?? 0))[0];
-    if (top) return `${r.plan} · ${top.label} ${Math.round(top.used_percent ?? 0)}%`;
-    return `${r.plan} · usage unknown`;
+    if (top) return `${who} · ${top.label} ${Math.round(top.used_percent ?? 0)}%`;
+    return `${who} · usage unknown`;
   }
-  return `${r.plan} · usage unknown${r.cli === "opencode" && r.use.text.startsWith("$") ? ` (${r.use.text.replace(" through this Mac", " here")})` : ""}`;
+  return `${who} · usage unknown${r.cli === "opencode" && r.use.text.startsWith("$") ? ` (${r.use.text.replace(" through this Mac", " here")})` : ""}`;
 }

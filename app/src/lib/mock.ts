@@ -1095,6 +1095,8 @@ export function mockBackend(): Backend {
   // `?usage=none` (nothing known), `?usage=error` (Claude not signed in), `?usage=stale` (old readings),
   // `?usage=limited` (Codex weekly limit hit, so a reset is worth it), `?usage=noresets` (no Codex reset credits),
   // `?usage=resetfail` (redeeming a reset fails). Redeeming in the mock spends nothing real.
+  // `?signedout=1`: every provider signed out (Claude and Codex give no readings, OpenCode and Antigravity say not signed in).
+  const signedOutMock = typeof location !== "undefined" && /[?&]signedout=1\b/.test(location.search);
   const usageMode = typeof location !== "undefined" ? (/[?&]usage=(\w+)/.exec(location.search)?.[1] ?? "") : "";
   const nextMonday = () => {
     const d = new Date();
@@ -1134,7 +1136,7 @@ export function mockBackend(): Backend {
               win("codex:secondary", "Weekly", "weekly", 5, t + 26 * 3600_000, 10080),
             ],
     };
-    if (usageMode === "error") return { claude: { ...claude, plan: null, windows: [], credits: null, error: "Not signed in" }, codex };
+    if (usageMode === "error" || signedOutMock) return { claude: { ...claude, plan: null, windows: [], credits: null, error: "Not signed in" }, codex };
     return { claude, codex };
   };
   const usage = mkUsage();
@@ -1454,12 +1456,13 @@ export function mockBackend(): Backend {
   }
   if (location.search.includes("agents=chat")) void import("./mockAgents").then((m) => m.runAgentsChat(newChat("claude", `${HOME}/code/blender-addon`, {}, 0))); // see mockAgents.ts
   if (location.search.includes("context=")) void import("./mockChatContext").then((m) => m.ctxDemo() && m.runContextDemo((cwd) => newChat("claude", cwd, { model: "claude-opus-5-5" }, 0))); // see mockChatContext.ts
-  // `?settings=ladder` opens Settings > Ladder; `?theme=light|dark` sets the theme (screenshots).
-  if (/[?&]settings=ladder/.test(location.search)) {
+  // `?settings=ladder|usage` opens that Settings page; `?theme=light|dark` sets the theme (screenshots).
+  if (/[?&]settings=(ladder|usage)/.test(location.search)) {
     void import("../store").then(({ useStore }) => {
       const th = /[?&]theme=(light|dark)/.exec(location.search)?.[1] as "light" | "dark" | undefined;
       if (th) useStore.getState().setThemePref(th);
-      setTimeout(() => useStore.getState().openSettings("ladder"), 400);
+      const page = /[?&]settings=(ladder|usage)/.exec(location.search)?.[1] as "ladder" | "usage";
+      setTimeout(() => useStore.getState().openSettings(page), 400);
     });
   }
   if (location.search.includes("ladder=demo")) void import("./mockLadder").then((m) => m.runLadderChat(newChat("claude", `${HOME}/code/blender-addon`, { model: "claude-opus-5-5" }, 0))); // see mockLadder.ts
@@ -1913,9 +1916,10 @@ export function mockBackend(): Backend {
       return () => {};
     },
     async ladderStatus() {
+      const signedOut = /[?&]signedout=1\b/.test(location.search);
       return {
-        claude: { installed: true, version: "2.1.330", logged_in: true },
-        codex: { installed: true, version: "0.171.0", logged_in: true },
+        claude: { installed: true, version: "2.1.330", logged_in: !signedOut },
+        codex: { installed: true, version: "0.171.0", logged_in: !signedOut },
         image: { version: "0.171.0", available: true },
         codex_models: [
           { id: "gpt-6.2-sol", label: "GPT-6.2-Sol" },
@@ -1923,15 +1927,15 @@ export function mockBackend(): Backend {
           { id: "gpt-6.1-terra", label: "GPT-6.1 Terra" },
           { id: "gpt-6-luna", label: "GPT-6-Luna" },
         ],
-        // OpenCode signed in to OpenCode Go, with its own local statistics; Antigravity installed, not signed in yet.
-        opencode: { installed: true, version: "1.17.18", logged_in: true, plan: "OpenCode Go" },
+        // OpenCode signed in to OpenCode Go, with its own local statistics; Antigravity signed in too (`?signedout=1`: nobody is).
+        opencode: { installed: true, version: "1.17.18", logged_in: !signedOut, plan: signedOut ? null : "OpenCode Go" },
         opencode_models: [
           { id: "opencode-go/kimi-k3.1-pro", label: "" },
           { id: "opencode-go/deepseek-v4-pro", label: "" },
           { id: "opencode-go/glm-5.4", label: "" },
         ],
         opencode_spend: { days: 30, cost_usd: 1.2, sessions: 4, messages: 38, input_tokens: 412_000, output_tokens: 61_000 },
-        antigravity: { installed: true, version: "1.6.3", logged_in: false },
+        antigravity: { installed: true, version: "1.6.3", logged_in: !signedOut },
         antigravity_models: [],
         antigravity_usage: null,
         // OpenCode Go's limits as opencode.ai answers them (`?opencode=refused` shows a failed reading instead).
@@ -2208,16 +2212,11 @@ export function mockBackend(): Backend {
   };
 }
 
-/** OpenCode Go's limits in the mock: three windows read a minute ago, or with `?opencode=refused` the failed reading. */
+/** OpenCode Go's limits in the mock: three windows read a minute ago, or with `?opencode=refused` the failed reading, or with `?signedout=1` nothing (not signed in). */
 function mockGoLimits(search: string) {
+  if (/[?&]signedout=1\b/.test(search)) return { opencode_usage: null, opencode_usage_error: null };
   if (/[?&]opencode=refused\b/.test(search)) {
-    return { opencode_usage: null, opencode_usage_error: "opencode.ai refused the OpenCode Go key; run `opencode auth login` and sign in to OpenCode Go again", opencode_limits: true };
-  }
-  // Settings > Usage switched off: nothing read.
-  try {
-    if (JSON.parse(localStorage.getItem("coool.mock.prefs") || "null")?.opencode_limits === false) return { opencode_usage: null, opencode_usage_error: null, opencode_limits: false };
-  } catch {
-    /* no saved prefs */
+    return { opencode_usage: null, opencode_usage_error: "opencode.ai refused the OpenCode Go key; run `opencode auth login` and sign in to OpenCode Go again" };
   }
   const now = Date.now();
   const at = now - 60_000;
@@ -2232,6 +2231,5 @@ function mockGoLimits(search: string) {
       w("monthly", "Monthly", "monthly", 9, now + 19 * 86_400_000, 30 * 24 * 60),
     ],
     opencode_usage_error: null,
-    opencode_limits: true,
   };
 }
