@@ -225,12 +225,13 @@ impl CodexSource {
         }
     }
 
-    /// The rollout of session (or subagent thread) `id`.
+    /// The rollout of session (or subagent thread) `id`: its newest file, which [`crate::rollout`] reads as the
+    /// thread's whole history.
     pub(crate) fn transcript(&self, id: &str) -> Option<PathBuf> {
-        self.entries.iter().find(|(p, e)| {
+        crate::rollout::newest(self.entries.iter().filter(|(p, e)| {
             let v = e.slot.view();
             v.id == id || (v.id.is_empty() && id_from_name(p).as_deref() == Some(id))
-        }).map(|(p, _)| p.clone())
+        }).map(|(p, _)| p)).cloned()
     }
 
     fn is_recent(&self, now: SystemTime, mtime: SystemTime) -> bool {
@@ -314,6 +315,9 @@ impl CodexSource {
         candidates.extend(self.entries.keys().cloned());
         candidates.sort();
         candidates.dedup();
+        // One thread, one session: a revert or fork's new file goes on from the earlier ones (`crate::rollout`).
+        let old = crate::rollout::superseded(&candidates);
+        candidates.retain(|p| !old.contains(p));
 
         let mut wanted: Vec<(PathBuf, fs::Metadata, SystemTime)> = candidates
             .into_iter()
@@ -476,13 +480,9 @@ impl CodexSource {
     }
 }
 
-/// `rollout-2026-11-14T15-32-21-<uuid>.jsonl` -> `<uuid>`.
+/// `rollout-2026-11-14T15-32-21-<uuid>.jsonl` -> `<uuid>` (a segment's `…-<uuid>_<segment>.jsonl` too).
 fn id_from_name(p: &Path) -> Option<String> {
-    let stem = p.file_stem()?.to_str()?;
-    let id = stem.get(stem.len().checked_sub(36)?..)?;
-    let b = id.as_bytes();
-    let ok = b.iter().enumerate().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { *c == b'-' } else { c.is_ascii_hexdigit() });
-    ok.then(|| id.to_string())
+    crate::rollout::thread_of(p)
 }
 
 pub(crate) fn date_path(t: SystemTime) -> PathBuf {
@@ -625,6 +625,10 @@ fn parse_line(line: &str, st: &mut ParseState, s: &mut Fields) {
         }
         (Some("compacted"), _) => {
             st.titles.compaction(p["message"].as_str().unwrap_or(""));
+        }
+        // Part of the thread's history couldn't be read (see `crate::rollout`).
+        (Some(crate::rollout::NOTE), _) => {
+            push_activity(&mut s.activity, Activity::message(ts, ActivityKind::Error, p["message"].as_str().unwrap_or(""), 200));
         }
         (Some("response_item"), Some("function_call")) | (Some("response_item"), Some("custom_tool_call")) => {
             let name = p["name"].as_str().unwrap_or("tool");

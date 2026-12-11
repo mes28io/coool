@@ -510,8 +510,8 @@ pub fn find_in_transcript(path: &Path, key: &str) -> Option<(Vec<u8>, String)> {
     if !valid_key(key) {
         return None;
     }
-    let f = std::fs::File::open(path).ok()?;
-    let mut r = BufReader::new(f);
+    // A Codex rollout's earlier files too (an image sent before a revert or fork: `crate::rollout`).
+    let mut r = BufReader::new(crate::rollout::open(path).ok()?);
     let mut line = String::new();
     loop {
         line.clear();

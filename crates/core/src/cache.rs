@@ -29,7 +29,8 @@ use std::time::{Duration, SystemTime};
 /// v9: parse state records `last_event` (newest real conversation event).
 /// v11: the current turn's start (`Tokens::turn_start`, Claude state `turn_open` / `turn_start`).
 /// v12: Codex code-mode `exec` calls are read as the tool they call; apply_patch lines name their files.
-pub const VERSION: u32 = 15;
+/// v16: a Codex rollout that continues earlier ones (a revert's or a fork's) is parsed with their history first.
+pub const VERSION: u32 = 16;
 /// Bytes fingerprinted at the start and just before the saved offset.
 const PRINT: u64 = 4096;
 /// Total size the cache is kept under.
@@ -101,7 +102,9 @@ impl Cache {
             return None;
         }
         let parsed: Parsed = serde_json::from_reader(r).ok()?;
-        (parsed.kind() == kind).then(|| (Tail::resume(path, h.offset, Some(ident)), parsed))
+        let tail = Tail::resume(path, h.offset, Some(ident));
+        let tail = if kind == Kind::Codex { tail.rollout() } else { tail };
+        (parsed.kind() == kind).then_some((tail, parsed))
     }
 
     /// Saves the state of a fully parsed file. Returns false if nothing was written.
