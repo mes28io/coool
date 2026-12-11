@@ -37,6 +37,7 @@ mod projectfile;
 mod remote;
 mod rewind;
 mod selftest;
+mod setupwall;
 mod trace;
 mod update;
 mod view3d;
@@ -2790,6 +2791,10 @@ pub fn run() {
                 None => handle.path().app_local_data_dir().ok(),
             } {
                 projectfile::set_dir(dir);
+            }
+            // The approvals' HMAC key: coool's Keychain item, or for the self-test a file in its own folder.
+            if let Some(t) = &c.selftest {
+                projectfile::use_key_file(t.dir().join(".coool-projectfile-key"));
             }
             if let Some(dir) = ladder_dir
                 && let Err(e) = ladder::start(&c, &handle, &dir)

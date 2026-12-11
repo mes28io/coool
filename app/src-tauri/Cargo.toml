@@ -46,6 +46,8 @@ toml = "1"
 coool-whisper = { path = "../../crates/whisper" }
 # The lid helper's install script checks the staged files' SHA-256 (src/lid/helper.rs). Already in the tree through Tauri.
 sha2 = "0.10"
+# The project file's approvals carry an HMAC (src/projectfile.rs). Already in the tree through Tauri.
+hmac = "0.12"
 # In-app updates (src/update/): a release's minisign signature, checked against the public keys pinned in the app.
 minisign-verify = "0.2"
 # The commands' runtime with room to spare (lib.rs `command_runtime`). Already in the tree through Tauri.
