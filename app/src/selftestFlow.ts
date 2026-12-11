@@ -117,14 +117,15 @@ export function flowScenarios(k: FlowKit): Record<string, () => Promise<void>> {
         return `${title} | files ${files.join(", ")} | ${text(sheet).slice(0, 260)}`;
       });
       await step("rewind: a file saved while the sheet is open: Restore files only does nothing, and the sheet shows the new plan", async () => {
-        const token0 = useRewind.getState().ask?.plan?.token;
-        if (!token0) throw new Error("the plan has no token");
+        // Restore files only confirms its own token (`token` is absent when the conversation can't be cut, as here).
+        const token0 = useRewind.getState().ask?.plan?.token_files;
+        if (!token0) throw new Error("the plan has no files-only token");
         await log("REWIND-TOUCH");
         await sleep(3_000);
         ($("[data-rewind-files-only]") as HTMLButtonElement).click();
         const ask = await waitFor("the changed plan", () => {
           const a = useRewind.getState().ask;
-          return a && !a.busy && a.plan?.token && a.plan.token !== token0 ? a : null;
+          return a && !a.busy && a.plan?.token_files && a.plan.token_files !== token0 ? a : null;
         }, 20_000);
         const sheet = $("[data-rewind-sheet]");
         if (!sheet) throw new Error("the sheet closed");
@@ -179,7 +180,7 @@ export function flowScenarios(k: FlowKit): Record<string, () => Promise<void>> {
         await shot("rewind-undo-left-edited", 300);
         await log("REWIND-UNDONE");
         await sleep(4_000);
-        if (!said || !/1 file changed after the rewind, so it was left as it is/.test(said)) throw new Error(`the message: ${said ?? "not seen"}`);
+        if (!said || !/1 file left as it is \(b\.txt: it was changed after the rewind/.test(said)) throw new Error(`the message: ${said ?? "not seen"}`);
         return `${how}; said "${said}"`;
       });
     },
