@@ -9,6 +9,8 @@ import { registerOverlay } from "../lib/overlays";
 import { contextWindow } from "../lib/models";
 import claudeSvg from "../assets/brands/claude.svg?raw";
 import openaiSvg from "../assets/brands/openai.svg?raw";
+import opencodeSvg from "../assets/brands/opencode.svg?raw";
+import antigravitySvg from "../assets/brands/antigravity.svg?raw";
 import { IArrowDown, IExclaim } from "./icons";
 
 export type UiStatus = Status | "starting" | "needs";
@@ -112,6 +114,22 @@ export function ProviderMark({ provider, size = 13, className }: { provider: Pro
       className={cx("inline-flex shrink-0 [&>svg]:block [&>svg]:size-full", provider === "codex" && "text-fg", className)}
       style={{ width: size, height: size }}
       dangerouslySetInnerHTML={{ __html: provider === "claude" ? claudeSvg : openaiSvg }}
+    />
+  );
+}
+
+/**
+ * The helper-only CLIs' marks (assets/brands/README.md): OpenCode's frame in the current text colour, Antigravity's
+ * arch in its own blue. Same box as ProviderMark, so the two sit in the same rows.
+ */
+export function ExtraMark({ cli, size = 13, className }: { cli: "opencode" | "antigravity"; size?: number; className?: string }) {
+  return (
+    <span
+      role="img"
+      aria-label={cli === "opencode" ? "OpenCode" : "Antigravity"}
+      className={cx("inline-flex shrink-0 [&>svg]:block [&>svg]:size-full", cli === "opencode" && "text-fg", className)}
+      style={{ width: size, height: size }}
+      dangerouslySetInnerHTML={{ __html: cli === "opencode" ? opencodeSvg : antigravitySvg }}
     />
   );
 }

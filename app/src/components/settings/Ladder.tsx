@@ -12,7 +12,7 @@ import { useState } from "react";
 import { copyText } from "../../lib/contextMenu";
 import { cliState, SETUP, STATE_WORD } from "../../lib/planRows";
 import { ICheck, ICopy } from "../icons";
-import { IconButton, ProviderMark } from "../primitives";
+import { ExtraMark, IconButton, ProviderMark } from "../primitives";
 import { Group, Note, Row, Select, Switch, type Option } from "./ui";
 
 const AUTO = "__auto__";
@@ -151,7 +151,14 @@ function ExtraRows({ cli }: { cli: ExtraCli }) {
           ? `Installed, but coool couldn't tell whether it is signed in (it reads that from ${cli === "antigravity" ? "agy usage and agy models" : "opencode auth list"}). Sign in again if its lanes don't appear.`
           : "coool reads it shortly after launch.";
   return (
-    <Group label={name} attr={`ladder-${cli}`}>
+    <Group
+      label={
+        <>
+          <ExtraMark cli={cli} size={13} /> {name}
+        </>
+      }
+      attr={`ladder-${cli}`}
+    >
       <Row
         attr={`ladder-${cli}-on`}
         label={`${name} lanes`}

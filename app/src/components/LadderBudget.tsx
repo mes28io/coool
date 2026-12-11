@@ -8,7 +8,7 @@ import { budgetLine } from "../lib/ladderTiers";
 import { budgetExtraLine, extraPlanRows } from "../lib/planRows";
 import type { Provider } from "../lib/types";
 import { useStore } from "../store";
-import { ProviderMark } from "./primitives";
+import { ExtraMark, ProviderMark } from "./primitives";
 
 const NAME: Record<Provider, string> = { claude: "Claude", codex: "Codex" };
 
@@ -34,7 +34,9 @@ export function LadderBudget({ reserve, compact }: { reserve: number; compact?: 
       {/* OpenCode and Antigravity, only when installed. */}
       {extraPlanRows(st).map((r) => (
         <div key={r.cli} className="flex items-baseline gap-2 text-small" data-ladder-budget-row={r.cli}>
-          <span className="w-[64px] shrink-0 truncate text-dim">{r.name}</span>
+          <span className="flex w-[64px] shrink-0 items-center gap-1 text-dim">
+            <ExtraMark cli={r.cli} size={11} /> <span className="truncate">{r.name}</span>
+          </span>
           <span className="min-w-0 text-dim">{budgetExtraLine(r)}</span>
         </div>
       ))}
