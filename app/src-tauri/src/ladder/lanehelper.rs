@@ -848,7 +848,10 @@ pub fn spawn(core: &std::sync::Arc<crate::Core>, chat: usize, cli: LaneCli, a: &
     let slot = super::Slot::take(&st.reserved);
     drop(one);
     let worktree = if req.worktree { Some(super::make_worktree_in(&lane_worktrees()?, &launched.cwd, chat, n, super::WORKTREE_LIMIT).map_err(|e| e.to_string())?) } else { None };
-    let cwd = worktree.as_ref().map(|w| w.0.clone()).unwrap_or_else(|| launched.cwd.clone());
+    let cwd = match &worktree {
+        Some(w) => super::helper_cwd(&launched.cwd, w)?,
+        None => launched.cwd.clone(),
+    };
     let setup = worktree.as_ref().map(|w| PathBuf::from(&w.0)).filter(|p| crate::projectfile::main_root(p).is_some_and(|r| r.join(crate::projectfile::FILE).exists()));
     let has_setup = setup.is_some();
     let log_dir = st.dir.get().map(|d| d.join("lane-helpers"));

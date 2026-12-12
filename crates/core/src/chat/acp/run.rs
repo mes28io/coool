@@ -107,6 +107,8 @@ pub struct RunConfig {
 #[derive(Default)]
 struct Admit {
     stop: bool,
+    /// The chat is in plan mode: nothing starts meanwhile (checked right before each start, under this lock).
+    paused: bool,
     running: usize,
     /// Process groups of the commands running now (killed when the server goes).
     groups: Vec<i32>,
@@ -119,8 +121,6 @@ struct Shared {
     deadline: Duration,
     admit: Mutex<Admit>,
     conns: AtomicUsize,
-    /// The chat is in plan mode (an Antigravity chat's, APP_SPEC "Ladder 3.11"): nothing runs meanwhile.
-    paused: std::sync::atomic::AtomicBool,
 }
 
 impl Shared {
@@ -155,7 +155,7 @@ impl RunServer {
         let token = walls::secret()?;
         let (l, claim): (TcpListener, _) = walls::bind_port()?;
         let port = claim.port();
-        let shared = Arc::new(Shared { cfg, token, port, deadline, admit: Mutex::new(Admit::default()), conns: AtomicUsize::new(0), paused: std::sync::atomic::AtomicBool::new(false) });
+        let shared = Arc::new(Shared { cfg, token, port, deadline, admit: Mutex::new(Admit::default()), conns: AtomicUsize::new(0) });
         let s = shared.clone();
         std::thread::Builder::new().name("coool-acp-run".into()).spawn(move || {
             for conn in l.incoming() {
@@ -180,14 +180,28 @@ impl RunServer {
         self.shared.port
     }
 
-    /// While `on`, every call is refused ("plan mode") and nothing runs.
+    /// While `on`, every call is refused ("plan mode") and nothing runs: decided under the same lock as each start,
+    /// and pausing kills the commands running now (their whole process groups).
     pub fn set_paused(&self, on: bool) {
-        self.shared.paused.store(on, Ordering::SeqCst);
+        let groups = {
+            let mut a = self.shared.admit.lock().unwrap_or_else(|e| e.into_inner());
+            a.paused = on;
+            if on { std::mem::take(&mut a.groups) } else { Vec::new() }
+        };
+        for g in groups {
+            // SAFETY: killpg only sends a signal.
+            unsafe { libc::killpg(g, libc::SIGKILL) };
+        }
     }
 
     /// The server as an entry of ACP's `mcpServers` (HTTP, with its token as a header).
     pub fn mcp_entry(&self) -> Value {
         json!({"type": "http", "name": SERVER, "url": format!("http://127.0.0.1:{}/mcp", self.shared.port), "headers": [{"name": "Authorization", "value": format!("Bearer {}", self.shared.token)}]})
+    }
+
+    #[cfg(test)]
+    pub(crate) fn paused(&self) -> bool {
+        self.shared.admit.lock().unwrap().paused
     }
 
     #[cfg(test)]
@@ -376,13 +390,16 @@ pub fn wall_args(dir: &str, cmd: &str) -> Vec<String> {
     vec![COMMAND_WALL_FLAG.to_string(), dir.to_string(), "--".into(), "/bin/sh".into(), "-c".into(), cmd.to_string()]
 }
 
+/// What a call is told while the chat is in plan mode.
+const PLAN_REFUSAL: &str = "coool didn't run it: this chat is in plan mode (it reads and answers only).";
+
 /// Runs one command (or refuses it): the text for the agent and whether it failed.
 fn call(s: &Shared, cmd: &str, secs: u64) -> (String, bool) {
     if let Some(why) = refuse(cmd) {
         return (format!("coool didn't run it: {why}."), true);
     }
-    if s.paused.load(Ordering::SeqCst) {
-        return ("coool didn't run it: this chat is in plan mode (it reads and answers only).".into(), true);
+    if s.admit.lock().unwrap_or_else(|e| e.into_inner()).paused {
+        return (PLAN_REFUSAL.into(), true);
     }
     // Checked at each call: coool's program must still be where no wall can write.
     if let Err(why) = walls::exe_check(&s.cfg.exe, Path::new(&s.cfg.dir), dirs::home_dir().as_deref()) {
@@ -485,6 +502,10 @@ fn execute(exe: &Path, dir: &str, args: &[String], limit: Duration, admit: &Mute
         let mut a = admit.lock().unwrap_or_else(|e| e.into_inner());
         if a.stop {
             return Err("coool didn't run it: the chat has ended.".into());
+        }
+        // Plan mode may have been chosen since the first check (after it, during the program check).
+        if a.paused {
+            return Err(PLAN_REFUSAL.into());
         }
         if a.running >= MAX_RUNNING {
             return Err(format!("coool didn't run it: {MAX_RUNNING} commands are running already; wait for one to end."));
@@ -724,6 +745,17 @@ mod tests {
         assert!(!log.exists(), "nothing ran");
         srv.set_paused(false);
         assert_eq!(call_tool(port, &tok, json!({"command": "echo hi"}))["isError"], false);
+        // Switching to plan kills what runs now: a long command ends at once, by signal.
+        let t0 = Instant::now();
+        let long = std::thread::spawn(move || call_tool(port, &tok, json!({"command": "sleep 30", "timeout_seconds": 60})));
+        let started = Instant::now();
+        while srv.shared.admit.lock().unwrap().groups.is_empty() && started.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        srv.set_paused(true);
+        let r = long.join().unwrap();
+        assert!(t0.elapsed() < Duration::from_secs(20), "killed, not waited for");
+        assert!(r["content"][0]["text"].as_str().unwrap_or("").contains("ended by signal 9"), "{r}");
         drop(srv);
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -746,6 +778,9 @@ mod tests {
         let args = wall_args(&dir, "true");
         let stopped = Mutex::new(Admit { stop: true, ..Admit::default() });
         assert!(execute(&exe, &dir, &args, Duration::from_secs(5), &stopped).err().unwrap().contains("the chat has ended"));
+        // Plan chosen after the first check: the start itself, under the lock, refuses.
+        let paused = Mutex::new(Admit { paused: true, ..Admit::default() });
+        assert!(execute(&exe, &dir, &args, Duration::from_secs(5), &paused).err().unwrap().contains("plan mode"));
         let full = Mutex::new(Admit { running: MAX_RUNNING, ..Admit::default() });
         assert!(execute(&exe, &dir, &args, Duration::from_secs(5), &full).err().unwrap().contains("running already"));
         assert!(!log.exists(), "nothing ran");

@@ -898,6 +898,18 @@ pub const AGY_STATE: &[&str] = &[
     ".gemini/antigravity-cli/implicit",
 ];
 
+/// A program a wall must not be able to change (coool's own, a provider's CLI) has exactly one name: a file with
+/// more hard links has another name that could sit in a folder a wall can write, which no folder check sees. Fails
+/// closed (a file that can't be read refuses too).
+pub fn single_link(program: &Path, what: &str) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(program).map_err(|e| format!("{what} ({}) can't be checked: {e}", program.display()))?;
+    if m.nlink() != 1 {
+        return Err(format!("{what} ({}) has {} hard links (another name for the same file could be in a folder a chat can write); reinstall it so it has one", program.display(), m.nlink()));
+    }
+    Ok(())
+}
+
 /// Whether coool's own program `exe` lies outside every folder a build chat's walls can write: the project `dir`,
 /// any wall temp folder (`coool-lane-*`), OpenCode's and Antigravity's state folders in `home`. Compared by the folders' identity (device
 /// and inode of the program's canonical path and each folder above it), so no other spelling of a path gets past.
@@ -905,6 +917,7 @@ pub const AGY_STATE: &[&str] = &[
 pub fn exe_check(exe: &Path, dir: &Path, home: Option<&Path>) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt;
     let exe = exe.canonicalize().map_err(|e| format!("coool's own program ({}) can't be found: {e}", exe.display()))?;
+    single_link(&exe, "coool's own program")?;
     let mut trees: Vec<PathBuf> = vec![dir.to_path_buf()];
     if let Some(h) = home {
         trees.extend(OPENCODE_STATE.iter().chain(AGY_STATE).map(|s| h.join(s)));
@@ -1268,6 +1281,13 @@ mod tests {
         if upper.exists() {
             assert!(exe_check(&proj.join("target/debug/coool"), &upper, None).is_err());
         }
+        // A hard link into the project is another name for the same file: refused, whichever name is checked.
+        std::fs::hard_link(other.join("coool"), proj.join("alias-coool")).unwrap();
+        let e = exe_check(&other.join("coool"), &proj, Some(&home)).unwrap_err();
+        assert!(e.contains("2 hard links"), "{e}");
+        assert!(single_link(&other.join("coool"), "x").is_err());
+        std::fs::remove_file(proj.join("alias-coool")).unwrap();
+        assert!(exe_check(&other.join("coool"), &proj, Some(&home)).is_ok() && single_link(&other.join("coool"), "x").is_ok());
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -902,6 +902,7 @@ pub fn plan(args: &[String], home: &Path, tmp: &Path) -> Result<Plan, String> {
             }
             (spec.protect, spec.guarded) = (g.protect.clone(), g.guarded.clone());
         }
+        coool_core::chat::walls::single_link(&program, "Antigravity's program").map_err(|e| format!("coool lane wall: refusing an Antigravity chat: {e}"))?;
         if let Some(t) = program_writable(&spec, &program) {
             return Err(format!("coool lane wall: refusing an Antigravity chat: its program ({}) is in {t}, which a chat's wall can write (a chat could change it, and the next agy would run it outside every wall)", program.display()));
         }
@@ -917,6 +918,7 @@ pub fn plan(args: &[String], home: &Path, tmp: &Path) -> Result<Plan, String> {
         // above the protected paths. OpenCode may remove its lock folders (this form only).
         spec.secret_files = true;
         spec.acp_locks = true;
+        coool_core::chat::walls::single_link(&program, "OpenCode's program").map_err(|e| format!("coool lane wall: refusing an OpenCode chat: {e}"))?;
         if let Some(t) = program_writable(&spec, &program) {
             return Err(format!("coool lane wall: refusing an OpenCode chat: its program ({}) is in {t}, which a chat's wall can write (a chat could change it, and the next opencode would run it outside every wall)", program.display()));
         }
@@ -1353,6 +1355,20 @@ pub fn command_rules() -> String {
     s
 }
 
+/// Before each command: coool's own program (`exe`) and every OpenCode and Antigravity CLI coool knows in `home` (as
+/// installed, canonical) have one name each ([`coool_core::chat::walls::single_link`]): a hard link elsewhere could be
+/// in the project, where a command could change the program the next chat (or the person) runs.
+pub fn single_links(home: &Path, exe: Option<&Path>) -> Result<(), String> {
+    let exe = exe.ok_or("coool command wall: coool's own program can't be found")?;
+    coool_core::chat::walls::single_link(&canonical(exe), "coool's own program").map_err(|e| format!("coool command wall: {e}"))?;
+    for t in [Tool::Opencode, Tool::Antigravity] {
+        for p in t.installs(home).into_iter().filter(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file())) {
+            coool_core::chat::walls::single_link(&canonical(&p), &format!("{}'s program", t.name())).map_err(|e| format!("coool command wall: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
 /// Reads the command wall's arguments (after its flag): exactly `<dir> -- /bin/sh -c <command>`, `<dir>` a project as
 /// the lane wall's (`project_dir`), the command not empty, not starting with `-`, at most 16 KiB. The profile: a
 /// lane's with no tool folders ([`Tool::Command`]: every CLI's folders and the person's secrets closed), the project
@@ -1663,7 +1679,8 @@ pub fn run_command(args: &[String]) -> i32 {
             return 2;
         }
     };
-    let p = match command_plan(args, &home, &tmp) {
+    let exe = std::env::current_exe().ok();
+    let p = match single_links(&home, exe.as_deref()).and_then(|_| command_plan(args, &home, &tmp)) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("{e}");
@@ -4403,6 +4420,30 @@ r opencode-login "$H/.local/share/opencode/auth.json"
         assert!(!prof.contains(&"[0-9a-f]".repeat(16)), "no pattern over every temp folder");
         let again = prof.rfind("(deny file-write-unlink\n").unwrap();
         assert!(again > allow && prof[again..].contains(&hooks.display().to_string()));
+    }
+
+    /// Before each command: coool's own program and the CLIs coool knows each have one name; a hard link anywhere
+    /// (the project, say) refuses the command.
+    #[test]
+    fn a_hard_linked_program_refuses_the_command_wall() {
+        let d = PathBuf::from(format!("/private/tmp/coool-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (home, proj) = (d.join("home"), d.join("proj"));
+        for f in [home.join(".opencode/bin"), proj.clone(), d.join("app")] {
+            std::fs::create_dir_all(f).unwrap();
+        }
+        let (oc, exe) = (home.join(".opencode/bin/opencode"), d.join("app/coool"));
+        std::fs::write(&oc, "x").unwrap();
+        std::fs::write(&exe, "x").unwrap();
+        assert!(single_links(&home, Some(&exe)).is_ok());
+        assert!(single_links(&home, None).is_err());
+        std::fs::hard_link(&oc, proj.join("oc-alias")).unwrap();
+        let e = single_links(&home, Some(&exe)).unwrap_err();
+        assert!(e.contains("opencode's program") && e.contains("2 hard links"), "{e}");
+        std::fs::remove_file(proj.join("oc-alias")).unwrap();
+        std::fs::hard_link(&exe, proj.join("coool-alias")).unwrap();
+        assert!(single_links(&home, Some(&exe)).unwrap_err().contains("coool's own program"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     fn coool_core_free_port() -> u16 {

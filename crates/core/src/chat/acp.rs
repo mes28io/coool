@@ -196,6 +196,8 @@ pub(crate) struct Acp {
     /// What coool's policy allowed in a guarded chat, by tool call id: the call's kind and the paths it named
     /// (resolved). Bound to that operation and consumed once, when the call completes ([`Acp::consume_approval`]).
     allowed: HashMap<String, (String, Vec<std::path::PathBuf>)>,
+    /// Tool calls coool's policy refused in a guarded chat: one that then reports `failed` did not act unasked.
+    refused: std::collections::HashSet<String>,
     /// agy's settings file and the bytes checked before the chat started ([`Acp::watch_settings`]): read again once
     /// the session is open and before each prompt; any difference stops the chat.
     settings_watch: Option<(std::path::PathBuf, Option<Vec<u8>>)>,
@@ -260,6 +262,7 @@ impl Acp {
             cost_baseline: opts.resume.is_some(),
             guard: false,
             allowed: HashMap::new(),
+            refused: Default::default(),
             settings_watch: None,
             plan_asked: false,
             can_resume: false,
@@ -322,14 +325,19 @@ impl Acp {
         }
     }
 
-    /// A guarded chat's rules follow its mode (APP_SPEC "Ladder 3.11"): in `plan` (or a plan-only chat) every edit is
-    /// refused by policy and coool's `run` tool runs nothing, whatever wall it is in.
+    /// A build or guarded chat's rules follow its mode (APP_SPEC "Ladder 3.11", every ACP build chat: OpenCode's
+    /// too): in `plan` (reported, asked for, or still to be asked for at the session's start, or a plan-only chat)
+    /// every edit is refused by policy, coool's `run` tool runs nothing (what it runs now is killed), and approvals not
+    /// yet used are dropped, whatever wall it is in.
     fn sync_mode(&mut self) {
-        if !self.guard {
+        if !self.guard && !self.build {
             return;
         }
-        let plan = self.plan_only || self.mode == "plan" || self.plan_asked || (self.session.is_none() && self.want_mode.as_deref() == Some("plan"));
+        let plan = self.plan_only || self.mode == "plan" || self.plan_asked || self.want_mode.as_deref() == Some("plan");
         self.policy.read_only = plan;
+        if plan {
+            self.allowed.clear();
+        }
         if let Some(r) = &self.run {
             r.set_paused(plan);
         }
@@ -378,6 +386,8 @@ impl Acp {
             self.policy.mcp.push(run::SERVER.to_string());
         }
         self.run = run;
+        // A build chat opened in plan (a reopen's recorded mode) is held to plan before anything can reach it.
+        self.sync_mode();
         self
     }
 
@@ -512,11 +522,15 @@ impl Acp {
             self.model = m;
             self.ready(o);
         }
-        if let Some(m) = self.want_mode.take().filter(|m| *m != self.mode) {
-            self.setup += 1;
+        if let Some(m) = self.want_mode.take() {
+            // Asked for even when the session is in it already: plan holds whatever the agent reports later.
             self.plan_asked = m == "plan";
-            self.request("session/set_mode", json!({"sessionId": sid, "modeId": m.clone()}), Req::SetupMode(m), o);
+            if m != self.mode {
+                self.setup += 1;
+                self.request("session/set_mode", json!({"sessionId": sid, "modeId": m.clone()}), Req::SetupMode(m), o);
+            }
         }
+        self.sync_mode();
         self.next_prompt(o);
         o.ev(ChatEventKind::State { state: self.state() });
     }
@@ -697,13 +711,16 @@ impl Acp {
         let t = self.tools.entry(id.clone()).or_default();
         merge(&mut t.call, u);
         let status = t.call["status"].as_str().unwrap_or("pending").to_string();
-        let done = matches!(status.as_str(), "completed" | "failed");
+        let done = matches!(status.as_str(), "completed" | "failed" | "cancelled");
         let call = t.call.clone();
         let started = t.started;
-        // Checked once, when the call first reports it completed (later updates of it change nothing).
-        let tripped = if self.guard && status == "completed" && !t.ended {
+        // Checked once, when the call first reports any end (later updates of it change nothing): a failed or
+        // cancelled call may have acted too (only one coool's policy refused is known not to have); its approval is
+        // used up either way.
+        let tripped = if self.guard && done && !t.ended {
             let approved = self.consume_approval(&id, &call);
-            unasked(self.flavor, &call, &self.policy, approved).map(|why| (why, call))
+            let refused = status != "completed" && self.refused.remove(&id);
+            if refused { None } else { unasked(self.flavor, &call, &self.policy, approved).map(|why| (why, call)) }
         } else {
             None
         };
@@ -898,6 +915,9 @@ impl Acp {
             o.ev(ChatEventKind::ToolEnd { id, ok: false, output: "stopped".into(), artifact: None });
         }
         self.tools.clear();
+        // Approvals are for this turn's calls only.
+        self.allowed.clear();
+        self.refused.clear();
         self.cancel_asks(o);
         let ms = self.turn_started.take().map(|t| t.elapsed().as_millis() as u64).unwrap_or(0);
         o.ev(ChatEventKind::TurnEnd { duration_ms: ms, ok });
@@ -948,6 +968,11 @@ impl Acp {
                     let tc = &p["toolCall"];
                     let paths = policy::call_paths(tc, true).iter().map(|x| self.policy.resolve(x)).collect();
                     self.allowed.insert(tid.to_string(), (tc["kind"].as_str().unwrap_or("").to_string(), paths));
+                } else if self.guard
+                    && let Some(tid) = p["toolCall"]["toolCallId"].as_str()
+                {
+                    self.allowed.remove(tid);
+                    self.refused.insert(tid.to_string());
                 }
                 let outcome = match &d.option_id {
                     Some(opt) => json!({"outcome": "selected", "optionId": opt}),
@@ -1448,6 +1473,8 @@ impl Backend for Acp {
 
     fn interrupt(&mut self, o: &mut Out) -> Result<()> {
         self.queue.clear();
+        // A cancelled turn's approvals are never used later.
+        self.allowed.clear();
         if self.in_turn
             && let Some(sid) = self.session.clone()
         {
