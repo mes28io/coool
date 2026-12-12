@@ -1122,6 +1122,7 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("coool lane wall: no home folder for this account");
         return 2;
     };
+    coool_core::chat::walls::set_walk_cache(Some(home.join(WALK_CACHE)));
     if !Path::new(SANDBOX_EXEC).exists() {
         eprintln!("coool lane wall: {SANDBOX_EXEC} is missing; not running the lane unsandboxed");
         return 2;
@@ -1275,6 +1276,10 @@ pub fn command_plan(args: &[String], home: &Path, tmp: &Path) -> Result<CommandP
 /// wall can read or write), relative to the home folder: one file per folder, named as it, holding when it was made
 /// and the project's canonical path.
 pub const WORK_RECORDS: &str = "Library/Application Support/coool/command-work";
+
+/// Where the discovery walk keeps its listings between walls (`coool_core::chat::walls::set_walk_cache`), relative to
+/// the home folder: coool's data folder, which neither wall can read or write.
+pub const WALK_CACHE: &str = "Library/Application Support/coool/walk-cache";
 
 /// The most folders a profile guards one by one ([`project_guards`]); more, and every folder in the project is.
 pub const MAX_GUARDED: usize = 4000;
@@ -1489,6 +1494,7 @@ pub fn run_command(args: &[String]) -> i32 {
         eprintln!("coool command wall: no home folder for this account");
         return 2;
     };
+    coool_core::chat::walls::set_walk_cache(Some(home.join(WALK_CACHE)));
     if !Path::new(SANDBOX_EXEC).exists() {
         eprintln!("coool command wall: {SANDBOX_EXEC} is missing; not running the command unsandboxed");
         return 2;
