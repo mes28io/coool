@@ -11,6 +11,15 @@ export type LegacyProvider = "claude" | "codex";
 
 export const isLegacyProvider = (p: Provider): p is LegacyProvider => p === "claude" || p === "codex";
 
+/**
+ * The mark beside a model in the header chip and the Models panel's rows: an OpenCode or Antigravity chat's own (its
+ * model names say nothing about the CLI that ran them, APP_SPEC "Ladder 3.12"); else the model's vendor by its id.
+ */
+export function modelMark(model: string, chat?: Provider | null): Provider {
+  if (chat === "opencode" || chat === "antigravity") return chat;
+  return /gpt|codex|openai|^o\d/i.test(model) ? "codex" : "claude";
+}
+
 export const PROVIDER_NAME: Record<Provider, string> = {
   claude: "Claude Code",
   codex: "Codex",

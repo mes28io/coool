@@ -9,6 +9,7 @@ import { contextWindow, modelColor, modelLabel, sessionModels, tokTotal, usageSh
 import type { ModelUse, Session } from "../lib/types";
 import type { Provider } from "../lib/types";
 import { fmtTokens } from "../lib/format";
+import { modelMark } from "../lib/providers";
 import { ContextRing, cx, ease, ProviderMark } from "./primitives";
 import { ContextMapCard } from "./ContextMap";
 import type { ComponentProps } from "react";
@@ -59,8 +60,6 @@ export function ShareBar({ rows, shares, className }: { rows: ModelUse[]; shares
   );
 }
 
-/** Which vendor a model id belongs to, for its logo. */
-const providerOf = (model: string): Provider => (/gpt|codex|openai|^o\d/i.test(model) ? "codex" : "claude");
 
 const ACTIVITY: Partial<Record<Mood, string>> = { search: "searching", read: "reading", write: "editing", run: "running commands", plan: "planning", think: "thinking" };
 
@@ -138,7 +137,7 @@ function fmtShare(share: number, approx: boolean, tokens: number): string {
   return `${approx ? "~" : ""}${share > 0 && p < 1 ? "<1" : p}%`;
 }
 
-function Group({ title, rows, current }: { title: string; rows: UseRow[]; current?: string | null }) {
+function Group({ title, rows, current, provider }: { title: string; rows: UseRow[]; current?: string | null; provider?: Provider }) {
   // Shares are within the group: estimated usage at API list prices (see usageShares), never shown as numbers.
   const { shares, approx } = usageShares(rows);
   return (
@@ -151,7 +150,8 @@ function Group({ title, rows, current }: { title: string; rows: UseRow[]; curren
         {rows.map((r, i) => (
           <div key={r.model} className="flex flex-col gap-0.5" title={r.tip}>
             <div className="flex items-center gap-2 text-base">
-              <ProviderMark provider={providerOf(r.model)} size={14} />
+              {/* An OpenCode chat's rows: its mark, as the header chip (modelMark). */}
+              <ProviderMark provider={modelMark(r.model, provider)} size={14} />
               <span className="min-w-0 truncate font-medium text-fg/90" title={r.model}>
                 {modelLabel(r.model)}
               </span>
@@ -170,15 +170,15 @@ function Group({ title, rows, current }: { title: string; rows: UseRow[]; curren
   );
 }
 
-export function ModelsBreakdown({ data, current, cards, history }: { data: ModelsData; current?: string | null; cards?: AgentCardData[]; history?: { ts: number; model: string | null }[] }) {
+export function ModelsBreakdown({ data, current, cards, history, provider }: { data: ModelsData; current?: string | null; cards?: AgentCardData[]; history?: { ts: number; model: string | null }[]; provider?: Provider }) {
   const mainRows = mergeByModel(data.main.filter((r) => !r.via_agent));
   const viaRows = data.main.filter((r) => r.via_agent);
   const sub = data.agents.some((a) => a.models.length || a.model) || viaRows.length ? agentRows(data, cards, viaRows) : [];
   if (!mainRows.length && !sub.length) return <div className="px-3.5 py-4 text-base text-dim">No model usage reported yet. It appears after the first reply.</div>;
   return (
     <div className="flex flex-col gap-4 p-3.5">
-      {mainRows.length > 0 && <Group title="Chat" rows={chatRows(mainRows, current, history)} current={current} />}
-      {sub.length > 0 && <Group title="Subagents" rows={sub} current={current} />}
+      {mainRows.length > 0 && <Group title="Chat" rows={chatRows(mainRows, current, history)} current={current} provider={provider} />}
+      {sub.length > 0 && <Group title="Subagents" rows={sub} current={current} provider={provider} />}
     </div>
   );
 }
@@ -205,7 +205,7 @@ export function ModelsChip({ data, current, open, onToggle, provider }: { data: 
       )}
     >
       {/* An OpenCode chat's model names say nothing about the CLI: the chat's own mark. */}
-      <ProviderMark provider={provider === "opencode" || provider === "antigravity" ? provider : providerOf(shown)} size={14} />
+      <ProviderMark provider={modelMark(shown, provider)} size={14} />
       {modelLabel(shown)}
       {/* Plain text, no tag background: a tinted tag on the open (hover-tinted) chip read as a muddy box. */}
       {others > 0 && <span className="text-small text-faint tnum">+{others}</span>}
@@ -223,6 +223,7 @@ export function ModelsPanelBody({
   window: reported,
   map,
   className,
+  provider,
 }: {
   data: ModelsData;
   current: string | null;
@@ -232,6 +233,8 @@ export function ModelsPanelBody({
   window?: number | null;
   map?: Omit<ComponentProps<typeof ContextMapCard>, "model" | "window" | "context"> | null;
   className?: string;
+  /** The chat's provider: an OpenCode chat's rows carry its mark. */
+  provider?: Provider;
 }) {
   const w = contextWindow(current, reported);
   const exact = w.source === "reported";
@@ -257,7 +260,7 @@ export function ModelsPanelBody({
           </div>
         </div>
         <div className="rounded-[14px] border border-hairline bg-bg shadow-card">
-          <ModelsBreakdown data={data} current={current} cards={cards} history={history} />
+          <ModelsBreakdown data={data} current={current} cards={cards} history={history} provider={provider} />
         </div>
         {map && <ContextMapCard {...map} model={current} window={reported} context={context} />}
       </div>
