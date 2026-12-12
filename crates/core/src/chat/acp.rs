@@ -114,6 +114,8 @@ struct Tool {
     call: Value,
     started: bool,
     ended: bool,
+    /// A `tool_call` (the call's announcement) came for this id.
+    announced: bool,
 }
 
 /// An ACP chat's turns as coool saw them (its CLI's session store isn't read): each prompt the person sent (ids
@@ -204,6 +206,9 @@ pub(crate) struct Acp {
     /// The mode coool last asked for is plan: a guarded chat is held to plan's rules from the moment it is asked until
     /// coool asks for another, whatever the agent reports meanwhile (its own switch back to `default` included).
     plan_asked: bool,
+    /// Plan was asked for while a build chat's turn ran (review finding 2, 0.10.2): the turn was cancelled, and the
+    /// agent is put in plan (and the chat says plan) only once that turn has ended, its tools with it.
+    plan_after_turn: bool,
     /// What the agent said it can do at `initialize`: reopen a session without replaying it (`session/resume`, which
     /// coool prefers) or with a replay (`session/load`).
     can_resume: bool,
@@ -265,6 +270,7 @@ impl Acp {
             refused: Default::default(),
             settings_watch: None,
             plan_asked: false,
+            plan_after_turn: false,
             can_resume: false,
             can_load: false,
             replayed: 0,
@@ -708,7 +714,23 @@ impl Acp {
         let Some(id) = u["toolCallId"].as_str().map(str::to_string) else { return };
         self.flush_text(o);
         self.segment += 1;
+        // An id is one operation per turn (review finding 3, 0.10.2): a fresh `tool_call` reusing an id that ended in
+        // this turn, or announcing one already announced, is a new operation coool never approved; in a guarded chat
+        // so is any further end reported for an ended id. Guarded chats stop; others show it as a new call.
+        let fresh = u["sessionUpdate"] == "tool_call";
+        if let Some(t) = self.tools.get(&id)
+            && ((fresh && (t.ended || t.announced)) || (self.guard && t.ended && u["status"].as_str().is_some()))
+        {
+            if self.guard {
+                self.stop_unasked(&format!("it reported a new operation under the id of an earlier tool call of this turn (`{}`), which coool never allowed", crate::util::one_line(&id, 60)), o);
+                return;
+            }
+            if fresh {
+                self.tools.remove(&id);
+            }
+        }
         let t = self.tools.entry(id.clone()).or_default();
+        t.announced |= fresh;
         merge(&mut t.call, u);
         let status = t.call["status"].as_str().unwrap_or("pending").to_string();
         let done = matches!(status.as_str(), "completed" | "failed" | "cancelled");
@@ -925,6 +947,12 @@ impl Acp {
             o.ev(ChatEventKind::Cost { usd: self.cost_now - self.cost_shown });
         }
         self.cost_shown = self.cost_now;
+        // Plan asked for mid-turn: the turn and its tools are over, so the agent is put in plan now (before any prompt).
+        if std::mem::take(&mut self.plan_after_turn)
+            && let Some(sid) = self.session.clone()
+        {
+            self.request("session/set_mode", json!({"sessionId": sid, "modeId": "plan"}), Req::SetMode("plan".into()), o);
+        }
         self.next_prompt(o);
         o.ev(ChatEventKind::State { state: self.state() });
     }
@@ -944,6 +972,14 @@ impl Acp {
             "session/request_permission" if self.setup > 0 || self.session.is_none() => {
                 o.write(&json!({"jsonrpc": "2.0", "id": id, "result": {"outcome": {"outcome": "cancelled"}}}));
                 o.ev(ChatEventKind::notice(NoticeLevel::Warn, format!("coool refused a request {} made before its mode was confirmed.", self.flavor.name())));
+            }
+            // One question per call (review finding 3, 0.10.2): a second request for a call already answered (a guarded
+            // chat's approval or refusal not yet used) or for one that ended in this turn is refused, never re-answered.
+            "session/request_permission"
+                if p["toolCall"]["toolCallId"].as_str().is_some_and(|tid| self.tools.get(tid).is_some_and(|t| t.ended) || (self.guard && (self.allowed.contains_key(tid) || self.refused.contains(tid)))) =>
+            {
+                o.write(&json!({"jsonrpc": "2.0", "id": id, "result": {"outcome": {"outcome": "cancelled"}}}));
+                o.ev(ChatEventKind::notice(NoticeLevel::Warn, format!("coool refused a request {} made again for a tool call it had already answered or that had ended.", self.flavor.name())));
             }
             "session/request_permission" => {
                 // The call it is about is shown first (OpenCode asks while the call is still `pending`).
@@ -1507,8 +1543,21 @@ impl Backend for Acp {
             return Err(Unsupported { provider: self.flavor.provider(), what: "build mode in a chat started read-only (start a new chat in build mode)" }.into());
         }
         match self.session.clone() {
+            // Plan while a build chat's turn runs (review finding 2, 0.10.2): an edit coool already allowed may still be
+            // landing, so the turn is cancelled (queued prompts dropped, as a cancel does) and the chat says plan only
+            // once the turn and its tools have ended ([`Acp::end_turn`]). Meanwhile its rules are plan's already.
+            Some(sid) if mode == "plan" && self.in_turn && (self.build || self.guard) => {
+                self.plan_asked = true;
+                self.plan_after_turn = true;
+                self.queue.clear();
+                self.cancel_asks(o);
+                o.write(&json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}}));
+                o.ev(ChatEventKind::notice(NoticeLevel::Info, format!("coool stopped {}'s turn to switch to plan mode; plan starts once the turn and its tools have ended.", self.flavor.name())));
+                o.ev(ChatEventKind::State { state: self.state() });
+            }
             Some(sid) => {
                 self.plan_asked = mode == "plan";
+                self.plan_after_turn = false;
                 self.request("session/set_mode", json!({"sessionId": sid, "modeId": mode}), Req::SetMode(mode.to_string()), o)
             }
             None => self.want_mode = Some(mode.to_string()),

@@ -1570,6 +1570,7 @@ fn spawn(core: &Arc<Core>, chat: usize, a: &Value) -> Result<Value, String> {
     };
     let title = a["title"].as_str().map(str::to_string).unwrap_or_else(|| brief.lines().next().unwrap_or("").chars().take(60).collect());
     let worktree = if a["worktree"].as_bool() == Some(true) { Some(make_worktree(st, &launched.cwd, chat, n).map_err(|e| e.to_string())?) } else { None };
+    let wt_guard = WorktreeGuard::new(&launched.cwd, worktree.as_ref());
     let cwd = match &worktree {
         Some(w) => helper_cwd(&launched.cwd, w)?,
         None => launched.cwd.clone(),
@@ -1580,6 +1581,7 @@ fn spawn(core: &Arc<Core>, chat: usize, a: &Value) -> Result<Value, String> {
     let opts_cwd = opts.cwd.clone();
     let id = crate::start_chat_with(app, core, opts)?;
     st.helpers.lock().unwrap().insert(id, Helper { parent: chat, depth: plan.depth, provider: plan.provider, model: plan.model.clone(), title: title.clone(), worktree: worktree.clone(), started: Instant::now(), seq: 0, sent: false, last_text: String::new(), done: None, collected: false, cwd: opts_cwd, asking: Vec::new(), reported: Vec::new() });
+    wt_guard.keep();
     drop(slot);
     let has_setup = brief_after_setup(core, id, worktree.as_ref(), brief)?;
     Ok(json!({
@@ -1663,6 +1665,9 @@ fn spawn_opencode_chat(core: &Arc<Core>, chat: usize, cli: LaneCli, a: &Value) -
     let title = req.title.clone().unwrap_or_else(|| req.brief.lines().next().unwrap_or("").chars().take(60).collect());
     // Its wall is the lane wall, which refuses coool's data folder: the worktree goes where lane helpers' go.
     let worktree = if req.worktree { Some(make_worktree_in(&lanehelper::lane_worktrees()?, &launched.cwd, chat, n, WORKTREE_LIMIT).map_err(|e| e.to_string())?) } else { None };
+    // Every failure from here until the helper is recorded removes the new worktree and its branch (review finding
+    // 4, 0.10.2: an unattended-setup failure left them behind).
+    let wt_guard = WorktreeGuard::new(&launched.cwd, worktree.as_ref());
     let cwd = match &worktree {
         Some(w) => helper_cwd(&launched.cwd, w)?,
         None => launched.cwd.clone(),
@@ -1680,6 +1685,7 @@ fn spawn_opencode_chat(core: &Arc<Core>, chat: usize, cli: LaneCli, a: &Value) -
         });
     })?;
     st.helpers.lock().unwrap().insert(id, Helper { parent: chat, depth: plan.depth, provider: Provider::OpenCode, model: plan.model.clone(), title, worktree: worktree.clone(), started: Instant::now(), seq: 0, sent: false, last_text: String::new(), done: None, collected: false, cwd, asking: Vec::new(), reported: Vec::new() });
+    wt_guard.keep();
     drop(slot);
     let has_setup = brief_after_setup(core, id, worktree.as_ref(), req.brief.clone())?;
     Ok(json!({
@@ -1841,10 +1847,43 @@ pub(super) fn helper_cwd(lead: &str, wt: &(String, String)) -> Result<String, St
         (sub.starts_with(&root) && sub.is_dir()).then(|| sub.to_string_lossy().into_owned())
     })();
     found.ok_or_else(|| {
-        let _ = run(git().args(["-C", lead, "worktree", "remove", "--force", &wt.0]), Duration::from_secs(10));
-        let _ = run(git().args(["-C", lead, "branch", "-D", &wt.1]), Duration::from_secs(10));
+        remove_worktree(lead, wt);
         "spawn: the lead's folder isn't in the new worktree (is it committed?); spawn without `worktree`, or from the repository's root".to_string()
     })
+}
+
+/// Removes a helper's worktree and its branch (`lead`: a folder of the repository it was made from).
+fn remove_worktree(lead: &str, wt: &(String, String)) {
+    let git = || {
+        let mut c = Command::new("git");
+        c.args(coool_core::gitcfg::NO_AUTO_MAINTENANCE);
+        c
+    };
+    let _ = run(git().args(["-C", lead, "worktree", "remove", "--force", &wt.0]), Duration::from_secs(10));
+    let _ = run(git().args(["-C", lead, "branch", "-D", &wt.1]), Duration::from_secs(10));
+}
+
+/// A helper's new worktree until the helper is recorded: dropped before [`WorktreeGuard::keep`] (any spawn error after
+/// the worktree was made), the worktree and its branch are removed.
+pub(super) struct WorktreeGuard(Option<(String, (String, String))>);
+
+impl WorktreeGuard {
+    pub(super) fn new(lead: &str, wt: Option<&(String, String)>) -> Self {
+        WorktreeGuard(wt.map(|w| (lead.to_string(), w.clone())))
+    }
+
+    /// The helper is recorded: its worktree stays.
+    pub(super) fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for WorktreeGuard {
+    fn drop(&mut self) {
+        if let Some((lead, wt)) = self.0.take() {
+            remove_worktree(&lead, &wt);
+        }
+    }
 }
 
 /// Runs `cmd` in a process group of its own: (exited 0, stderr). Err(None): still running after `limit`, so the
@@ -2131,6 +2170,39 @@ mod tests {
         assert!(!Path::new(&wt2.0).exists());
         let branches = Command::new("git").arg("-C").arg(&repo).args(["branch", "--list", &wt2.1]).output().unwrap();
         assert!(String::from_utf8_lossy(&branches.stdout).trim().is_empty());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Review finding 4 (0.10.2): a spawn that fails after its worktree was made (the helper not made unattended, say)
+    /// leaves no worktree or branch behind; a recorded helper keeps its own.
+    #[test]
+    fn a_failed_spawn_removes_its_worktree() {
+        let base = PathBuf::from(format!("/private/tmp/coool-wt-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("f.txt"), "x").unwrap();
+        let g = |args: &[&str]| assert!(Command::new("git").args(coool_core::gitcfg::NO_AUTO_MAINTENANCE).arg("-C").arg(&repo).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap().status.success(), "git {args:?}");
+        g(&["init", "-q"]);
+        g(&["add", "f.txt"]);
+        g(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]);
+        let lead = repo.to_string_lossy().into_owned();
+        let branch_exists = |b: &str| !String::from_utf8_lossy(&Command::new("git").arg("-C").arg(&repo).args(["branch", "--list", b]).output().unwrap().stdout).trim().is_empty();
+        // A failure after the worktree was made (the same path as an unattended-setup failure): both gone.
+        let failing = |wt: &(String, String)| -> Result<(), String> {
+            let guard = WorktreeGuard::new(&lead, Some(wt));
+            unattended_or_stop(Err("unknown call Unattended"), || ())?;
+            guard.keep();
+            Ok(())
+        };
+        let wt = make_worktree_in(&base.join("wts"), &lead, 1, 1, WORKTREE_LIMIT).unwrap();
+        assert!(Path::new(&wt.0).exists() && branch_exists(&wt.1));
+        assert!(failing(&wt).is_err());
+        assert!(!Path::new(&wt.0).exists() && !branch_exists(&wt.1), "the failed spawn's worktree and branch are gone");
+        // Recorded: kept.
+        let wt2 = make_worktree_in(&base.join("wts"), &lead, 1, 2, WORKTREE_LIMIT).unwrap();
+        WorktreeGuard::new(&lead, Some(&wt2)).keep();
+        assert!(Path::new(&wt2.0).exists() && branch_exists(&wt2.1));
         let _ = std::fs::remove_dir_all(&base);
     }
 

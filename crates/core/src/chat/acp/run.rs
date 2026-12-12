@@ -30,7 +30,8 @@
 //! - **Environment**: the lane wall's allowlist only (no keys or tokens of the caller's), `HOME` the account's, a fresh
 //!   `TMPDIR`, a filtered copy of the git settings; stdin `/dev/null`.
 //! - **Limits**: [`DEFAULT_TIMEOUT`] s unless the call asks for up to [`MAX_TIMEOUT`] s; then the command's process
-//!   group is killed (and always when the command ends, so background children it left in the group go too). Output
+//!   group is killed (and always when the command ends, so background children it left in the group go too), and with
+//!   it every process of this user carrying the command's marker ([`MARK_VAR`], [`sweep`]). Output
 //!   (stdout and stderr together) is capped at [`OUTPUT_CAP`] bytes, head and tail kept. At most [`MAX_RUNNING`] at
 //!   once, none once the chat has ended (decided under one lock with the stop).
 //! - **Output** is returned as untrusted data, between markers carrying a random nonce the command can't guess, with
@@ -39,9 +40,14 @@
 //! What it does not guarantee: a command can change any file in the project that isn't protected (build scripts,
 //! package scripts, CI workflows, tests: ordinary source), which later run outside any wall when the person runs
 //! them; it can send what it can read (the project) anywhere. A process that leaves its process group (`setsid`,
-//! `nohup` with a new session) outlives the call: it stays inside the wall with all of the above, its output is no
-//! longer read once the call ends (the reader stops [`DRAIN`] after the command), and it ends when it ends (or with
-//! the person's session). Another process's arguments and environment (`sysctl kern.procargs2`) stay visible: no
+//! `nohup` with a new session, a double fork) is found by its marker instead: each command's environment carries
+//! [`MARK_VAR`]`=<this chat's random id>-<the command's random id>`, and when the command ends, when the chat is put
+//! in plan, and when the chat stops, every process of this user whose environment (`sysctl kern.procargs2`, read for
+//! this user's processes only) carries that command's (or any of this chat's) marker is killed (`SIGKILL`), and coool
+//! waits briefly for them to go ([`sweep`]). A process that execs with a cleared or rewritten environment (`env -i`,
+//! `execve` with its own list) loses the marker and escapes the sweep: it stays inside the wall with all of the above,
+//! its output is no longer read once the call ends (the reader stops [`DRAIN`] after the command), and it ends when it
+//! ends (or with the person's session). Another process's arguments and environment (`sysctl kern.procargs2`) stay visible: no
 //! sandbox rule reaches that call (app/src-tauri/src/wallshare.rs), so OpenCode's server password, which OpenCode
 //! reads only from its environment, can be read by a command; what keeps the server closed to it is the port rule.
 //!
@@ -86,6 +92,13 @@ pub const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// What a command that failed is told about the files it can't read.
 pub const SECRET_NOTE: &str = "Note: inside coool's command wall no file named like a secret can be read (.env, .env.* but .env.example, *.env, *.pem, *.key, *.p12, credentials files, auth.json, ssh keys); a test or script that needs one fails here. Use .env.example or set what it needs in the command.";
 
+/// The environment variable carrying a command's marker (`<chat id>-<command id>`, both random hex): how coool finds
+/// what a command left running outside its process group ([`sweep`]). The command wall passes it through
+/// (app/src-tauri/src/lanewall.rs, `command_env`).
+pub const MARK_VAR: &str = crate::lanes::RUN_MARK_VAR;
+/// How long a sweep waits for the processes it killed to go.
+const SWEEP_WAIT: Duration = Duration::from_secs(2);
+
 /// Whether a tool name (as OpenCode or another client spells it) is coool's `run`.
 pub fn is_run_tool(n: &str) -> bool {
     let n = n.trim();
@@ -117,6 +130,8 @@ struct Admit {
 struct Shared {
     cfg: RunConfig,
     token: String,
+    /// This chat's part of every command's marker ([`MARK_VAR`]).
+    mark: String,
     port: u16,
     deadline: Duration,
     admit: Mutex<Admit>,
@@ -153,9 +168,10 @@ impl RunServer {
 
     fn start_with(cfg: RunConfig, deadline: Duration) -> std::io::Result<RunServer> {
         let token = walls::secret()?;
+        let mark = walls::secret()?[..16].to_string();
         let (l, claim): (TcpListener, _) = walls::bind_port()?;
         let port = claim.port();
-        let shared = Arc::new(Shared { cfg, token, port, deadline, admit: Mutex::new(Admit::default()), conns: AtomicUsize::new(0) });
+        let shared = Arc::new(Shared { cfg, token, mark, port, deadline, admit: Mutex::new(Admit::default()), conns: AtomicUsize::new(0) });
         let s = shared.clone();
         std::thread::Builder::new().name("coool-acp-run".into()).spawn(move || {
             for conn in l.incoming() {
@@ -192,6 +208,10 @@ impl RunServer {
             // SAFETY: killpg only sends a signal.
             unsafe { libc::killpg(g, libc::SIGKILL) };
         }
+        // And whatever this chat's commands left running outside their groups.
+        if on {
+            sweep(&format!("{}-", self.shared.mark));
+        }
     }
 
     /// The server as an entry of ACP's `mcpServers` (HTTP, with its token as a header).
@@ -221,6 +241,7 @@ impl Drop for RunServer {
             // SAFETY: killpg only sends a signal.
             unsafe { libc::killpg(g, libc::SIGKILL) };
         }
+        sweep(&format!("{}-", self.shared.mark));
         let _ = TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], self.shared.port)), Duration::from_millis(200));
     }
 }
@@ -409,7 +430,8 @@ fn call(s: &Shared, cmd: &str, secs: u64) -> (String, bool) {
         return ("coool didn't run it: the system gave no random bytes (for the output's markers).".into(), true);
     };
     let secs = secs.clamp(1, MAX_TIMEOUT);
-    match execute(&s.cfg.exe, &s.cfg.dir, &wall_args(&s.cfg.dir, cmd), Duration::from_secs(secs), &s.admit) {
+    let mark = format!("{}-{}", s.mark, &nonce[16..32]);
+    match execute(&s.cfg.exe, &s.cfg.dir, &wall_args(&s.cfg.dir, cmd), Duration::from_secs(secs), &s.admit, &mark) {
         Ok(o) => {
             let failed = !matches!(o.end, End::Exit(0));
             let mut text = o.report(secs, &nonce[..16]);
@@ -490,13 +512,14 @@ const DRAIN: Duration = Duration::from_secs(2);
 /// kills the group at `limit` and when the command ends. Started only while `admit` allows it (not stopped, fewer
 /// than [`MAX_RUNNING`] running), and listed there while it runs, both under its lock. The output reader ends at most
 /// [`DRAIN`] after the command (it polls, so a pipe held open by a process that left the group can't keep it).
-fn execute(exe: &Path, dir: &str, args: &[String], limit: Duration, admit: &Mutex<Admit>) -> Result<Outcome, String> {
+/// `mark` goes in its environment as [`MARK_VAR`]; once it ends, every process still carrying it is killed ([`sweep`]).
+fn execute(exe: &Path, dir: &str, args: &[String], limit: Duration, admit: &Mutex<Admit>, mark: &str) -> Result<Outcome, String> {
     use std::os::fd::AsRawFd;
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     let start_err = |e: std::io::Error| format!("coool couldn't start the command wall: {e}");
     let (mut rd, wr) = std::io::pipe().map_err(start_err)?;
     let mut cmd = std::process::Command::new(exe);
-    cmd.args(args).current_dir(dir).stdin(std::process::Stdio::null()).stdout(wr.try_clone().map_err(start_err)?).stderr(wr).process_group(0);
+    cmd.args(args).current_dir(dir).stdin(std::process::Stdio::null()).stdout(wr.try_clone().map_err(start_err)?).stderr(wr).process_group(0).env(MARK_VAR, mark);
     let started = Instant::now();
     let mut child = {
         let mut a = admit.lock().unwrap_or_else(|e| e.into_inner());
@@ -560,12 +583,108 @@ fn execute(exe: &Path, dir: &str, args: &[String], limit: Duration, admit: &Mute
         a.groups.retain(|g| *g != pid);
         a.running = a.running.saturating_sub(1);
     }
+    // And what it left running outside its group (`setsid`, a double fork), found by its marker.
+    sweep(mark);
     // A process that left the group may still hold the pipe: read a little longer, then stop the reader.
     let _ = done_rx.recv_timeout(DRAIN);
     cancel.store(true, Ordering::SeqCst);
     let _ = reader.join();
     let c = buf.lock().unwrap_or_else(|e| e.into_inner());
     Ok(Outcome { end, elapsed, head: c.head.clone(), tail: c.tail.iter().copied().collect(), total: c.total })
+}
+
+/// Kills (`SIGKILL`) every process of this user (never this one) whose environment holds `MARK_VAR=<prefix>…`, again
+/// until none is left or [`SWEEP_WAIT`] has passed (a process forking meanwhile is caught by the next pass). The
+/// environment is read with `sysctl kern.procargs2`, for this user's own processes only. Returns how many it killed.
+pub fn sweep(prefix: &str) -> usize {
+    let want = format!("{MARK_VAR}={prefix}");
+    let until = Instant::now() + SWEEP_WAIT;
+    let mut killed = 0;
+    loop {
+        let found = marked(&want);
+        if found.is_empty() {
+            return killed;
+        }
+        for p in &found {
+            // SAFETY: kill only sends a signal.
+            if unsafe { libc::kill(*p, libc::SIGKILL) } == 0 {
+                killed += 1;
+            }
+        }
+        if Instant::now() >= until {
+            return killed;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// This user's processes (but this one) whose environment holds an entry starting with `want`.
+#[cfg(target_os = "macos")]
+fn marked(want: &str) -> Vec<i32> {
+    // SAFETY: getuid and getpid have no preconditions.
+    let (uid, me) = unsafe { (libc::getuid(), libc::getpid()) };
+    // SAFETY: a count query (null buffer), then a read into a buffer of `cap` pids.
+    let pids = unsafe {
+        let n = libc::proc_listallpids(std::ptr::null_mut(), 0).max(0) as usize;
+        let cap = n + n / 4 + 64;
+        let mut buf = vec![0 as libc::pid_t; cap];
+        let got = libc::proc_listallpids(buf.as_mut_ptr() as *mut libc::c_void, (cap * std::mem::size_of::<libc::pid_t>()) as libc::c_int);
+        buf.truncate((got.max(0) as usize).min(cap));
+        buf
+    };
+    pids.into_iter()
+        .filter(|p| *p > 1 && *p != me)
+        .filter(|p| {
+            // SAFETY: proc_pidinfo writes at most `size` bytes into the zeroed struct we own.
+            let owner = unsafe {
+                let mut bsd: libc::proc_bsdinfo = std::mem::zeroed();
+                let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+                (libc::proc_pidinfo(*p, libc::PROC_PIDTBSDINFO, 0, &mut bsd as *mut _ as *mut libc::c_void, size) == size).then_some(bsd.pbi_uid)
+            };
+            owner == Some(uid) && procargs(*p).is_some_and(|b| env_has(&b, want))
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn marked(_want: &str) -> Vec<i32> {
+    Vec::new()
+}
+
+/// `pid`'s `KERN_PROCARGS2` buffer.
+#[cfg(target_os = "macos")]
+fn procargs(pid: i32) -> Option<Vec<u8>> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut size: libc::size_t = 0;
+    // SAFETY: a size query (null buffer), then a read into a buffer of that size.
+    unsafe {
+        if libc::sysctl(mib.as_mut_ptr(), 3, std::ptr::null_mut(), &mut size, std::ptr::null_mut(), 0) != 0 || size < 4 {
+            return None;
+        }
+        let mut buf = vec![0u8; size];
+        if libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr() as *mut libc::c_void, &mut size, std::ptr::null_mut(), 0) != 0 {
+            return None;
+        }
+        buf.truncate(size);
+        Some(buf)
+    }
+}
+
+/// Whether a `KERN_PROCARGS2` buffer (argc, the exec path, padding, argc arguments, then the environment) holds an
+/// environment entry starting with `want`.
+fn env_has(buf: &[u8], want: &str) -> bool {
+    let Some(argc) = buf.get(..4).and_then(|b| b.try_into().ok()).map(i32::from_ne_bytes) else { return false };
+    let rest = &buf[4..];
+    let Some(end) = rest.iter().position(|&b| b == 0) else { return false };
+    let rest = &rest[end..];
+    let Some(start) = rest.iter().position(|&b| b != 0) else { return false };
+    let mut parts = rest[start..].split(|&b| b == 0);
+    for _ in 0..argc.max(0) {
+        if parts.next().is_none() {
+            return false;
+        }
+    }
+    parts.take_while(|p| !p.is_empty()).any(|p| p.starts_with(want.as_bytes()))
 }
 
 #[cfg(test)]
@@ -777,15 +896,15 @@ mod tests {
         let dir = proj.to_string_lossy().into_owned();
         let args = wall_args(&dir, "true");
         let stopped = Mutex::new(Admit { stop: true, ..Admit::default() });
-        assert!(execute(&exe, &dir, &args, Duration::from_secs(5), &stopped).err().unwrap().contains("the chat has ended"));
+        assert!(execute(&exe, &dir, &args, Duration::from_secs(5), &stopped, "t-0").err().unwrap().contains("the chat has ended"));
         // Plan chosen after the first check: the start itself, under the lock, refuses.
         let paused = Mutex::new(Admit { paused: true, ..Admit::default() });
-        assert!(execute(&exe, &dir, &args, Duration::from_secs(5), &paused).err().unwrap().contains("plan mode"));
+        assert!(execute(&exe, &dir, &args, Duration::from_secs(5), &paused, "t-0").err().unwrap().contains("plan mode"));
         let full = Mutex::new(Admit { running: MAX_RUNNING, ..Admit::default() });
-        assert!(execute(&exe, &dir, &args, Duration::from_secs(5), &full).err().unwrap().contains("running already"));
+        assert!(execute(&exe, &dir, &args, Duration::from_secs(5), &full, "t-0").err().unwrap().contains("running already"));
         assert!(!log.exists(), "nothing ran");
         let open = Mutex::new(Admit::default());
-        assert!(execute(&exe, &dir, &args, Duration::from_secs(5), &open).is_ok());
+        assert!(execute(&exe, &dir, &args, Duration::from_secs(5), &open, "t-0").is_ok());
         let a = open.lock().unwrap();
         assert!(log.exists() && a.running == 0 && a.groups.is_empty());
         drop(a);
@@ -856,6 +975,69 @@ mod tests {
         assert!(took < Duration::from_secs(5), "{took:?}");
         drop(srv);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Review finding 1 (0.10.2): a process that left the command's group (`setsid`) is killed by its marker when the
+    /// command ends and when the chat is put in plan, before it can write; one that execs with a cleared environment
+    /// loses the marker and escapes (the documented limit).
+    #[test]
+    fn detached_processes_go_with_their_command_and_with_plan() {
+        let (base, exe, proj) = standin("sweep");
+        let srv = RunServer::start(RunConfig { exe, dir: proj.to_string_lossy().into_owned() }).unwrap();
+        let (port, tok) = (srv.port(), srv.token().to_string());
+        let alive = |p: i32| unsafe { libc::kill(p, 0) } == 0;
+        let gone = |p: i32| {
+            let t = Instant::now();
+            while alive(p) && t.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            !alive(p)
+        };
+        let sleeper = |pid_file: &str, late: &str, delay: u32| format!("/usr/bin/python3 -I -c 'import os,time; os.setsid(); open(\"{pid_file}\",\"w\").write(str(os.getpid())); time.sleep({delay}); open(\"{late}\",\"w\").write(\"x\")' >/dev/null 2>&1 &");
+        let pid_of = |f: &str| -> i32 {
+            let p = proj.join(f);
+            let t = Instant::now();
+            while !p.exists() && t.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            std::fs::read_to_string(&p).unwrap().trim().parse().unwrap()
+        };
+        // The command ends, its setsid'd sleeper goes with it.
+        let r = call_tool(port, &tok, json!({"command": format!("{} while [ ! -f a.pid ]; do sleep 0.05; done; echo started", sleeper("a.pid", "a-late.txt", 3))}));
+        assert_eq!(r["isError"], false, "{r}");
+        let a = pid_of("a.pid");
+        assert!(gone(a), "the detached sleeper outlived its command");
+        // Plan while a command runs: the command and its setsid'd sleeper go before the sleeper writes.
+        let t2 = tok.clone();
+        let long = std::thread::spawn(move || call_tool(port, &t2, json!({"command": format!("{} wait", sleeper("b.pid", "plan-detached.txt", 3)), "timeout_seconds": 60})));
+        let b = pid_of("b.pid");
+        srv.set_paused(true);
+        assert!(gone(b), "plan kills the detached sleeper");
+        assert!(long.join().unwrap()["isError"] == true);
+        // A cleared environment escapes the sweep (documented in APP_SPEC); this test ends it itself.
+        srv.set_paused(false);
+        let r = call_tool(port, &tok, json!({"command": format!("/usr/bin/env -i {} while [ ! -f c.pid ]; do sleep 0.05; done", sleeper("c.pid", "c-late.txt", 30))}));
+        assert_eq!(r["isError"], false, "{r}");
+        let c = pid_of("c.pid");
+        let escaped = alive(c);
+        // SAFETY: kill only sends a signal (to the process this test started).
+        unsafe { libc::kill(c, libc::SIGKILL) };
+        assert!(escaped, "a cleared environment carries no marker");
+        std::thread::sleep(Duration::from_secs(4));
+        assert!(!proj.join("a-late.txt").exists() && !proj.join("plan-detached.txt").exists(), "a swept sleeper wrote");
+        drop(srv);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn env_has_reads_the_environment_only() {
+        let mut b = 2i32.to_ne_bytes().to_vec();
+        b.extend_from_slice(b"/bin/sh\0\0\0sh\0COOOL_RUN_ID=arg\0PATH=/bin\0COOOL_RUN_ID=abc-def\0\0junk");
+        assert!(env_has(&b, "COOOL_RUN_ID=abc-"));
+        assert!(!env_has(&b, "COOOL_RUN_ID=arg"), "an argument is not the environment");
+        assert!(!env_has(&b, "COOOL_RUN_ID=xyz-"));
+        assert!(!env_has(&[1, 0], "x"));
     }
 
     #[test]
