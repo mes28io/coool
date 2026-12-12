@@ -37,6 +37,8 @@ chmod +x "$ROOT/bin/"*
 # sessions where agy would (~/.gemini/antigravity-cli/conversations, the account's): the stand-in is planted at the
 # first place the wall looks and everything it left is removed at the end. Never over a real install (a file there that
 # isn't this stand-in, or a real agy elsewhere in the home, or agy's own settings or login folder): then the run stops.
+# agy's installer puts ~/.local/bin on the person's PATH; the app is given it here the same way (its start check looks
+# on PATH; the wall then resolves `agy` in the account's home by itself).
 RH=$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory | awk '{print $2}')
 for p in .local/bin/agy .antigravity/bin/agy .bun/bin/agy .npm-global/bin/agy; do
   if [ -e "$RH/$p" ] && ! cmp -s "$STANDIN" "$RH/$p"; then echo "$RH/$p exists and isn't the stand-in: run this in the sandbox Mac"; exit 1; fi
@@ -63,7 +65,7 @@ rm -rf "$HOME/Library/WebKit/$NAME" "$HOME/Library/Caches/$NAME"
 LOG="$ROOT/logs/agy-chat.log"
 STORE="$ROOT/acp-chats"
 env -i HOME="$H" USER="${USER:-demo}" LOGNAME="${LOGNAME:-demo}" TMPDIR="${TMPDIR:-/tmp/}" LANG=en_US.UTF-8 SHELL=/bin/zsh \
-  PATH="$ROOT/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+  PATH="$ROOT/bin:$RH/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
   COOOL_AGY_CHATS=1 \
   COOOL_SELFTEST_ACP_STORE="$STORE" \
   COOOL_SELFTEST=agy-chat COOOL_SELFTEST_DIR="$W" COOOL_SELFTEST_SHOTS="$ROOT/shots" COOOL_SELFTEST_LOG="$LOG" \
@@ -125,6 +127,9 @@ done
 kill $APP 2>/dev/null || true
 wait $APP 2>/dev/null || true
 cat "$LOG" 2>/dev/null || true
+if [ "$FAILS" -ne 0 ] || grep -q 'FAIL' "$LOG" 2>/dev/null; then
+  for f in "$RH/.gemini/antigravity-cli/conversations/standin-acp"/log-*; do [ -f "$f" ] && { echo "-- stand-in $f"; tail -12 "$f"; }; done
+fi
 sleep 1
 if pgrep -f "$RH/.local/bin/agy" >/dev/null; then fail "a stand-in outlived the app"; fi
 for m in $MARKS; do

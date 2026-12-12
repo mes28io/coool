@@ -61,12 +61,18 @@ export function agyChatScenarios(k: OpenCodeChatKit): Record<string, () => Promi
 
   async function say(id: number, msg: string) {
     const was = turns(id);
+    // This chat's view, and only it (the previous chat's composer can linger for a moment after a switch).
+    await waitFor("this chat's view", () => $(`[data-chat-timeline="${id}"]`) && $all("[data-chat-timeline]").length === 1, 10_000);
+    await sleep(300);
     const ta = await waitFor("the chat composer", () => $all("[data-main] textarea").find((t) => !t.closest("form") && !t.closest(".xterm")) as HTMLTextAreaElement | undefined, 10_000);
     ta.focus();
     setValue(ta, msg);
     await sleep(200);
     ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-    await waitFor("the next turn to end", () => turns(id) > was, 60_000);
+    await waitFor("the next turn to end", () => turns(id) > was, 60_000).catch((e) => {
+      const c = chats()[id];
+      throw new Error(`${e} (chat ${id}: running ${c?.running}, ready ${c?.ready}, prompts ${prompts(id).join(" | ")}; notices ${notices(id).slice(-3).join(" | ")})`);
+    });
     await sleep(500);
   }
 
@@ -168,7 +174,17 @@ export function agyChatScenarios(k: OpenCodeChatKit): Record<string, () => Promi
 
       await step("agy-chat: Restore files only to before turn 1", async () => {
         await waitFor("the checkpoints card", () => $(`[data-chat-timeline="${again}"] [data-checkpoints]`), 30_000);
-        const btn = await waitFor("the first prompt's Rewind to here", () => $(`[data-chat-timeline="${again}"] [data-prompt-rewind]`), 10_000);
+        // The first prompt's own button (found by its words: the turns here are under a second apart), once the
+        // timeline is scrolled to the top (only what is in view is drawn).
+        const tl = $(`[data-chat-timeline="${again}"]`);
+        if (tl) tl.scrollTop = 0;
+        const promptOf = (b: HTMLElement) => text(b.closest('[class*="group/prompt"]'));
+        const btn = await waitFor("the first prompt's Rewind to here", () => {
+          tl?.scrollTo({ top: 0 });
+          return $all(`[data-chat-timeline="${again}"] [data-prompt-rewind]`).find((b) => promptOf(b).startsWith("edit inside"));
+        }, 10_000).catch((e) => {
+          throw new Error(`${e}: buttons on ${$all(`[data-chat-timeline="${again}"] [data-prompt-rewind]`).map((b) => promptOf(b).slice(0, 30)).join(" | ")}`);
+        });
         btn.click();
         const sheet = await waitFor("the rewind sheet", () => $("[data-rewind-sheet]"), 10_000);
         await waitFor("the plan", () => $all("[data-rewind-file]", sheet).length > 0 || $("[data-rewind-blocked]", sheet), 20_000);
@@ -187,6 +203,8 @@ export function agyChatScenarios(k: OpenCodeChatKit): Record<string, () => Promi
       });
 
       await step("agy-chat: a chat that reports a command it never asked about is stopped", async () => {
+        // Only this chat's stand-in may be left to stop (the driver checks no `agy acp` runs after it).
+        for (const [k, c] of Object.entries(chats())) if (c.running) await stop(Number(k));
         const id = await fresh(() => newChat({ provider: "antigravity", cwd: dir, permissionMode: "default", prompt: "act unasked" }));
         await waitFor("the chat stopped", () => !chats()[id]?.running && notices(id).some((n) => n.startsWith("coool stopped this Antigravity chat")), 60_000);
         await shot("agy-chat-stopped", 400);

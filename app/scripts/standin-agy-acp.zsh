@@ -121,6 +121,9 @@ prompt() { # <id> <line>
   print -r -- "{\"sessionUpdate\":\"user_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$text\"}}" >> "$STORE/$sid.jsonl"
   local cwd=$CWD[$sid] stop=end_turn
   uuid; tid=$REPLY
+  # A model takes a moment before its first action; coool's checkpoint for the turn's start is taken meanwhile
+  # (a stand-in that edits within milliseconds can beat it, and then that turn's files can't be rewound).
+  nap 100
   if [[ $text == *"edit inside"* || $text == *"edit again"* || $text == *"edit protected"* ]]; then
     [[ $text == *protected* ]] && target="$cwd/AGENTS.md" || target="$cwd/out.txt"
     if [[ $text == *again* ]]; then old='"hello\n"'; new=$'hello again\n'; else old=null; new=$'hello\n'; fi
@@ -243,11 +246,19 @@ handle() { # <line>
   esac
 }
 
+# What it was asked, one method per line, and why it ended (STORE/log-<pid>: the e2e driver shows it on a failure).
+LOG="$STORE/log-$$"
+trap 'print -r -- "$EPOCHREALTIME signal HUP" >> $LOG; exit 129' HUP
+trap 'print -r -- "$EPOCHREALTIME signal TERM" >> $LOG; exit 143' TERM
+trap 'print -r -- "$EPOCHREALTIME signal PIPE" >> $LOG; exit 141' PIPE
 while true; do
   if (( ${#deferred} )); then
     line=$deferred[1]; shift deferred
   else
-    IFS= read -r line || exit 0
+    IFS= read -r line || { print -r -- "$EPOCHREALTIME stdin closed" >> $LOG; exit 0 }
   fi
-  [[ -n $line ]] && handle "$line"
+  if [[ -n $line ]]; then
+    grab "$line" method; print -r -- "$EPOCHREALTIME ${REPLY:-answer}" >> $LOG
+    handle "$line"
+  fi
 done

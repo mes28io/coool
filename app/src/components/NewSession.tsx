@@ -804,7 +804,7 @@ export function NewSession({ initialCwd, initialProvider, close }: { initialCwd?
                   current={modeNow}
                   lidOn={false}
                   onPick={(m) => (setMode(m), setPop(null))}
-                  def={provider === "opencode" ? undefined : { label: "The CLI's default", description: "Whatever its own settings say", onPick: () => (setMode(null), setPop(null)) }}
+                  def={provider === "opencode" || provider === "antigravity" ? undefined : { label: "The CLI's default", description: "Whatever its own settings say", onPick: () => (setMode(null), setPop(null)) }}
                 />
               </Popover>
             </div>
