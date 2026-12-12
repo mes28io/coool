@@ -2486,22 +2486,22 @@ mod tests {
         for p in [Provider::OpenCode, Provider::Antigravity] {
             let o = ladder_opts(p, "/tmp", false);
             // OpenCode chats are on (APP_SPEC "Ladder 3.10") unless `COOOL_ACP_CHATS=0`; Antigravity's only in a debug
-            // build with `COOOL_AGY_CHATS=1` (APP_SPEC "Ladder 3.11").
-            let off = !p.enabled();
-            assert_eq!(off, if p == Provider::Antigravity { !(cfg!(debug_assertions) && std::env::var("COOOL_AGY_CHATS").as_deref() == Ok("1")) } else { std::env::var("COOOL_ACP_CHATS").as_deref() == Ok("0") });
-            if off {
-                assert_eq!(Chat::can_start(&o), Err(Unsupported { provider: p, what: "starting chats in this build" }));
-            } else {
-                assert_eq!(Chat::can_start(&o), Ok(()));
-            }
-            // Never started here: refused by the gate, or (OpenCode) without coool's executable by the wall.
-            assert!(Chat::start(1, o.clone(), "coool", &[], None).is_err());
-            let fresh = |what| ChatOptions { permission_mode: Some(what), ..o.clone() };
-            if off {
-                for m in ["plan", "build", "default", "yolo"] {
-                    assert_eq!(Chat::can_start(&fresh(m.into())).unwrap_err().what, "starting chats in this build", "{m}");
+            // build with `COOOL_AGY_CHATS=1` (APP_SPEC "Ladder 3.11"). The switches given, never read from the
+            // process environment here.
+            for (acp, agy, debug) in [(None, None, true), (Some("0"), None, true), (None, Some("1"), true), (None, Some("1"), false), (Some("0"), Some("1"), true)] {
+                let on = p.enabled_by(acp, agy, debug);
+                assert_eq!(on, if p == Provider::Antigravity { debug && agy == Some("1") } else { acp != Some("0") }, "{p:?} {acp:?} {agy:?} {debug}");
+                if on {
+                    assert_eq!(Chat::can_start_when(&o, on), Ok(()));
+                } else {
+                    for m in [None, Some("plan"), Some("build"), Some("default"), Some("yolo")] {
+                        let fresh = ChatOptions { permission_mode: m.map(str::to_string), ..o.clone() };
+                        assert_eq!(Chat::can_start_when(&fresh, on).unwrap_err().what, "starting chats in this build", "{m:?}");
+                    }
                 }
             }
+            // Never started here: refused by the gate, or without coool's executable by the wall.
+            assert!(Chat::start(1, o.clone(), "coool", &[], None).is_err());
             assert_eq!(Chat::can_start_when(&o, false), Err(Unsupported { provider: p, what: "starting chats in this build" }));
             assert_eq!(Chat::can_start_when(&o, true), Ok(()));
             let resumed = ChatOptions { resume: Some("ses_1".into()), ..o.clone() };

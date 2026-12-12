@@ -892,7 +892,12 @@ fn terminal_launch_ok(provider: Provider) -> Res<()> {
 /// A chat starts only on a provider whose chats are on ([`Provider::enabled`]: OpenCode unless `COOOL_ACP_CHATS=0`,
 /// Antigravity only in a debug build with `COOOL_AGY_CHATS=1`; APP_SPEC "Ladder 3.10", "3.11"), whatever the caller (the page, coool Remote, a direct command).
 fn chat_launch_ok(provider: Provider) -> Res<()> {
-    if provider.enabled() {
+    chat_launch_ok_when(provider, provider.enabled())
+}
+
+/// [`chat_launch_ok`] with the provider's gate given (tests: never the process environment).
+fn chat_launch_ok_when(provider: Provider, enabled: bool) -> Res<()> {
+    if enabled {
         Ok(())
     } else {
         Err(format!("{} chats are off in this build", provider.name()))
@@ -3165,19 +3170,15 @@ mod tests {
     /// anything runs; OpenCode starts unless `COOOL_ACP_CHATS=0`; the pickers list the same.
     #[test]
     fn the_start_chat_command_starts_opencode_never_antigravity() {
-        let off = std::env::var("COOOL_ACP_CHATS").as_deref() == Ok("0");
-        // Antigravity: off unless a debug build has COOOL_AGY_CHATS=1 (APP_SPEC "Ladder 3.11").
-        let agy = cfg!(debug_assertions) && std::env::var("COOOL_AGY_CHATS").as_deref() == Ok("1");
-        if agy {
-            assert!(chat_launch_ok(Provider::Antigravity).is_ok());
-        } else {
-            assert_eq!(chat_launch_ok(Provider::Antigravity).unwrap_err(), "Antigravity chats are off in this build");
+        // The switches given (`COOOL_ACP_CHATS`, `COOOL_AGY_CHATS`, a debug build), never the process environment:
+        // Antigravity only in a debug build with COOOL_AGY_CHATS=1 (APP_SPEC "Ladder 3.11").
+        for (acp, agy, debug) in [(None, None, true), (Some("0"), None, true), (None, Some("1"), true), (None, Some("1"), false), (Some("0"), Some("1"), true)] {
+            let ok = |p: Provider| chat_launch_ok_when(p, p.enabled_by(acp, agy, debug));
+            assert_eq!(ok(Provider::Antigravity).is_ok(), debug && agy == Some("1"), "{acp:?} {agy:?} {debug}");
+            assert_eq!(ok(Provider::OpenCode).is_ok(), acp != Some("0"));
+            assert!(ok(Provider::Claude).is_ok() && ok(Provider::Codex).is_ok());
         }
-        assert_eq!(chat_launch_ok(Provider::OpenCode).is_ok(), !off);
-        assert!(chat_launch_ok(Provider::Claude).is_ok() && chat_launch_ok(Provider::Codex).is_ok());
-        let listed = Provider::enabled_all();
-        assert_eq!(listed.contains(&Provider::Antigravity), agy);
-        assert_eq!(listed.contains(&Provider::OpenCode), !off);
+        assert_eq!(chat_launch_ok_when(Provider::Antigravity, false).unwrap_err(), "Antigravity chats are off in this build");
     }
 
     fn rest(pending: &[usize]) -> String {

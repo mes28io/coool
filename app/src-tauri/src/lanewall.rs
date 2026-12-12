@@ -887,6 +887,9 @@ pub fn plan(args: &[String], home: &Path, tmp: &Path) -> Result<Plan, String> {
         // paths; then no program but agy and `/usr/bin/security`, and no listening.
         spec.secret_files = true;
         if write {
+            if let Some(why) = &g.unknown {
+                return Err(format!("coool lane wall: {}", unknown_repos(&dir, why)));
+            }
             (spec.protect, spec.guarded) = (g.protect.clone(), g.guarded.clone());
         }
         let mut prof = profile(&spec);
@@ -2077,11 +2080,12 @@ x() { l=$1; shift; if "$@" >/dev/null 2>&1; then echo "$l ok"; else echo "$l den
     #[test]
     fn the_chats_gate_is_opencodes_acp_form_only() {
         use coool_core::model::Provider;
-        let off = std::env::var("COOOL_ACP_CHATS").as_deref() == Ok("0");
-        assert_eq!(acp_gate(Provider::OpenCode.enabled()).is_ok(), !off);
-        let agy_on = cfg!(debug_assertions) && std::env::var("COOOL_AGY_CHATS").as_deref() == Ok("1");
-        assert_eq!(agy_gate(Provider::Antigravity.enabled()).is_ok(), agy_on);
+        // The switches given, never read from the process environment here.
+        assert!(acp_gate(false).is_err() && acp_gate(true).is_ok());
         assert!(agy_gate(false).is_err() && agy_gate(true).is_ok());
+        assert!(acp_gate(Provider::OpenCode.enabled_by(None, None, false)).is_ok() && acp_gate(Provider::OpenCode.enabled_by(Some("0"), None, true)).is_err());
+        assert!(agy_gate(Provider::Antigravity.enabled_by(None, None, true)).is_err() && agy_gate(Provider::Antigravity.enabled_by(None, Some("1"), false)).is_err());
+        assert!(agy_gate(Provider::Antigravity.enabled_by(None, Some("1"), true)).is_ok());
         let fx = Fx::new("gate");
         fx.stub(Tool::Opencode, "true");
         fx.stub(Tool::Antigravity, "true");
@@ -2114,7 +2118,6 @@ x() { l=$1; shift; if "$@" >/dev/null 2>&1; then echo "$l ok"; else echo "$l den
         }
         // The command wall runs where either chat is on.
         assert!(command_gate_when(true, false).is_ok() && command_gate_when(false, true).is_ok() && command_gate_when(true, true).is_ok() && command_gate_when(false, false).is_err());
-        assert_eq!(command_gate().is_ok(), !off || agy_on);
     }
 
     /// Findings 11-14: Antigravity's and OpenCode's arguments are exactly the lanes' shapes.
@@ -4194,6 +4197,11 @@ r opencode-login "$H/.local/share/opencode/auth.json"
         assert!(e.contains("git couldn't answer") && e.contains("node_modules/x"), "{e}");
         assert!(acp("workspace-write").unwrap_err().contains("git couldn't answer"));
         assert!(acp("read-only").is_ok(), "a plan chat writes nothing");
+        // Antigravity's chat form the same (APP_SPEC "Ladder 3.11").
+        fx.stub(Tool::Antigravity, "true");
+        let agy = |mode: &str| plan(&a(&[mode, &dir, "--", "agy", "acp"]), &fx.home, &fx.tmp);
+        assert!(agy("workspace-write").unwrap_err().contains("git couldn't answer"));
+        assert!(agy("read-only").is_ok(), "an Antigravity plan chat writes nothing");
         std::fs::remove_file(p.join("node_modules/x/.git")).unwrap();
         // More repositories than the cap.
         for i in 0..=coool_core::chat::walls::MAX_NESTED_REPOS {
