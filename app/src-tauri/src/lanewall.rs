@@ -665,7 +665,10 @@ pub fn lane_temp() -> Result<PathBuf, String> {
         }
     }
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let d = t.join(format!("{LANE_TMP}{}-{nanos}", std::process::id()));
+    // And a count: two in one process within the clock's tick (the sandbox Mac's is coarse) get two names.
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let d = t.join(format!("{LANE_TMP}{}-{nanos}-{n}", std::process::id()));
     std::fs::DirBuilder::new().mode(0o700).create(&d).map_err(|e| format!("coool lane wall: can't make the lane's temp folder: {e}"))?;
     Ok(canonical(&d))
 }
