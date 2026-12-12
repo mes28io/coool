@@ -68,6 +68,7 @@ import { nextFrame } from "../lib/frame";
 import { bringNear, KeepScope, useKept, Windowed, type WindowApi } from "./Windowed";
 import { useKeepReadingPlace } from "../lib/layoutAnchor";
 import { canRewind, PROVIDER_CAPS, PROVIDER_NAME, PROVIDER_SHORT } from "../lib/providers";
+import { sameKindOfChat } from "../lib/startModes";
 
 type Perm = Extract<ChatItem, { kind: "permission" }>;
 type Ask = Extract<ChatItem, { kind: "question" }>;
@@ -1859,7 +1860,7 @@ function OpenFailedCard({ item, chat }: { item: Extract<ChatItem, { kind: "open_
         <Button
           variant="outline"
           data-open-failed-new
-          onClick={() => void newChat({ provider: chat.provider, cwd: chat.cwd, draft: draft || undefined })}
+          onClick={() => void newChat({ ...sameKindOfChat(chat), draft: draft || undefined })}
           title={draft ? `A fresh ${cli} chat in ${folderName(chat.cwd)}, with the message that wasn't sent in its composer (not sent yet). It doesn't have this chat's history.` : `A fresh ${cli} chat in ${folderName(chat.cwd)}. It doesn't have this chat's history.`}
         >
           New chat in this folder

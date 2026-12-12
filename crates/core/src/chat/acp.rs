@@ -1102,6 +1102,12 @@ fn answer_value(s: &Value, picked: &[String]) -> Option<Value> {
 }
 
 impl Backend for Acp {
+    /// The mode asked for (or a reopened chat's recorded one); an OpenCode chat without one: its wall's (APP_SPEC
+    /// "Ladder 3.12").
+    fn start_mode(&self) -> Option<String> {
+        self.want_mode.clone().or_else(|| (self.flavor == Flavor::OpenCode).then(|| if self.build { "build" } else { "plan" }.to_string()))
+    }
+
     fn take_seed(&mut self) -> Vec<(u64, ChatEventKind)> {
         std::mem::take(&mut self.seed)
     }

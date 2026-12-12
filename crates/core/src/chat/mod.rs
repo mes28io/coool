@@ -564,6 +564,12 @@ pub(crate) trait Backend: Send {
     fn cancel_steer(&mut self, note_id: &str, _o: &mut Out) -> Result<()> {
         bail!("no queued note {note_id}")
     }
+    /// The mode the chat starts in, known before the CLI says (an ACP chat's: the mode asked for, else its record's),
+    /// so a chat that never opens still says which mode it was started in (the open-failed card's "New chat in this
+    /// folder" starts the same kind, APP_SPEC "Ladder 3.12"). None: the CLI's own report is the first word.
+    fn start_mode(&self) -> Option<String> {
+        None
+    }
     /// The chat's mode lets edits through without asking now ("Accept edits" or wider): the only modes the judge
     /// answers in (it never widens a stricter one).
     fn edits_free(&self) -> bool {
@@ -1388,6 +1394,7 @@ impl Chat {
         let stderr = child.stderr.take().context("stderr")?;
 
         let mut backend = backend;
+        let start_mode = backend.start_mode().unwrap_or_default();
         // An ACP chat: coool's own record of it, and (reopened) its earlier events from that record.
         let seed = backend.take_seed();
         let mut recorder = backend.take_recorder();
@@ -1429,7 +1436,7 @@ impl Chat {
             external: Vec::new(),
             session_id: None,
             model: String::new(),
-            permission_mode: String::new(),
+            permission_mode: start_mode,
             running: true,
             stderr_tail: VecDeque::new(),
             trace: std::env::var_os("COOOL_CHAT_TRACE").and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok()),

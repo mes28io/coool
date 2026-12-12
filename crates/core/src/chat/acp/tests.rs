@@ -1472,6 +1472,19 @@ fn a_reopened_chat_keeps_its_wall_and_mode() {
     assert!(acp_wall("build", None, true).is_err());
 }
 
+/// A chat says the mode it starts in before its CLI does (APP_SPEC "Ladder 3.12"), so one that never opens can be
+/// started again the same way: the mode asked for, else its wall's (OpenCode); agy: only one asked for.
+#[test]
+fn the_start_mode_is_known_before_the_cli_says() {
+    let mode = |m: Option<&str>| ChatOptions { permission_mode: m.map(str::to_string), ..opts("/tmp") };
+    assert_eq!(Acp::new(Flavor::OpenCode, &mode(None), &[]).plan_only().start_mode().as_deref(), Some("plan"));
+    assert_eq!(Acp::new(Flavor::OpenCode, &mode(Some("build")), &[]).build(None).start_mode().as_deref(), Some("build"));
+    assert_eq!(Acp::new(Flavor::OpenCode, &mode(None), &[]).build(None).start_mode().as_deref(), Some("build"), "a build wall without a recorded mode");
+    assert_eq!(Acp::new(Flavor::OpenCode, &mode(Some("plan")), &[]).build(None).start_mode().as_deref(), Some("plan"));
+    assert_eq!(Acp::new(Flavor::Antigravity, &mode(None), &[]).start_mode(), None);
+    assert_eq!(Acp::new(Flavor::Antigravity, &mode(Some("accept-edits")), &[]).start_mode().as_deref(), Some("accept-edits"));
+}
+
 /// The reopened chat shows its record first, and its ids go on from the record's prompt numbers, so nothing it sends
 /// now repeats an earlier id.
 #[test]
