@@ -2540,9 +2540,20 @@ pub fn run() {
                 coool_core::chat::acp_store::set_root(d.join("coool").join("acp-chats"));
                 // The discovery walk's listings between runs (an ACP chat's rewind; the walls set the same).
                 coool_core::chat::walls::set_walk_cache(Some(d.join("coool").join("walk-cache")));
+                // Antigravity's chat state folders (APP_SPEC "Ladder 3.15"): those no record names go, the recorded
+                // ones lose any copy of coool's sign-in; a running chat's (its lease held) is left alone.
+                let records = d.join("coool").join("acp-chats");
+                std::thread::spawn(move || {
+                    if let Some(home) = coool_core::agyhome::account_home() {
+                        let ids: std::collections::HashSet<String> = coool_core::chat::acp_store::list(&records).into_iter().map(|r| r.agy_state).filter(|i| !i.is_empty()).collect();
+                        coool_core::agyhome::reconcile(&home, &ids);
+                    }
+                });
             }
         }
     }
+    // Lanes' temp folders their runs left (crashed, killed): gone, never one a live run holds.
+    std::thread::spawn(lanewall::sweep_lanes);
     let usage = UsageMonitor::new();
     // Self-test runs stay off the person's accounts: free file reads only.
     // Probes send no prompt and spend no model usage; the self-test turns them on only when asked.

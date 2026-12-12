@@ -18,7 +18,7 @@ fn ladder() -> Ladder {
 }
 
 fn ready() -> budget::Cli {
-    budget::Cli { installed: true, version: Some("1".into()), logged_in: Some(true), plan: None }
+    budget::Cli { installed: true, version: Some("1".into()), logged_in: Some(true), ..Default::default() }
 }
 
 fn inputs() -> Inputs {

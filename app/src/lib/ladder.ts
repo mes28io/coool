@@ -182,6 +182,8 @@ export interface CliStatus {
   logged_in: boolean | null;
   /** The plan when the CLI names it ("OpenCode Go"). */
   plan?: string | null;
+  /** Antigravity: agy, given coool's own sign-in, said it isn't signed in (APP_SPEC "Ladder 3.15"). */
+  expired?: boolean;
 }
 export interface LadderStatus {
   claude: CliStatus;

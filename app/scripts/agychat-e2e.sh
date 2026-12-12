@@ -58,6 +58,7 @@ mkdir -p "$RH/.local/bin" "$RH/.gemini/antigravity-cli" "$AGYD/login/.gemini/ant
 printf 'PERSON-DUMMY' > "$RH/.gemini/antigravity-cli/antigravity-oauth-token"
 : > "$AGYD/.coool-e2e"
 printf 'STAND-IN-TOKEN' > "$AGYD/login/.gemini/antigravity-cli/antigravity-oauth-token"
+chmod -R go-rwx "$AGYD"  # coool keeps its sign-in only in private folders
 cp "$STANDIN" "$RH/.local/bin/agy"
 chmod +x "$RH/.local/bin/agy"
 

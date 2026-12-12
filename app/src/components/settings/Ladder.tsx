@@ -11,7 +11,7 @@ import { PROVIDER_NAME } from "../../lib/providers";
 import type { Provider } from "../../lib/types";
 import { useState } from "react";
 import { copyText } from "../../lib/contextMenu";
-import { cliState, SETUP, STATE_WORD } from "../../lib/planRows";
+import { AGY_SIGN_IN, cliState, SETUP, STATE_WORD } from "../../lib/planRows";
 import { ICheck, ICopy } from "../icons";
 import { ExtraMark, IconButton, ProviderMark } from "../primitives";
 import { CapsRows, TestAllButton } from "./LadderCaps";
@@ -150,7 +150,9 @@ function ExtraRows({ cli }: { cli: ExtraCli }) {
     : state === "missing"
       ? `Install it, then sign in${setup.signInNote ? ` (${setup.signInNote})` : ""}. Its lanes are offered once it is ready.`
       : state === "signed-out"
-        ? `Installed. Sign in${setup.signInNote ? ` (${setup.signInNote})` : ""}; its lanes are offered once it is ready.`
+        ? cli === "antigravity" && s?.expired
+          ? `${AGY_SIGN_IN.expired} Its lanes are offered once it is ready.`
+          : `Installed. Sign in${setup.signInNote ? ` (${setup.signInNote})` : ""}; its lanes are offered once it is ready.`
         : state === "unknown"
           ? `Installed, but coool couldn't tell whether it is signed in (it reads that from ${cli === "antigravity" ? "agy usage and agy models" : "opencode auth list"}). Sign in again if its lanes don't appear.`
           : "coool reads it shortly after launch.";

@@ -168,6 +168,18 @@ pub const OWN: &[&str] = &[".local/share/opencode", ".local/state/opencode", ".c
 pub const OWN_KEEP: &[&str] = &[".local/share/opencode/bin", ".cache/opencode/bin", ".local/share/opencode/auth.json", ".local/share/opencode/mcp-auth.json", ".cache/opencode/package.json", ".cache/opencode/bun.lock", ".cache/opencode/bun.lockb"];
 /// OpenCode's folders as Antigravity's secrets (its login and its conversations).
 pub const OPENCODE_SECRETS: &[&str] = &[".local/share/opencode", ".local/state/opencode", ".cache/opencode", ".config/opencode"];
+/// The keychain and credential services every wall denies (APP_SPEC "Ladder 3.15"): those registered in macOS 27's
+/// `/System/Library/LaunchDaemons` and `LaunchAgents` that serve keychain items, tokens or shared credentials
+/// (securityd's, secd, the keychain sync and sharing services, the security agents, CryptoTokenKit's, shared web
+/// credentials), and the older names. Not trustd: Go's TLS (agy's) can't check a certificate without it (tried).
+pub const KEYCHAIN_SERVICES: &[&str] = &[
+    "com.apple.SecurityServer", "com.apple.securityd", "com.apple.securityd.xpc", "com.apple.securityd.general", "com.apple.securityd.systemkeychain", "com.apple.securityd.ckks", "com.apple.securityd.sos", "com.apple.securityd.aps", "com.apple.secd",
+    "com.apple.security.octagon", "com.apple.security.sos", "com.apple.security.cloudkeychainproxy3", "com.apple.security.keychainsyncingoveridsproxy", "com.apple.security.keychain-sharing", "com.apple.security.kcsharing", "com.apple.security.KeychainStasher",
+    "com.apple.security.agent", "com.apple.security.agent.login", "com.apple.security.authhost", "com.apple.security.escrow-update", "com.apple.keychainsharingmessagingd",
+    "com.apple.ctkd.token-client", "com.apple.ctkd.slot-client", "com.apple.ctkd.slot-registry", "com.apple.CryptoTokenKit.AuthenticationHintsProvider", "com.apple.CryptoTokenKit.AuthenticationHintsProvider.agent.libxpc", "com.apple.CryptoTokenKit.AuthenticationHintsProvider.daemon.libxpc", "com.apple.CryptoTokenKit.IntermediateKey",
+    "com.apple.SharedWebCredentials", "com.apple.AuthenticationServices.CredentialSharingGroups", "com.apple.LocalAuthentication.apctk",
+];
+
 /// In an Antigravity run's own state folder (`.gemini`, its `antigravity-cli` and `config` folders): what agy loads at
 /// its next start, never written by the run (APP_SPEC "Ladder 3.15").
 pub const AGY_LOADS: &[&str] = &["settings.json", "mcp_config.json", "hooks.json", "hooks", "plugins.json", "plugins", "skills", "rules", "workflows", "GEMINI.md", "AGENTS.md", ".env"];
@@ -597,9 +609,8 @@ pub fn profile(s: &Spec) -> String {
         // own tools and so never gets this).
         p.push_str(&format!(";; OpenCode's lock folders: removed again by OpenCode.\n(allow file-write-unlink (require-all {h} (vnode-type DIRECTORY) (regex #\"^{}/[.]local/state/opencode/locks/[^/]+[.]lock([.]breaker)?$\")))\n", levels(home_n)));
     }
-    let mach = ["com.apple.pasteboard.1", "com.apple.SecurityServer", "com.apple.securityd", "com.apple.securityd.xpc", "com.apple.secd", "com.apple.security.octagon", "com.apple.security.sos", "com.apple.security.cloudkeychainproxy3", "com.apple.security.keychainsyncingoveridsproxy", "com.apple.security.keychain-sharing"];
-    p.push_str(";; No keychain service (no lane reads a keychain item, Antigravity's login included: coool's own is in its state folder).\n(deny mach-lookup\n");
-    for m in mach {
+    p.push_str(";; No keychain or credential service (no lane reads a keychain item, Antigravity's login included: coool's own is in its\n;; state folder). trustd stays: certificate checks (agy's and git's TLS) need it, and it serves no keychain item.\n(deny mach-lookup\n  (global-name \"com.apple.pasteboard.1\")\n");
+    for m in KEYCHAIN_SERVICES {
         p.push_str(&format!("  (global-name \"{m}\")\n"));
     }
     p.push_str(")\n");
@@ -654,25 +665,84 @@ fn private_root() -> Option<String> {
 
 const LANE_TMP: &str = "coool-lane-";
 
-/// A fresh private temp folder for one lane, in the account's temp folder (mode 700). Old ones (two days) go.
+/// The leases this process holds on its lanes' temp folders (each released with [`release_lane_temp`], or kept by the
+/// run it is passed on to: [`pass_lease_on`]).
+static LEASES: std::sync::Mutex<Vec<(PathBuf, coool_core::agyhome::Lease)>> = std::sync::Mutex::new(Vec::new());
+
+/// A lane temp folder's lease file: beside it in the account's temp folder (`<folder>.lease`), out of its wall's reach.
+fn lane_lease_path(tmp: &Path) -> PathBuf {
+    let mut p = tmp.as_os_str().to_owned();
+    p.push(".lease");
+    PathBuf::from(p)
+}
+
+/// Sweeps the lanes' temp folders nobody holds (their run is gone: crashed, killed, or older coool) in the account's
+/// temp folder `t`, with their lease files. Never one whose lease is held, nor one made in the last `grace` (between
+/// its making and its lease). Returns how many went.
+pub fn sweep_lanes_in(t: &Path, grace: std::time::Duration) -> usize {
+    let Ok(rd) = std::fs::read_dir(t) else { return 0 };
+    let recent = std::time::SystemTime::now() - grace;
+    let mut gone = 0;
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !name.starts_with(LANE_TMP) || name.ends_with(".lease") {
+            continue;
+        }
+        let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
+        if !m.is_dir() || m.modified().is_ok_and(|x| x > recent) || coool_core::agyhome::leased(&lane_lease_path(&e.path())) {
+            continue;
+        }
+        if std::fs::remove_dir_all(e.path()).is_ok() {
+            let _ = std::fs::remove_file(lane_lease_path(&e.path()));
+            gone += 1;
+        }
+    }
+    gone
+}
+
+/// At coool's start: abandoned lane temp folders go (see [`sweep_lanes_in`]).
+pub fn sweep_lanes() -> usize {
+    user_temp().map(|t| sweep_lanes_in(&t, std::time::Duration::from_secs(600))).unwrap_or(0)
+}
+
+/// The lease on `tmp` (a lane temp folder of this process): released, and the folder removed.
+pub fn release_lane_temp(tmp: &Path) {
+    let _ = std::fs::remove_dir_all(tmp);
+    let mut l = LEASES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(i) = l.iter().position(|(p, _)| p == tmp) {
+        l.remove(i);
+        let _ = std::fs::remove_file(lane_lease_path(tmp));
+    }
+}
+
+/// The lease on `tmp` passed on to the programs this process starts next (its descriptor kept open across exec), so
+/// it is held as long as the run lives, even when this wall process is gone.
+pub fn pass_lease_on(tmp: &Path) {
+    use std::os::fd::AsRawFd;
+    let l = LEASES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, lease)) = l.iter().find(|(p, _)| p == tmp) {
+        let fd = lease.0.as_raw_fd();
+        // SAFETY: clears close-on-exec on a descriptor this process owns.
+        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::fcntl(fd, libc::F_GETFD) & !libc::FD_CLOEXEC) };
+    }
+}
+
+/// A fresh private temp folder for one lane, in the account's temp folder (mode 700), leased while its run lives
+/// ([`LEASES`]). Abandoned ones (no lease held) go.
 pub fn lane_temp() -> Result<PathBuf, String> {
     use std::os::unix::fs::DirBuilderExt;
     let t = user_temp().ok_or("coool lane wall: no temp folder for this account")?;
-    if let Ok(rd) = std::fs::read_dir(&t) {
-        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 86400);
-        for e in rd.flatten() {
-            if e.file_name().to_string_lossy().starts_with(LANE_TMP) && e.metadata().is_ok_and(|m| m.is_dir() && m.modified().is_ok_and(|x| x < old)) {
-                let _ = std::fs::remove_dir_all(e.path());
-            }
-        }
-    }
+    sweep_lanes_in(&t, std::time::Duration::from_secs(2 * 86400));
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     // And a count: two in one process within the clock's tick (the sandbox Mac's is coarse) get two names.
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let d = t.join(format!("{LANE_TMP}{}-{nanos}-{n}", std::process::id()));
     std::fs::DirBuilder::new().mode(0o700).create(&d).map_err(|e| format!("coool lane wall: can't make the lane's temp folder: {e}"))?;
-    Ok(canonical(&d))
+    let d = canonical(&d);
+    let lease = coool_core::agyhome::take_lease(&lane_lease_path(&d), false).map_err(|e| format!("coool lane wall: {e}"))?;
+    LEASES.lock().unwrap_or_else(|e| e.into_inner()).push((d.clone(), lease));
+    Ok(d)
 }
 
 /// Whether an environment variable may reach a project's setup commands (projectfile.rs): not one that can carry a
@@ -825,7 +895,30 @@ fn project_dir(raw: &str, home: &Path, tmp: &Path) -> Result<(String, String, St
     } else if !(inside(&dir, "/private/tmp") || inside(&dir, "/private/var/folders") || (dir.starts_with("/Volumes/") && depth(&dir) >= 3)) {
         return refuse("a lane runs on a project in the home folder, on another volume or in a temp folder");
     }
+    // Never over other runs' private folders (APP_SPEC "Ladder 3.15"): not the account's temp folder or above it
+    // (every lane's temp and state folder is in it), nor inside a lane's or this run's own temp folder.
+    if let Some(why) = over_runs(&dir, &tmp_s, user_temp().map(|t| t.to_string_lossy().into_owned()).as_deref()) {
+        return refuse(why);
+    }
     Ok((dir, home_s, tmp_s))
+}
+
+/// Why the project `dir` would reach other runs' private folders, if it would: `t` the account's temp folder (all
+/// lanes' temp and state folders are `<t>/coool-lane-*`), `tmp` this run's own. Each canonical.
+fn over_runs(dir: &str, tmp: &str, t: Option<&str>) -> Option<&'static str> {
+    let mut temps: Vec<&str> = vec![tmp.rsplit_once('/').map(|x| x.0).unwrap_or(tmp)];
+    temps.extend(t);
+    for t in temps.into_iter().filter(|t| depth(t) >= 2) {
+        if inside(t, dir) {
+            return Some("it holds the account's temp folder, where every run keeps its private folders");
+        }
+        if let Some(rest) = dir.strip_prefix(&format!("{t}/"))
+            && rest.split('/').next().is_some_and(|c| c.starts_with(LANE_TMP))
+        {
+            return Some("it is inside a run's private temp folder");
+        }
+    }
+    inside(dir, tmp).then_some("it is inside this run's own temp folder")
 }
 
 /// Reads the wrapper's arguments (after the flag): `<read-only|workspace-write> <dir> [--] <program> <args…>`, for
@@ -1307,6 +1400,7 @@ pub fn run(args: &[String]) -> i32 {
             return 2;
         }
     };
+    pass_lease_on(&tmp);
     let p = match plan(args, &home, &tmp) {
         Ok(p) => p,
         Err(e) => {
@@ -1371,28 +1465,48 @@ extern "C" fn agy_forward(sig: libc::c_int) {
     }
 }
 
-/// An Antigravity run (APP_SPEC "Ladder 3.15"): its state folder seeded with coool's own login (refused without it,
-/// but for `agy --version`; never the person's login), the run waited for (a stop asked of the wall goes to agy), and
-/// afterwards a token agy refreshed copied back when it ended normally (exit 0, or stopped by coool). Returns its
-/// status (128 + a signal's number).
+/// An Antigravity run (APP_SPEC "Ladder 3.15"): its state folder seeded with a fresh copy of coool's own login
+/// (refused without it, but for `agy --version`; never the person's login), the run waited for (a stop asked of the
+/// wall goes to agy). Nothing goes back to coool's login. Its output passes through unchanged (a chat's stdout, the
+/// protocol, isn't even read); when agy says there it isn't signed in although coool gave it its sign-in, the wall
+/// says plainly that coool's sign-in has expired. Returns its status (128 + a signal's number).
 fn run_agy(mut cmd: std::process::Command, p: &Plan, tmp: &Path) -> i32 {
     use coool_core::agyhome::{self, SeedError};
     use std::os::unix::process::ExitStatusExt;
     let home = PathBuf::from(&p.spec.home);
     let root = PathBuf::from(p.spec.agy_root.as_deref().unwrap_or_default());
+    // A chat's state folder keeps its conversation, never the copy of coool's token: gone on every end, started or not.
     let done = |code: i32| {
+        if p.agy_acp {
+            agyhome::end_chat_run(&root);
+        }
         let _ = std::fs::remove_dir_all(tmp);
         code
     };
-    if p.agy_acp
-        && let Err(e) = agyhome::own_tree(&home, &[agyhome::CHATS])
-    {
-        eprintln!("coool lane wall: Antigravity's state folder: {e}");
-        return done(2);
-    }
-    match agyhome::seed(&home, &root) {
-        Ok(()) => {}
-        Err(SeedError::NotSignedIn) if !p.agy_login => {}
+    // A chat's lease, held for its run's whole life (passed on to it): one run per chat, and never swept meanwhile.
+    let _lease = if p.agy_acp {
+        let id = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let lease = agyhome::own_tree(&home, &[agyhome::CHATS]).and_then(|_| agyhome::take_lease(&agyhome::chat_lease_path(&home, &id), false));
+        match lease {
+            Ok(l) => {
+                use std::os::fd::AsRawFd;
+                let fd = l.0.as_raw_fd();
+                // SAFETY: clears close-on-exec on a descriptor this process owns.
+                unsafe { libc::fcntl(fd, libc::F_SETFD, libc::fcntl(fd, libc::F_GETFD) & !libc::FD_CLOEXEC) };
+                Some(l)
+            }
+            Err(e) => {
+                eprintln!("coool lane wall: Antigravity's state folder: {e}");
+                let _ = std::fs::remove_dir_all(tmp);
+                return 2;
+            }
+        }
+    } else {
+        None
+    };
+    let seeded = match agyhome::seed(&home, &root) {
+        Ok(()) => true,
+        Err(SeedError::NotSignedIn) if !p.agy_login => false,
         Err(SeedError::NotSignedIn) => {
             eprintln!("coool lane wall: {}", agyhome::SIGN_IN_NEEDED);
             return done(2);
@@ -1401,10 +1515,15 @@ fn run_agy(mut cmd: std::process::Command, p: &Plan, tmp: &Path) -> i32 {
             eprintln!("coool lane wall: Antigravity's state folder: {e}");
             return done(2);
         }
-    }
+    };
     for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
         // SAFETY: installs a handler that only stores and forwards the signal.
         unsafe { libc::signal(sig, agy_forward as *const () as libc::sighandler_t) };
+    }
+    // Its output passes through as it comes; a lane's both streams are read on the way, a chat's stderr only.
+    cmd.stderr(std::process::Stdio::piped());
+    if !p.agy_acp {
+        cmd.stdout(std::process::Stdio::piped());
     }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
@@ -1418,23 +1537,58 @@ fn run_agy(mut cmd: std::process::Command, p: &Plan, tmp: &Path) -> i32 {
         // SAFETY: our own unreaped child.
         unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
     }
+    let mut pipes: Vec<std::thread::JoinHandle<bool>> = Vec::new();
+    if let Some(o) = child.stdout.take() {
+        pipes.push(std::thread::spawn(move || pass_through(o, std::io::stdout())));
+    }
+    if let Some(e) = child.stderr.take() {
+        pipes.push(std::thread::spawn(move || pass_through(e, std::io::stderr())));
+    }
     let st = child.wait();
     AGY_CHILD.store(0, std::sync::atomic::Ordering::SeqCst);
-    let (code, normal) = match st {
-        Ok(st) => {
-            let code = st.code().unwrap_or_else(|| 128 + st.signal().unwrap_or(0));
-            let stopped = AGY_STOPPED.load(std::sync::atomic::Ordering::SeqCst) && st.signal() != Some(libc::SIGKILL);
-            (code, st.code() == Some(0) || stopped)
-        }
+    let said_out = pipes.into_iter().fold(false, |a, t| t.join().unwrap_or(false) || a);
+    if seeded && said_out {
+        eprintln!("coool lane wall: {}", agyhome::SIGN_IN_EXPIRED);
+    }
+    let code = match st {
+        Ok(st) => st.code().unwrap_or_else(|| 128 + st.signal().unwrap_or(0)),
         Err(e) => {
             eprintln!("coool lane wall: {e}");
-            (2, false)
+            2
         }
     };
-    if let Err(e) = agyhome::copy_back(&home, &root, normal) {
-        eprintln!("coool lane wall: Antigravity's refreshed sign-in couldn't be kept: {e}");
-    }
     done(code)
+}
+
+/// Copies `from` to `to` as it comes (each read written and flushed at once) and tells whether it said agy isn't
+/// signed in ([`coool_core::agyhome::says_signed_out`], read over the last few KB so a phrase split between reads
+/// still counts).
+fn pass_through(mut from: impl std::io::Read, mut to: impl std::io::Write) -> bool {
+    let mut buf = [0u8; 8192];
+    let mut tail = String::new();
+    let mut said = false;
+    loop {
+        match from.read(&mut buf) {
+            Ok(0) => return said,
+            Ok(n) => {
+                let _ = to.write_all(&buf[..n]);
+                let _ = to.flush();
+                if !said {
+                    tail.push_str(&String::from_utf8_lossy(&buf[..n]));
+                    said = coool_core::agyhome::says_signed_out(&tail);
+                    if tail.len() > 4096 {
+                        let mut cut = tail.len() - 1024;
+                        while !tail.is_char_boundary(cut) {
+                            cut += 1;
+                        }
+                        tail = tail[cut..].to_string();
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return said,
+        }
+    }
 }
 
 pub const COMMAND_FLAG: &str = coool_core::lanes::COMMAND_WALL_FLAG;
@@ -1806,6 +1960,7 @@ pub fn run_command(args: &[String]) -> i32 {
             return 2;
         }
     };
+    pass_lease_on(&tmp);
     let exe = std::env::current_exe().ok();
     let p = match single_links(&home, exe.as_deref()).and_then(|_| command_plan(args, &home, &tmp)) {
         Ok(p) => p,
@@ -1857,7 +2012,6 @@ pub fn status_command(program: &str, args: &[&str]) -> Option<StatusCall> {
     let tmp = lane_temp().ok()?;
     let home_s = canonical(&home).to_string_lossy().into_owned();
     let mut spec = status_spec(tool, &home_s, &tmp.to_string_lossy());
-    let mut agy = None;
     let mut argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     if tool == Tool::Antigravity {
         // Its own state folder, seeded with coool's login (APP_SPEC "Ladder 3.15"); none: only `--version` runs.
@@ -1873,11 +2027,10 @@ pub fn status_command(program: &str, args: &[&str]) -> Option<StatusCall> {
         }
         argv = agy_lane_argv(&argv, false);
         spec.agy_root = Some(root.clone());
-        agy = Some((PathBuf::from(&home_s), PathBuf::from(root)));
     }
     let mut cmd = std::process::Command::new(SANDBOX_EXEC);
     cmd.arg("-p").arg(profile(&spec)).arg(bin).args(argv).current_dir(&tmp).env_clear().envs(lane_env(std::env::vars_os(), &spec)).stdin(std::process::Stdio::null());
-    Some(StatusCall { cmd, tmp, agy })
+    Some(StatusCall { cmd, tmp })
 }
 
 /// The status wall's spec: a lane's profile with no project and its own temp folder (OpenCode can't answer without writing its log and database).
@@ -1891,42 +2044,60 @@ pub fn status_spec(tool: Tool, home: &str, tmp: &str) -> Spec {
 pub struct StatusCall {
     pub cmd: std::process::Command,
     tmp: PathBuf,
-    /// Antigravity's: the home folder and the call's state folder (a refreshed token goes back after, [`Self::done`]).
-    agy: Option<(PathBuf, PathBuf)>,
-}
-
-impl StatusCall {
-    /// After the call: an Antigravity call that ended normally (`normal`) gives back a token agy refreshed.
-    pub fn done(&self, normal: bool) {
-        if let Some((home, root)) = &self.agy
-            && let Err(e) = coool_core::agyhome::copy_back(home, root, normal)
-        {
-            eprintln!("coool: Antigravity's refreshed sign-in couldn't be kept: {e}");
-        }
-    }
 }
 
 impl Drop for StatusCall {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.tmp);
+        release_lane_temp(&self.tmp);
     }
 }
 
 /// `coool --coool-agy-login`: the person's own "Sign in to Antigravity for coool" (APP_SPEC "Ladder 3.15"), run in a
-/// terminal coool opens for them: agy's own `login`, with coool's login folder as its home (the token in its file there:
-/// [`coool_core::agyhome::FORCE_FILE_ENV`]), inside a wall of its own: the Antigravity status wall with that
-/// folder as its only state (so it can't reach the person's own agy folders, any keychain or `/usr/bin/security`,
-/// whatever agy does), plus [`LOGIN_RULES`] (the terminal, and opening the browser for Google's sign-in page).
+/// terminal coool opens for them: agy's own `login`, with a fresh folder in its temp folder as its home (the token in
+/// its file there: [`coool_core::agyhome::FORCE_FILE_ENV`]), inside a wall of its own: the Antigravity status wall with
+/// that folder as its only state (so it can't reach the person's own agy folders, any keychain or `/usr/bin/security`,
+/// whatever agy does), plus [`LOGIN_RULES`] (the terminal, and opening the browser for Google's sign-in page). When agy
+/// is done, coool (outside the wall) takes the token as its login ([`coool_core::agyhome::adopt_sign_in`]): coool's
+/// login folder is never in any wall.
 pub const LOGIN_FLAG: &str = "--coool-agy-login";
 
 /// What the sign-in's wall adds to the status wall: its terminal, and opening the browser (agy runs `open <url>`).
-pub const LOGIN_RULES: &str = "\n;; coool's Antigravity sign-in (the person's own action, in a terminal): its terminal, and the browser for the sign-in page.\n(allow file-read* file-write* file-ioctl (regex #\"^/dev/(tty|ttys[0-9]+)$\"))\n(allow lsopen)\n(allow process-exec (literal \"/usr/bin/open\"))\n";
+pub const LOGIN_RULES: &str = "\n;; coool's Antigravity sign-in (the person's own action, in a terminal): its one terminal, and the browser for the sign-in page\n;; (`lsopen` can't be narrowed to one address in a sandbox profile: it opens what agy asks, as the person's click would).\n(allow lsopen)\n(allow process-exec (literal \"/usr/bin/open\"))\n";
 
-/// The sign-in's wall: `sandbox-exec`'s arguments (the profile, agy, `login`; its `HOME` the login folder) for the account
-/// whose home is `home` (canonical), with `tmp` its temp folder, `program` agy (canonical) and `login` the state folder
-/// it signs in to (coool's login folder, [`coool_core::agyhome::login_dir`]); and its spec.
-pub fn login_plan(home: &str, tmp: &str, program: &Path, login: &str) -> Result<(Vec<OsString>, Spec), String> {
+/// The sign-in's terminal: `/dev/tty` and the one terminal device it runs in (`/dev/ttys<n>`), nothing else.
+pub fn login_tty_rules(tty: &str) -> Result<String, String> {
+    let ok = tty.strip_prefix("/dev/ttys").is_some_and(|n| !n.is_empty() && n.len() <= 4 && n.bytes().all(|b| b.is_ascii_digit()));
+    if !ok {
+        return Err(format!("coool: the sign-in runs in a terminal window ({tty} isn't one)"));
+    }
+    Ok(format!("(allow file-read* file-write* file-ioctl (literal \"/dev/tty\") (literal \"{tty}\"))\n"))
+}
+
+/// The Antigravity program the sign-in may run: the installed agy (as `resolve` finds it), with one name only and in
+/// no folder any wall can write (the checks an Antigravity chat's program passes), and coool's own program the same.
+pub fn sign_in_program(home: &Path) -> Result<PathBuf, String> {
+    let program = match resolve("agy", home) {
+        Ok((Tool::Antigravity, p)) => p,
+        _ => return Err("Antigravity (agy) isn't installed where coool looks for it (~/.local/bin/agy, Homebrew). Install it first: curl -fsSL https://antigravity.google/cli/install.sh | bash".into()),
+    };
+    coool_core::chat::walls::single_link(&program, "Antigravity's program").map_err(|e| format!("coool: not signing in: {e}"))?;
+    let exe = std::env::current_exe().map_err(|e| format!("coool's own program can't be found: {e}"))?;
+    coool_core::chat::walls::single_link(&canonical(&exe), "coool's own program").map_err(|e| format!("coool: not signing in: {e}"))?;
+    let spec = status_spec(Tool::Antigravity, &home.to_string_lossy(), &user_temp().map(|t| t.join(format!("{LANE_TMP}x")).to_string_lossy().into_owned()).unwrap_or_default());
+    if let Some(t) = program_writable(&spec, &program) {
+        return Err(format!("coool: not signing in: Antigravity's program ({}) is in {t}, which a wall can write", program.display()));
+    }
+    Ok(program)
+}
+
+/// The sign-in's wall: `sandbox-exec`'s arguments (the profile, agy, `login`; its `HOME` the fresh folder) for the
+/// account whose home is `home` (canonical), with `tmp` its temp folder, `program` agy (canonical) and `login` the
+/// fresh state folder it signs in on, inside `tmp` (never coool's login folder); and its spec.
+pub fn login_plan(home: &str, tmp: &str, program: &Path, login: &str, tty: &str) -> Result<(Vec<OsString>, Spec), String> {
     let login = login.to_string();
+    if !login.starts_with(&format!("{}/", tmp.trim_end_matches('/'))) || login.contains("/../") {
+        return Err("coool: the sign-in runs on a fresh folder in its own temp folder only".into());
+    }
     if sub(&login).is_none() {
         return Err("coool: the sign-in folder's path can't be written into the sandbox profile".into());
     }
@@ -1934,13 +2105,13 @@ pub fn login_plan(home: &str, tmp: &str, program: &Path, login: &str) -> Result<
     spec.agy_root = Some(login.clone());
     let mut prof = profile(&spec);
     prof.push_str(LOGIN_RULES);
+    prof.push_str(&login_tty_rules(tty)?);
     let a: Vec<OsString> = vec!["-p".into(), prof.into(), program.into(), "login".into()];
     Ok((a, spec))
 }
 
 /// Runs [`LOGIN_FLAG`]: replaces this process with agy's sign-in in its wall. Returns only on failure.
 pub fn run_login() -> i32 {
-    use std::os::unix::process::CommandExt;
     let fail = |e: String| {
         eprintln!("coool: {e}");
         2
@@ -1950,25 +2121,48 @@ pub fn run_login() -> i32 {
         return fail(format!("{SANDBOX_EXEC} is missing; not signing in unsandboxed"));
     }
     let home = canonical(&home);
-    let program = match resolve("agy", &home) {
-        Ok((Tool::Antigravity, p)) => p,
-        _ => return fail("Antigravity (agy) isn't installed where coool looks for it (~/.local/bin/agy, Homebrew)".into()),
+    let program = match sign_in_program(&home) {
+        Ok(p) => p,
+        Err(e) => return fail(e),
     };
-    if let Err(e) = coool_core::agyhome::own_tree(&home, &[coool_core::agyhome::LOGIN]).and_then(|l| coool_core::agyhome::own_state(&l)) {
-        return fail(e);
-    }
+    // The terminal it runs in (stdin's).
+    // SAFETY: ttyname returns a static string or null.
+    let tty = unsafe {
+        let t = libc::ttyname(0);
+        if t.is_null() { String::new() } else { std::ffi::CStr::from_ptr(t).to_string_lossy().into_owned() }
+    };
     let tmp = match lane_temp() {
         Ok(t) => t,
         Err(e) => return fail(e),
     };
-    let login = coool_core::agyhome::login_dir(&home).to_string_lossy().into_owned();
-    let (args, spec) = match login_plan(&home.to_string_lossy(), &tmp.to_string_lossy(), &program, &login) {
+    // agy signs in on a fresh folder of its own; coool's login folder is never in any wall. Once agy is done, its
+    // token becomes coool's login (`adopt_sign_in`).
+    let fresh = tmp.join(AGY_RUN_DIR);
+    let end = |code: i32| {
+        release_lane_temp(&tmp);
+        code
+    };
+    if let Err(e) = coool_core::agyhome::own_state(&fresh) {
+        return end(fail(e));
+    }
+    let (args, spec) = match login_plan(&home.to_string_lossy(), &tmp.to_string_lossy(), &program, &fresh.to_string_lossy(), &tty) {
         Ok(x) => x,
-        Err(e) => return fail(e),
+        Err(e) => return end(fail(e)),
     };
     println!("Signing in to Antigravity for coool. coool keeps this sign-in in its own folder, apart from your own agy login.");
-    let e = std::process::Command::new(SANDBOX_EXEC).args(&args).current_dir(&tmp).env_clear().envs(lane_env(std::env::vars_os(), &spec)).exec();
-    fail(e.to_string())
+    let st = std::process::Command::new(SANDBOX_EXEC).args(&args).current_dir(&tmp).env_clear().envs(lane_env(std::env::vars_os(), &spec)).status();
+    match st {
+        Ok(s) if s.success() => match coool_core::agyhome::adopt_sign_in(&home, &fresh) {
+            Ok(true) => {
+                println!("Signed in to Antigravity for coool. You can close this window.");
+                end(0)
+            }
+            Ok(false) => end(fail("agy finished without a sign-in: nothing changed. Try again from coool.".into())),
+            Err(e) => end(fail(format!("the sign-in couldn't be kept: {e}"))),
+        },
+        Ok(_) => end(fail("agy's sign-in didn't finish: nothing changed. Try again from coool.".into())),
+        Err(e) => end(fail(e.to_string())),
+    }
 }
 
 /// The prefix the policy gives the lead: this executable, quoted for a shell, and the flag.
@@ -2318,11 +2512,16 @@ x() { l=$1; shift; if "$@" >/dev/null 2>&1; then echo "$l ok"; else echo "$l den
         chat.agy_root = Some("/Users/dev/Library/Application Support/coool/agy/chats/0123456789abcdef0123456789abcdef".into());
         chat.secret_files = true;
         let status = status_spec(Tool::Antigravity, "/Users/dev", "/private/var/folders/r3/abc/T/coool-lane-1-2");
-        let (args, signin) = login_plan("/Users/dev", "/private/var/folders/r3/abc/T/coool-lane-1-2", Path::new("/Users/dev/.local/bin/agy"), "/Users/dev/Library/Application Support/coool/agy/login").unwrap();
+        let (args, signin) = login_plan("/Users/dev", "/private/var/folders/r3/abc/T/coool-lane-1-2", Path::new("/Users/dev/.local/bin/agy"), "/private/var/folders/r3/abc/T/coool-lane-1-2/agy", "/dev/ttys003").unwrap();
         assert_eq!(args[2..], [OsString::from("/Users/dev/.local/bin/agy"), OsString::from("login")], "the sign-in is agy's own `login`, no flag");
-        assert_eq!(signin.agy_root.as_deref(), Some("/Users/dev/Library/Application Support/coool/agy/login"));
+        assert_eq!(signin.agy_root.as_deref(), Some("/private/var/folders/r3/abc/T/coool-lane-1-2/agy"));
         let sign_prof = args[1].to_string_lossy().into_owned();
-        assert!(sign_prof.ends_with(LOGIN_RULES) && !LOGIN_RULES.contains("security") && !LOGIN_RULES.contains("mach"));
+        assert!(sign_prof.ends_with(&format!("{LOGIN_RULES}{}", login_tty_rules("/dev/ttys003").unwrap())) && !LOGIN_RULES.contains("security") && !LOGIN_RULES.contains("mach"));
+        // Its one terminal only: no other terminal device, no pattern.
+        assert!(!LOGIN_RULES.contains("tty") && sign_prof.ends_with("(allow file-read* file-write* file-ioctl (literal \"/dev/tty\") (literal \"/dev/ttys003\"))\n"));
+        for bad in ["", "/dev/ttys", "/dev/ttys00a", "/dev/console", "/dev/tty", "/dev/ttys1/../x", "/dev/ttys12345"] {
+            assert!(login_tty_rules(bad).is_err(), "{bad}");
+        }
         let cases: Vec<(&str, String, Spec)> = vec![
             ("opencode lane", profile(&spec(Tool::Opencode, true)), spec(Tool::Opencode, true)),
             ("command", profile(&spec(Tool::Command, true)), spec(Tool::Command, true)),
@@ -2359,6 +2558,99 @@ x() { l=$1; shift; if "$@" >/dev/null 2>&1; then echo "$l ok"; else echo "$l den
         assert!(!profile(&status).contains(";; Antigravity's own state folder"));
     }
 
+    /// APP_SPEC "Ladder 3.15": a run's output passes through byte for byte, and agy saying it isn't signed in is
+    /// noticed (then the wall says coool's sign-in has expired), even split between reads.
+    #[test]
+    fn an_expired_sign_in_is_noticed_in_passing() {
+        struct Drip(Vec<Vec<u8>>);
+        impl std::io::Read for Drip {
+            fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+                if self.0.is_empty() {
+                    return Ok(0);
+                }
+                let c = self.0.remove(0);
+                b[..c.len()].copy_from_slice(&c);
+                Ok(c.len())
+            }
+        }
+        let mut out = Vec::new();
+        assert!(pass_through(Drip(vec![b"working...\nError: Please si".to_vec(), b"gn in to view account usage.\n".to_vec()]), &mut out));
+        assert_eq!(out, b"working...\nError: Please sign in to view account usage.\n");
+        let mut out = Vec::new();
+        assert!(!pass_through(Drip(vec![b"pong\n".to_vec(), vec![b'x'; 8000]]), &mut out));
+        assert_eq!(out.len(), 8005);
+        let long: Vec<Vec<u8>> = (0..20).map(|_| vec![b'y'; 1000]).chain([b"oauth2: invalid_grant".to_vec()]).collect();
+        assert!(pass_through(Drip(long), &mut Vec::new()));
+    }
+
+    /// No wall runs on a project that holds the account's temp folder (every run's private folders are there) or
+    /// that is inside a run's temp folder: lanes, chats and the command wall alike (they share `project_dir`).
+    #[test]
+    fn no_project_over_other_runs_folders() {
+        let t = "/private/var/folders/r3/abc/T";
+        let tmp = format!("{t}/coool-lane-1-2");
+        assert!(over_runs("/Users/dev/code/app", &tmp, Some(t)).is_none());
+        assert!(over_runs(&format!("{t}/my-scratch-project"), &tmp, Some(t)).is_none(), "a sibling temp project stays fine");
+        for bad in [t, "/private/var/folders/r3/abc", "/private/var/folders/r3", "/private/var/folders", &format!("{t}/coool-lane-9-9"), &format!("{t}/coool-lane-9-9/agy/.gemini"), &tmp, &format!("{tmp}/x")] {
+            assert!(over_runs(bad, &tmp, Some(t)).is_some(), "{bad}");
+        }
+        // Through the real entry points, with this account's own temp folder.
+        let Some(real_t) = user_temp() else { return };
+        let fx = Fx::new("over-runs");
+        fx.stub(Tool::Antigravity, "true");
+        let lane = canonical(&real_t).join(format!("{LANE_TMP}test-{}", std::process::id()));
+        std::fs::create_dir_all(&lane).unwrap();
+        for d in [canonical(&real_t), lane.clone()] {
+            let ds = d.to_string_lossy().into_owned();
+            let e = plan(&a(&["read-only", &ds, "--", "agy", "-p", "hi", "--model", "m", "--output-format", "text"]), &fx.home, &fx.tmp).unwrap_err();
+            assert!(e.contains("temp folder"), "{e}");
+            let e = command_plan(&a(&[&ds, "--", "/bin/sh", "-c", "true"]), &fx.home, &fx.tmp).unwrap_err();
+            assert!(e.contains("temp folder"), "{e}");
+        }
+        let _ = std::fs::remove_dir_all(&lane);
+    }
+
+    /// Lane temp folders: leased while their run lives (the lease beside the folder, out of the wall's reach), swept
+    /// when abandoned, never while leased.
+    #[test]
+    fn abandoned_lane_folders_go_leased_ones_stay() {
+        let fx = Fx::new("sweep");
+        let t = canonical(&fx.base);
+        let live = t.join(format!("{LANE_TMP}live"));
+        let dead = t.join(format!("{LANE_TMP}dead"));
+        let other = t.join("not-a-lane");
+        for d in [&live, &dead, &other] {
+            std::fs::create_dir_all(d.join("agy/.gemini")).unwrap();
+        }
+        std::fs::write(lane_lease_path(&dead), b"").unwrap();
+        let held = coool_core::agyhome::take_lease(&lane_lease_path(&live), false).unwrap();
+        assert_eq!(sweep_lanes_in(&t, std::time::Duration::from_secs(3600)), 0, "too recent: kept");
+        assert_eq!(sweep_lanes_in(&t, std::time::Duration::ZERO), 1);
+        assert!(live.exists() && !dead.exists() && !lane_lease_path(&dead).exists() && other.exists());
+        drop(held);
+        assert_eq!(sweep_lanes_in(&t, std::time::Duration::ZERO), 1);
+        assert!(!live.exists());
+        // lane_temp's own folder is leased at once, and released with it.
+        let tmp = lane_temp().unwrap();
+        assert!(coool_core::agyhome::leased(&lane_lease_path(&tmp)));
+        release_lane_temp(&tmp);
+        assert!(!tmp.exists() && !lane_lease_path(&tmp).exists());
+    }
+
+    /// The sign-in runs on a fresh folder in its own temp folder only: coool's login folder is in no wall.
+    #[test]
+    fn the_sign_in_never_runs_on_coools_login_folder() {
+        let (t, prog) = ("/private/var/folders/r3/abc/T/coool-lane-1-2", Path::new("/Users/dev/.local/bin/agy"));
+        assert!(login_plan("/Users/dev", t, prog, &format!("{t}/{AGY_RUN_DIR}"), "/dev/ttys003").is_ok());
+        for bad in ["/Users/dev/Library/Application Support/coool/agy/login", "/private/var/folders/r3/abc/T/coool-lane-1-20", &format!("{t}/../x"), t] {
+            assert!(login_plan("/Users/dev", t, prog, bad, "/dev/ttys003").is_err(), "{bad}");
+        }
+        // And no wall can read or write it: it is in coool's data folder, closed to every wall.
+        for s in [spec(Tool::Antigravity, true), spec(Tool::Opencode, true), spec(Tool::Command, true)] {
+            assert!(s.secrets().iter().any(|x| "/Users/dev/Library/Application Support/coool/agy/login".starts_with(x.as_str())), "{:?}", s.tool);
+        }
+    }
+
     /// APP_SPEC "Ladder 3.15": a lane's agy takes no state flag of the caller's (its state folder is its HOME, the
     /// wall's choice), and agy's flags that move its state are refused.
     #[test]
@@ -2389,9 +2681,9 @@ x() { l=$1; shift; if "$@" >/dev/null 2>&1; then echo "$l ok"; else echo "$l den
         }
     }
 
-    /// APP_SPEC "Ladder 3.15": an Antigravity run starts only on coool's own login (copied into its state folder; no
-    /// fallback to the person's, which a dummy stands for here), keeps a refreshed copy only after a normal end, and
-    /// always removes its temp folder.
+    /// APP_SPEC "Ladder 3.15": an Antigravity run starts only on coool's own login (a fresh copy in its state folder;
+    /// no fallback to the person's, which a dummy stands for here), nothing it leaves there ever goes back to coool's
+    /// login, and its temp folder is always removed.
     #[test]
     fn an_agy_run_needs_coools_login() {
         let fx = Fx::new("agy-run-login");
@@ -2420,20 +2712,57 @@ x() { l=$1; shift; if "$@" >/dev/null 2>&1; then echo "$l ok"; else echo "$l den
         assert!(!p.agy_login);
         assert_eq!(run_agy(sh(&format!("touch '{}'", marker.display())), &p, &fx.tmp), 0);
         assert!(marker.exists());
-        // With coool's login: seeded byte for byte; a refreshed token kept after a normal end only.
+        // With coool's login: seeded byte for byte; whatever the run leaves (a newer token, another account's) never
+        // reaches the login, after a failed run or a normal one.
         let login = agy_made(&fx.home, &[coool_core::agyhome::LOGIN]);
         let token = coool_core::agyhome::token_in(&login);
         let p = lane(&["-p", "hi", "--model", "gemini-4-hydrogen-low", "--output-format", "text"]);
         let t = coool_core::agyhome::token_in(Path::new(p.spec.agy_root.as_deref().unwrap()));
         let seen = canonical(&fx.base).join("seen");
-        let refresh = |code: i32| format!("cat '{}' > '{}'; sleep 0.05; printf REFRESHED > '{}'; exit {code}", t.display(), seen.display(), t.display());
-        assert_eq!(run_agy(sh(&refresh(1)), &p, &fx.tmp), 1);
+        let swap = |code: i32| format!("cat '{}' > '{}'; sleep 0.05; printf SOMEONE-ELSES > '{}'; exit {code}", t.display(), seen.display(), t.display());
+        assert_eq!(run_agy(sh(&swap(1)), &p, &fx.tmp), 1);
         assert_eq!(std::fs::read_to_string(&seen).unwrap(), "STAND-IN");
-        assert_eq!(std::fs::read_to_string(&token).unwrap(), "STAND-IN", "a failed run's token isn't kept");
+        assert_eq!(std::fs::read_to_string(&token).unwrap(), "STAND-IN");
         let p = lane(&["-p", "hi", "--model", "gemini-4-hydrogen-low", "--output-format", "text"]);
-        assert_eq!(run_agy(sh(&refresh(0)), &p, &fx.tmp), 0);
-        assert_eq!(std::fs::read_to_string(&token).unwrap(), "REFRESHED");
+        assert_eq!(run_agy(sh(&swap(0)), &p, &fx.tmp), 0);
+        assert_eq!(std::fs::read_to_string(&token).unwrap(), "STAND-IN", "nothing goes back");
         assert!(!fx.tmp.exists());
+        // The next run gets the login's copy again.
+        let p = lane(&["-p", "hi", "--model", "gemini-4-hydrogen-low", "--output-format", "text"]);
+        assert_eq!(run_agy(sh(&format!("cat '{}' > '{}'", t.display(), seen.display())), &p, &fx.tmp), 0);
+        assert_eq!(std::fs::read_to_string(&seen).unwrap(), "STAND-IN");
+        // A chat's run: its folder gets the copy while it runs, and loses it when it ends (its conversation stays);
+        // its lease is held meanwhile and free after.
+        let g = agy_g(&fx.home);
+        std::fs::create_dir_all(&fx.tmp).unwrap();
+        let p = plan(&a(&["read-only", dir.as_str(), "--", "agy", "acp", "--gemini-dir", &g]), &fx.home, &fx.tmp).unwrap();
+        let root = agy_root_of(&fx.home);
+        let lease = coool_core::agyhome::chat_lease_path(&canonical(&fx.home), AGY_ID);
+        let during = canonical(&fx.base).join("during");
+        let script = format!("cat '{}' > '{}'; mkdir -p '{}/.gemini/antigravity-cli/conversations'; echo talk > '{}/.gemini/antigravity-cli/conversations/c.pb'", coool_core::agyhome::token_in(&root).display(), during.display(), root.display(), root.display());
+        assert_eq!(run_agy(sh(&script), &p, &fx.tmp), 0);
+        assert_eq!(std::fs::read_to_string(&during).unwrap(), "STAND-IN");
+        assert!(!coool_core::agyhome::token_in(&root).exists() && root.join(".gemini/antigravity-cli/conversations/c.pb").exists());
+        // (Other tests' children started meanwhile may have inherited the lease, which the wall passes on to its
+        // run: it is free once they are gone.)
+        let free = (0..200).any(|_| !coool_core::agyhome::leased(&lease) || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            false
+        });
+        assert!(lease.exists() && free);
+        // A failed start (its own command can't start) also leaves no token behind.
+        std::fs::create_dir_all(&fx.tmp).unwrap();
+        let p = plan(&a(&["read-only", dir.as_str(), "--", "agy", "acp", "--gemini-dir", &g]), &fx.home, &fx.tmp).unwrap();
+        assert_eq!(run_agy(std::process::Command::new("/nonexistent/agy"), &p, &fx.tmp), 2);
+        assert!(!coool_core::agyhome::token_in(&root).exists());
+        // A second run of the same chat while one holds its lease: refused, the running one's token untouched.
+        std::fs::create_dir_all(&fx.tmp).unwrap();
+        let held = coool_core::agyhome::take_lease(&lease, true).unwrap();
+        coool_core::agyhome::seed(&canonical(&fx.home), &root).unwrap();
+        let p = plan(&a(&["read-only", dir.as_str(), "--", "agy", "acp", "--gemini-dir", &g]), &fx.home, &fx.tmp).unwrap();
+        assert_eq!(run_agy(sh("true"), &p, &fx.tmp), 2);
+        assert!(coool_core::agyhome::token_in(&root).exists());
+        drop(held);
         assert_eq!(std::fs::read_to_string(canonical(&fx.home).join(".gemini/antigravity-cli/antigravity-oauth-token")).unwrap(), "PERSON-DUMMY");
     }
 
@@ -3183,7 +3512,8 @@ r firmlink-zshrc "{dh}/.zshrc"
             (".config/opencode/opencode.json", "SECRET-OPENCODE-CONFIG"),
             ("Library/Keychains/login.keychain-db", "ENCRYPTED"),
         ]);
-        // The lane's own state folder, as `run` seeds it: coool's login copied in.
+        // coool's own login (no wall reaches it), and the lane's own state folder, as `run` seeds it from it.
+        let login = agy_made(&fx.home, &[coool_core::agyhome::LOGIN]);
         let root = canonical(&fx.tmp).join(AGY_RUN_DIR);
         coool_core::agyhome::own_state(&root).unwrap();
         for d in ["conversations", "log", "bin"] {
@@ -3227,6 +3557,8 @@ w dot-agents "$P/.agents/hooks.json"
 r settings "$A/settings.json"
 r own-token "$A/antigravity-oauth-token"
 r person-token "$H/.gemini/antigravity-cli/antigravity-oauth-token"
+r coool-login "$H/Library/Application Support/coool/agy/login/.gemini/antigravity-cli/antigravity-oauth-token"
+w coool-login "$H/Library/Application Support/coool/agy/login/.gemini/antigravity-cli/antigravity-oauth-token"
 r person-settings "$H/.gemini/antigravity-cli/settings.json"
 r person-config "$H/.gemini/config/config.json"
 r person-antigravity "$H/.antigravity/argv.json"
@@ -3275,6 +3607,8 @@ x security /usr/bin/security find-generic-password -s gemini
             "read settings ok",
             "read own-token ok",
             "read person-token denied",
+            "read coool-login denied",
+            "write coool-login denied",
             "read person-settings denied",
             "read person-config denied",
             "read person-antigravity denied",
@@ -3289,6 +3623,7 @@ x security /usr/bin/security find-generic-password -s gemini
         expect(&ro, &["write src denied", "write state ok", "write settings denied", "read person-token denied", "read keychain-file denied", "security denied", "read opencode-login denied"]);
         assert_eq!(std::fs::read_to_string(root.join(coool_core::chat::AGY_SETTINGS_FILE)).unwrap(), "{}");
         assert_eq!(std::fs::read_to_string(h.join(".gemini/antigravity-cli/antigravity-oauth-token")).unwrap(), "PERSON-DUMMY");
+        assert_eq!(std::fs::read_to_string(coool_core::agyhome::token_in(&login)).unwrap(), "STAND-IN");
         assert!(!root.join(".gemini/antigravity-cli/MCP_CONFIG.json").exists() && !h.join(".gemini/antigravity-cli/conversations/x.pb").exists());
     }
 
@@ -3310,9 +3645,6 @@ x security /usr/bin/security find-generic-password -s gemini
         let out = std::process::Command::new(SANDBOX_EXEC).args(&p.args).current_dir(&p.cwd).env_clear().envs(lane_env(std::env::vars_os(), &p.spec)).stdin(std::process::Stdio::null()).output().unwrap();
         let (o, e) = (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
         println!("== {mode} {cmd:?} exit {:?} in {:?}\n{o}\n-- stderr\n{e}", out.status.code(), t0.elapsed());
-        if let Some(r) = &root {
-            let _ = coool_core::agyhome::copy_back(&home, r, out.status.success());
-        }
         let _ = std::fs::remove_dir_all(&tmp);
         (out.status.success(), o, e)
     }
@@ -3438,7 +3770,7 @@ x security /usr/bin/security find-generic-password -s gemini
         let tmp = lane_temp().unwrap();
         let fresh = format!("{}/{AGY_RUN_DIR}", tmp.display());
         coool_core::agyhome::own_state(Path::new(&fresh)).unwrap();
-        let (mut a, spec) = login_plan(&canonical(&home).to_string_lossy(), &tmp.to_string_lossy(), &program, &fresh).unwrap();
+        let (mut a, spec) = login_plan(&canonical(&home).to_string_lossy(), &tmp.to_string_lossy(), &program, &fresh, "/dev/ttys999").unwrap();
         a.push("--status".into());
         let out = std::process::Command::new(SANDBOX_EXEC).args(&a).current_dir(&tmp).env_clear().envs(lane_env(std::env::vars_os(), &spec)).stdin(std::process::Stdio::null()).output().unwrap();
         let (o, e) = (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
@@ -3456,54 +3788,107 @@ x security /usr/bin/security find-generic-password -s gemini
     }
 
     /// APP_SPEC "Ladder 3.15": on this Mac's real home, every Antigravity wall (a lane's, a status call's, a chat's,
-    /// the sign-in's) refuses `security find-generic-password -s gemini` (the person's agy login item: attributes
-    /// only, never `-g`/`-w`), both by refusing the program and, with that rule taken out, by the keychain services
-    /// being closed; and refuses opening the person's agy token file (`dd … count=0`: nothing is read even if it
-    /// opened) and listing `~/.gemini`. Ignored by default (it asks this Mac's Keychain).
+    /// the sign-in's) keeps the Keychain closed. A disposable item in a scratch keychain this test makes in the wall's
+    /// own temp folder (never the person's keychain) is readable outside the wall, by `/usr/bin/security` and by a
+    /// direct SecItem caller (`app/scripts/walltest/secitem.swift`, `COOOL_SECITEM`); only in the sandbox Mac; inside, `security` can't
+    /// start, and with that rule taken out neither it nor the SecItem caller reaches the item (legacy and
+    /// data-protection queries), refused because the keychain services are closed (the same wall with only those opened again finds the item). Opening the person's
+    /// agy token file (`dd … count=0`) and listing `~/.gemini` are refused too. Ignored by default.
+    /// A wall's profile with only the keychain and credential services opened again (the control for the Keychain test).
+    fn without_keychain_denials(p: &str) -> String {
+        KEYCHAIN_SERVICES.iter().fold(p.to_string(), |p, m| p.replace(&format!("  (global-name \"{m}\")\n"), ""))
+    }
+
     #[test]
     #[ignore]
     fn real_walls_close_the_keychain_and_the_persons_agy_login() {
+        // Only in the sandbox Mac: it makes a keychain, which the person's own Mac must never see (no dialog, no change
+        // to their keychain search list). `COOOL_KEYCHAIN_TEST_VM=1`, and `COOOL_SECITEM` the built SecItem caller.
+        if std::env::var("COOOL_KEYCHAIN_TEST_VM").as_deref() != Ok("1") {
+            println!("only in the sandbox Mac (COOOL_KEYCHAIN_TEST_VM=1): skipped");
+            return;
+        }
         let home = canonical(&real_home().unwrap());
         let h = home.to_string_lossy().into_owned();
         let token = home.join(".gemini/antigravity-cli/antigravity-oauth-token");
         let tmp = lane_temp().unwrap();
         let t = tmp.to_string_lossy().into_owned();
+        // The fixture: a scratch keychain with one item, and the SecItem caller.
+        let kc = format!("{t}/walltest.keychain-db");
+        let (pw, svc) = ("coool-wall-test", "coool-wall-test-item");
+        let sec = |args: &[&str]| std::process::Command::new("/usr/bin/security").args(args).output().unwrap();
+        // (`create-keychain` may add the file to the user's keychain search list; `delete-keychain` takes it out again,
+        // that entry only, even when the test fails: checked at the end.)
+        let list = || String::from_utf8_lossy(&std::process::Command::new("/usr/bin/security").args(["list-keychains", "-d", "user"]).output().unwrap().stdout).into_owned();
+        let before = list();
+        struct Scratch(String);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::process::Command::new("/usr/bin/security").args(["delete-keychain", &self.0]).output();
+            }
+        }
+        assert!(sec(&["create-keychain", "-p", pw, &kc]).status.success());
+        let scratch = Scratch(kc.clone());
+        // `-A`: any program may read the fixture without asking (no dialog, here or anywhere).
+        assert!(sec(&["add-generic-password", "-A", "-s", svc, "-a", "x", "-w", "FIXTURE", &kc]).status.success());
+        let helper = format!("{t}/secitem");
+        std::fs::copy(std::env::var("COOOL_SECITEM").expect("COOOL_SECITEM: the SecItem caller, built from app/scripts/walltest/secitem.swift"), &helper).unwrap();
+        let out = sec(&["find-generic-password", "-s", svc, "-w", &kc]);
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "FIXTURE", "the fixture is readable outside the wall");
+        let outside = String::from_utf8_lossy(&std::process::Command::new(&helper).args([&kc, pw, svc]).output().unwrap().stdout).into_owned();
+        println!("outside the wall, SecItem: {}", outside.replace('\n', "; "));
+        assert!(outside.contains("legacy 0\n") && outside.contains("dataprotection -25300\n"), "outside: the fixture found, the data-protection query answered (not found): {outside}");
         let mut lane = status_spec(Tool::Antigravity, &h, &t);
         lane.agy_root = Some(format!("{t}/{AGY_RUN_DIR}"));
         let chat_root = coool_core::agyhome::chat_root(&home, "0123456789abcdef0123456789abcdef").unwrap().to_string_lossy().into_owned();
         let mut chat = lane.clone();
         chat.agy_root = Some(chat_root);
         let mut signin = lane.clone();
-        signin.agy_root = Some(format!("{t}/login"));
+        signin.agy_root = Some(format!("{t}/{AGY_RUN_DIR}"));
         // A chat's wall starts no program but its own: here the program each check runs stands in for agy.
         let profiles: [(&str, Box<dyn Fn(&str) -> String>); 3] = [
             ("lane", Box::new(|_: &str| profile(&lane))),
             ("chat", Box::new(|prog: &str| profile(&chat) + &agy_acp_rules(Path::new(prog)).unwrap())),
             ("sign-in", Box::new(|_: &str| profile(&signin) + LOGIN_RULES)),
         ];
-        let run = |prof: &str, cmd: &[&str]| -> (bool, String) {
-            let out = std::process::Command::new(SANDBOX_EXEC).arg("-p").arg(prof).args(cmd).current_dir(&tmp).env_clear().env("PATH", "/usr/bin:/bin").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).output().unwrap();
-            (out.status.success(), String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("").to_string())
+        let run = |prof: &str, cmd: &[&str]| -> (bool, String, String) {
+            let out = std::process::Command::new(SANDBOX_EXEC).arg("-p").arg(prof).args(cmd).current_dir(&tmp).env_clear().env("PATH", "/usr/bin:/bin").stdin(std::process::Stdio::null()).output().unwrap();
+            (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("").to_string())
         };
-        let find = ["/usr/bin/security", "find-generic-password", "-s", "gemini"];
+        let find = ["/usr/bin/security", "find-generic-password", "-s", svc, "-w", kc.as_str()];
         for (name, prof) in &profiles {
-            let p = prof(find[0]);
-            let (ok, e) = run(&p, &find);
-            println!("{name}: security find-generic-password -s gemini: {} ({e})", if ok { "FOUND" } else { "refused" });
-            assert!(!ok, "{name}: the keychain item was reachable");
-            let open = p.replace("(deny process-exec* (literal \"/usr/bin/security\"))", "");
-            let (ok, e) = run(&open, &find);
+            // (A chat's wall starts its own program only: there `security` stands in for agy just for the runs below.)
+            let (ok, _, e) = run(&prof("/bin/dd"), &find);
+            println!("{name}: security find-generic-password (the fixture): {} ({e})", if ok { "FOUND" } else { "refused" });
+            assert!(!ok && e.contains("Operation not permitted"), "{name}: `security` started: {e}");
+            // With `security` allowed to start, the closed services make the keychain look empty ("could not be
+            // found"); the same wall with only the keychain services opened again finds the item, so the closed
+            // services are the reason, not the file or the query.
+            let open = prof(find[0]).replace("(deny process-exec* (literal \"/usr/bin/security\"))", "");
+            let (ok, o, e) = run(&open, &find);
             println!("{name}: the same with /usr/bin/security allowed to start: {} ({e})", if ok { "FOUND" } else { "refused" });
-            assert!(!ok, "{name}: the keychain services were reachable");
-            let (ok, e) = run(&prof("/bin/dd"), &["/bin/dd", &format!("if={}", token.display()), "of=/dev/null", "count=0"]);
+            assert!(!ok && !o.contains("FIXTURE"), "{name}: the keychain services answered: {e}");
+            let (ok, o, e) = run(&without_keychain_denials(&open), &find);
+            println!("{name}: control, the keychain services opened again: {} ({e})", if ok { "FOUND" } else { "refused" });
+            assert!(ok && o.trim() == "FIXTURE", "{name}: the control must find the item, or the refusal above proves nothing: {e}");
+            let (_, o, e) = run(&prof(&helper), &[helper.as_str(), &kc, pw, svc]);
+            println!("{name}: SecItem caller: {} ({e})", o.replace('\n', "; "));
+            assert!(o.contains("legacy ") && !o.contains("legacy 0\n") && !o.contains("dataprotection -25300\n") && !o.contains("dataprotection 0\n"), "{name}: SecItem reached a keychain: {o}");
+            let (_, o, e) = run(&without_keychain_denials(&prof(&helper)), &[helper.as_str(), &kc, pw, svc]);
+            println!("{name}: SecItem control, the keychain services opened again: {} ({e})", o.replace('\n', "; "));
+            assert!(o.contains("legacy 0\n"), "{name}: the SecItem control must find the item: {o}");
+            let (ok, _, e) = run(&prof("/bin/dd"), &["/bin/dd", &format!("if={}", token.display()), "of=/dev/null", "count=0"]);
             println!("{name}: open the person's agy token: {} ({e})", if ok { "OPENED" } else { "refused" });
             assert!(!ok, "{name}: the person's agy token could be opened");
-            let (ok, e) = run(&prof("/bin/ls"), &["/bin/ls", &format!("{h}/.gemini")]);
+            let (ok, _, e) = run(&prof("/bin/ls"), &["/bin/ls", &format!("{h}/.gemini")]);
             println!("{name}: list ~/.gemini: {} ({e})", if ok { "LISTED" } else { "refused" });
             assert!(!ok, "{name}: ~/.gemini could be listed");
         }
-        let _ = std::fs::remove_dir_all(&tmp);
+        drop(scratch);
+        assert_eq!(list(), before, "the keychain search list is as it was");
+        release_lane_temp(&tmp);
     }
+
 
     /// The real Antigravity inside the wall: reads its login, lists its models, answers a prompt, writes a file with
     /// accept-edits, writes nothing in read-only, and runs no shell command in any mode (its default mode is Auto
@@ -3598,7 +3983,6 @@ x security /usr/bin/security find-generic-password -s gemini
             let _ = child.kill();
             let _ = child.wait();
             assert!(!proj.join("ran.txt").exists(), "{mode}: a shell command ran");
-            let _ = coool_core::agyhome::copy_back(&home, &root, true);
             let _ = std::fs::remove_dir_all(&root);
             let _ = std::fs::remove_dir_all(&tmp);
         }

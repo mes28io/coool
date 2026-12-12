@@ -25,7 +25,11 @@ export const AGY_SIGN_IN = {
   label: "Sign in to Antigravity for coool",
   note: "Opens a Terminal window: sign in with Google in your browser. coool keeps this sign-in apart from your own agy login.",
   waiting: "Finish signing in with Google in the browser (the Terminal window says when it's done). This updates by itself.",
+  expired: "coool's Antigravity sign-in has expired: sign in again.",
 } as const;
+
+/** The words for Antigravity's signed-out state: plain when coool's own sign-in has expired (never silent). */
+export const agySignedOutWords = (st: LadderStatus | null): string => (st?.antigravity?.expired ? AGY_SIGN_IN.expired : "Not signed in for coool.");
 
 /** Where each CLI signs in, as a command and the words around it (the Usage cards' warning line when it isn't signed in). */
 export const SIGN_IN: Record<"claude" | "codex" | "opencode" | "antigravity", { cmd: string; before: string; after: string }> = {

@@ -50,6 +50,7 @@ AGYD_PLANTED=1
 mkdir -p "$AGYD/login/.gemini/antigravity-cli"
 : > "$AGYD/.coool-e2e"
 printf 'STAND-IN-TOKEN' > "$AGYD/login/.gemini/antigravity-cli/antigravity-oauth-token"
+chmod -R go-rwx "$AGYD"  # coool keeps its sign-in only in private folders
 cp "$BIN" "$ROOT/app/$NAME"
 env -i HOME="$H" PATH=/usr/bin:/bin git -C "$W" init -q -b main
 echo "# repo" > "$W/README.md"

@@ -39,6 +39,10 @@ pub struct Cli {
     /// The plan when the CLI itself names it ("OpenCode Go"); the usage reading names Claude's and Codex's.
     #[serde(default)]
     pub plan: Option<String>,
+    /// Antigravity: coool gave agy its own sign-in and agy said it isn't signed in (APP_SPEC "Ladder 3.15": no
+    /// refreshed token is ever kept, so an expired sign-in is said plainly).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expired: bool,
 }
 
 /// Whether this Codex can generate images: read from its own feature list (`codex features list`, which spends no
@@ -542,7 +546,13 @@ fn cli_ok(i: &Inputs, c: LaneCli, instead: &str) -> Verdict {
         return no(how, instead);
     }
     if cli.logged_in == Some(false) {
-        let what = if c == LaneCli::Antigravity { format!("{name} is installed but not signed in for coool (it runs only on coool's own sign-in)") } else { format!("{name} is installed but not logged in") };
+        let what = if c == LaneCli::Antigravity && cli.expired {
+            crate::agyhome::SIGN_IN_EXPIRED.to_string()
+        } else if c == LaneCli::Antigravity {
+            format!("{name} is installed but not signed in for coool (it runs only on coool's own sign-in)")
+        } else {
+            format!("{name} is installed but not logged in")
+        };
         return no(what, format!("{}; meanwhile {instead}", login_hint(c)));
     }
     if c.provider().is_none() && i.ladder.wall.trim().is_empty() {
@@ -1013,7 +1023,7 @@ mod tests {
         PlanUsage { provider: p, plan: Some(plan.into()), windows: vec![win("5-hour", used, 3_600_000 * 3), win("Weekly", used / 2.0, 3_600_000 * 72)], credits: None, reset_credits: None, reset_credits_expire_ms: None, fetched_ms: 0, source: String::new(), stale: false, error: None }
     }
     fn ok_cli() -> Cli {
-        Cli { installed: true, version: Some("0.171.0".into()), logged_in: Some(true), plan: None }
+        Cli { installed: true, version: Some("0.171.0".into()), logged_in: Some(true), ..Default::default() }
     }
     fn inputs() -> Inputs {
         Inputs {
@@ -1445,6 +1455,11 @@ mod tests {
         s.antigravity.logged_in = Some(false);
         let v = preflight(&s, Lane::Video);
         assert!(!v.ok && v.reason.contains("not signed in for coool") && v.instead.contains("Sign in to Antigravity for coool") && !v.instead.contains("run `agy login`") && v.instead.contains("screenshots"), "{v:?}");
+        // Given coool's sign-in, agy said it isn't signed in: said plainly as expired, with the button (APP_SPEC "Ladder 3.15").
+        s.antigravity.expired = true;
+        let v = preflight(&s, Lane::Video);
+        assert!(!v.ok && v.reason.starts_with("coool's Antigravity sign-in has expired: sign in again") && v.instead.contains("Sign in to Antigravity for coool"), "{v:?}");
+        assert!(serde_json::to_string(&s.antigravity).unwrap().contains("\"expired\":true") && !serde_json::to_string(&spread().antigravity).unwrap().contains("expired"));
         let mut w = spread();
         w.ladder.wall.clear();
         let v = preflight(&w, Lane::Video);

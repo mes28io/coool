@@ -5,7 +5,7 @@ import { usageRefresh, usageResetCodex } from "../lib/actions";
 import { api } from "../lib/backend";
 import { setLadderStatus, useLadderStatus } from "../lib/ladder";
 import { copyText } from "../lib/contextMenu";
-import { extraPlanRows, isSignInError, refreshAllowed, SIGN_IN, type PlanRow } from "../lib/planRows";
+import { agySignedOutWords, extraPlanRows, isSignInError, refreshAllowed, SIGN_IN, type PlanRow } from "../lib/planRows";
 import { useNow } from "../lib/clock";
 import { ago } from "../lib/format";
 import { PROVIDER_SHORT, type LegacyProvider } from "../lib/providers";
@@ -487,12 +487,13 @@ const OPENCODE_KEY_NOTE = "coool reads your OpenCode Go key from OpenCode's own 
  */
 function SignInWarning({ cli }: { cli: keyof typeof SIGN_IN }) {
   const [copied, setCopied] = useState(false);
+  const ladder = useLadderStatus();
   const s = SIGN_IN[cli];
   // Antigravity: coool's own sign-in, a button (APP_SPEC "Ladder 3.15").
   if (cli === "antigravity")
     return (
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 py-1.5 text-small" data-usage-signin-warning={cli} role="status">
-        <span className="font-medium text-busy-text">Not signed in for coool.</span>
+        <span className="font-medium text-busy-text">{agySignedOutWords(ladder)}</span>
         <AgySignInButton compact />
       </div>
     );
