@@ -76,7 +76,16 @@ impl H {
         self.out().matches(what).count()
     }
     fn conn(&self) -> UnixStream {
-        let s = UnixStream::connect(self.dir.join("run/s")).unwrap();
+        // A connect can be refused for a moment while the helper is busy accepting (a full test run beside it):
+        // try again for a few seconds before calling it a failure.
+        let end = Instant::now() + Duration::from_secs(5);
+        let s = loop {
+            match UnixStream::connect(self.dir.join("run/s")) {
+                Ok(s) => break s,
+                Err(e) if Instant::now() >= end => panic!("the helper's socket refused the connection: {e}"),
+                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+            }
+        };
         s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         s
     }
