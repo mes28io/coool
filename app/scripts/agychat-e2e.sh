@@ -106,6 +106,12 @@ check() { # <marker>
       [ -e "$W/out.txt" ] && fail "out.txt still there after the rewind to before turn 1"
       [ -e "$W/built.txt" ] && fail "built.txt still there after the rewind to before turn 1"
       [ "$(cat "$W/note.txt" 2>/dev/null)" = "plan me" ] || fail "note.txt changed" ;;
+    REOPENED-PLAN)
+      walled workspace-write || fail "the build chat reopened in plan lost its workspace-write wall" ;;
+    PLAN-REFUSED)
+      [ -e "$W/out.txt" ] && fail "the reopened chat wrote out.txt in plan" ;;
+    BUILD-AGAIN)
+      [ "$(cat "$W/out.txt" 2>/dev/null)" = "hello" ] || fail "out.txt after switching back to build: $(cat "$W/out.txt" 2>/dev/null || echo missing)" ;;
     STOPPED-UNASKED)
       sleep 1
       pgrep -f "$RH/.local/bin/agy acp" >/dev/null && fail "a stand-in still runs after coool stopped the chat" ;;
@@ -113,7 +119,7 @@ check() { # <marker>
   unwalled && fail "a stand-in ran outside coool's wall, or its shell started"
   echo "checked $1"
 }
-MARKS="PLAN-DONE BUILD-DONE REOPENED EDITED-AGAIN REWIND-FILES-BACK STOPPED-UNASKED"
+MARKS="PLAN-DONE BUILD-DONE REOPENED EDITED-AGAIN REWIND-FILES-BACK REOPENED-PLAN PLAN-REFUSED BUILD-AGAIN STOPPED-UNASKED"
 i=0
 while [ $i -lt 1600 ] && ! grep -q ' END$' "$LOG" 2>/dev/null; do
   kill -0 $APP 2>/dev/null || { echo "the app exited early (see $ROOT/logs/app.out)"; break; }

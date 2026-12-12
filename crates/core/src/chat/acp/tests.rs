@@ -362,13 +362,11 @@ fn the_agy_samples_pass_the_guard() {
 }
 
 /// A guarded Antigravity chat follows the mode coool asked for (APP_SPEC "Ladder 3.11"): a build chat reopened in plan
-/// keeps plan (its wall then read-only, no `run` tool), plan's rules hold from the moment plan is asked whatever agy
-/// reports, a mode coool never offers stops it from any source, and a prompt goes only once the mode is right.
+/// keeps plan (in its build wall, so it can be switched back), plan's rules (no edit, `run` paused) hold from the
+/// moment plan is asked whatever agy reports, a mode coool never offers stops it from any source, and a prompt goes
+/// only once the mode is right.
 #[test]
 fn an_antigravity_chat_keeps_the_mode_asked_for() {
-    use crate::chat::acp_runs_build;
-    assert!(!acp_runs_build(Flavor::Antigravity, true, Some("plan")) && acp_runs_build(Flavor::Antigravity, true, Some("default")) && acp_runs_build(Flavor::Antigravity, true, None));
-    assert!(acp_runs_build(Flavor::OpenCode, true, Some("plan")) && !acp_runs_build(Flavor::OpenCode, false, Some("build")), "OpenCode's walls as in 0.10.1");
     let edit = |b: &mut Acp, id: &str, o: &mut Out| {
         let call = json!({"toolCallId": id, "name": "write_file", "kind": "edit", "title": "x", "rawInput": {"TargetFile": "/private/tmp/cp-agy/x.txt", "Content": "x"}});
         b.on_line(&json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {"sessionId": "g1", "toolCall": call, "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}, {"optionId": "deny", "name": "Deny", "kind": "reject_once"}]}}).to_string(), o);
@@ -1657,6 +1655,22 @@ fn real_opencode_chat_reopens_inside_the_walls() {
     dump(&after);
     assert!(texts(&kinds(&after)).1.join(" ").to_lowercase().contains("quokka"), "the same OpenCode session (it remembers)");
     assert_eq!(store::turns(&records, Provider::OpenCode, &sid).len(), 2);
+    c.stop();
+    wait_for(&c, "the exit", 15, |e| e.iter().any(|e| matches!(e.kind, ChatEventKind::Exited { .. })));
+
+    // Reopened in plan: the same build wall, in plan; switched back to build, it goes on.
+    let o = ChatOptions { provider: Provider::OpenCode, resume: Some(sid.clone()), permission_mode: Some("plan".into()), ..opts(&cwd) };
+    let (backend, program, args, env) = Chat::launch_acp(Flavor::OpenCode, &o, &[], Some(&exe)).unwrap();
+    assert_eq!(args[1], "workspace-write", "a build chat keeps its wall in plan");
+    let port = args[9].clone();
+    let pw = env.iter().find(|(k, _)| k == "OPENCODE_SERVER_PASSWORD").unwrap().1.clone();
+    let mut c = Chat::spawn(4, Provider::OpenCode, &cwd, &program, &args, &env, None, backend).unwrap();
+    wait_for(&c, "the reopen in plan", 120, |e| e.iter().any(|e| matches!(&e.kind, ChatEventKind::Ready { session_id, permission_mode, .. } if *session_id == sid && permission_mode == "plan")));
+    c.set_permission_mode("build").unwrap();
+    wait_for(&c, "build again", 60, |e| e.iter().rev().find_map(|e| match &e.kind { ChatEventKind::Ready { permission_mode, .. } => Some(permission_mode == "build"), _ => None }).unwrap_or(false));
+    let before = turns_done(&c.events_since(0).0);
+    c.send("Reply with only the word ok.").unwrap();
+    wait_for(&c, "a turn back in build", 300, |e| turns_done(e) > before);
 
     // A session OpenCode doesn't have: said plainly, nothing new started.
     let o = ChatOptions { provider: Provider::OpenCode, resume: Some("ses_coooltestnotthere".into()), ..opts(&cwd) };

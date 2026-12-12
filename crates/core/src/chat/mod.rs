@@ -1302,10 +1302,8 @@ impl Chat {
         let rec = record.as_ref().map(|r| acp::store::Record { mode: word(&r.mode), ..r.clone() });
         let (build, want) = acp_wall(&word(mode), rec.as_ref(), opts.resume.is_some()).map_err(|what| Unsupported { provider: opts.provider, what })?;
         let want = want.map(|m| if m == "build" { flavor.build_mode().to_string() } else { m });
-        // An Antigravity chat started in build and reopened in plan runs plan for real: behind the read-only wall,
-        // without coool's `run` tool (its record keeps it a build chat, so build can be asked for again on a reopen).
-        let recorded_build = build;
-        let build = acp_runs_build(flavor, build, want.as_deref());
+        // An Antigravity build chat reopened in plan keeps its build wall and `run` server, so it can be switched back
+        // to build; while plan is asked for, coool refuses every edit and `run` runs nothing (`Acp::guarded`).
         let opts = &ChatOptions { permission_mode: want, ..opts.clone() };
         let l = acp::launch(flavor, &cwd, port, &password, build);
         let (program, mut args) = acp::walled(opts.provider, &l, &cwd, exe, build)?;
@@ -1361,7 +1359,7 @@ impl Chat {
         }
         if let Some(root) = store {
             let seed = opts.resume.as_deref().map(|sid| acp::store::seed(root, opts.provider, sid)).unwrap_or_default();
-            backend = backend.recorded(record.as_ref(), seed, Some(acp::store::Recorder::new(root, opts.provider, &cwd, recorded_build)));
+            backend = backend.recorded(record.as_ref(), seed, Some(acp::store::Recorder::new(root, opts.provider, &cwd, build)));
         }
         Ok((Box::new(backend), program, args, l.env))
     }
@@ -1398,12 +1396,6 @@ pub(crate) fn acp_same_folder(record: &acp::store::Record, cwd: &str) -> bool {
 /// 3.9"). A new chat: build only when `mode` is `build`. A reopened one (`reopening`: a resume) keeps the wall its `record` says it was started in, whatever is asked now (a chat started read-only can't
 /// come back in build; one started in build keeps its wall), and its last mode unless one is asked for. A reopen coool
 /// has no record of runs read-only, in plan.
-/// Whether a chat's wall is a build one: the record's (or the new chat's) build, but an Antigravity chat asked for
-/// plan runs plan for real (read-only wall, no `run` tool) even when started in build.
-pub(crate) fn acp_runs_build(flavor: acp::Flavor, build: bool, want: Option<&str>) -> bool {
-    build && !(flavor == acp::Flavor::Antigravity && want == Some("plan"))
-}
-
 pub(crate) fn acp_wall(mode: &str, record: Option<&acp::store::Record>, reopening: bool) -> std::result::Result<(bool, Option<String>), &'static str> {
     let asked = Some(mode.to_string()).filter(|m| !m.is_empty());
     if !reopening {

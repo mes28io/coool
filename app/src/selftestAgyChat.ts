@@ -202,6 +202,32 @@ export function agyChatScenarios(k: OpenCodeChatKit): Record<string, () => Promi
         return title;
       });
 
+      await step("agy-chat: the build chat reopened in plan refuses its edit, then switched back to build edits", async () => {
+        const id = await fresh(async () => {
+          const n = await api().startChat({ provider: "antigravity", cwd: dir, resume: sid, model: null, permission_mode: "plan" });
+          useChats.getState().ensure({ id: n, provider: "antigravity", cwd: dir, session_id: sid, model: null, state: "idle", running: true });
+        });
+        await waitFor("ready in plan", () => chats()[id]?.ready && chats()[id]?.permissionMode === "plan", 60_000).catch((e) => {
+          throw new Error(`${e} (mode ${chats()[id]?.permissionMode}; ${chats()[id]?.openFailed?.error ?? ""})`);
+        });
+        if (chats()[id].sessionId !== sid) throw new Error(`reopened session ${chats()[id].sessionId}, want ${sid}`);
+        await log("REOPENED-PLAN");
+        await sleep(3_000);
+        await say(id, "edit inside");
+        if (!notices(id).some((n) => n.includes("this chat is read-only (plan)"))) throw new Error(`no plan refusal: ${notices(id).join(" | ")}`);
+        await log("PLAN-REFUSED");
+        await sleep(3_000);
+        await api().chatSetPermissionMode(id, "default");
+        await waitFor("build again", () => chats()[id]?.permissionMode === "default", 20_000);
+        await say(id, "edit inside");
+        if (!/Wrote out\.txt/.test(said(id))) throw new Error(`the edit back in build: ${said(id).slice(-300)}`);
+        await shot("agy-chat-plan-then-build", 400);
+        await log("BUILD-AGAIN");
+        await sleep(3_000);
+        await stop(id);
+        return `chat ${id}: plan refused, build wrote out.txt`;
+      });
+
       await step("agy-chat: a chat that reports a command it never asked about is stopped", async () => {
         // Only this chat's stand-in may be left to stop (the driver checks no `agy acp` runs after it).
         for (const [k, c] of Object.entries(chats())) if (c.running) await stop(Number(k));
