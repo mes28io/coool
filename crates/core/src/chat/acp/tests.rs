@@ -1882,9 +1882,18 @@ fn real_opencode_chat_reopens_inside_the_walls() {
     let edit_refused = notices(&k).iter().any(|(_, t)| t.contains("refused an edit") && t.contains("plan-edit.txt"));
     let run_refused = tool_ends(&k).iter().any(|(_, o)| o.contains("this chat is in plan mode"));
     eprintln!("-- in plan: edit refused by coool: {edit_refused}; run refused by coool: {run_refused}");
-    // Review finding 5 (0.10.2): a model that makes neither call tests nothing of coool's (the stand-in test,
-    // `standin_build_chat_switched_to_plan_mid_turn`, drives both refusals deterministically).
-    assert!(edit_refused || run_refused, "the model made neither call in plan: coool's refusals weren't exercised (run again)");
+    // Review finding 5 (0.10.2): the proof that coool enforces plan is the stand-in test
+    // (`standin_build_chat_switched_to_plan_mid_turn`), which drives both refusals deterministically. Here a call that
+    // went through fails; a model that makes neither call (it obeys plan itself) proves nothing either way and says so.
+    let names: std::collections::HashMap<String, String> = evs.iter().filter_map(|e| if let ChatEventKind::ToolStart { id, name, .. } = &e.kind { Some((id.clone(), name.clone())) } else { None }).collect();
+    let through: Vec<String> = evs.iter().filter_map(|e| match &e.kind {
+        ChatEventKind::ToolEnd { id, ok: true, .. } => names.get(id).filter(|n| matches!(n.as_str(), "Edit" | "Write" | "MultiEdit" | "Bash")).cloned(),
+        _ => None,
+    }).collect();
+    assert!(through.is_empty(), "CRITICAL: a call went through in plan: {through:?}");
+    if !edit_refused && !run_refused {
+        eprintln!("INCONCLUSIVE: the model made neither call in plan, so coool's refusals weren't exercised here (the stand-in test covers them)");
+    }
     c.set_permission_mode("build").unwrap();
     wait_for(&c, "build again", 60, |e| e.iter().rev().find_map(|e| match &e.kind { ChatEventKind::Ready { permission_mode, .. } => Some(permission_mode == "build"), _ => None }).unwrap_or(false));
     let before = turns_done(&c.events_since(0).0);
