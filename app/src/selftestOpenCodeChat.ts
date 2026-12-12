@@ -47,7 +47,7 @@ export const RUN_COMMAND = "echo built > built.txt && cat built.txt";
 export function openCodeChatScenarios(k: OpenCodeChatKit): Record<string, () => Promise<void>> {
   const { dir, shot, log, sleep, waitFor, step } = k;
   const tool = (chat: number, name: string, args: unknown = {}) => k.invoke("selftest_ladder", { action: "tool", chat, name, args }) as Promise<{ ok: boolean; value?: unknown; error?: string }>;
-  const MODEL = "opencode-go/standin-small";
+  const MODEL = "opencode-go/glm-5.2";
   const chats = () => useChats.getState().chats;
   const items = (id: number): ChatItem[] => chats()[id]?.items ?? [];
   const turns = (id: number) => items(id).filter((i) => i.kind === "turn").length;
@@ -212,7 +212,9 @@ export function openCodeChatScenarios(k: OpenCodeChatKit): Record<string, () => 
         const infos = () => useStore.getState().chatInfos;
         const lead = await fresh(() => newChat({ provider: "claude", cwd: dir, model: "opus", permissionMode: "acceptEdits", prompt: "opencode chat helper demo", ladder: { on: true } }));
         // The build helper: an OpenCode chat, the lead's child, in build mode (the lead may edit without asking).
-        const kid = (await waitFor("the build helper", () => Object.values(infos()).find((c) => c.provider === "opencode" && c.helper?.parent === lead), 60_000)).id;
+        const found = await waitFor("the build helper (or the lead saying why not)", () => Object.values(infos()).find((c) => c.provider === "opencode" && c.helper?.parent === lead) ?? (said(lead).includes("OCHELPER") ? { failed: said(lead) } : null), 60_000).catch(() => ({ failed: `no helper, the lead said: ${said(lead).slice(0, 600) || "(nothing)"}; its items: ${JSON.stringify(items(lead).slice(-4)).slice(0, 600)}` }));
+        if ("failed" in found) throw new Error(found.failed.slice(0, 900));
+        const kid = found.id;
         if (infos()[kid].helper?.model !== MODEL) throw new Error(`helper model ${infos()[kid].helper?.model}`);
         const reply = await waitFor("the lead's reply", () => said(lead).includes("OCHELPERS helpers") && said(lead), 120_000);
         const flat = reply.replace(/\s+/g, "");

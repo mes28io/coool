@@ -429,7 +429,7 @@ def opencode_chat_helper_turn(prompt, start):
     OpenCode helper never asks the person), each `wait`ed for; then `helpers`. Each result is said back with a marker."""
     m = Mcp("coool-ladder")
     try:
-        model = "opencode-go/standin-small"
+        model = "opencode-go/glm-5.2"
         a = m.tool("spawn", {"provider": "opencode", "chat": True, "write": True, "model": model, "title": "OpenCode build helper", "brief": "edit inside"})
         ida = json.loads(a).get("helper") if a.startswith("{") else None
         if ida is None:
