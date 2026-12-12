@@ -88,6 +88,15 @@ pub fn launch(flavor: Flavor, cwd: &str, port: u16, password: &str, build: bool)
 /// exactly (`agy acp` takes its folder from `session/new`'s `cwd` and talks over stdio only). The wall
 /// (`agy_acp_args`) runs it with no program but agy itself and `/usr/bin/security` (its login) startable, so its own
 /// shell, hooks and MCP servers can't start anything; no port at all.
+/// An Antigravity build chat's wall arguments with its `run` server's port (`--agy-run-port <n>` before `--`): the one
+/// chat port the wall lets agy connect to (APP_SPEC "Ladder 3.11"); every other chat port is closed to it.
+pub fn with_run_port(mut args: Vec<String>, port: u16) -> Vec<String> {
+    if let Some(i) = args.iter().position(|a| a == "--") {
+        args.splice(i..i, ["--agy-run-port".to_string(), port.to_string()]);
+    }
+    args
+}
+
 pub fn walled(provider: Provider, l: &Launch, cwd: &str, exe: Option<&Path>, write: bool) -> Result<(String, Vec<String>), Unsupported> {
     let no = Err(Unsupported { provider, what: "starting inside coool's wall" });
     let Some(exe) = exe else { return no };

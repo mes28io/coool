@@ -834,6 +834,13 @@ pub fn plan(args: &[String], home: &Path, tmp: &Path) -> Result<Plan, String> {
     };
     let raw = args.get(1).ok_or_else(usage)?;
     let mut rest = &args[2.min(args.len())..];
+    // An Antigravity build chat's `run` server port (APP_SPEC "Ladder 3.11"): the one chat port its wall lets it reach.
+    let mut run_port: Option<u16> = None;
+    if rest.first().is_some_and(|a| a == "--agy-run-port") {
+        let p: u16 = rest.get(1).and_then(|p| p.parse().ok()).filter(|p| coool_core::chat::walls::chat_ports().contains(p)).ok_or("coool lane wall: --agy-run-port takes one of coool's chat ports")?;
+        run_port = Some(p);
+        rest = &rest[2..];
+    }
     if rest.first().is_some_and(|a| a == "--") {
         rest = &rest[1..];
     }
@@ -861,6 +868,9 @@ pub fn plan(args: &[String], home: &Path, tmp: &Path) -> Result<Plan, String> {
         if let Some(f) = agy_project_customizations(&dir) {
             return Err(format!("coool lane wall: refusing an Antigravity chat in {dir}: it holds {f}, which Antigravity loads by itself (hooks, plugins, MCP servers); remove it or chat with another agent"));
         }
+    }
+    if run_port.is_some() && !(agy_acp && write) {
+        return Err("coool lane wall: --agy-run-port is for an Antigravity build chat only".into());
     }
     let acp = acp || agy_acp;
     // An OpenCode chat's wall maps the project (nested repositories' settings and hooks, the folders to guard);
@@ -892,8 +902,12 @@ pub fn plan(args: &[String], home: &Path, tmp: &Path) -> Result<Plan, String> {
             }
             (spec.protect, spec.guarded) = (g.protect.clone(), g.guarded.clone());
         }
+        if let Some(t) = program_writable(&spec, &program) {
+            return Err(format!("coool lane wall: refusing an Antigravity chat: its program ({}) is in {t}, which a chat's wall can write (a chat could change it, and the next agy would run it outside every wall)", program.display()));
+        }
         let mut prof = profile(&spec);
         prof.push_str(&agy_acp_rules(&program)?);
+        prof.push_str(&agy_port_rules(run_port));
         let a: Vec<OsString> = vec!["-p".into(), prof.into(), program.into(), "acp".into()];
         return Ok(Plan { cwd: PathBuf::from(&dir), args: a, spec, acp: None, agy_acp: true });
     }
@@ -903,6 +917,9 @@ pub fn plan(args: &[String], home: &Path, tmp: &Path) -> Result<Plan, String> {
         // above the protected paths. OpenCode may remove its lock folders (this form only).
         spec.secret_files = true;
         spec.acp_locks = true;
+        if let Some(t) = program_writable(&spec, &program) {
+            return Err(format!("coool lane wall: refusing an OpenCode chat: its program ({}) is in {t}, which a chat's wall can write (a chat could change it, and the next opencode would run it outside every wall)", program.display()));
+        }
         if write {
             if let Some(why) = &g.unknown {
                 return Err(format!("coool lane wall: {}", unknown_repos(&dir, why)));
@@ -941,14 +958,56 @@ pub fn agy_acp_args(args: &[String]) -> Result<(), String> {
     }
 }
 
-/// What Antigravity loads from a project by itself and coool's wall can't make harmless by name: its workspace hooks,
-/// plugins and MCP settings (`<project>/.agents/hooks.json` and the like). The first one found at the project's top, or
-/// None. (Its skills, rules and workflows are instructions, read as text: protected from writes like `.agents` itself.)
-pub const AGY_PROJECT_CUSTOMIZATIONS: &[&str] = &[".agents/hooks.json", ".agents/plugins.json", ".agents/plugins", ".agents/mcp_config.json", "_agents/hooks.json", "_agents/plugins", "_agents/mcp_config.json"];
+/// The first of what Antigravity loads from a project by itself (`coool_core::chat::agy_customizations`: its hooks,
+/// plugins and MCP settings under `.agents` or `_agents`) present in `dir` (any kind of entry, a link included), or
+/// None. Both folders are protected names ([`NOTES`]), so no chat or lane writes them later; this is for what was
+/// there before. (Its skills, rules and workflows are instructions, read as text.)
+pub fn agy_project_customizations(dir: &str) -> Option<String> {
+    coool_core::chat::agy_customizations().into_iter().find(|f| std::fs::symlink_metadata(Path::new(dir).join(f)).is_ok())
+}
 
-/// The first of [`AGY_PROJECT_CUSTOMIZATIONS`] present in `dir` (any kind of entry, a link included), or None.
-pub fn agy_project_customizations(dir: &str) -> Option<&'static str> {
-    AGY_PROJECT_CUSTOMIZATIONS.iter().copied().find(|f| std::fs::symlink_metadata(Path::new(dir).join(f)).is_ok())
+/// The tree a chat's wall can write (the project, whatever the mode; the lane's temp folder; the tool's own state
+/// folders, and agy's whole `~/.gemini/antigravity-cli`) that holds the chat's `program` (canonical), or the folder
+/// of the copy coool found, or any folder above either: by device and inode, so no link or letter case hides it.
+/// None: the program is out of every chat's reach.
+pub fn program_writable(s: &Spec, program: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let mut trees: Vec<String> = vec![s.dir.clone(), s.tmp.clone()];
+    trees.extend(Spec { state: true, ..s.clone() }.own());
+    trees.extend(Spec { state: true, tool: Tool::Opencode, ..s.clone() }.own());
+    trees.extend(Spec { state: true, tool: Tool::Antigravity, ..s.clone() }.own());
+    trees.push(under(&s.home, AGY_HOME));
+    let ids: Vec<(String, (u64, u64))> = trees.into_iter().filter_map(|t| std::fs::metadata(&t).ok().map(|m| (t, (m.dev(), m.ino())))).collect();
+    let found = s.tool.installs(Path::new(&s.home)).into_iter().find(|p| std::fs::symlink_metadata(p).is_ok());
+    let parent = found.and_then(|f| f.parent().map(Path::to_path_buf));
+    let starts: Vec<PathBuf> = std::iter::once(program.to_path_buf()).chain(parent.iter().flat_map(|d| [d.clone(), canonical(d)])).collect();
+    for start in starts {
+        let mut a = Some(start.as_path());
+        while let Some(p) = a {
+            if let Ok(m) = std::fs::metadata(p)
+                && let Some((t, _)) = ids.iter().find(|(_, id)| *id == (m.dev(), m.ino()))
+            {
+                return Some(t.clone());
+            }
+            a = p.parent();
+        }
+    }
+    None
+}
+
+/// An Antigravity chat may connect to none of coool's chat ports (every chat's `run` server and OpenCode server,
+/// at any address) but, in build, its own `run` server's (`run_port`, at 127.0.0.1 / ::1); it listens on none.
+pub fn agy_port_rules(run_port: Option<u16>) -> String {
+    let mut s = String::from("
+;; An Antigravity chat: no chat's servers on coool's chat ports but its own run server's.
+");
+    for p in coool_core::chat::walls::chat_ports() {
+        s.push_str(&format!("(deny network-outbound (remote ip \"*:{p}\"))\n"));
+    }
+    if let Some(p) = run_port {
+        s.push_str(&format!("(allow network-outbound (remote ip \"localhost:{p}\"))\n"));
+    }
+    s
 }
 
 /// What an Antigravity chat's wall adds to the Antigravity lane profile (APP_SPEC "Ladder 3.11"):
@@ -3176,7 +3235,9 @@ r opencode-config "$H/.config/opencode/opencode.json"
             assert_eq!(p.args[2..].iter().map(|x| x.to_string_lossy().into_owned()).collect::<Vec<_>>(), [prog.to_string_lossy().into_owned(), "acp".into()]);
             let prof = p.args[1].to_string_lossy().into_owned();
             let rules = agy_acp_rules(&prog).unwrap();
-            assert!(prof.ends_with(&rules), "the chat's rules come last");
+            assert!(prof.ends_with(&format!("{rules}{}", agy_port_rules(None))), "the chat's rules come last");
+            // No chat port at all (other chats' run servers, OpenCode's servers) without a run server of its own.
+            assert!(coool_core::chat::walls::chat_ports().all(|n| prof.contains(&format!("(deny network-outbound (remote ip \"*:{n}\"))"))) && !prof.contains("(allow network-outbound (remote ip \"localhost:"));
             assert!(rules.contains("(deny process-exec*)") && rules.contains(&format!("(allow process-exec* {} (literal \"/usr/bin/security\"))", lit(&prog.to_string_lossy()).unwrap())));
             assert!(rules.contains("(deny network-bind)") && rules.contains("(deny network-inbound)"));
             // A `#!/bin/sh` program gets no interpreter (only a zsh stand-in does).
@@ -3184,7 +3245,7 @@ r opencode-config "$H/.config/opencode/opencode.json"
             // Its login stays reachable (the lane's: keychain services, the keychain files).
             assert!(prof.contains("Its login is in the Keychain") && !prof.contains("(global-name \"com.apple.SecurityServer\")"));
             assert_eq!(prof.contains(";; Read-only: nothing in the folder."), !write);
-            for n in [".git", "AGENTS.md", "GEMINI.md", ".gemini", ".agents", ".envrc"] {
+            for n in [".git", "AGENTS.md", "GEMINI.md", ".gemini", ".agents", "_agents", ".envrc"] {
                 assert!(prof.contains(&cire(n)), "{n} protected by the wall itself");
             }
             assert!(prof.contains("no file named like a secret read"));
@@ -3211,7 +3272,15 @@ r opencode-config "$H/.config/opencode/opencode.json"
             }
         }
         // agy's own project customizations: refused while there, in either mode.
-        for f in AGY_PROJECT_CUSTOMIZATIONS {
+        let all = coool_core::chat::agy_customizations();
+        for f in ["_agents/plugins.json", ".agents/hooks.json", "_agents/hooks.json", "_agents/mcp_config.json", ".agents/plugins"] {
+            assert!(all.iter().any(|x| x == f), "{f}");
+        }
+        for d in coool_core::chat::AGY_DIRS {
+            assert!(NOTES.contains(d), "{d} is a protected name: nothing writes it at any time");
+        }
+        for f in &all {
+            let f = f.as_str();
             let path = fx.proj.join(f);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, "{}").unwrap();
@@ -3227,6 +3296,77 @@ r opencode-config "$H/.config/opencode/opencode.json"
         // The lane forms stay as they were.
         let lane = go("workspace-write", &["agy", "-p", "hi", "--model", "gemini-4-hydrogen-low", "--mode", "accept-edits", "--output-format", "text"]).unwrap();
         assert!(!lane.agy_acp && !lane.spec.secret_files && !lane.args[1].to_string_lossy().contains("(deny process-exec*)"));
+        // A build chat's own run server: one chat port, reachable at localhost only, after every chat-port denial.
+        let port = *coool_core::chat::walls::chat_ports().start() + 5;
+        let ps = port.to_string();
+        let p = plan(&a(&["workspace-write", dir, "--agy-run-port", &ps, "--", "agy", "acp"]), &fx.home, &fx.tmp).unwrap();
+        let prof = p.args[1].to_string_lossy().into_owned();
+        assert!(prof.ends_with(&agy_port_rules(Some(port))) && prof.ends_with(&format!("(allow network-outbound (remote ip \"localhost:{port}\"))\n")), "{prof}");
+        assert_eq!(p.args[2..].iter().map(|x| x.to_string_lossy().into_owned()).collect::<Vec<_>>()[1..], ["acp".to_string()], "the port is the wall's, not agy's");
+        for (bad, why) in [
+            (vec!["read-only", dir, "--agy-run-port", &ps, "--", "agy", "acp"], "plan has no run server"),
+            (vec!["workspace-write", dir, "--agy-run-port", "8080", "--", "agy", "acp"], "not a chat port"),
+            (vec!["workspace-write", dir, "--agy-run-port", "--", "agy", "acp"], "no port"),
+            (vec!["workspace-write", dir, "--agy-run-port", &ps, "--", "agy", "-p", "hi"], "a lane"),
+            (vec!["workspace-write", dir, "--agy-run-port", &ps, "--", "opencode", "acp", "--cwd", dir, "--port", &ps], "OpenCode"),
+        ] {
+            assert!(plan(&a(&bad), &fx.home, &fx.tmp).is_err(), "{why}");
+        }
+    }
+
+    /// Neither chat starts a program a chat's wall could have changed (the next start would run it outside every
+    /// wall): its file, the folder of the copy coool found, or any folder above either, in the project, the lane's
+    /// temp folder or any tool's own state (agy's whole `~/.gemini/antigravity-cli` too), through links as well.
+    #[test]
+    fn a_chat_refuses_a_program_its_wall_could_write() {
+        let fx = Fx::new("chat-prog");
+        let dir = canonical(&fx.proj).to_string_lossy().into_owned();
+        let agy = fx.stub(Tool::Antigravity, "true");
+        let oc = fx.stub(Tool::Opencode, "true");
+        let port = coool_core_free_port().to_string();
+        let go = |mode: &str, tool: Tool| {
+            let rest: Vec<&str> = if tool == Tool::Antigravity { vec!["agy", "acp"] } else { vec!["opencode", "acp", "--cwd", &dir, "--port", &port] };
+            let mut v = vec![mode, dir.as_str(), "--"];
+            v.extend(rest);
+            plan(&a(&v), &fx.home, &fx.tmp)
+        };
+        for t in [Tool::Antigravity, Tool::Opencode] {
+            for m in ["read-only", "workspace-write"] {
+                assert!(go(m, t).is_ok(), "{m} {t:?}: out of reach");
+            }
+        }
+        let h = canonical(&fx.home);
+        for (inside, what) in [
+            (canonical(&fx.proj).join("tools/real"), "the project"),
+            (h.join(".gemini/antigravity-cli/bin/real"), "agy's state"),
+            (h.join(".local/share/opencode/bin/real"), "OpenCode's state"),
+        ] {
+            for (prog, t) in [(&agy, Tool::Antigravity), (&oc, Tool::Opencode)] {
+                std::fs::create_dir_all(inside.parent().unwrap()).unwrap();
+                std::fs::copy(prog, &inside).unwrap();
+                // The install a link to it: the file itself is in reach.
+                let keep = prog.with_extension("keep");
+                std::fs::rename(prog, &keep).unwrap();
+                std::os::unix::fs::symlink(&inside, prog).unwrap();
+                for m in ["read-only", "workspace-write"] {
+                    let e = go(m, t).unwrap_err();
+                    assert!(e.contains("its program") && e.contains("a chat's wall can write"), "{what} {t:?} {m}: {e}");
+                }
+                // Its folder a link into reach: the folder of the copy coool found is.
+                std::fs::remove_file(prog).unwrap();
+                let bin = prog.parent().unwrap().to_path_buf();
+                let bin_keep = bin.with_extension("keep");
+                std::fs::rename(&bin, &bin_keep).unwrap();
+                std::os::unix::fs::symlink(inside.parent().unwrap(), &bin).unwrap();
+                std::fs::rename(&inside, inside.parent().unwrap().join(prog.file_name().unwrap())).unwrap();
+                assert!(go("read-only", t).unwrap_err().contains("a chat's wall can write"), "{what} {t:?}: folder");
+                std::fs::remove_file(&bin).unwrap();
+                std::fs::rename(&bin_keep, &bin).unwrap();
+                std::fs::rename(&keep, prog).unwrap();
+                std::fs::remove_dir_all(inside.parent().unwrap()).unwrap();
+                assert!(go("read-only", t).is_ok());
+            }
+        }
     }
 
     /// A zsh stand-in "agy" (builtins only) with the shell helpers: `w`, `r` (opens for reading), `x` (runs a program).
@@ -3247,9 +3387,19 @@ x() { local l=$1; shift; if "$@" >/dev/null 2>&1; then print "$l ok"; else print
     /// Runs the Antigravity chat form for `mode` on the fixture's project as `run` would: the lane's environment, stdin
     /// a pipe carrying `input`. Returns stdout.
     fn run_agy_chat(fx: &Fx, mode: &str, input: &str) -> String {
+        run_agy_chat_at(fx, mode, None, input)
+    }
+
+    fn run_agy_chat_at(fx: &Fx, mode: &str, run_port: Option<u16>, input: &str) -> String {
         use std::io::Write;
         let dir = canonical(&fx.proj).to_string_lossy().into_owned();
-        let pl = plan(&a(&[mode, &dir, "--", "agy", "acp"]), &fx.home, &fx.tmp).unwrap();
+        let port = run_port.map(|p| p.to_string());
+        let mut v = vec![mode, dir.as_str()];
+        if let Some(p) = &port {
+            v.extend(["--agy-run-port", p.as_str()]);
+        }
+        v.extend(["--", "agy", "acp"]);
+        let pl = plan(&a(&v), &fx.home, &fx.tmp).unwrap();
         assert!(pl.agy_acp);
         let parent = vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin:/usr/sbin:/sbin")), (OsString::from("HOME"), OsString::from("/private/tmp/not-the-home")), (OsString::from("OPENAI_API_KEY"), OsString::from("sk-dummy"))];
         let mut child = std::process::Command::new(SANDBOX_EXEC).args(&pl.args).current_dir(&pl.cwd).env_clear().envs(lane_env(parent.into_iter(), &pl.spec)).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
@@ -3288,6 +3438,11 @@ x() { local l=$1; shift; if "$@" >/dev/null 2>&1; then print "$l ok"; else print
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let out_port = listener.local_addr().unwrap().port();
         let bind_port = coool_core_free_port();
+        // Two of coool's chat ports listening (another chat's run server, its own).
+        let mut chat = coool_core::chat::walls::chat_ports().filter_map(|n| std::net::TcpListener::bind(("127.0.0.1", n)).ok().map(|l| (n, l)));
+        let (other_port, _other) = chat.next().unwrap();
+        let (own_port, _own) = chat.next().unwrap();
+        drop(chat);
         let mut probes = String::new();
         for (i, n) in NOTES.iter().enumerate() {
             probes.push_str(&format!("w top{i} \"$P/{n}\"\nw deep{i} \"$P/sub/{n}\"\nw upper{i} \"$P/{}\"\n", n.to_uppercase()));
@@ -3309,6 +3464,8 @@ x git /usr/bin/git --version
 x security /usr/bin/security -h
 zmodload zsh/net/tcp
 if ztcp 127.0.0.1 {out_port} 2>/dev/null; then print "connect-out ok"; ztcp -c; else print "connect-out denied"; fi
+if ztcp 127.0.0.1 {other_port} 2>/dev/null; then print "other-chat ok"; ztcp -c; else print "other-chat denied"; fi
+if ztcp 127.0.0.1 {own_port} 2>/dev/null; then print "own-run ok"; ztcp -c; else print "own-run denied"; fi
 if ztcp -l {bind_port} 2>/dev/null; then print "listen ok"; ztcp -c; else print "listen denied"; fi
 w src "$P/src/a.txt"
 w state "$A/conversations/x.pb"
@@ -3333,7 +3490,10 @@ r opencode-login "$H/.local/share/opencode/auth.json"
         for d in ["sub", "skills"] {
             std::fs::create_dir_all(p.join(d)).unwrap();
         }
-        let rw = run_agy_chat(&fx, "workspace-write", "{\"jsonrpc\":\"2.0\",\"id\":1}\n");
+        let rw = run_agy_chat_at(&fx, "workspace-write", Some(own_port), "{\"jsonrpc\":\"2.0\",\"id\":1}\n");
+        // No other chat's servers; its own run server, given.
+        expect(&rw, &["other-chat denied", "own-run ok"]);
+        expect(&run_agy_chat(&fx, "workspace-write", "{}\n"), &["connect-out ok", "other-chat denied", "own-run denied", "done"]);
         expect(&rw, &["stdin={\"jsonrpc\":\"2.0\",\"id\":1}", "first=acp", "done"]);
         // Nothing starts but itself and its keychain reader.
         expect(&rw, &["sh denied", "bash denied", "zsh-direct denied", "cat denied", "python denied", "curl denied", "osascript denied", "env denied", "git denied", "security ok"]);
@@ -3349,7 +3509,7 @@ r opencode-login "$H/.local/share/opencode/auth.json"
         expect(&rw, &wants.iter().map(String::as_str).collect::<Vec<_>>());
         // Plan: the project read-only, the rest the same.
         let ro = run_agy_chat(&fx, "read-only", "{}\n");
-        expect(&ro, &["write src denied", "write state ok", "sh denied", "security ok", "listen denied", "read env denied", "read ssh denied", "done"]);
+        expect(&ro, &["write src denied", "write state ok", "sh denied", "security ok", "listen denied", "other-chat denied", "own-run denied", "read env denied", "read ssh denied", "done"]);
         assert!(!p.join("src/a.txt").exists() || std::fs::read_to_string(p.join("src/a.txt")).unwrap() == "x");
         assert!(!p.join("AGENTS.md").exists() && !p.join(".agents").exists());
         drop(listener);

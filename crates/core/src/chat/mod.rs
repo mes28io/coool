@@ -24,7 +24,7 @@ pub use acp::run::refuse as run_refusal;
 pub use acp::live_turns as acp_turns;
 pub use acp::store as acp_store;
 pub use acp::walls;
-pub use acp::{TOP_NOTES, WALL_NOTES, opencode_chat_config};
+pub use acp::{AGY_AUTOLOADED, AGY_DIRS, TOP_NOTES, WALL_NOTES, agy_customizations, opencode_chat_config};
 pub use claude::resume_at_once;
 pub use codex::{revert_once, take_revert_outcome};
 
@@ -1302,17 +1302,30 @@ impl Chat {
         let rec = record.as_ref().map(|r| acp::store::Record { mode: word(&r.mode), ..r.clone() });
         let (build, want) = acp_wall(&word(mode), rec.as_ref(), opts.resume.is_some()).map_err(|what| Unsupported { provider: opts.provider, what })?;
         let want = want.map(|m| if m == "build" { flavor.build_mode().to_string() } else { m });
+        // An Antigravity chat started in build and reopened in plan runs plan for real: behind the read-only wall,
+        // without coool's `run` tool (its record keeps it a build chat, so build can be asked for again on a reopen).
+        let recorded_build = build;
+        let build = acp_runs_build(flavor, build, want.as_deref());
         let opts = &ChatOptions { permission_mode: want, ..opts.clone() };
         let l = acp::launch(flavor, &cwd, port, &password, build);
-        let (program, args) = acp::walled(opts.provider, &l, &cwd, exe, build)?;
+        let (program, mut args) = acp::walled(opts.provider, &l, &cwd, exe, build)?;
         // agy's own settings can't be overridden over ACP: a chat whose settings let commands run unasked doesn't open
         // (APP_SPEC "Ladder 3.11"); a file that can't be read or parsed refuses too.
-        if flavor == acp::Flavor::Antigravity
-            && let Err(e) = acp::agy_settings_ok_at(agy_settings_path().as_deref())
-        {
-            eprintln!("coool: an Antigravity chat didn't start: {e}");
-            return Err(Unsupported { provider: opts.provider, what: "starting while Antigravity's own settings let it run commands without asking (see ~/.gemini/antigravity-cli/settings.json)" });
-        }
+        // One read of the file (from the home the child gets: the account's, as the wall sets it) is what is checked;
+        // the chat compares the file with it again once it has started and before each prompt.
+        let settings = if flavor == acp::Flavor::Antigravity {
+            let path = agy_settings_path();
+            let seen = acp::agy_settings_read(path.as_deref()).and_then(|b| acp::agy_settings_ok_bytes(b.as_deref()).map(|_| b));
+            match seen {
+                Ok(b) => path.map(|p| (p, b)),
+                Err(e) => {
+                    eprintln!("coool: an Antigravity chat didn't start: {e}");
+                    return Err(Unsupported { provider: opts.provider, what: "starting while Antigravity's own settings let it run commands or make edits without asking (see ~/.gemini/antigravity-cli/settings.json)" });
+                }
+            }
+        } else {
+            None
+        };
         if build {
             // `walled` refused without `exe`, so it is here. A command able to change coool's own program would run
             // outside every wall the next time coool starts.
@@ -1337,24 +1350,32 @@ impl Chat {
         } else {
             // Antigravity (APP_SPEC "Ladder 3.11"): stdio only (no port of its own); build: edits answered by coool's
             // policy and commands through coool's `run` tool, as for OpenCode; watched for anything done unasked.
-            backend = if build { backend.build(Some(start_run()?)) } else { backend.plan_only() }.guarded(build);
+            let run = if build { Some(start_run()?) } else { None };
+            if let Some(r) = &run {
+                args = acp::with_run_port(args, r.port());
+            }
+            backend = if build { backend.build(run) } else { backend.plan_only() }.guarded(build);
+            if let Some((path, seen)) = settings {
+                backend = backend.watch_settings(path, seen);
+            }
         }
         if let Some(root) = store {
             let seed = opts.resume.as_deref().map(|sid| acp::store::seed(root, opts.provider, sid)).unwrap_or_default();
-            backend = backend.recorded(record.as_ref(), seed, Some(acp::store::Recorder::new(root, opts.provider, &cwd, build)));
+            backend = backend.recorded(record.as_ref(), seed, Some(acp::store::Recorder::new(root, opts.provider, &cwd, recorded_build)));
         }
         Ok((Box::new(backend), program, args, l.env))
     }
 
 }
 
-/// Where agy's settings file is (`~/.gemini/antigravity-cli/settings.json`). Unit tests never read the account's own:
+/// Where agy's settings file is (`~/.gemini/antigravity-cli/settings.json`, under the account's home from the
+/// password database: the home coool's wall gives agy, whatever `$HOME` says). Unit tests never read the account's own:
 /// they name a file of their own ([`set_agy_settings_path`]) or none.
 fn agy_settings_path() -> Option<std::path::PathBuf> {
     #[cfg(test)]
     return AGY_SETTINGS_PATH.with(|p| p.borrow().clone());
     #[cfg(not(test))]
-    dirs::home_dir().map(|h| h.join(acp::AGY_SETTINGS_FILE))
+    crate::safefs::account_home().map(|h| h.join(acp::AGY_SETTINGS_FILE))
 }
 
 #[cfg(test)]
@@ -1377,6 +1398,12 @@ pub(crate) fn acp_same_folder(record: &acp::store::Record, cwd: &str) -> bool {
 /// 3.9"). A new chat: build only when `mode` is `build`. A reopened one (`reopening`: a resume) keeps the wall its `record` says it was started in, whatever is asked now (a chat started read-only can't
 /// come back in build; one started in build keeps its wall), and its last mode unless one is asked for. A reopen coool
 /// has no record of runs read-only, in plan.
+/// Whether a chat's wall is a build one: the record's (or the new chat's) build, but an Antigravity chat asked for
+/// plan runs plan for real (read-only wall, no `run` tool) even when started in build.
+pub(crate) fn acp_runs_build(flavor: acp::Flavor, build: bool, want: Option<&str>) -> bool {
+    build && !(flavor == acp::Flavor::Antigravity && want == Some("plan"))
+}
+
 pub(crate) fn acp_wall(mode: &str, record: Option<&acp::store::Record>, reopening: bool) -> std::result::Result<(bool, Option<String>), &'static str> {
     let asked = Some(mode.to_string()).filter(|m| !m.is_empty());
     if !reopening {
@@ -2607,13 +2634,17 @@ mod tests {
         // Build (`default`): workspace-write, coool's `run` server offered and loaded as its own tool.
         let agb = ChatOptions { permission_mode: Some("default".into()), ..ag.clone() };
         let (mut b, _, args, env) = Chat::launch_acp(acp::Flavor::Antigravity, &agb, &[], Some(exe)).unwrap();
-        assert_eq!((args.as_slice(), env.is_empty()), (&["--coool-lane-wall", "workspace-write", "/private/tmp", "--", "agy", "acp"].map(String::from)[..], true));
+        // Its wall is told the one chat port it may reach: its own `run` server's (APP_SPEC "Ladder 3.11").
+        let port: u16 = args[4].parse().unwrap();
+        assert_eq!((args.as_slice(), env.is_empty()), (&["--coool-lane-wall", "workspace-write", "/private/tmp", "--agy-run-port", &port.to_string(), "--", "agy", "acp"].map(|x| x.to_string())[..], true));
+        assert!(acp::walls::chat_ports().contains(&port));
         let mut out = Out::default();
         b.start(&mut out);
         b.on_line(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#, &mut out);
         let new: serde_json::Value = serde_json::from_str(&out.writes[1]).unwrap();
         let servers = new["params"]["mcpServers"].as_array().unwrap();
         assert_eq!((servers.len(), servers[0]["type"].as_str(), servers[0]["name"].as_str()), (1, Some("http"), Some("coool-run")));
+        assert_eq!(servers[0]["url"].as_str(), Some(format!("http://127.0.0.1:{port}/mcp").as_str()));
         assert_eq!(new["params"]["_meta"]["antigravity"]["eagerMcpServers"], serde_json::json!(["coool-run"]));
         // agy opened in its `auto` (the person's default): coool puts it in `default` before anything is sent.
         b.on_line(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"g2","modes":{"currentModeId":"auto"}}}"#, &mut out);
@@ -2631,8 +2662,8 @@ mod tests {
         let sdir = std::env::temp_dir().join(format!("coool-agy-settings-{}", std::process::id()));
         std::fs::create_dir_all(&sdir).unwrap();
         let f = sdir.join("settings.json");
-        let settings_what = "starting while Antigravity's own settings let it run commands without asking (see ~/.gemini/antigravity-cli/settings.json)";
-        for (text, ok) in [(r#"{"permissions":{"allow":["command(*)"]}}"#, false), ("{not json", false), (r#"{"permissions":{"deny":["command(*)"]},"modelProvider":"x"}"#, true)] {
+        let settings_what = "starting while Antigravity's own settings let it run commands or make edits without asking (see ~/.gemini/antigravity-cli/settings.json)";
+        for (text, ok) in [(r#"{"permissions":{"allow":["command(*)"]}}"#, false), (r#"{"permissions":{"allow":["write_file(src/**)"]}}"#, false), ("{not json", false), (r#"{"permissions":{"deny":["command(*)"]},"modelProvider":"x"}"#, true)] {
             std::fs::write(&f, text).unwrap();
             set_agy_settings_path(Some(f.clone()));
             for o in [&ag, &agb] {

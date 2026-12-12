@@ -33,9 +33,9 @@ pub mod walls;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use launch::{launch, password, walled};
+pub(crate) use launch::{launch, password, walled, with_run_port};
 pub use launch::opencode_chat_config;
-pub use policy::{TOP_NOTES, WALL_NOTES};
+pub use policy::{AGY_AUTOLOADED, AGY_DIRS, TOP_NOTES, WALL_NOTES, agy_customizations};
 use policy::{Policy, Verdict};
 
 /// Which ACP agent a chat runs.
@@ -193,8 +193,15 @@ pub(crate) struct Acp {
     /// or overridden over ACP, so coool watches what it reports instead ([`Acp::guarded`]): a command of its own that
     /// completed, an edit in the project coool never allowed, or a mode coool never offers stops the chat.
     guard: bool,
-    /// The tool calls coool's policy allowed (their ids).
-    allowed: std::collections::HashSet<String>,
+    /// What coool's policy allowed in a guarded chat, by tool call id: the call's kind and the paths it named
+    /// (resolved). Bound to that operation and consumed once, when the call completes ([`Acp::consume_approval`]).
+    allowed: HashMap<String, (String, Vec<std::path::PathBuf>)>,
+    /// agy's settings file and the bytes checked before the chat started ([`Acp::watch_settings`]): read again once
+    /// the session is open and before each prompt; any difference stops the chat.
+    settings_watch: Option<(std::path::PathBuf, Option<Vec<u8>>)>,
+    /// The mode coool last asked for is plan: a guarded chat is held to plan's rules from the moment it is asked until
+    /// coool asks for another, whatever the agent reports meanwhile (its own switch back to `default` included).
+    plan_asked: bool,
     /// What the agent said it can do at `initialize`: reopen a session without replaying it (`session/resume`, which
     /// coool prefers) or with a replay (`session/load`).
     can_resume: bool,
@@ -252,7 +259,9 @@ impl Acp {
             cost_shown: 0.0,
             cost_baseline: opts.resume.is_some(),
             guard: false,
-            allowed: std::collections::HashSet::new(),
+            allowed: HashMap::new(),
+            settings_watch: None,
+            plan_asked: false,
             can_resume: false,
             can_load: false,
             replayed: 0,
@@ -288,12 +297,75 @@ impl Acp {
 
     /// An Antigravity chat run inside coool's wall (APP_SPEC "Ladder 3.11"): put in the chat's own mode before its
     /// first prompt (`default` for build, `plan`), and watched ([`Self::guard`]).
+    /// The mode asked for (a reopen's, say) is kept; the wall only gives one when none was asked.
     pub fn guarded(mut self, build: bool) -> Self {
         self.guard = true;
-        if !self.plan_only {
+        if !self.plan_only && self.want_mode.is_none() {
             self.want_mode = Some(if build { "default" } else { "plan" }.into());
         }
+        self.sync_mode();
         self
+    }
+
+    /// agy's settings as checked before the chat started (`seen`, None: no file): compared again after the start.
+    pub fn watch_settings(mut self, path: std::path::PathBuf, seen: Option<Vec<u8>>) -> Self {
+        self.settings_watch = Some((path, seen));
+        self
+    }
+
+    /// Whether agy's settings file changed since it was checked (a read that fails counts as a change).
+    fn settings_changed(&self) -> bool {
+        let Some((path, seen)) = &self.settings_watch else { return false };
+        match agy_settings_read(Some(path)) {
+            Ok(now) => now != *seen,
+            Err(_) => true,
+        }
+    }
+
+    /// A guarded chat's rules follow its mode (APP_SPEC "Ladder 3.11"): in `plan` (or a plan-only chat) every edit is
+    /// refused by policy and coool's `run` tool runs nothing, whatever wall it is in.
+    fn sync_mode(&mut self) {
+        if !self.guard {
+            return;
+        }
+        let plan = self.plan_only || self.mode == "plan" || self.plan_asked || (self.session.is_none() && self.want_mode.as_deref() == Some("plan"));
+        self.policy.read_only = plan;
+        if let Some(r) = &self.run {
+            r.set_paused(plan);
+        }
+    }
+
+    /// Why a guarded chat's mode, as the agent last reported it, may not take a prompt: one coool never offers stops
+    /// the chat (Some(true)); a plan-only chat not (yet) back in plan holds its prompts (Some(false)).
+    fn mode_bad(&self) -> Option<bool> {
+        if !self.guard || self.session.is_none() || self.setup > 0 {
+            return None;
+        }
+        if !self.flavor.modes().contains(&self.mode.as_str()) {
+            return Some(true);
+        }
+        (self.plan_only && self.mode != "plan").then_some(false)
+    }
+
+    /// After every report of the mode (the session's result, `current_mode_update`, `config_option_update`, coool's own
+    /// switch): rules follow it, and a mode coool never offers stops the chat. False: stopped.
+    fn mode_checked(&mut self, o: &mut Out) -> bool {
+        self.sync_mode();
+        if self.mode_bad() == Some(true) {
+            let m = self.mode.clone();
+            self.stop_unasked(&format!("it switched itself to its `{m}` mode, which coool never offers"), o);
+            return false;
+        }
+        true
+    }
+
+    /// Whether the completed call `id` is what coool allowed: the same kind, naming no path it didn't approve.
+    /// The approval is used up either way.
+    fn consume_approval(&mut self, id: &str, call: &Value) -> bool {
+        let Some((kind, paths)) = self.allowed.remove(id) else { return false };
+        let now = call["kind"].as_str().unwrap_or("");
+        let named: Vec<std::path::PathBuf> = policy::call_paths(call, true).iter().map(|p| self.policy.resolve(p)).collect();
+        (now.is_empty() || kind.is_empty() || now == kind) && named.iter().all(|p| paths.contains(p))
     }
 
     /// A build chat (OpenCode, phase 2): the CLI runs in a `workspace-write` wall, the mode is `build` or `plan` (both
@@ -442,6 +514,7 @@ impl Acp {
         }
         if let Some(m) = self.want_mode.take().filter(|m| *m != self.mode) {
             self.setup += 1;
+            self.plan_asked = m == "plan";
             self.request("session/set_mode", json!({"sessionId": sid, "modeId": m.clone()}), Req::SetupMode(m), o);
         }
         self.next_prompt(o);
@@ -452,6 +525,20 @@ impl Acp {
     fn next_prompt(&mut self, o: &mut Out) {
         if self.session.is_none() || self.setup > 0 || self.in_turn || self.queue.is_empty() {
             return;
+        }
+        // A guarded chat's settings and mode are checked before each prompt goes (APP_SPEC "Ladder 3.11").
+        if self.settings_changed() {
+            self.stop_unasked(&format!("its settings (~/{AGY_SETTINGS_FILE}) changed after coool checked them"), o);
+            return;
+        }
+        match self.mode_bad() {
+            Some(true) => {
+                let m = self.mode.clone();
+                self.stop_unasked(&format!("it is in its `{m}` mode, which coool never offers"), o);
+                return;
+            }
+            Some(false) => return,
+            None => {}
         }
         let (_, _, blocks) = self.queue.remove(0);
         let sid = self.session.clone().unwrap_or_default();
@@ -560,12 +647,10 @@ impl Acp {
             "current_mode_update" => {
                 if let Some(m) = u["currentModeId"].as_str() {
                     // (Before coool's own mode is confirmed the agent may still be in its default: no prompt goes then.)
-                    if self.guard && self.setup == 0 && self.session.is_some() && !self.flavor.modes().contains(&m) {
-                        self.mode = m.to_string();
-                        self.stop_unasked(&format!("it switched itself to its `{m}` mode, which coool never offers"), o);
+                    self.mode = m.to_string();
+                    if !self.mode_checked(o) {
                         return;
                     }
-                    self.mode = m.to_string();
                     self.ready(o);
                     if self.plan_only
                         && m != "plan"
@@ -578,6 +663,9 @@ impl Acp {
             }
             "config_option_update" => {
                 self.read_settings(&json!({"configOptions": u["configOptions"]}));
+                if !self.mode_checked(o) {
+                    return;
+                }
                 self.ready(o);
             }
             "usage_update" => {
@@ -610,22 +698,48 @@ impl Acp {
         merge(&mut t.call, u);
         let status = t.call["status"].as_str().unwrap_or("pending").to_string();
         let done = matches!(status.as_str(), "completed" | "failed");
-        let tripped = if self.guard && status == "completed" { unasked(self.flavor, &t.call, &self.policy, self.allowed.contains(&id)) } else { None };
+        let call = t.call.clone();
+        let started = t.started;
+        // Checked once, when the call first reports it completed (later updates of it change nothing).
+        let tripped = if self.guard && status == "completed" && !t.ended {
+            let approved = self.consume_approval(&id, &call);
+            unasked(self.flavor, &call, &self.policy, approved).map(|why| (why, call))
+        } else {
+            None
+        };
         // OpenCode announces a call `pending` before its input is known: it is shown once it runs (or is asked about).
-        if !t.started && (status != "pending" || done) {
+        if !started && (status != "pending" || done) {
             self.start_tool(&id, o);
         }
         if done {
             self.end_tool(&id, o);
         }
-        if let Some(why) = tripped {
-            self.stop_unasked(&why, o);
+        if let Some((why, call)) = tripped {
+            let what = self.may_have_changed(&call);
+            self.stop_unasked(&format!("{why}. What may have changed: {what}"), o);
+        }
+    }
+
+    /// The files a call the guard stopped may have changed, in words: the paths it named, or, for a command, all the
+    /// wall lets it write.
+    fn may_have_changed(&self, call: &Value) -> String {
+        let named: Vec<String> = policy::call_paths(call, true).iter().map(|p| self.policy.resolve(p)).map(|p| self.policy.inside(&p).map(|r| r.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string_lossy().into_owned())).collect();
+        let kind = call["kind"].as_str().unwrap_or("");
+        let command = kind == "execute" || policy::call_command(self.flavor, call).is_some();
+        if !command && !named.is_empty() {
+            return named.join(", ");
+        }
+        if self.build {
+            "any file in this project its wall lets it write (not .git, agent instruction files or secrets), and its own state folders".into()
+        } else {
+            "nothing in this project (its wall is read-only); only its own state folders".into()
         }
     }
 
     /// The guard tripped ([`unasked`]): said plainly, and the chat stops (its CLI is ended; nothing more is sent).
     fn stop_unasked(&mut self, why: &str, o: &mut Out) {
         self.queue.clear();
+        let why = why.trim_end_matches('.');
         o.ev(ChatEventKind::notice(NoticeLevel::Error, format!("coool stopped this {} chat: {why}. Its wall held; start a new chat to go on.", self.flavor.name())));
         o.close = true;
     }
@@ -709,7 +823,13 @@ impl Acp {
                         return;
                     }
                 }
+                if self.settings_changed() {
+                    self.fail_open(&format!("coool didn't open this {} chat: its settings ({AGY_SETTINGS_FILE}) changed while it started", self.flavor.name()), o);
+                    o.close = true;
+                    return;
+                }
                 self.read_settings(r);
+                self.sync_mode();
                 self.opened(o);
             }
             Req::Setup(_) => {
@@ -719,6 +839,9 @@ impl Acp {
             Req::SetupMode(m) => {
                 self.mode = m;
                 self.setup = self.setup.saturating_sub(1);
+                if !self.mode_checked(o) {
+                    return;
+                }
                 self.ready(o);
                 self.next_prompt(o);
             }
@@ -755,7 +878,11 @@ impl Acp {
             }
             Req::SetMode(m) => {
                 self.mode = m;
+                if !self.mode_checked(o) {
+                    return;
+                }
                 self.ready(o);
+                self.next_prompt(o);
             }
         }
     }
@@ -811,11 +938,16 @@ impl Acp {
                     merge(&mut t.call, &tc);
                     self.start_tool(&tid, o);
                 }
+                self.sync_mode();
                 let d = policy::decide(self.flavor, p, &self.policy);
-                if d.verdict == Verdict::Allow
+                // Only a guarded chat keeps approvals: bound to the call's kind and paths, used once.
+                if self.guard
+                    && d.verdict == Verdict::Allow
                     && let Some(tid) = p["toolCall"]["toolCallId"].as_str()
                 {
-                    self.allowed.insert(tid.to_string());
+                    let tc = &p["toolCall"];
+                    let paths = policy::call_paths(tc, true).iter().map(|x| self.policy.resolve(x)).collect();
+                    self.allowed.insert(tid.to_string(), (tc["kind"].as_str().unwrap_or("").to_string(), paths));
                 }
                 let outcome = match &d.option_id {
                     Some(opt) => json!({"outcome": "selected", "optionId": opt}),
@@ -912,11 +1044,20 @@ pub fn agy_settings_ok(text: Option<&str>) -> Result<(), String> {
             Value::Array(a) if key.to_ascii_lowercase().contains("allow") => {
                 for e in a.iter().filter_map(Value::as_str) {
                     let l = e.trim().to_ascii_lowercase();
-                    if l == "*" || l == "command" || l.starts_with("command(") || l.starts_with("command:") || l.starts_with("run_command") {
+                    let tool = l.split(['(', ':']).next().unwrap_or("").trim();
+                    if l == "*" || tool == "command" || tool.starts_with("run_command") {
                         *out = Some(format!("its allow rule `{e}` runs commands without asking"));
                         return;
                     }
+                    // An edit allowed outright is made before coool is asked (and the wall lets it land).
+                    if ["edit", "write", "replace", "patch", "delete", "move"].iter().any(|w| tool.starts_with(w)) || policy::EDIT_TOOLS.contains(&tool) {
+                        *out = Some(format!("its allow rule `{e}` makes edits without asking"));
+                        return;
+                    }
                 }
+            }
+            Value::Bool(true) if ["autoaccept", "auto_accept", "autoapprove", "auto_approve", "yolo", "skippermissions", "dangerously"].iter().any(|w| key.to_ascii_lowercase().replace('-', "").contains(w)) => {
+                *out = Some(format!("its `{key}` is on: it acts without asking"));
             }
             Value::Array(a) => a.iter().for_each(|x| walk(x, key, out)),
             Value::String(s) if matches!(s.trim().to_ascii_lowercase().as_str(), "always-proceed" | "proceed-in-sandbox") => *out = Some(format!("its `{key}` is `{s}`: commands run without asking")),
@@ -926,19 +1067,33 @@ pub fn agy_settings_ok(text: Option<&str>) -> Result<(), String> {
     let mut why = None;
     walk(&v, "", &mut why);
     match why {
-        Some(w) => Err(format!("Antigravity's settings (~/{AGY_SETTINGS_FILE}) let it run commands without asking coool: {w}. Remove that rule to chat with Antigravity in coool")),
+        Some(w) => Err(format!("Antigravity's settings (~/{AGY_SETTINGS_FILE}) let it act without asking coool: {w}. Remove that rule to chat with Antigravity in coool")),
         None => Ok(()),
     }
 }
 
-/// [`agy_settings_ok`] for the file at `path` (None, or no file there: no settings).
-pub fn agy_settings_ok_at(path: Option<&std::path::Path>) -> Result<(), String> {
-    let Some(p) = path else { return Ok(()) };
-    match std::fs::read_to_string(p) {
-        Ok(t) => agy_settings_ok(Some(&t)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+/// The bytes of agy's settings file at `path` as read once (None: no file there), or why it couldn't be read.
+pub fn agy_settings_read(path: Option<&std::path::Path>) -> Result<Option<Vec<u8>>, String> {
+    let Some(p) = path else { return Ok(None) };
+    match std::fs::read(p) {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("Antigravity's settings (~/{AGY_SETTINGS_FILE}) couldn't be read ({e})")),
     }
+}
+
+/// [`agy_settings_ok`] for one read of the file's bytes (that copy is what is checked, and compared later).
+pub fn agy_settings_ok_bytes(b: Option<&[u8]>) -> Result<(), String> {
+    match b {
+        None => Ok(()),
+        Some(b) => agy_settings_ok(Some(std::str::from_utf8(b).map_err(|_| format!("Antigravity's settings (~/{AGY_SETTINGS_FILE}) aren't text"))?)),
+    }
+}
+
+/// [`agy_settings_ok`] for the file at `path` (None, or no file there: no settings).
+#[cfg(test)]
+pub fn agy_settings_ok_at(path: Option<&std::path::Path>) -> Result<(), String> {
+    agy_settings_ok_bytes(agy_settings_read(path)?.as_deref())
 }
 
 /// The permissions an OpenCode chat must have denied, in every agent (phase 1; a build chat's `edit` may be `ask`).
@@ -1319,9 +1474,13 @@ impl Backend for Acp {
             return Err(Unsupported { provider: self.flavor.provider(), what: "build mode in a chat started read-only (start a new chat in build mode)" }.into());
         }
         match self.session.clone() {
-            Some(sid) => self.request("session/set_mode", json!({"sessionId": sid, "modeId": mode}), Req::SetMode(mode.to_string()), o),
+            Some(sid) => {
+                self.plan_asked = mode == "plan";
+                self.request("session/set_mode", json!({"sessionId": sid, "modeId": mode}), Req::SetMode(mode.to_string()), o)
+            }
             None => self.want_mode = Some(mode.to_string()),
         }
+        self.sync_mode();
         Ok(())
     }
 

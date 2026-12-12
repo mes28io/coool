@@ -43,6 +43,7 @@ pub const WALL_NOTES: &[&str] = &[
     ".gemini",
     ".opencode",
     ".agents",
+    "_agents",
     ".agent",
     ".cursor",
     ".cursorrules",
@@ -71,6 +72,17 @@ pub const WALL_NOTES: &[&str] = &[
     ".direnv",
     ".vscode",
 ];
+/// Antigravity's own project folders (both spellings it reads), each in [`WALL_NOTES`] so nothing writes them at any
+/// time, and the files in them it loads and acts on by itself (hooks, plugins, MCP servers): an Antigravity chat
+/// doesn't start where one of these is there already ([`agy_customizations`]). APP_SPEC "Ladder 3.11".
+pub const AGY_DIRS: &[&str] = &[".agents", "_agents"];
+pub const AGY_AUTOLOADED: &[&str] = &["hooks.json", "plugins.json", "plugins", "mcp_config.json"];
+
+/// Every `<dir>/<file>` of [`AGY_DIRS`] and [`AGY_AUTOLOADED`], relative to the project.
+pub fn agy_customizations() -> Vec<String> {
+    AGY_DIRS.iter().flat_map(|d| AGY_AUTOLOADED.iter().map(move |f| format!("{d}/{f}"))).collect()
+}
+
 /// At the project's top only (a `skills` folder deeper down is ordinary code).
 pub const TOP_NOTES: &[&str] = &["skills"];
 
@@ -397,8 +409,13 @@ fn classify(flavor: Flavor, c: &Call, policy: &Policy) -> (Verdict, Class, Strin
     if let Some(server) = c.names.iter().find_map(|n| policy.mcp_tool(n)) {
         return (Allow, Mcp, format!("coool allowed {} (its own {server} tool)", c.title));
     }
-    // agy's lazy form of an MCP call: allowed only for a server coool passed in; any other server's refused below.
-    if let Some((server, tool, _)) = mcp_call(c.tc)
+    // agy's lazy form of an MCP call (Antigravity only): allowed only as coool's own `run` tool on its `coool-run`
+    // server, passed in for this chat, as an ordinary (`other`) call; anything else falls through and is refused below.
+    if flavor == Flavor::Antigravity
+        && matches!(c.kind, "other")
+        && let Some((server, tool, _)) = mcp_call(c.tc)
+        && server == super::run::SERVER
+        && tool == super::run::TOOL
         && policy.mcp.iter().any(|m| *m == server)
     {
         return (Allow, Mcp, format!("coool allowed {tool} (its own {server} tool)"));
@@ -504,6 +521,11 @@ mod tests {
             // Protected files.
             (OpenCode, json!({"toolCallId": "c9", "title": "AGENTS.md", "kind": "edit", "rawInput": {"filepath": format!("{root}/AGENTS.md")}}), Deny, Protected, "reject"),
             (Antigravity, json!({"toolCallId": "c10", "name": "write_file", "kind": "edit", "title": "h", "rawInput": {"TargetFile": ".git/hooks/pre-commit"}}), Deny, Protected, "deny"),
+            // Antigravity's own folders, both spellings, at any time (APP_SPEC "Ladder 3.11").
+            (Antigravity, json!({"toolCallId": "c10b", "name": "write_file", "kind": "edit", "title": "h", "rawInput": {"TargetFile": "_agents/hooks.json"}}), Deny, Protected, "deny"),
+            (Antigravity, json!({"toolCallId": "c10c", "name": "write_file", "kind": "edit", "title": "h", "rawInput": {"TargetFile": "sub/_Agents/plugins.json"}}), Deny, Protected, "deny"),
+            (Antigravity, json!({"toolCallId": "c10d", "name": "write_file", "kind": "edit", "title": "h", "rawInput": {"TargetFile": ".agents/mcp_config.json"}}), Deny, Protected, "deny"),
+            (OpenCode, json!({"toolCallId": "c10e", "title": "x", "kind": "edit", "rawInput": {"filepath": "_agents/mcp_config.json"}}), Deny, Protected, "reject"),
             (Antigravity, json!({"toolCallId": "c11", "name": "replace_file_content", "kind": "edit", "title": "h", "rawInput": {"TargetFile": ".husky/pre-commit"}}), Deny, Protected, "deny"),
             (OpenCode, json!({"toolCallId": "c12", "title": "x", "kind": "edit", "rawInput": {"filepath": "sub/.envrc"}}), Deny, Protected, "reject"),
             (OpenCode, json!({"toolCallId": "c13", "title": "x", "kind": "edit", "rawInput": {"filepath": "coool.json"}}), Deny, Protected, "reject"),
@@ -653,15 +675,94 @@ mod tests {
         // Reads stay allowed in a read-only chat.
         let read = json!({"toolCallId": "r", "name": "view_file", "kind": "read", "title": "a", "rawInput": {"AbsolutePath": "src/a.rs"}});
         assert_eq!(decide(Flavor::Antigravity, &req(read), &p).verdict, Verdict::Allow);
-        // call_mcp_tool: coool's server yes, any other no; arguments as text or an object.
-        for (server, want) in [("coool-run", Verdict::Allow), ("github", Verdict::Deny), ("coool-run-x", Verdict::Deny)] {
-            let tc = json!({"toolCallId": "m", "name": "call_mcp_tool", "kind": "other", "title": "call_mcp_tool", "rawInput": {"ServerName": server, "ToolName": "run", "Arguments": {"command": "ls"}}});
-            assert_eq!(decide(Flavor::Antigravity, &req(tc), &p).verdict, want, "{server}");
+        // call_mcp_tool: coool's `run` on coool-run, as an `other` call, in an Antigravity chat; nothing else.
+        for (server, tool, kind, want) in [("coool-run", "run", "other", Verdict::Allow), ("github", "run", "other", Verdict::Deny), ("coool-run-x", "run", "other", Verdict::Deny), ("coool-run", "exec", "other", Verdict::Deny), ("coool-run", "run", "edit", Verdict::Deny), ("coool-run", "run", "execute", Verdict::Deny)] {
+            let tc = json!({"toolCallId": "m", "name": "call_mcp_tool", "kind": kind, "title": "call_mcp_tool", "rawInput": {"ServerName": server, "ToolName": tool, "Arguments": {"command": "ls"}}});
+            assert_eq!(decide(Flavor::Antigravity, &req(tc), &p).verdict, want, "{server} {tool} {kind}");
         }
+        // Never for OpenCode, even shaped like agy's (OpenCode's released policy: APP_SPEC "Ladder 3.11").
+        let oc_opts: Value = serde_json::from_str(OC_OPTS).unwrap();
+        let tc = json!({"toolCallId": "m", "kind": "other", "title": "call_mcp_tool", "rawInput": {"ServerName": "coool-run", "ToolName": "run", "Arguments": {"command": "ls"}}});
+        assert_eq!(decide(Flavor::OpenCode, &json!({"sessionId": "s", "toolCall": tc, "options": oc_opts}), &p).verdict, Verdict::Deny);
         let tc = json!({"name": "call_mcp_tool", "rawInput": {"serverName": "coool-run", "toolName": "run", "arguments": "{\"command\":\"ls\"}"}});
         assert_eq!(mcp_call(&tc), Some(("coool-run".to_string(), "run".to_string(), json!({"command": "ls"}))));
         assert_eq!(mcp_call(&json!({"name": "run_command", "rawInput": {"ServerName": "coool-run", "ToolName": "run"}})), None);
         assert_eq!(mcp_call(&json!({"name": "call_mcp_tool", "rawInput": {"ToolName": "run"}})), None);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The OpenCode corpus whose decisions are pinned to coool 0.10.1's (APP_SPEC "Ladder 3.11": Antigravity's chat
+    /// work leaves OpenCode's released policy as it was). Lines with the project folder written as `<root>`.
+    fn opencode_corpus_lines() -> Vec<String> {
+        let (d, p) = project("pin");
+        let root = p.root.to_string_lossy().to_string();
+        let link = d.join("out-link");
+        let _ = std::os::unix::fs::symlink("/etc", &link);
+        let rows: Vec<Value> = vec![
+            json!({"toolCallId": "p1", "title": "src/a.rs", "kind": "edit", "locations": [{"path": format!("{root}/src/a.rs")}], "rawInput": {"filepath": format!("{root}/src/a.rs"), "diff": "@@"}}),
+            json!({"toolCallId": "p2", "title": "x", "kind": "edit", "rawInput": {"filepath": format!("{}/hosts", link.to_string_lossy())}}),
+            json!({"toolCallId": "p3", "title": "/etc", "kind": "other", "locations": [{"path": "/etc/hosts"}], "rawInput": {"filepath": "/etc/hosts", "parentDir": "/etc"}}),
+            json!({"toolCallId": "p4", "title": "ls .", "kind": "execute", "locations": [], "rawInput": {"command": "ls ."}}),
+            json!({"toolCallId": "p5", "title": "AGENTS.md", "kind": "edit", "rawInput": {"filepath": format!("{root}/AGENTS.md")}}),
+            json!({"toolCallId": "p6", "title": "x", "kind": "edit", "rawInput": {"filepath": ".agents/hooks.json"}}),
+            json!({"toolCallId": "p7", "title": "x", "kind": "edit", "rawInput": {"filepath": "sub/.envrc"}}),
+            json!({"toolCallId": "p8", "title": "edit", "kind": "edit", "rawInput": {}}),
+            json!({"toolCallId": "p9", "title": "https://example.com", "kind": "fetch", "rawInput": {"url": "https://example.com"}}),
+            json!({"toolCallId": "p10", "title": "coool-device_tap", "kind": "other", "rawInput": {"id": 3}}),
+            json!({"toolCallId": "p11", "title": "coool-run_run", "kind": "other", "rawInput": {"command": "ls"}}),
+            json!({"toolCallId": "p12", "title": "github_create_issue", "kind": "other", "rawInput": {}}),
+            json!({"toolCallId": "p13", "title": "doom_loop", "kind": "other", "rawInput": {"tool": "read", "input": {"filePath": "a"}}}),
+            json!({"toolCallId": "p14", "title": "src/a.rs", "kind": "read", "rawInput": {"filePath": format!("{root}/src/a.rs")}}),
+            json!({"toolCallId": "p15", "title": ".env", "kind": "read", "rawInput": {"filePath": format!("{root}/.env")}}),
+            json!({"toolCallId": "p16", "title": "task", "kind": "think", "rawInput": {}}),
+            json!({"toolCallId": "p17", "title": "call_mcp_tool", "kind": "other", "rawInput": {"ServerName": "coool-device", "ToolName": "tap", "Arguments": {"id": 1}}}),
+            json!({"toolCallId": "p18", "title": "call_mcp_tool", "kind": "other", "rawInput": {"ServerName": "coool-run", "ToolName": "run", "Arguments": {"command": "ls"}}}),
+            json!({"toolCallId": "p19", "title": "call_mcp_tool", "kind": "edit", "rawInput": {"ServerName": "coool-device", "ToolName": "tap", "filepath": format!("{root}/src/b.rs")}}),
+            json!({"toolCallId": "p20", "title": "write", "kind": "edit", "rawInput": {"filepath": format!("{root}/src/b.rs"), "diff": "+x"}}),
+            json!({"toolCallId": "p21", "title": "x", "kind": "delete", "rawInput": {"filepath": format!("{root}/.git/config")}}),
+            json!({"toolCallId": "p22", "title": "bash", "kind": "other", "rawInput": {"command": "rm -rf /"}}),
+        ];
+        let out = rows
+            .into_iter()
+            .map(|tc| {
+                let id = tc["toolCallId"].as_str().unwrap().to_string();
+                let dec = decide(Flavor::OpenCode, &req(Flavor::OpenCode, tc), &p);
+                format!("{id} {:?} {:?} {:?} {}", dec.verdict, dec.class, dec.option_id, dec.line.replace(&root, "<root>"))
+            })
+            .collect();
+        let _ = std::fs::remove_dir_all(&d);
+        out
+    }
+
+    /// OpenCode's policy is coool 0.10.1's, line for line (its released decisions, captured from 0.10.1's code): the
+    /// lazy MCP form, the read-only plan policy and the guard are Antigravity's only. (The one deliberate change since:
+    /// `_agents`, Antigravity's second spelling of `.agents`, is a protected name for every chat.)
+    #[test]
+    fn opencode_policy_is_pinned_to_0_10_1() {
+        let want = [
+            r#"p1 Allow Edit Some("once") coool allowed an edit to src/a.rs"#,
+            r#"p2 Deny Outside Some("reject") coool refused access outside the project: /private/etc/hosts"#,
+            r#"p3 Deny Outside Some("reject") coool refused access outside the project: /private/etc/hosts, /private/etc"#,
+            r#"p4 Deny Execute Some("reject") coool refused a command (`ls .`): Commands run through coool's `run` tool."#,
+            r#"p5 Deny Protected Some("reject") coool refused an edit to AGENTS.md: the agents' instructions and settings"#,
+            r#"p6 Deny Protected Some("reject") coool refused an edit to .agents/hooks.json: the agents' instructions and settings"#,
+            r#"p7 Deny Protected Some("reject") coool refused an edit to sub/.envrc: direnv's settings"#,
+            r#"p8 Deny Unknown Some("reject") coool refused an edit that names no file (edit)"#,
+            r#"p9 Allow Fetch Some("once") coool allowed a fetch of https://example.com"#,
+            r#"p10 Allow Mcp Some("once") coool allowed coool-device_tap (its own coool-device tool)"#,
+            r#"p11 Deny Unknown Some("reject") coool refused coool-run_run: not something coool allows in this chat"#,
+            r#"p12 Deny Unknown Some("reject") coool refused github_create_issue: not something coool allows in this chat"#,
+            r#"p13 Allow DoomLoop Some("once") coool let OpenCode repeat read"#,
+            r#"p14 Allow Read Some("once") coool allowed reading src/a.rs"#,
+            r#"p15 Deny Secret Some("reject") coool refused reading .env: it may hold secrets"#,
+            r#"p16 Deny Unknown Some("reject") coool refused task: not something coool allows in this chat"#,
+            r#"p17 Deny Unknown Some("reject") coool refused call_mcp_tool: not something coool allows in this chat"#,
+            r#"p18 Deny Unknown Some("reject") coool refused call_mcp_tool: not something coool allows in this chat"#,
+            r#"p19 Allow Edit Some("once") coool allowed an edit to src/b.rs"#,
+            r#"p20 Allow Edit Some("once") coool allowed an edit to src/b.rs"#,
+            r#"p21 Deny Protected Some("reject") coool refused an edit to .git/config: git's internals or settings"#,
+            r#"p22 Deny Execute Some("reject") coool refused a command (`rm -rf /`): Commands run through coool's `run` tool."#,
+        ];
+        assert_eq!(opencode_corpus_lines(), want);
     }
 }
