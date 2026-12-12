@@ -1486,6 +1486,34 @@ fn an_acp_chats_rewind_holds_protected_paths() {
     assert_eq!(r.read("AGENTS.md").as_deref(), Some("n2\n"));
 }
 
+/// Peer review (oc5), finding 2: where the folder's repositories' hooks can't all be known (here a nested `.git`,
+/// inside `target`, git can't answer for), an ACP chat's rewind refuses in its preview, its apply and its Undo, and
+/// says why; a Claude chat's rewind is unchanged.
+#[test]
+fn an_acp_chats_rewind_refuses_where_the_hooks_are_unknown() {
+    let r = Repo0::new("acp-unknown");
+    r.put("a.rs", "x1\n");
+    r.git(&["add", "a.rs"]);
+    r.git(&["commit", "-qm", "base"]);
+    let s = r.snap("opencode:unknown", Kind::Start, 1000);
+    r.put("a.rs", "x2\n");
+    r.put("target/dep/.git", "gitdir: nowhere\n");
+    let before = r.snap("opencode:unknown", Kind::Rewind, 2000);
+    let repo = repo_of(&r.dir).unwrap();
+    let held = Held::new(&r.dir);
+    let why = held.refusal().expect("refused").to_string();
+    assert!(why.contains("git couldn't answer") && why.contains("target/dep"), "{why}");
+    let e = plan_held(&repo, &s.commit, &before.tree, &[], &[], Some(&held)).unwrap_err().to_string();
+    assert_eq!(e, why);
+    let unheld = plan(&repo, &s.commit, &before.tree, &[], &[]).unwrap();
+    assert!(unheld.iter().any(|f| f.rel == "a.rs" && f.action == "restore"), "Claude: as before");
+    let tr = r.trash_fn();
+    let done = restore_held(&repo, &r.dir, &s.tree, &before.tree, &unheld, &mut |_, _| Ok(()), &tr, Some(&held));
+    assert!(done.written.is_empty() && !done.failed.is_empty(), "{done:?}");
+    assert_eq!(r.read("a.rs").as_deref(), Some("x2\n"));
+    assert_eq!(undo_held(&repo, &r.dir, &before.tree, &s.tree, None, false, &mut |_, _| Ok(()), &tr, Some(&held)).unwrap_err(), why);
+}
+
 /// The command wall's temp folders (`.coool-tmp`) are never in a checkpoint: skipped by coool's own filter, and
 /// ignored by git through coool's `.gitignore` in it (nothing in `.git` written).
 #[test]
@@ -1508,5 +1536,24 @@ fn the_command_temp_folder_is_never_in_a_checkpoint() {
     r.put(".coool-tmp/.gitignore", &crate::chat::walls::work_tmp_gitignore());
     assert!(r.git(&["status", "--porcelain", "--untracked-files=all"]).lines().all(|l| !l.contains(".coool-tmp")));
     assert!(!r.dir.join(".git/info/exclude").exists() || !std::fs::read_to_string(r.dir.join(".git/info/exclude")).unwrap().contains("coool"));
-    assert!(crate::chat::walls::in_work_tmp("?? .coool-tmp/") && crate::chat::walls::in_work_tmp("? sub/.coool-tmp/x") && !crate::chat::walls::in_work_tmp("?? coool-tmp/x"));
+    use crate::chat::walls::{in_work_tmp, in_work_tmp_at};
+    assert!(in_work_tmp(".coool-tmp/") && in_work_tmp(".coool-tmp") && !in_work_tmp("sub/.coool-tmp/x") && !in_work_tmp("coool-tmp/x") && !in_work_tmp("notes .coool-tmp/draft.txt"));
+    assert!(in_work_tmp_at("sub/.coool-tmp/x", "sub/") && !in_work_tmp_at(".coool-tmp/x", "sub/"));
+}
+
+/// Peer review (oc5), finding 6: an ordinary file whose path merely contains `.coool-tmp` (`notes .coool-tmp/…`, a
+/// nested `sub/.coool-tmp/…`) is in the checkpoint; only the folder's own `.coool-tmp` is left out.
+#[test]
+fn only_the_folders_own_temp_folder_is_left_out_of_a_checkpoint() {
+    let r = Repo0::new("work-tmp-names");
+    r.put("a.rs", "a1\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "base"]);
+    r.put("notes .coool-tmp/draft.txt", "DRAFT\n");
+    r.put("sub/.coool-tmp/x.txt", "NESTED\n");
+    r.put(".coool-tmp/0123456789abcdef/y", "WORK\n");
+    let s = r.snap("opencode:names", Kind::Start, 1000);
+    let tree = r.git(&["ls-tree", "-r", "--name-only", &s.tree]);
+    assert!(tree.contains("notes .coool-tmp/draft.txt") && tree.contains("sub/.coool-tmp/x.txt"), "{tree}");
+    assert!(!tree.lines().any(|l| l.starts_with(".coool-tmp/")) && !has_blob(&r, "WORK\n"), "{tree}");
 }

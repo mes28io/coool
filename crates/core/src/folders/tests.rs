@@ -328,10 +328,14 @@ fn git_init_and_summary() {
 
 #[test]
 fn status_parse() {
-    let out = "# branch.oid (initial)\n# branch.head main\n? a\n";
-    assert_eq!(parse_status(out), (Some("main".into()), false, 1));
-    let out = "# branch.oid 0123\n# branch.head (detached)\n1 .M N... 100644 100644 100644 a a a\n";
-    assert_eq!(parse_status(out), (None, true, 1));
+    let out = "# branch.oid (initial)\0# branch.head main\0? a\0";
+    assert_eq!(parse_status(out, ""), (Some("main".into()), false, 1));
+    let out = "# branch.oid 0123\0# branch.head (detached)\x001 .M N... 100644 100644 100644 a a a\0";
+    assert_eq!(parse_status(out, ""), (None, true, 1));
+    // Only the project's own `.coool-tmp` is left out (peer review oc5, finding 6).
+    let out = "# branch.oid 0123\0? .coool-tmp/x\0? notes .coool-tmp/d.txt\0? b/.coool-tmp/x\0";
+    assert_eq!(parse_status(out, "").2, 2);
+    assert_eq!(parse_status(out, "b/").2, 2);
 }
 
 #[test]

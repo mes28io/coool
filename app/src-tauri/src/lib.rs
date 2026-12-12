@@ -2525,6 +2525,8 @@ pub fn run() {
         None => {
             if let Some(d) = dirs::data_dir() {
                 coool_core::chat::acp_store::set_root(d.join("coool").join("acp-chats"));
+                // The discovery walk's listings between runs (an ACP chat's rewind; the walls set the same).
+                coool_core::chat::walls::set_walk_cache(Some(d.join("coool").join("walk-cache")));
             }
         }
     }
