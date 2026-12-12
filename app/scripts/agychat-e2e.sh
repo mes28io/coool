@@ -34,7 +34,7 @@ cp "$HERE/readme-shots/standin-codex.py" "$ROOT/bin/codex"
 chmod +x "$ROOT/bin/"*
 
 # coool's wall finds `agy` in the account's own home (the password database), not $HOME, and runs each chat on its own
-# state folder in coool's data folder there (APP_SPEC "Ladder 3.14"), seeded from coool's own sign-in (a stand-in
+# state folder in coool's data folder there (APP_SPEC "Ladder 3.15"), seeded from coool's own sign-in (a stand-in
 # token planted here), where the stand-in keeps its sessions; a dummy token stands in for the person's own agy login
 # (~/.gemini), which no wall may let it read. Everything planted is removed at the end. Never over a real install (a
 # file there that isn't this stand-in, a real agy elsewhere in the home, agy's own folder or coool's own sign-in):
@@ -53,11 +53,11 @@ PLANTED="$RH/.local/bin/agy $RH/.gemini"
 [ -d "$RH/.local" ] || PLANTED="$PLANTED $RH/.local"
 unplant() { for f in $PLANTED; do rm -rf "$f"; done; rm -rf "$AGYD"; }
 trap unplant EXIT
-mkdir -p "$RH/.local/bin" "$RH/.gemini/antigravity-cli" "$AGYD/login/antigravity-cli"
+mkdir -p "$RH/.local/bin" "$RH/.gemini/antigravity-cli" "$AGYD/login/.gemini/antigravity-cli"
 : > "$RH/.gemini/.coool-agychat-e2e"
 printf 'PERSON-DUMMY' > "$RH/.gemini/antigravity-cli/antigravity-oauth-token"
 : > "$AGYD/.coool-e2e"
-printf 'STAND-IN-TOKEN' > "$AGYD/login/antigravity-cli/antigravity-oauth-token"
+printf 'STAND-IN-TOKEN' > "$AGYD/login/.gemini/antigravity-cli/antigravity-oauth-token"
 cp "$STANDIN" "$RH/.local/bin/agy"
 chmod +x "$RH/.local/bin/agy"
 
@@ -87,13 +87,13 @@ fail() { echo "FAIL $*"; FAILS=$((FAILS + 1)); }
 # chat's state folder).
 walled() {
   for p in $(pgrep -f "$RH/.local/bin/agy acp" 2>/dev/null); do
-    for f in "$AGYD"/chats/*/antigravity-cli/conversations/standin-acp/walls/"$p"; do
+    for f in "$AGYD"/chats/*/.gemini/antigravity-cli/conversations/standin-acp/walls/"$p"; do
       [ "$(cat "$f" 2>/dev/null)" = "$1 shell=denied person=denied keychain=denied login=denied seeded=ok" ] && return 0
     done
   done
   return 1
 }
-unwalled() { grep -l -e unwalled -e shell=ran -e '=read' -e seeded=missing "$AGYD"/chats/*/antigravity-cli/conversations/standin-acp/walls/* >/dev/null 2>&1; }
+unwalled() { grep -l -e unwalled -e shell=ran -e '=read' -e seeded=missing "$AGYD"/chats/*/.gemini/antigravity-cli/conversations/standin-acp/walls/* >/dev/null 2>&1; }
 seen=""
 check() { # <marker>
   case "$1" in
@@ -144,7 +144,7 @@ kill $APP 2>/dev/null || true
 wait $APP 2>/dev/null || true
 cat "$LOG" 2>/dev/null || true
 if [ "$FAILS" -ne 0 ] || grep -q 'FAIL' "$LOG" 2>/dev/null; then
-  for f in "$AGYD"/chats/*/antigravity-cli/conversations/standin-acp/log-*; do [ -f "$f" ] && { echo "-- stand-in $f"; tail -12 "$f"; }; done
+  for f in "$AGYD"/chats/*/.gemini/antigravity-cli/conversations/standin-acp/log-*; do [ -f "$f" ] && { echo "-- stand-in $f"; tail -12 "$f"; }; done
 fi
 sleep 1
 if pgrep -f "$RH/.local/bin/agy" >/dev/null; then fail "a stand-in outlived the app"; fi

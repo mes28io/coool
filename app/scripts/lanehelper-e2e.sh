@@ -43,13 +43,13 @@ unplant() { for f in $PLANTED; do rm -f "$f"; done; [ -z "$AGYD_PLANTED" ] || rm
 trap unplant EXIT
 plant opencode .opencode/bin/opencode
 plant agy .local/bin/agy
-# coool's own Antigravity sign-in (APP_SPEC "Ladder 3.14"): a stand-in token in coool's login folder in the account's
+# coool's own Antigravity sign-in (APP_SPEC "Ladder 3.15"): a stand-in token in coool's login folder in the account's
 # home (where the wall seeds every agy run from), removed at the end. Never over a real one.
 if [ -e "$AGYD" ] && [ ! -e "$AGYD/.coool-e2e" ]; then echo "$AGYD exists (coool's own Antigravity sign-in): run this in the sandbox Mac"; exit 1; fi
 AGYD_PLANTED=1
-mkdir -p "$AGYD/login/antigravity-cli"
+mkdir -p "$AGYD/login/.gemini/antigravity-cli"
 : > "$AGYD/.coool-e2e"
-printf 'STAND-IN-TOKEN' > "$AGYD/login/antigravity-cli/antigravity-oauth-token"
+printf 'STAND-IN-TOKEN' > "$AGYD/login/.gemini/antigravity-cli/antigravity-oauth-token"
 cp "$BIN" "$ROOT/app/$NAME"
 env -i HOME="$H" PATH=/usr/bin:/bin git -C "$W" init -q -b main
 echo "# repo" > "$W/README.md"

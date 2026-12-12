@@ -2431,7 +2431,7 @@ pub fn command_wall(args: &[String]) -> i32 {
 pub const COMMAND_WALL_FLAG: &str = lanewall::COMMAND_FLAG;
 
 /// `coool --coool-agy-login`: the person's "Sign in to Antigravity for coool", in the terminal coool opened for it:
-/// agy's own sign-in inside its wall, into coool's own login folder (lanewall.rs `run_login`; APP_SPEC "Ladder 3.14").
+/// agy's own sign-in inside its wall, into coool's own login folder (lanewall.rs `run_login`; APP_SPEC "Ladder 3.15").
 pub fn agy_login() -> i32 {
     lanewall::run_login()
 }

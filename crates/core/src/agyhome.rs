@@ -1,4 +1,4 @@
-//! coool's own Antigravity sign-in and each agy run's private state folder (APP_SPEC "Ladder 3.14").
+//! coool's own Antigravity sign-in and each agy run's private state folder (APP_SPEC "Ladder 3.15").
 //!
 //! coool never uses the person's own agy login (their Keychain item, `~/.gemini/antigravity-cli`): it keeps a login of
 //! its own in its data folder ([`login_dir`], which no wall lets an agent read), made by the person's own "Sign in to

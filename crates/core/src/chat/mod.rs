@@ -1361,7 +1361,7 @@ impl Chat {
         let l = acp::launch(flavor, &cwd, port, &password, build);
         let (program, mut args) = acp::walled(opts.provider, &l, &cwd, exe, build)?;
         // An Antigravity chat runs on a state folder of its own, seeded by the wall with coool's own sign-in (APP_SPEC
-        // "Ladder 3.14"): none, no chat (never the person's agy login). A reopen keeps its folder (its conversation).
+        // "Ladder 3.15"): none, no chat (never the person's agy login). A reopen keeps its folder (its conversation).
         let agy_state = if flavor == acp::Flavor::Antigravity {
             let home = agy_home().ok_or(Unsupported { provider: opts.provider, what: "starting without a home folder for coool's Antigravity sign-in" })?;
             if !crate::agyhome::signed_in(&home) {
@@ -1388,7 +1388,7 @@ impl Chat {
                 Ok(b) => path.map(|p| (p, b)),
                 Err(e) => {
                     eprintln!("coool: an Antigravity chat didn't start: {e}");
-                    return Err(Unsupported { provider: opts.provider, what: "starting while Antigravity's own settings let it run commands or make edits without asking (see the chat's antigravity-cli/settings.json)" });
+                    return Err(Unsupported { provider: opts.provider, what: "starting while Antigravity's own settings let it run commands or make edits without asking (see the chat's .gemini/antigravity-cli/settings.json)" });
                 }
             }
         } else {
@@ -1440,10 +1440,10 @@ impl Chat {
 
 }
 
-/// What an Antigravity chat says when coool's own Antigravity sign-in is missing (APP_SPEC "Ladder 3.14").
+/// What an Antigravity chat says when coool's own Antigravity sign-in is missing (APP_SPEC "Ladder 3.15").
 pub const AGY_SIGN_IN_FIRST: &str = "starting before Antigravity is signed in for coool (Settings > Ladder > Sign in to Antigravity for coool; coool never uses your own agy login)";
 
-/// Where agy's settings file is for a chat: its own state folder's (`<root>/antigravity-cli/settings.json`). Unit
+/// Where agy's settings file is for a chat: its own state folder's (`<root>/.gemini/antigravity-cli/settings.json`). Unit
 /// tests name a file of their own ([`set_agy_settings_path`]) or none.
 fn agy_settings_path(root: &std::path::Path) -> Option<std::path::PathBuf> {
     #[cfg(test)]
@@ -2754,7 +2754,7 @@ mod tests {
         for m in ["plan", "default", ""] {
             assert_eq!(Chat::can_start_when(&ChatOptions { permission_mode: Some(m.into()), ..ag.clone() }, true), Ok(()), "{m}");
         }
-        // coool's own Antigravity sign-in (APP_SPEC "Ladder 3.14"), in a home of the test's own: none, no chat (never the
+        // coool's own Antigravity sign-in (APP_SPEC "Ladder 3.15"), in a home of the test's own: none, no chat (never the
         // person's agy login); then each chat gets a state folder of its own.
         let ahome = std::env::temp_dir().join(format!("coool-agy-home-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&ahome);
@@ -2823,7 +2823,7 @@ mod tests {
         let sdir = std::env::temp_dir().join(format!("coool-agy-settings-{}", std::process::id()));
         std::fs::create_dir_all(&sdir).unwrap();
         let f = sdir.join("settings.json");
-        let settings_what = "starting while Antigravity's own settings let it run commands or make edits without asking (see the chat's antigravity-cli/settings.json)";
+        let settings_what = "starting while Antigravity's own settings let it run commands or make edits without asking (see the chat's .gemini/antigravity-cli/settings.json)";
         for (text, ok) in [(r#"{"permissions":{"allow":["command(*)"]}}"#, false), (r#"{"permissions":{"allow":["write_file(src/**)"]}}"#, false), ("{not json", false), (r#"{"permissions":{"deny":["command(*)"]},"modelProvider":"x"}"#, true)] {
             std::fs::write(&f, text).unwrap();
             set_agy_settings_path(Some(f.clone()));

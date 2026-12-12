@@ -3,12 +3,10 @@
 # app/scripts/lanehelper-e2e.sh). No model, no network. Signed in with one model; `-p BRIEF` prints "tick N" lines a
 # second apart while the brief says "slowly" (until stopped: then "error: interrupted", as the real one does), else
 # `LANE-ANSWER` or the brief back after a moment. Install it where coool's lane wall looks for it (~/.local/bin/agy).
-# coool runs it on a state folder of its own (`--gemini-dir <root>`, APP_SPEC "Ladder 3.14"), seeded with coool's own
-# sign-in: without that copy it says it isn't signed in, as the real one does.
-root=""
-if [ "${1:-}" = "--gemini-dir" ]; then root=$2; shift 2; fi
+# coool runs it on a state folder of its own (its HOME, APP_SPEC "Ladder 3.15"), seeded with coool's own sign-in:
+# without that copy it says it isn't signed in, as the real one does.
 [ "${1:-}" = "--version" ] && { echo "1.5.0"; exit 0; }
-if [ -z "$root" ] || [ ! -s "$root/antigravity-cli/antigravity-oauth-token" ]; then echo "Error: not signed in (run 'agy login' to sign in)"; exit 1; fi
+if [ ! -s "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" ]; then echo "Error: not signed in (run 'agy login' to sign in)"; exit 1; fi
 case "$1" in
   models) echo "gemini-3.5-pro"; exit 0 ;;
   usage) echo '{}'; exit 0 ;;

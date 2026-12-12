@@ -34,6 +34,9 @@ import { CTX_DEMO_ID, ctxAgentMap, ctxCompacting, ctxDemoMap } from "./mockConte
 import { planUsage } from "./providers";
 import type { Activity, ActivityKind, Agent, ArtifactInfo, ChatEvent, InsightsStatus, LaneInfo, PlanUsage, PlatformKey, Provider, Session, Snapshot, Tokens, UsageWindow } from "./types";
 
+/** The mock's "Sign in to Antigravity for coool": signed in a few seconds after the button (`?signedout=1`). */
+const mockAgy = { signedIn: false };
+
 const HOME = "/Users/you";
 const enc = new TextEncoder();
 
@@ -1956,7 +1959,7 @@ export function mockBackend(): Backend {
           { id: "opencode-go/glm-5.4", label: "" },
         ],
         opencode_spend: { days: 30, cost_usd: 1.2, sessions: 4, messages: 38, input_tokens: 412_000, output_tokens: 61_000 },
-        antigravity: { installed: true, version: "1.6.3", logged_in: !signedOut },
+        antigravity: { installed: true, version: "1.6.3", logged_in: !signedOut || mockAgy.signedIn },
         antigravity_models: [],
         antigravity_usage: null,
         // OpenCode Go's limits as opencode.ai answers them (`?opencode=refused` shows a failed reading instead).
@@ -1973,6 +1976,13 @@ export function mockBackend(): Backend {
     async ladderUsageOpened() {},
     onLadderStatus() {
       return () => {};
+    },
+    // "Sign in to Antigravity for coool": the sign-in lands a few seconds later.
+    async agySignedIn() {
+      return !/[?&]signedout=1\b/.test(location.search) || mockAgy.signedIn;
+    },
+    async agySignIn() {
+      setTimeout(() => (mockAgy.signedIn = true), 3000);
     },
     // A usage view's refresh button: that one CLI read again (the others as they were), after a moment.
     async ladderRefresh(cli) {

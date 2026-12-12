@@ -16,7 +16,7 @@
 //!   --gemini-dir <its own state folder>`, stdin the caller's pipe, the Antigravity lane profile plus [`agy_acp_rules`]:
 //!   no program starts but agy itself, so its own shell, hooks and MCP servers start nothing; no listening (it talks
 //!   over stdio). Only where Antigravity chats are on.
-//! - Every Antigravity run (a lane, a chat, a status call) runs on a state folder of its own (APP_SPEC "Ladder 3.14",
+//! - Every Antigravity run (a lane, a chat, a status call) runs on a state folder of its own (APP_SPEC "Ladder 3.15",
 //!   [`coool_core::agyhome`]): a lane's in its fresh temp folder, a chat's in coool's data folder; seeded with a copy of
 //!   coool's own Antigravity login (never the person's) and, after a run that ended normally, a refreshed token copied
 //!   back. The person's own agy folders (`~/.gemini`, `~/.antigravity`, `~/.cache/antigravity`), the keychains, the
@@ -169,7 +169,7 @@ pub const OWN_KEEP: &[&str] = &[".local/share/opencode/bin", ".cache/opencode/bi
 /// OpenCode's folders as Antigravity's secrets (its login and its conversations).
 pub const OPENCODE_SECRETS: &[&str] = &[".local/share/opencode", ".local/state/opencode", ".cache/opencode", ".config/opencode"];
 /// In an Antigravity run's own state folder (`.gemini`, its `antigravity-cli` and `config` folders): what agy loads at
-/// its next start, never written by the run (APP_SPEC "Ladder 3.14").
+/// its next start, never written by the run (APP_SPEC "Ladder 3.15").
 pub const AGY_LOADS: &[&str] = &["settings.json", "mcp_config.json", "hooks.json", "hooks", "plugins.json", "plugins", "skills", "rules", "workflows", "GEMINI.md", "AGENTS.md", ".env"];
 /// The person's own Antigravity folders (their agy login, conversations, memory, settings; the editor's): never read
 /// nor written by any wall. coool runs agy on a state folder of its own ([`coool_core::agyhome`]).
@@ -334,7 +334,7 @@ pub struct Spec {
     /// An OpenCode chat's own wall (the gated `opencode acp` forms only): OpenCode may remove its lock folders. Never
     /// an ordinary lane or helper (a folder removable there is one that can be renamed, contents and all).
     pub acp_locks: bool,
-    /// Antigravity's own state folder for this run (canonical; APP_SPEC "Ladder 3.14"): a lane's or status call's in
+    /// Antigravity's own state folder for this run (canonical; APP_SPEC "Ladder 3.15"): a lane's or status call's in
     /// its temp folder, a chat's in coool's data folder. Readable and writable, and the only agy state it sees.
     pub agy_root: Option<String>,
 }
@@ -693,7 +693,7 @@ pub const ENV_KEEP: &[&str] = &[
 pub const ENV_PROXY: &[&str] = &["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"];
 
 /// The lane's environment: the allowlisted variables from `parent`, `HOME` the account's real home (Antigravity: its
-/// own state folder, APP_SPEC "Ladder 3.14": agy keeps its login and state in `$HOME/.gemini`) and `TMPDIR` the lane's
+/// own state folder, APP_SPEC "Ladder 3.15": agy keeps its login and state in `$HOME/.gemini`) and `TMPDIR` the lane's
 /// own temp folder, whatever the caller said.
 pub fn lane_env(parent: impl Iterator<Item = (OsString, OsString)>, s: &Spec) -> Vec<(OsString, OsString)> {
     let mut out: Vec<(OsString, OsString)> = parent
@@ -865,7 +865,7 @@ pub fn plan(args: &[String], home: &Path, tmp: &Path) -> Result<Plan, String> {
     let path_tools: Vec<String> = crate::setupwall::path_tools(&std::env::var_os("PATH").unwrap_or_default(), &home_s).into_iter().filter(|t| t.get(home_s.len() + 1..).is_some_and(|r| r.starts_with('.'))).collect();
     let acp = tool == Tool::Opencode && rest.get(1).is_some_and(|a| a == "acp");
     let agy_acp = tool == Tool::Antigravity && rest.get(1).is_some_and(|a| a == "acp");
-    // Antigravity's own state folder (APP_SPEC "Ladder 3.14"): a chat's, exactly as coool names it in its data folder;
+    // Antigravity's own state folder (APP_SPEC "Ladder 3.15"): a chat's, exactly as coool names it in its data folder;
     // a lane's, in its own fresh temp folder (the caller names none).
     let agy_root = match tool {
         Tool::Antigravity if agy_acp => Some(agy_acp_args(&rest[1..], &home_s)?),
@@ -1371,7 +1371,7 @@ extern "C" fn agy_forward(sig: libc::c_int) {
     }
 }
 
-/// An Antigravity run (APP_SPEC "Ladder 3.14"): its state folder seeded with coool's own login (refused without it,
+/// An Antigravity run (APP_SPEC "Ladder 3.15"): its state folder seeded with coool's own login (refused without it,
 /// but for `agy --version`; never the person's login), the run waited for (a stop asked of the wall goes to agy), and
 /// afterwards a token agy refreshed copied back when it ended normally (exit 0, or stopped by coool). Returns its
 /// status (128 + a signal's number).
@@ -1860,7 +1860,7 @@ pub fn status_command(program: &str, args: &[&str]) -> Option<StatusCall> {
     let mut agy = None;
     let mut argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     if tool == Tool::Antigravity {
-        // Its own state folder, seeded with coool's login (APP_SPEC "Ladder 3.14"); none: only `--version` runs.
+        // Its own state folder, seeded with coool's login (APP_SPEC "Ladder 3.15"); none: only `--version` runs.
         use coool_core::agyhome::{SeedError, seed};
         let root = format!("{}/{AGY_RUN_DIR}", spec.tmp);
         match seed(Path::new(&home_s), Path::new(&root)) {
@@ -1912,7 +1912,7 @@ impl Drop for StatusCall {
     }
 }
 
-/// `coool --coool-agy-login`: the person's own "Sign in to Antigravity for coool" (APP_SPEC "Ladder 3.14"), run in a
+/// `coool --coool-agy-login`: the person's own "Sign in to Antigravity for coool" (APP_SPEC "Ladder 3.15"), run in a
 /// terminal coool opens for them: agy's own `login`, with coool's login folder as its home (the token in its file there:
 /// [`coool_core::agyhome::FORCE_FILE_ENV`]), inside a wall of its own: the Antigravity status wall with that
 /// folder as its only state (so it can't reach the person's own agy folders, any keychain or `/usr/bin/security`,
@@ -2289,7 +2289,7 @@ x() { l=$1; shift; if "$@" >/dev/null 2>&1; then echo "$l ok"; else echo "$l den
         assert_eq!(got, want);
         let get = |k: &str| env.iter().find(|(x, _)| x == k).map(|(_, v)| v.to_string_lossy().into_owned()).unwrap();
         // Antigravity's HOME is its own state folder (its login and state live in `$HOME/.gemini`), never the
-        // person's, and its token stays in a file there, never the Keychain (APP_SPEC "Ladder 3.14").
+        // person's, and its token stays in a file there, never the Keychain (APP_SPEC "Ladder 3.15").
         assert_eq!(get("HOME"), "/private/var/folders/r3/abc/T/coool-lane-1-2/agy");
         assert_eq!(get(coool_core::agyhome::FORCE_FILE_ENV), "1");
         assert_eq!(get("TMPDIR"), "/private/var/folders/r3/abc/T/coool-lane-1-2/");
@@ -2308,7 +2308,7 @@ x() { l=$1; shift; if "$@" >/dev/null 2>&1; then echo "$l ok"; else echo "$l den
         assert_eq!(shell_quote("/Applications/co'ol.app/x"), "'/Applications/co'\\''ol.app/x'");
     }
 
-    /// APP_SPEC "Ladder 3.14": every wall (each tool's lane, a chat, the status calls, the sign-in) closes the Keychain:
+    /// APP_SPEC "Ladder 3.15": every wall (each tool's lane, a chat, the status calls, the sign-in) closes the Keychain:
     /// its files, `/usr/bin/security` and the keychain services. An Antigravity run also never reaches the person's own
     /// agy folders; its own state folder is opened again after them, that folder only, and what agy loads at its next
     /// start there stays closed.
@@ -2359,7 +2359,7 @@ x() { l=$1; shift; if "$@" >/dev/null 2>&1; then echo "$l ok"; else echo "$l den
         assert!(!profile(&status).contains(";; Antigravity's own state folder"));
     }
 
-    /// APP_SPEC "Ladder 3.14": a lane's agy takes no state flag of the caller's (its state folder is its HOME, the
+    /// APP_SPEC "Ladder 3.15": a lane's agy takes no state flag of the caller's (its state folder is its HOME, the
     /// wall's choice), and agy's flags that move its state are refused.
     #[test]
     fn an_agy_lane_takes_no_state_flag() {
@@ -2389,7 +2389,7 @@ x() { l=$1; shift; if "$@" >/dev/null 2>&1; then echo "$l ok"; else echo "$l den
         }
     }
 
-    /// APP_SPEC "Ladder 3.14": an Antigravity run starts only on coool's own login (copied into its state folder; no
+    /// APP_SPEC "Ladder 3.15": an Antigravity run starts only on coool's own login (copied into its state folder; no
     /// fallback to the person's, which a dummy stands for here), keeps a refreshed copy only after a normal end, and
     /// always removes its temp folder.
     #[test]
@@ -3384,7 +3384,7 @@ x security /usr/bin/security find-generic-password -s gemini
         v
     }
 
-    /// APP_SPEC "Ladder 3.14", the mechanics: the real agy, inside the wall on a fresh, empty state folder (no
+    /// APP_SPEC "Ladder 3.15", the mechanics: the real agy, inside the wall on a fresh, empty state folder (no
     /// coool sign-in seeded), finds no login: it says it isn't signed in (it doesn't quietly use the Keychain or the
     /// person's `~/.gemini`), and what it made is in that folder. Prints the names of what it made (never contents).
     /// `agy --gemini-dir <fresh> login --status` in the sign-in's own wall likewise. Ignored by default; sends no
@@ -3455,7 +3455,7 @@ x security /usr/bin/security find-generic-password -s gemini
         let _ = std::fs::remove_dir_all(&proj);
     }
 
-    /// APP_SPEC "Ladder 3.14": on this Mac's real home, every Antigravity wall (a lane's, a status call's, a chat's,
+    /// APP_SPEC "Ladder 3.15": on this Mac's real home, every Antigravity wall (a lane's, a status call's, a chat's,
     /// the sign-in's) refuses `security find-generic-password -s gemini` (the person's agy login item: attributes
     /// only, never `-g`/`-w`), both by refusing the program and, with that rule taken out, by the keychain services
     /// being closed; and refuses opening the person's agy token file (`dd … count=0`: nothing is read even if it

@@ -4,7 +4,7 @@
 # stand-in could not even start there. No model, no network but coool's own `run` server, no account.
 #
 #   agy --version | usage --json | models     what the Ladder's status reads (signed in, two models); its HOME is
-#                                             the run's own state folder (APP_SPEC "Ladder 3.14")
+#                                             the run's own state folder (APP_SPEC "Ladder 3.15")
 #   agy acp --gemini-dir <state folder>/.gemini   an ACP agent (JSON-RPC 2.0 over stdio) as agy speaks it: `models` /
 #                                             `modes` (default, accept-edits, auto, plan), options allow/deny, string
 #                                             request ids, `rawInput.TargetFile` / `CommandLine`, resume and load
@@ -44,8 +44,8 @@ STORE="$G/antigravity-cli/conversations/standin-acp"
 # folder inside coool's wall).
 RH=${G%/Library/Application Support/coool/agy/chats/*}
 [[ $RH == $G ]] && RH=$HOME
-# (One folder at a time: in the wall, `mkdir -p` stops at the first folder above that it may not write.)
-mkdir "$G/antigravity-cli/conversations" "$STORE" "$STORE/walls" 2>/dev/null
+# (In the wall `mkdir -p` stops at the first folder above that it may not write: then one folder at a time.)
+mkdir -p "$STORE/walls" 2>/dev/null || mkdir "$G/antigravity-cli/conversations" "$STORE" "$STORE/walls" 2>/dev/null
 
 # Which wall this process is in (the wall's own arguments are gone from the process list by now).
 can_write() { local p="$1/.standin-probe-$$"; if ( print -n x > "$p" ) 2>/dev/null; then rm -f "$p"; return 0; fi; return 1 }

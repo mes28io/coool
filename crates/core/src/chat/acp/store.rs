@@ -76,7 +76,7 @@ pub struct Record {
     /// The event log reached [`LOG_CAP`]: later events aren't kept.
     #[serde(default)]
     pub log_full: bool,
-    /// An Antigravity chat's own state folder id (APP_SPEC "Ladder 3.14", [`crate::agyhome::chat_root`]): a reopen
+    /// An Antigravity chat's own state folder id (APP_SPEC "Ladder 3.15", [`crate::agyhome::chat_root`]): a reopen
     /// runs on the same folder (its conversation is there). Empty: none (another provider, an older record).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub agy_state: String,
@@ -218,7 +218,7 @@ impl Recorder {
         Recorder { root: root.to_path_buf(), provider, cwd: cwd.to_string(), build, dir: None, rec: None, agy_state: String::new(), pending: Vec::new(), log: None, log_len: 0, off: false }
     }
 
-    /// An Antigravity chat's state folder id, kept in its record (APP_SPEC "Ladder 3.14").
+    /// An Antigravity chat's state folder id, kept in its record (APP_SPEC "Ladder 3.15").
     pub fn agy_state(mut self, id: &str) -> Self {
         self.agy_state = id.to_string();
         self
@@ -557,7 +557,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// An Antigravity chat's state folder id is kept in its record (APP_SPEC "Ladder 3.14"), so a reopen runs on the
+    /// An Antigravity chat's state folder id is kept in its record (APP_SPEC "Ladder 3.15"), so a reopen runs on the
     /// same folder; a reopen's recorder keeps it; other records carry none (and older records read without one).
     #[test]
     fn an_antigravity_chats_state_folder_is_recorded() {

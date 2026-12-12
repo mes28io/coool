@@ -20,7 +20,7 @@
 //! `opencode auth list` (the provider names it lists, never the file it names), `codex debug models`,
 //! `opencode models opencode-go`, `opencode stats --days 30` (local statistics), `codex features list`,
 //! `agy models`, `agy usage --json`), none of which sends a prompt or reads a credential file. Antigravity runs only on
-//! coool's own sign-in (APP_SPEC "Ladder 3.14", [`coool_core::agyhome`]): not signed in while that is missing (its
+//! coool's own sign-in (APP_SPEC "Ladder 3.15", [`coool_core::agyhome`]): not signed in while that is missing (its
 //! token file's presence, never its contents; nothing else is called), else signed in when `agy usage` or `agy models`
 //! answers, not signed in when either says authentication is required, else unknown. The image check is cached per Codex version in coool's data
 //! folder, so a Codex update is re-checked once.
@@ -1050,7 +1050,7 @@ fn says_signed_out(out: &str) -> bool {
     ["authentication required", "not signed in", "not logged in", "sign in", "log in", "login required"].iter().any(|w| o.contains(w))
 }
 
-/// Antigravity (`agy`): `--version`; not signed in while coool's own sign-in is missing (APP_SPEC "Ladder 3.14": the
+/// Antigravity (`agy`): `--version`; not signed in while coool's own sign-in is missing (APP_SPEC "Ladder 3.15": the
 /// person's own agy login is never used); else signed in when `agy usage --json` or `agy models` answers (each on a
 /// state folder of its own, seeded with coool's sign-in); its models; its limits when `agy usage`'s shape is
 /// recognised.
@@ -1220,7 +1220,7 @@ fn walled_any(program: &str, args: &[&str], limit: Duration) -> Option<(bool, St
     r
 }
 
-/// Whether coool's own Antigravity sign-in is there (its token file's presence; never read). APP_SPEC "Ladder 3.14".
+/// Whether coool's own Antigravity sign-in is there (its token file's presence; never read). APP_SPEC "Ladder 3.15".
 #[tauri::command]
 pub fn agy_signed_in() -> bool {
     coool_core::agyhome::account_home().is_some_and(|h| coool_core::agyhome::signed_in(&h))

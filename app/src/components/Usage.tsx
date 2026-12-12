@@ -13,6 +13,7 @@ import type { PlanUsage, Provider, ResetOutcome, UsageWindow } from "../lib/type
 import { useStore } from "../store";
 import { ICheck, ICopy, IExternal, IRefresh } from "./icons";
 import { Button, cx, ExtraMark, IconButton, ProviderMark } from "./primitives";
+import { AgySignInButton } from "./AgySignIn";
 
 /** Meter colour: neutral below 75%, yellow from 75%, red from 90% or when the CLI says critical/limited. */
 export function usageTone(w: Pick<UsageWindow, "used_percent" | "severity">): "neutral" | "warn" | "bad" {
@@ -441,7 +442,13 @@ function ExtraPlanBlock({ r, bare, framed }: { r: PlanRow; bare?: boolean; frame
         <SignInWarning cli={r.cli} />
       ) : r.state === "unknown" ? (
         <div className="py-1.5 text-small text-dim" data-usage-signin-unknown>
-          Couldn't tell whether {r.name} is signed in. If it isn't, run <code className="font-mono text-mono-small text-fg/90">{SIGN_IN[r.cli].cmd}</code> in a terminal, then refresh.
+          {r.cli === "antigravity" ? (
+            <>Couldn't tell whether {r.name} is signed in for coool. If it isn't, click {SIGN_IN.antigravity.cmd} in Settings &gt; Ladder.</>
+          ) : (
+            <>
+              Couldn't tell whether {r.name} is signed in. If it isn't, run <code className="font-mono text-mono-small text-fg/90">{SIGN_IN[r.cli].cmd}</code> in a terminal, then refresh.
+            </>
+          )}
         </div>
       ) : null}
       {r.state !== "signed-out" && r.limitsError && (
@@ -481,6 +488,14 @@ const OPENCODE_KEY_NOTE = "coool reads your OpenCode Go key from OpenCode's own 
 function SignInWarning({ cli }: { cli: keyof typeof SIGN_IN }) {
   const [copied, setCopied] = useState(false);
   const s = SIGN_IN[cli];
+  // Antigravity: coool's own sign-in, a button (APP_SPEC "Ladder 3.15").
+  if (cli === "antigravity")
+    return (
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 py-1.5 text-small" data-usage-signin-warning={cli} role="status">
+        <span className="font-medium text-busy-text">Not signed in for coool.</span>
+        <AgySignInButton compact />
+      </div>
+    );
   return (
     <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 py-1.5 text-small" data-usage-signin-warning={cli} role="status">
       <span className="font-medium text-busy-text">Not signed in.</span>

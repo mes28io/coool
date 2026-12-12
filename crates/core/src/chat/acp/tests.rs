@@ -1377,8 +1377,8 @@ fn zsh_standin_agy_guarded_over_pipes() {
     std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
     let cwd = dir.canonicalize().unwrap().to_string_lossy().to_string();
     let prog = format!("{}/../../app/scripts/standin-agy-acp.zsh", env!("CARGO_MANIFEST_DIR"));
-    // Its own state folder (APP_SPEC "Ladder 3.14"), where it keeps its sessions.
-    let args = vec!["acp".to_string(), "--gemini-dir".to_string(), base.join("state").to_string_lossy().into_owned()];
+    // Its own state folder (APP_SPEC "Ladder 3.15"), where it keeps its sessions.
+    let args = vec!["acp".to_string(), "--gemini-dir".to_string(), base.join("state/.gemini").to_string_lossy().into_owned()];
     let env = vec![("HOME".to_string(), home.to_string_lossy().to_string())];
     let open = |id: usize, build: bool, resume: Option<String>| {
         let o = ChatOptions { permission_mode: Some(if build { "default" } else { "plan" }.into()), resume, ..opts(&cwd) };

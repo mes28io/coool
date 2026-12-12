@@ -16,15 +16,23 @@ export const OPENCODE_CONSOLE = "https://opencode.ai/console/go";
 /** What the person runs to install a CLI and sign in (the same words `can` gives the lead). */
 export const SETUP: Record<ExtraCli, { install: string; signIn: string; signInNote: string }> = {
   opencode: { install: "curl -fsSL https://opencode.ai/install | bash", signIn: "opencode auth login", signInNote: "choose OpenCode Go" },
-  antigravity: { install: "curl -fsSL https://antigravity.google/cli/install.sh | bash", signIn: "agy", signInNote: "the first run opens Google sign-in in your browser" },
+  antigravity: { install: "curl -fsSL https://antigravity.google/cli/install.sh | bash", signIn: "agy", signInNote: "with Sign in to Antigravity for coool: coool uses a sign-in of its own, never your agy login" },
 };
+
+/** Antigravity's sign-in for coool (APP_SPEC "Ladder 3.15"): a button, never a command (coool keeps a sign-in of its own,
+ * apart from the person's own agy login, which it never reads or uses). */
+export const AGY_SIGN_IN = {
+  label: "Sign in to Antigravity for coool",
+  note: "Opens a Terminal window: sign in with Google in your browser. coool keeps this sign-in apart from your own agy login.",
+  waiting: "Finish signing in with Google in the browser (the Terminal window says when it's done). This updates by itself.",
+} as const;
 
 /** Where each CLI signs in, as a command and the words around it (the Usage cards' warning line when it isn't signed in). */
 export const SIGN_IN: Record<"claude" | "codex" | "opencode" | "antigravity", { cmd: string; before: string; after: string }> = {
   claude: { cmd: "claude auth login", before: "Run", after: "in a terminal, then refresh." },
   codex: { cmd: "codex login", before: "Run", after: "in a terminal, then refresh." },
   opencode: { cmd: "opencode auth login", before: "Run", after: "in a terminal and choose OpenCode Go, then refresh." },
-  antigravity: { cmd: "agy", before: "Run", after: "in a terminal and sign in with Google, then refresh." },
+  antigravity: { cmd: "Sign in to Antigravity for coool", before: "Click", after: "and sign in with Google (coool uses a sign-in of its own, never your agy login)." },
 };
 
 /** Whether a usage error line says the sign-in is missing or has run out (Claude's and Codex's readings carry no state of their own). */

@@ -146,7 +146,7 @@ fn the_checks_refuse_what_they_must() {
     let gone = Inputs { opencode: budget::Cli::default(), ..inputs() };
     assert!(check(&req(LaneCli::Opencode, OC), &ctx(&gone, "default", &m, false)).unwrap_err().contains("isn't installed"));
     let out = Inputs { antigravity: budget::Cli { logged_in: Some(false), ..ready() }, ..inputs() };
-    assert!(check(&req(LaneCli::Antigravity, AG), &ctx(&out, "default", &m, false)).unwrap_err().contains("not logged in"));
+    assert!(check(&req(LaneCli::Antigravity, AG), &ctx(&out, "default", &m, false)).unwrap_err().contains("not signed in for coool"));
     let nowall = Inputs { ladder: Ladder { wall: String::new(), ..ladder() }, ..inputs() };
     assert!(check(&req(LaneCli::Opencode, OC), &ctx(&nowall, "default", &m, false)).unwrap_err().contains("wall"));
     let off = Inputs { ladder: Ladder { extra: vec![ladder().extra[1].clone()], ..ladder() }, ..inputs() };

@@ -886,7 +886,7 @@ pub fn guarded_folders(dir: &Path, found: &[PathBuf]) -> Vec<PathBuf> {
 /// The folders a build chat's walls can write besides its project: every wall's own temp folder (`coool-lane-*`, by
 /// name) and OpenCode's own folders in the home folder.
 pub const OPENCODE_STATE: &[&str] = &[".local/share/opencode", ".local/state/opencode", ".cache/opencode"];
-/// Antigravity's folders its walls can write outside their temp folders (APP_SPEC "Ladder 3.14"): every chat's own
+/// Antigravity's folders its walls can write outside their temp folders (APP_SPEC "Ladder 3.15"): every chat's own
 /// state folder, in coool's data folder ([`crate::agyhome::chats_dir`]). A lane's is in its temp folder.
 pub const AGY_STATE: &[&str] = &["Library/Application Support/coool/agy/chats"];
 

@@ -86,7 +86,7 @@ pub fn launch(flavor: Flavor, cwd: &str, port: u16, password: &str, build: bool)
 ///
 /// Antigravity (APP_SPEC "Ladder 3.11"): `<coool> --coool-lane-wall <read-only|workspace-write> <dir> -- agy acp`,
 /// exactly (`agy acp` takes its folder from `session/new`'s `cwd` and talks over stdio only), then its own state
-/// folder ([`with_agy_state`], APP_SPEC "Ladder 3.14"). The wall (`agy_acp_args`) runs it with no program but agy
+/// folder ([`with_agy_state`], APP_SPEC "Ladder 3.15"). The wall (`agy_acp_args`) runs it with no program but agy
 /// itself startable, so its own shell, hooks and MCP servers can't start anything; no port at all.
 /// An Antigravity build chat's wall arguments with its `run` server's port (`--agy-run-port <n>` before `--`): the one
 /// chat port the wall lets agy connect to (APP_SPEC "Ladder 3.11"); every other chat port is closed to it.
@@ -139,7 +139,7 @@ mod tests {
             let (prog, args) = walled(Provider::Antigravity, &launch(Flavor::Antigravity, "/private/tmp/p q", 0, "pw", write), "/private/tmp/p q", Some(exe), write).unwrap();
             assert_eq!(prog, exe.to_string_lossy());
             assert_eq!(args, ["--coool-lane-wall", mode, "/private/tmp/p q", "--", "agy", "acp"]);
-            // Then its own state folder (APP_SPEC "Ladder 3.14"), after `acp`; the run port goes before `--`.
+            // Then its own state folder (APP_SPEC "Ladder 3.15"), after `acp`; the run port goes before `--`.
             let root = Path::new("/Users/dev/Library/Application Support/coool/agy/chats/0123456789abcdef0123456789abcdef");
             let a = with_run_port(with_agy_state(args, root), 61750);
             assert_eq!(a, ["--coool-lane-wall", mode, "/private/tmp/p q", "--agy-run-port", "61750", "--", "agy", "acp", "--gemini-dir", "/Users/dev/Library/Application Support/coool/agy/chats/0123456789abcdef0123456789abcdef/.gemini"]);
