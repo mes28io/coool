@@ -577,7 +577,7 @@ mod tests {
     }
 
     /// APP_SPEC "Ladder 3.10": with the gate as the hub uses it, OpenCode's records are listed (unless
-    /// `COOOL_ACP_CHATS=0`), an Antigravity record never is.
+    /// `COOOL_ACP_CHATS=0`), an Antigravity record only where its chats are on (APP_SPEC "Ladder 3.11").
     #[test]
     fn the_lists_show_opencode_records_never_antigravitys() {
         let root = tmp("gate");
@@ -587,9 +587,14 @@ mod tests {
         run(&mut r, "ses_agy", 0, 1, "plan");
         let mut l = Lister::default();
         assert_eq!(l.sessions(&root, Duration::from_secs(1 << 40), |_| true).len(), 2);
-        let listed: Vec<Provider> = l.sessions(&root, Duration::from_secs(1 << 40), Provider::enabled).iter().map(|s| s.provider).collect();
-        let off = std::env::var("COOOL_ACP_CHATS").as_deref() == Ok("0");
-        assert_eq!(listed, if off { vec![] } else { vec![Provider::OpenCode] });
+        // Antigravity's only where its chats are on (a debug build with COOOL_AGY_CHATS=1, APP_SPEC "Ladder 3.11"); the
+        // switches given, never read from the process environment here.
+        for (acp, agy, debug, oc, ag) in [(None, None, true, true, false), (Some("0"), None, true, false, false), (None, Some("1"), true, true, true), (None, Some("1"), false, true, false), (Some("0"), Some("1"), true, false, true)] {
+            let listed: Vec<Provider> = l.sessions(&root, Duration::from_secs(1 << 40), |p| p.enabled_by(acp, agy, debug)).iter().map(|s| s.provider).collect();
+            assert_eq!((listed.contains(&Provider::OpenCode), listed.contains(&Provider::Antigravity)), (oc, ag), "{acp:?} {agy:?} {debug}");
+        }
+        let only_oc: Vec<Provider> = l.sessions(&root, Duration::from_secs(1 << 40), |p| p == Provider::OpenCode).iter().map(|s| s.provider).collect();
+        assert_eq!(only_oc, [Provider::OpenCode]);
         let _ = fs::remove_dir_all(&root);
     }
 }

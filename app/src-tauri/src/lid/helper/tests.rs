@@ -255,8 +255,18 @@ fn only_four_connections_at_once() {
     }
     assert_eq!(request(&mut h.conn(), "STATUS"), Err("busy".into()));
     keep.pop();
-    std::thread::sleep(Duration::from_millis(100));
-    assert!(request(&mut h.conn(), "STATUS").is_ok());
+    // The helper frees the slot once it sees the close: a fixed wait raced it on a busy machine (a full test run
+    // beside it), so try again until it does, within a few seconds.
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match request(&mut h.conn(), "STATUS") {
+            Ok(_) => break,
+            Err(e) => {
+                assert!(std::time::Instant::now() < end, "the closed connection's slot never came back: {e}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
 }
 
 #[test]

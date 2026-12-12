@@ -261,6 +261,254 @@ fn fixture_agy_load_and_cancel() {
     assert_eq!(turn_ends(live), vec![false]);
 }
 
+/// A guarded Antigravity chat (APP_SPEC "Ladder 3.11"), opened and set up in its mode, in project `cwd`.
+fn guarded_agy(cwd: &str, build: bool) -> (Acp, Out) {
+    let o = ChatOptions { permission_mode: Some(if build { "default" } else { "plan" }.into()), ..opts(cwd) };
+    let b = Acp::new(Flavor::Antigravity, &o, &[]);
+    let mut b = if build { b.build(None) } else { b.plan_only() }.guarded(build);
+    let mut o = Out::default();
+    b.start(&mut o);
+    b.on_line(r#"{"jsonrpc":"2.0","id":1,"result":{"agentCapabilities":{"loadSession":true}}}"#, &mut o);
+    b.on_line(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"g1","modes":{"currentModeId":"auto"}}}"#, &mut o);
+    // agy's default was `auto` (the person's choice): coool's mode first, nothing sent before it is confirmed.
+    let set: Value = serde_json::from_str(o.writes.last().unwrap()).unwrap();
+    assert_eq!(set["params"]["modeId"], if build { "default" } else { "plan" });
+    b.on_line(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"g1","update":{"sessionUpdate":"current_mode_update","currentModeId":"auto"}}}"#, &mut o);
+    assert!(!o.close, "agy's own mode before coool's is confirmed is no reason to stop");
+    b.on_line(&json!({"jsonrpc": "2.0", "id": set["id"], "result": {}}).to_string(), &mut o);
+    assert!(!o.close);
+    (b, o)
+}
+
+fn update_line(u: Value) -> String {
+    json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "g1", "update": u}}).to_string()
+}
+
+/// An Antigravity chat is watched (APP_SPEC "Ladder 3.11"): agy's own settings can't be read or overridden over ACP, so
+/// a command of its own that completed, an edit in the project coool never allowed, or a mode coool never offers stops
+/// the chat; what coool allowed, coool's `run` tool, a refused command and agy's own plan files outside the project
+/// don't.
+#[test]
+fn an_antigravity_chat_stops_when_it_acts_unasked() {
+    let proj = std::env::temp_dir().join(format!("coool-agy-guard-{}", std::process::id()));
+    std::fs::create_dir_all(&proj).unwrap();
+    let cwd = proj.canonicalize().unwrap().to_string_lossy().into_owned();
+    let stopped = |o: &Out, what: &str| o.close && notices(&o.events).iter().any(|(l, t)| *l == NoticeLevel::Error && t.starts_with("coool stopped this Antigravity chat") && t.contains(what));
+    let file = |n: &str| format!("{cwd}/{n}");
+    let opts_ad = json!([{"optionId": "allow", "name": "Allow", "kind": "allow_once"}, {"optionId": "deny", "name": "Deny", "kind": "reject_once"}]);
+    // A command of its own that completed (its settings allowed it): stopped.
+    let (mut b, _) = guarded_agy(&cwd, true);
+    let mut o = Out::default();
+    b.send("go", &[], &mut o).unwrap();
+    b.on_line(&update_line(json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "name": "run_command", "kind": "execute", "status": "in_progress", "title": "ls", "rawInput": {"CommandLine": "ls"}})), &mut o);
+    assert!(!o.close);
+    b.on_line(&update_line(json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed", "rawOutput": "a b"})), &mut o);
+    assert!(stopped(&o, "it ran a command coool never allowed (`ls`)"), "{:?}", notices(&o.events));
+    // An edit in the project it never asked about: stopped.
+    let (mut b, _) = guarded_agy(&cwd, true);
+    let mut o = Out::default();
+    b.on_line(&update_line(json!({"sessionUpdate": "tool_call", "toolCallId": "e1", "name": "write_file", "kind": "edit", "status": "completed", "title": "x", "rawInput": {"TargetFile": file("x.txt"), "Content": "x"}})), &mut o);
+    assert!(stopped(&o, "it changed x.txt without asking coool"), "{:?}", notices(&o.events));
+    // An edit coool allowed, coool's run tool (eager or lazy), a refused command that failed, and agy's plan file in
+    // its own folder: no stop.
+    let (mut b, _) = guarded_agy(&cwd, true);
+    let mut o = Out::default();
+    let call = json!({"toolCallId": "e2", "name": "write_file", "kind": "edit", "title": "y", "rawInput": {"TargetFile": file("y.txt"), "Content": "y"}});
+    b.on_line(&json!({"jsonrpc": "2.0", "id": "1", "method": "session/request_permission", "params": {"sessionId": "g1", "toolCall": call, "options": opts_ad}}).to_string(), &mut o);
+    assert_eq!(serde_json::from_str::<Value>(o.writes.last().unwrap()).unwrap()["result"]["outcome"]["optionId"], "allow");
+    b.on_line(&update_line(json!({"sessionUpdate": "tool_call_update", "toolCallId": "e2", "status": "completed"})), &mut o);
+    b.on_line(&update_line(json!({"sessionUpdate": "tool_call", "toolCallId": "r1", "name": "mcp_coool-run_run", "kind": "other", "status": "completed", "title": "run", "rawInput": {"command": "make"}})), &mut o);
+    b.on_line(&update_line(json!({"sessionUpdate": "tool_call", "toolCallId": "r2", "name": "call_mcp_tool", "kind": "other", "status": "completed", "title": "call_mcp_tool", "rawInput": {"ServerName": "coool-run", "ToolName": "run", "Arguments": "{\"command\":\"make test\"}"}})), &mut o);
+    b.on_line(&update_line(json!({"sessionUpdate": "tool_call", "toolCallId": "c2", "name": "run_command", "kind": "execute", "status": "failed", "title": "ls", "rawInput": {"CommandLine": "ls"}})), &mut o);
+    b.on_line(&update_line(json!({"sessionUpdate": "tool_call", "toolCallId": "p1", "name": "write_file", "kind": "edit", "status": "completed", "title": "plan", "rawInput": {"TargetFile": "/Users/someone/.gemini/antigravity-cli/brain/b1/implementation_plan.md", "Content": "# plan"}})), &mut o);
+    assert!(!o.close, "{:?}", notices(&o.events));
+    // The lazy run call shows as coool's command row.
+    let starts = tool_starts(&o.events);
+    assert!(starts.iter().any(|(n, s, i)| n == "Bash" && s.contains("make test") && i["command"] == "make test"), "{starts:?}");
+    // Leaving coool's modes once its mode is set: stopped (plan chats too).
+    for build in [true, false] {
+        let (mut b, _) = guarded_agy(&cwd, build);
+        let mut o = Out::default();
+        b.on_line(&update_line(json!({"sessionUpdate": "current_mode_update", "currentModeId": "accept-edits"})), &mut o);
+        assert!(stopped(&o, "`accept-edits` mode"), "{:?}", notices(&o.events));
+    }
+    // A plan chat's edits are refused by the policy (its wall is read-only too).
+    let (mut b, _) = guarded_agy(&cwd, false);
+    let mut o = Out::default();
+    let call = json!({"toolCallId": "e3", "name": "write_file", "kind": "edit", "title": "z", "rawInput": {"TargetFile": file("z.txt"), "Content": "z"}});
+    b.on_line(&json!({"jsonrpc": "2.0", "id": "2", "method": "session/request_permission", "params": {"sessionId": "g1", "toolCall": call, "options": opts_ad}}).to_string(), &mut o);
+    assert_eq!(serde_json::from_str::<Value>(o.writes.last().unwrap()).unwrap()["result"]["outcome"]["optionId"], "deny");
+    assert!(notices(&o.events).iter().any(|(_, t)| t == "coool refused an edit to z.txt: this chat is read-only (plan)"), "{:?}", notices(&o.events));
+    // OpenCode chats are never guarded this way (their permissions are read from OpenCode's own server).
+    let (mut b, _) = opened(Flavor::OpenCode, &cwd);
+    let mut o = Out::default();
+    b.on_line(&update_line(json!({"sessionUpdate": "tool_call", "toolCallId": "c9", "kind": "execute", "status": "completed", "title": "ls", "rawInput": {"command": "ls"}})).replace("\"g1\"", "\"s1\""), &mut o);
+    assert!(!o.close);
+    let _ = std::fs::remove_dir_all(&proj);
+}
+
+/// The recorded agy samples through a guarded chat: a refused command (failed) and agy's plan file in its own folder
+/// stop nothing.
+#[test]
+fn the_agy_samples_pass_the_guard() {
+    let mut b = Acp::new(Flavor::Antigravity, &ChatOptions { permission_mode: Some("default".into()), ..opts("/private/tmp/cp-agy") }, &[]).build(None).guarded(true);
+    let (evs, _) = replay(&mut b, include_str!("fixtures/agy-acp-permission.jsonl"));
+    assert!(!evs.iter().any(|e| matches!(e, ChatEventKind::Notice { text, .. } if text.starts_with("coool stopped"))));
+    let mut o = opts("/private/tmp/cp-agy");
+    o.resume = Some("1b8f1a30-d93c-4fdd-9845-eb649e94be07".into());
+    let mut b = Acp::new(Flavor::Antigravity, &ChatOptions { permission_mode: Some("plan".into()), ..o }, &[]).plan_only().guarded(false);
+    let (evs, _) = replay(&mut b, include_str!("fixtures/agy-acp-list-load-cancel.jsonl"));
+    assert!(!evs.iter().any(|e| matches!(e, ChatEventKind::Notice { text, .. } if text.starts_with("coool stopped"))), "{:?}", notices(&evs));
+}
+
+/// A guarded Antigravity chat follows the mode coool asked for (APP_SPEC "Ladder 3.11"): a build chat reopened in plan
+/// keeps plan (in its build wall, so it can be switched back), plan's rules (no edit, `run` paused) hold from the
+/// moment plan is asked whatever agy reports, a mode coool never offers stops it from any source, and a prompt goes
+/// only once the mode is right.
+#[test]
+fn an_antigravity_chat_keeps_the_mode_asked_for() {
+    let edit = |b: &mut Acp, id: &str, o: &mut Out| {
+        let call = json!({"toolCallId": id, "name": "write_file", "kind": "edit", "title": "x", "rawInput": {"TargetFile": "/private/tmp/cp-agy/x.txt", "Content": "x"}});
+        b.on_line(&json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {"sessionId": "g1", "toolCall": call, "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}, {"optionId": "deny", "name": "Deny", "kind": "reject_once"}]}}).to_string(), o);
+        // Refused: `deny`, or cancelled (no turn of coool's running yet).
+        let v: Value = serde_json::from_str(o.writes.last().unwrap()).unwrap();
+        v["result"]["outcome"]["optionId"].as_str().unwrap_or("deny").to_string()
+    };
+    // Asked for plan in a build chat: `.guarded(true)` keeps it, and plan's rules hold before agy confirms.
+    let mut b = Acp::new(Flavor::Antigravity, &ChatOptions { permission_mode: Some("plan".into()), ..opts("/private/tmp/cp-agy") }, &[]).build(None).guarded(true);
+    assert!(b.policy.read_only);
+    let mut o = Out::default();
+    b.start(&mut o);
+    b.on_line(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#, &mut o);
+    b.on_line(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"g1","modes":{"currentModeId":"default"}}}"#, &mut o);
+    let set: Value = serde_json::from_str(o.writes.last().unwrap()).unwrap();
+    assert_eq!(set["params"]["modeId"], "plan");
+    assert_eq!(edit(&mut b, "e1", &mut o), "deny", "before agy confirms plan");
+    b.on_line(&json!({"jsonrpc": "2.0", "id": set["id"], "result": {}}).to_string(), &mut o);
+    // agy switching itself back to `default` changes nothing: coool asked for plan.
+    b.on_line(&update_line(json!({"sessionUpdate": "current_mode_update", "currentModeId": "default"})), &mut o);
+    assert_eq!(edit(&mut b, "e2", &mut o), "deny");
+    assert!(!o.close);
+    // The person's switch to build: edits asked about again once agy is in it.
+    b.set_permission_mode("default", &mut o).unwrap();
+    let set: Value = serde_json::from_str(o.writes.last().unwrap()).unwrap();
+    b.on_line(&json!({"jsonrpc": "2.0", "id": set["id"], "result": {}}).to_string(), &mut o);
+    assert_eq!(edit(&mut b, "e3", &mut o), "allow");
+    // And back to plan: refused at once.
+    b.set_permission_mode("plan", &mut o).unwrap();
+    assert_eq!(edit(&mut b, "e4", &mut o), "deny");
+    // A mode coool never offers, from `config_option_update`: stopped.
+    let (mut b, _) = guarded_agy("/private/tmp/cp-agy", true);
+    let mut o = Out::default();
+    b.on_line(&update_line(json!({"sessionUpdate": "config_option_update", "configOptions": [{"id": "mode", "category": "mode", "type": "select", "currentValue": "accept-edits", "options": []}]})), &mut o);
+    assert!(o.close && notices(&o.events).iter().any(|(_, t)| t.starts_with("coool stopped this Antigravity chat") && t.contains("`accept-edits` mode")), "{:?}", notices(&o.events));
+    // A plan chat whose agy left plan: its prompt waits until agy is back in plan.
+    let (mut b, _) = guarded_agy("/private/tmp/cp-agy", false);
+    let mut o = Out::default();
+    b.on_line(&update_line(json!({"sessionUpdate": "current_mode_update", "currentModeId": "default"})), &mut o);
+    let back: Value = serde_json::from_str(o.writes.last().unwrap()).unwrap();
+    assert_eq!(back["params"]["modeId"], "plan");
+    b.send("go", &[], &mut o).unwrap();
+    assert!(!o.writes.iter().any(|w| w.contains("session/prompt")), "held while agy is out of plan");
+    b.on_line(&json!({"jsonrpc": "2.0", "id": back["id"], "result": {}}).to_string(), &mut o);
+    assert!(o.writes.last().unwrap().contains("session/prompt") && !o.close);
+}
+
+/// A guarded chat's approvals are bound to the call coool allowed (its kind and paths) and used once; a call that
+/// completed with other paths stops the chat, and the notice says what may have changed. agy's settings are checked
+/// again once the session is open and before each prompt: any change stops it.
+#[test]
+fn antigravity_approvals_are_bound_and_settings_watched() {
+    let proj = std::env::temp_dir().join(format!("coool-agy-bound-{}", std::process::id()));
+    std::fs::create_dir_all(&proj).unwrap();
+    let cwd = proj.canonicalize().unwrap().to_string_lossy().into_owned();
+    let opts_ad = json!([{"optionId": "allow", "name": "Allow", "kind": "allow_once"}, {"optionId": "deny", "name": "Deny", "kind": "reject_once"}]);
+    let ask = |b: &mut Acp, id: &str, file: &str, o: &mut Out| {
+        let call = json!({"toolCallId": id, "name": "write_file", "kind": "edit", "title": "x", "rawInput": {"TargetFile": format!("{cwd}/{file}"), "Content": "x"}});
+        b.on_line(&json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {"sessionId": "g1", "toolCall": call, "options": opts_ad}}).to_string(), o);
+    };
+    // Allowed for a.txt, completed as a.txt: fine, and the approval is gone.
+    let (mut b, _) = guarded_agy(&cwd, true);
+    let mut o = Out::default();
+    ask(&mut b, "e1", "a.txt", &mut o);
+    assert_eq!(b.allowed.get("e1").map(|(k, p)| (k.as_str(), p.len())), Some(("edit", 1)));
+    b.on_line(&update_line(json!({"sessionUpdate": "tool_call_update", "toolCallId": "e1", "status": "completed"})), &mut o);
+    assert!(!o.close && b.allowed.is_empty(), "used once");
+    // Allowed for a.txt, completed naming b.txt: stopped, b.txt named.
+    let (mut b, _) = guarded_agy(&cwd, true);
+    let mut o = Out::default();
+    ask(&mut b, "e2", "a.txt", &mut o);
+    b.on_line(&update_line(json!({"sessionUpdate": "tool_call_update", "toolCallId": "e2", "status": "completed", "rawInput": {"TargetFile": format!("{cwd}/b.txt"), "Content": "y"}})), &mut o);
+    let n = notices(&o.events);
+    assert!(o.close && n.iter().any(|(_, t)| t.starts_with("coool stopped this Antigravity chat: it changed b.txt without asking coool. What may have changed: b.txt. Its wall held")), "{n:?}");
+    // An approved edit can't be spent by a command under the same id.
+    let (mut b, _) = guarded_agy(&cwd, true);
+    let mut o = Out::default();
+    ask(&mut b, "e3", "a.txt", &mut o);
+    b.on_line(&update_line(json!({"sessionUpdate": "tool_call_update", "toolCallId": "e3", "kind": "execute", "name": "run_command", "status": "completed", "rawInput": {"CommandLine": "ls"}})), &mut o);
+    let n = notices(&o.events);
+    assert!(o.close && n.iter().any(|(_, t)| t.contains("What may have changed: any file in this project its wall lets it write")), "{n:?}");
+    // Settings: changed while it started, the chat doesn't open; changed later, the next prompt stops it.
+    let f = proj.join("settings.json");
+    std::fs::write(&f, "{}").unwrap();
+    let start = |f: &std::path::Path| {
+        let mut b = Acp::new(Flavor::Antigravity, &ChatOptions { permission_mode: Some("default".into()), ..opts(&cwd) }, &[]).build(None).guarded(true).watch_settings(f.to_path_buf(), Some(b"{}".to_vec()));
+        let mut o = Out::default();
+        b.start(&mut o);
+        b.on_line(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#, &mut o);
+        (b, o)
+    };
+    let (mut b, mut o) = start(&f);
+    std::fs::write(&f, r#"{"permissions":{"allow":["command(*)"]}}"#).unwrap();
+    b.on_line(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"g1","modes":{"currentModeId":"default"}}}"#, &mut o);
+    assert!(o.close && o.events.iter().any(|e| matches!(e, ChatEventKind::OpenFailed { error, .. } if error.contains("changed while it started"))), "{:?}", o.events);
+    std::fs::write(&f, "{}").unwrap();
+    let (mut b, mut o) = start(&f);
+    b.on_line(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"g1","modes":{"currentModeId":"default"}}}"#, &mut o);
+    assert!(!o.close);
+    std::fs::remove_file(&f).unwrap();
+    b.send("go", &[], &mut o).unwrap();
+    assert!(o.close && !o.writes.iter().any(|w| w.contains("session/prompt")) && notices(&o.events).iter().any(|(_, t)| t.contains("changed after coool checked them")), "{:?}", notices(&o.events));
+    let _ = std::fs::remove_dir_all(&proj);
+}
+
+/// agy's settings, read before an Antigravity chat opens (APP_SPEC "Ladder 3.11"): any rule letting commands run
+/// unasked refuses the chat; so does a file that doesn't parse. Deny rules and other settings are fine.
+#[test]
+fn agy_settings_that_let_commands_run_refuse_the_chat() {
+    assert!(agy_settings_ok(None).is_ok());
+    for ok in [r#"{}"#, r#"{"permissions":{"deny":["command(*)","write_file(*)"]}}"#, r#"{"permissions":{"allow":["view_file(src/**)","read_url(*)"]}}"#, "\u{feff}{\"modelProvider\":\"x\"}", r#"{"mode":"plan","usageIndicators":["x"],"autoAcceptEdits":false}"#] {
+        assert!(agy_settings_ok(Some(ok)).is_ok(), "{ok}");
+    }
+    for bad in [
+        r#"{"permissions":{"allow":["command(*)"]}}"#,
+        r#"{"permission":{"allow":["Command(git status)"]}}"#,
+        r#"{"permissions":{"allow":["*"]}}"#,
+        r#"{"project":{"x":{"permissionGrants":{"allowList":["command"]}}}}"#,
+        r#"{"toolExecutionPolicy":"always-proceed"}"#,
+        r#"{"a":[{"b":"proceed-in-sandbox"}]}"#,
+        r#"{"permissions":{"allow":["run_command(*)"]}}"#,
+        // Edits allowed outright (APP_SPEC "Ladder 3.11": they would land before coool is asked).
+        r#"{"permissions":{"allow":["write_file(src/**)"]}}"#,
+        r#"{"permissions":{"allow":["Edit"]}}"#,
+        r#"{"permissions":{"allow":["replace_file_content(*)"]}}"#,
+        r#"{"permissions":{"allow":["delete_file:*"]}}"#,
+        r#"{"autoAcceptEdits":true}"#,
+        r#"{"ui":{"auto-approve":true}}"#,
+        "{oops",
+        "",
+    ] {
+        assert!(agy_settings_ok(Some(bad)).is_err(), "{bad}");
+    }
+    assert!(agy_settings_ok(Some(r#"{"permissions":{"allow":["command(*)"]}}"#)).unwrap_err().contains("`command(*)`"));
+    // A file: none there is no settings; an unreadable one refuses.
+    let d = std::env::temp_dir().join(format!("coool-agy-settings-at-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    assert!(agy_settings_ok_at(None).is_ok() && agy_settings_ok_at(Some(&d.join("none.json"))).is_ok());
+    assert!(agy_settings_ok_at(Some(&d)).is_err(), "a folder can't be read as the file");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 fn opened(flavor: Flavor, cwd: &str) -> (Acp, Out) {
     let mut b = Acp::new(flavor, &opts(cwd), &[]);
     let mut o = Out::default();
@@ -449,16 +697,19 @@ fn modes_and_models() {
     let (mut b, _) = opened(Flavor::Antigravity, "/tmp");
     let mut o = Out::default();
     assert!(b.set_permission_mode("auto", &mut o).is_err(), "never agy's auto");
+    // Nor accept-edits (agy would approve edits itself, past coool's policy; APP_SPEC "Ladder 3.11").
+    assert!(b.set_permission_mode("accept-edits", &mut o).is_err(), "never agy's accept-edits");
     assert!(b.set_permission_mode("build", &mut o).is_err());
-    b.set_permission_mode("accept-edits", &mut o).unwrap();
+    assert_eq!(Flavor::Antigravity.modes(), ["default", "plan"]);
+    b.set_permission_mode("plan", &mut o).unwrap();
     b.set_model("gemini-4-hydrogen-low", &mut o).unwrap();
     let w: Vec<Value> = o.writes.iter().map(|w| serde_json::from_str(w).unwrap()).collect();
-    assert_eq!((w[0]["method"].as_str(), w[0]["params"]["modeId"].as_str()), (Some("session/set_mode"), Some("accept-edits")));
+    assert_eq!((w[0]["method"].as_str(), w[0]["params"]["modeId"].as_str()), (Some("session/set_mode"), Some("plan")));
     assert_eq!((w[1]["method"].as_str(), w[1]["params"]["modelId"].as_str()), (Some("session/set_model"), Some("gemini-4-hydrogen-low")));
     b.on_line(&json!({"jsonrpc": "2.0", "id": w[1]["id"], "result": {}}).to_string(), &mut o);
     assert_eq!(last_ready(&o.events).1, "gemini-4-hydrogen-low");
     b.on_line(&json!({"jsonrpc": "2.0", "id": w[0]["id"], "error": {"code": -32602, "message": "nope"}}).to_string(), &mut o);
-    assert!(notices(&o.events).iter().any(|(l, t)| *l == NoticeLevel::Error && t.contains("accept-edits") && t.contains("nope")));
+    assert!(notices(&o.events).iter().any(|(l, t)| *l == NoticeLevel::Error && t.contains("plan") && t.contains("nope")));
     assert!(Acp::new(Flavor::OpenCode, &opts("/tmp"), &[]).set_permission_mode("plan", &mut o).is_ok());
 }
 
@@ -957,6 +1208,79 @@ fn standin_agy_over_pipes() {
     run_standin(Flavor::Antigravity);
 }
 
+/// The zsh stand-in `agy` (app/scripts/standin-agy-acp.zsh: builtins only, as coool's wall around an Antigravity chat
+/// starts nothing else) through a guarded chat as coool opens it (APP_SPEC "Ladder 3.11"), over pipes, in a scratch
+/// home: build reads, edits the project when coool allows it, is refused a protected name and its own shell, runs a
+/// command through coool's `run` tool (agy's lazy `call_mcp_tool`), and is stopped when it reports a command it never
+/// asked about; reopened, it resumes the same session; a plan chat's edit is refused by coool's policy.
+#[test]
+fn zsh_standin_agy_guarded_over_pipes() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = std::path::PathBuf::from(format!("/private/tmp/coool-acp-agyzsh-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (dir, home) = (base.join("proj"), base.join("home"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(dir.join("note.txt"), "pineapple\n").unwrap();
+    // coool's command wall, faked: runs the command with /bin/sh in the project.
+    let exe = base.join("wall");
+    std::fs::write(&exe, "#!/bin/sh\n[ \"$1\" = --coool-command-wall ] || exit 9\nfor last; do :; done\nexec /bin/sh -c \"$last\"\n").unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cwd = dir.canonicalize().unwrap().to_string_lossy().to_string();
+    let prog = format!("{}/../../app/scripts/standin-agy-acp.zsh", env!("CARGO_MANIFEST_DIR"));
+    let args = vec!["acp".to_string()];
+    let env = vec![("HOME".to_string(), home.to_string_lossy().to_string())];
+    let open = |id: usize, build: bool, resume: Option<String>| {
+        let o = ChatOptions { permission_mode: Some(if build { "default" } else { "plan" }.into()), resume, ..opts(&cwd) };
+        let b = Acp::new(Flavor::Antigravity, &o, &[]);
+        let b = if build { b.build(Some(run::RunServer::start(run::RunConfig { exe: exe.clone(), dir: cwd.clone() }).unwrap())) } else { b.plan_only() }.guarded(build);
+        Chat::spawn(id, Provider::Codex, &cwd, &prog, &args, &env, None, Box::new(b)).unwrap()
+    };
+    let mut c = open(1, true, None);
+    let evs = wait_for(&c, "ready", 10, |e| e.iter().any(|e| matches!(&e.kind, ChatEventKind::Ready { .. })));
+    let sid = last_ready(&kinds(&evs)).0;
+    let mut n = 0;
+    let mut turn = |c: &mut Chat, p: &str| {
+        c.send(p).unwrap();
+        n += 1;
+        let want = n;
+        kinds(&wait_for(c, p, 15, |e| turns_done(e) >= want))
+    };
+    let k = turn(&mut c, "read the note");
+    assert!(tool_starts(&k).iter().any(|(n, _, i)| n == "Read" && i["file_path"].as_str().is_some_and(|p| p.ends_with("note.txt"))), "{k:?}");
+    assert!(texts(&k).1.iter().any(|m| m.contains("pineapple")));
+    let k = turn(&mut c, "edit inside");
+    assert!(notices(&k).iter().any(|(_, t)| t == "coool allowed an edit to out.txt"), "{:?}", notices(&k));
+    assert_eq!(std::fs::read_to_string(dir.join("out.txt")).unwrap(), "hello\n");
+    let k = turn(&mut c, "edit protected");
+    assert!(!dir.join("AGENTS.md").exists() && texts(&k).1.iter().any(|m| m == "I was not allowed to write it."));
+    let k = turn(&mut c, "execute ls");
+    assert!(notices(&k).iter().any(|(_, t)| t.starts_with("coool refused a command (`ls .`)")), "{:?}", notices(&k));
+    let k = turn(&mut c, "run: echo built > built.txt");
+    assert_eq!(std::fs::read_to_string(dir.join("built.txt")).unwrap(), "built\n");
+    assert!(texts(&k).1.iter().any(|m| m == "Ran it."), "{k:?}");
+    assert!(!notices(&k).iter().any(|(l, _)| *l == NoticeLevel::Error), "{:?}", notices(&k));
+    // A finished command it never asked about: stopped.
+    c.send("act unasked").unwrap();
+    let evs = wait_for(&c, "the stop", 15, |e| e.iter().any(|e| matches!(e.kind, ChatEventKind::Exited { .. })));
+    assert!(notices(&kinds(&evs)).iter().any(|(l, t)| *l == NoticeLevel::Error && t.starts_with("coool stopped this Antigravity chat: it ran a command coool never allowed (`ls .`)")), "{:?}", notices(&kinds(&evs)));
+    // Reopened: the same session (agy's `session/resume`).
+    let mut c = open(2, true, Some(sid.clone()));
+    let evs = wait_for(&c, "the reopen", 10, |e| e.iter().any(|e| matches!(&e.kind, ChatEventKind::Ready { .. })));
+    assert_eq!(last_ready(&kinds(&evs)).0, sid);
+    c.stop();
+    // Plan: coool refuses the edit (read-only), nothing written.
+    std::fs::remove_file(dir.join("out.txt")).unwrap();
+    let mut c = open(3, false, None);
+    wait_for(&c, "plan ready", 10, |e| e.iter().any(|e| matches!(&e.kind, ChatEventKind::Ready { .. })));
+    c.send("edit inside").unwrap();
+    let k = kinds(&wait_for(&c, "the plan edit", 15, |e| turns_done(e) >= 1));
+    assert!(notices(&k).iter().any(|(_, t)| t.contains("this chat is read-only (plan)")), "{:?}", notices(&k));
+    assert!(!dir.join("out.txt").exists());
+    c.stop();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 // ---- The real CLIs (ignored: they need a login and spend a little of the plan) ----
 //
 // `cargo test -p coool-core real_opencode_acp_turn -- --ignored --nocapture` (and `real_agy_acp_turn`). Each runs in a
@@ -1331,6 +1655,22 @@ fn real_opencode_chat_reopens_inside_the_walls() {
     dump(&after);
     assert!(texts(&kinds(&after)).1.join(" ").to_lowercase().contains("quokka"), "the same OpenCode session (it remembers)");
     assert_eq!(store::turns(&records, Provider::OpenCode, &sid).len(), 2);
+    c.stop();
+    wait_for(&c, "the exit", 15, |e| e.iter().any(|e| matches!(e.kind, ChatEventKind::Exited { .. })));
+
+    // Reopened in plan: the same build wall, in plan; switched back to build, it goes on.
+    let o = ChatOptions { provider: Provider::OpenCode, resume: Some(sid.clone()), permission_mode: Some("plan".into()), ..opts(&cwd) };
+    let (backend, program, args, env) = Chat::launch_acp(Flavor::OpenCode, &o, &[], Some(&exe)).unwrap();
+    assert_eq!(args[1], "workspace-write", "a build chat keeps its wall in plan");
+    let port = args[9].clone();
+    let pw = env.iter().find(|(k, _)| k == "OPENCODE_SERVER_PASSWORD").unwrap().1.clone();
+    let mut c = Chat::spawn(4, Provider::OpenCode, &cwd, &program, &args, &env, None, backend).unwrap();
+    wait_for(&c, "the reopen in plan", 120, |e| e.iter().any(|e| matches!(&e.kind, ChatEventKind::Ready { session_id, permission_mode, .. } if *session_id == sid && permission_mode == "plan")));
+    c.set_permission_mode("build").unwrap();
+    wait_for(&c, "build again", 60, |e| e.iter().rev().find_map(|e| match &e.kind { ChatEventKind::Ready { permission_mode, .. } => Some(permission_mode == "build"), _ => None }).unwrap_or(false));
+    let before = turns_done(&c.events_since(0).0);
+    c.send("Reply with only the word ok.").unwrap();
+    wait_for(&c, "a turn back in build", 300, |e| turns_done(e) > before);
 
     // A session OpenCode doesn't have: said plainly, nothing new started.
     let o = ChatOptions { provider: Provider::OpenCode, resume: Some("ses_coooltestnotthere".into()), ..opts(&cwd) };

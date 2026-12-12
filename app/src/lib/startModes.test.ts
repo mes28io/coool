@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { modeWords, OPENCODE_MODE_NOTE, PERMISSION_MODES, START_MODES, startMode, startProvider } from "./startModes.ts";
+import { AGY_MODE_NOTE, modeWords, OPENCODE_MODE_NOTE, PERMISSION_MODES, START_MODES, startMode, startProvider } from "./startModes.ts";
 
 const inst = (claude: boolean, codex: boolean) => ({ claude, codex, opencode: false, antigravity: false });
 const both = inst(true, true);
@@ -51,4 +51,15 @@ test("a new OpenCode chat starts in build only when build was chosen, else plan;
   assert.equal(startMode("claude", "acceptEdits"), "acceptEdits");
   assert.equal(startMode("codex", null), null);
   assert.equal(startMode("claude", undefined), undefined);
+});
+
+test("Antigravity offers plan and its default (build), never accept-edits or auto", () => {
+  assert.deepEqual(START_MODES.antigravity.map((m) => m.id), ["plan", "default"]);
+  assert.deepEqual(PERMISSION_MODES.antigravity.map((m) => m.id).sort(), ["default", "plan"]);
+  assert.equal(modeWords("antigravity", "default"), "Edit files and run commands inside coool's walls");
+  assert.match(AGY_MODE_NOTE.default, /without asking/);
+  for (const w of ["other folders", ".git", "secrets", "agent instruction files", "shell starts nothing", "internet"]) assert.ok(AGY_MODE_NOTE.default.includes(w), w);
+  assert.match(AGY_MODE_NOTE.plan, /read-only/);
+  assert.equal(startMode("antigravity", "default"), "default");
+  for (const m of ["accept-edits", "auto", "build", null, undefined]) assert.equal(startMode("antigravity", m), "plan", String(m));
 });
