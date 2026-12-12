@@ -847,20 +847,34 @@ fn decline_unattended(sh: &mut Shared, o: &mut Out) {
         return;
     }
     let mut extra = Out::default();
+    // A decline the backend refused is said as failed, and its request stays (waiting, as it is).
+    let mut failed = false;
     for e in std::mem::take(&mut o.events) {
         match &e {
-            ChatEventKind::PermissionRequest { request_id, summary, .. } => {
-                let _ = sh.backend.respond_permission(request_id, false, false, &mut extra);
-                o.events.push(ChatEventKind::notice(NoticeLevel::Warn, format!("coool declined a request ({summary}): a Ladder helper never asks the person; its walls decide.")));
-            }
+            ChatEventKind::PermissionRequest { request_id, summary, .. } => match sh.backend.respond_permission(request_id, false, false, &mut extra) {
+                Ok(()) => o.events.push(ChatEventKind::notice(NoticeLevel::Warn, format!("coool declined a request ({summary}): a Ladder helper never asks the person; its walls decide."))),
+                Err(err) => {
+                    failed = true;
+                    o.events.push(ChatEventKind::notice(NoticeLevel::Error, format!("coool couldn't decline a request ({summary}): {err}")));
+                    o.events.push(e);
+                }
+            },
             ChatEventKind::Question { request_id, questions } => {
-                let _ = sh.backend.respond_permission(request_id, false, false, &mut extra);
                 let q = questions.first().map(|q| crate::util::one_line(&q.question, 120)).unwrap_or_default();
-                o.events.push(ChatEventKind::notice(NoticeLevel::Warn, format!("coool declined a question (\"{q}\"): a Ladder helper never asks the person.")));
+                match sh.backend.respond_permission(request_id, false, false, &mut extra) {
+                    Ok(()) => o.events.push(ChatEventKind::notice(NoticeLevel::Warn, format!("coool declined a question (\"{q}\"): a Ladder helper never asks the person."))),
+                    Err(err) => {
+                        failed = true;
+                        o.events.push(ChatEventKind::notice(NoticeLevel::Error, format!("coool couldn't decline a question (\"{q}\"): {err}")));
+                        o.events.push(e);
+                    }
+                }
             }
-            ChatEventKind::State { state: ChatState::WaitingPermission } => {}
             _ => o.events.push(e),
         }
+    }
+    if !failed {
+        o.events.retain(|e| !matches!(e, ChatEventKind::State { state: ChatState::WaitingPermission }));
     }
     // The backend's own state after the answers (working again), and what it wrote.
     o.events.extend(extra.events);
@@ -2458,6 +2472,22 @@ mod tests {
                 assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::State { state } if *state != ChatState::WaitingPermission)), "it works on");
             }
         }
+    }
+
+    /// A decline the backend refuses is reported as failed (never as declined), and the request stays.
+    #[test]
+    fn a_failed_decline_is_reported_as_failed() {
+        let opts = ChatOptions { provider: Provider::OpenCode, cwd: "/tmp".into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: None, fork: None, safe_commands: None };
+        let mut sh = judged(Box::new(acp::Acp::new(acp::Flavor::OpenCode, &opts, &[])), "/tmp", false);
+        sh.unattended = true;
+        let mut o = Out::default();
+        // A question the backend has no record of: its decline fails.
+        o.events.push(ChatEventKind::Question { request_id: "gone".into(), questions: vec![Question { id: "0".into(), header: String::new(), question: "Which colour?".into(), options: Vec::new(), multi_select: false, allow_other: true, secret: false }] });
+        o.events.push(ChatEventKind::State { state: ChatState::WaitingPermission });
+        decline_unattended(&mut sh, &mut o);
+        assert!(!o.events.iter().any(|e| matches!(e, ChatEventKind::Notice { text, .. } if text.contains("coool declined"))), "{:?}", o.events);
+        assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::Notice { level: NoticeLevel::Error, text, .. } if text.contains("couldn't decline"))), "{:?}", o.events);
+        assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::Question { .. })), "the question stays");
     }
 
     fn judge_dir(tag: &str) -> std::path::PathBuf {

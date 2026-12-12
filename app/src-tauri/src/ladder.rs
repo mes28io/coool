@@ -1570,7 +1570,10 @@ fn spawn(core: &Arc<Core>, chat: usize, a: &Value) -> Result<Value, String> {
     };
     let title = a["title"].as_str().map(str::to_string).unwrap_or_else(|| brief.lines().next().unwrap_or("").chars().take(60).collect());
     let worktree = if a["worktree"].as_bool() == Some(true) { Some(make_worktree(st, &launched.cwd, chat, n).map_err(|e| e.to_string())?) } else { None };
-    let cwd = worktree.as_ref().map(|w| w.0.clone()).unwrap_or_else(|| launched.cwd.clone());
+    let cwd = match &worktree {
+        Some(w) => helper_cwd(&launched.cwd, w)?,
+        None => launched.cwd.clone(),
+    };
     let ladder = child_ladder(&launched, &plan, chat);
     let opts = ChatOptions { provider: plan.provider, cwd, resume: None, model: Some(plan.model.clone()), permission_mode: Some(plan.permission_mode.clone()), ladder: Some(ladder), context: launched.context.clone(), account: launched_account(core, chat), fork: None, safe_commands: None };
     let app = st.app.get().ok_or("coool-ladder: not ready")?;
@@ -1660,13 +1663,22 @@ fn spawn_opencode_chat(core: &Arc<Core>, chat: usize, cli: LaneCli, a: &Value) -
     let title = req.title.clone().unwrap_or_else(|| req.brief.lines().next().unwrap_or("").chars().take(60).collect());
     // Its wall is the lane wall, which refuses coool's data folder: the worktree goes where lane helpers' go.
     let worktree = if req.worktree { Some(make_worktree_in(&lanehelper::lane_worktrees()?, &launched.cwd, chat, n, WORKTREE_LIMIT).map_err(|e| e.to_string())?) } else { None };
-    let cwd = worktree.as_ref().map(|w| w.0.clone()).unwrap_or_else(|| launched.cwd.clone());
+    let cwd = match &worktree {
+        Some(w) => helper_cwd(&launched.cwd, w)?,
+        None => launched.cwd.clone(),
+    };
     let opts = lanehelper::chat_options(&plan, &cwd);
     let app = st.app.get().ok_or("coool-ladder: not ready")?;
     let id = crate::start_chat_with(app, core, opts)?;
     // Nobody answers it: its questions are declined where its CLI runs, the moment they come (before its brief goes;
     // `poll` still declines any a host from before this call let through).
-    let _ = core.with_chat(id, |c| c.set_unattended(true));
+    // Fails closed: a helper that can't be made unattended (an older chat host, say) is stopped and gets no brief.
+    unattended_or_stop(core.with_chat(id, |c| c.set_unattended(true)), || {
+        let _ = core.with_chat(id, |c| {
+            c.stop();
+            Ok(())
+        });
+    })?;
     st.helpers.lock().unwrap().insert(id, Helper { parent: chat, depth: plan.depth, provider: Provider::OpenCode, model: plan.model.clone(), title, worktree: worktree.clone(), started: Instant::now(), seq: 0, sent: false, last_text: String::new(), done: None, collected: false, cwd, asking: Vec::new(), reported: Vec::new() });
     drop(slot);
     let has_setup = brief_after_setup(core, id, worktree.as_ref(), req.brief.clone())?;
@@ -1683,6 +1695,15 @@ fn spawn_opencode_chat(core: &Arc<Core>, chat: usize, cli: LaneCli, a: &Value) -
         "setup": has_setup.then_some("the project's coool.json setup runs in the worktree first; the brief follows it"),
         "next": "collect its result with `wait`; it never asks the person (its walls decide)",
     }))
+}
+
+/// An OpenCode chat helper's `set_unattended(true)` result: on failure the helper is stopped (`stop`) and the spawn
+/// fails, so no brief is sent to a chat whose questions could reach the person.
+fn unattended_or_stop<E: std::fmt::Display>(set: Result<(), E>, stop: impl FnOnce()) -> Result<(), String> {
+    set.map_err(|e| {
+        stop();
+        format!("spawn: coool couldn't make the OpenCode helper decline its own questions ({e}), so it stopped it and sent no brief")
+    })
 }
 
 /// Sends a helper its brief once its worktree's setup is done (a helper stopped meanwhile gets nothing).
@@ -1802,6 +1823,30 @@ fn make_worktree_in(base: &Path, cwd: &str, chat: usize, n: usize, limit: Durati
     }
 }
 
+/// The folder a helper in the new worktree `wt` (its path and branch) works in: the lead's own folder `lead` at the
+/// same place inside the worktree (`git rev-parse --show-prefix`), canonical, never the repository's root when the
+/// lead works in a subfolder (that would widen its reach to the whole repository). When that folder can't be found
+/// in the worktree (not committed, say) the worktree and its branch are removed and the spawn fails.
+pub(super) fn helper_cwd(lead: &str, wt: &(String, String)) -> Result<String, String> {
+    let git = || {
+        let mut c = Command::new("git");
+        c.args(coool_core::gitcfg::NO_AUTO_MAINTENANCE);
+        c
+    };
+    let found = (|| {
+        let prefix = run(git().args(["-C", lead, "rev-parse", "--show-prefix"]), Duration::from_secs(10))?;
+        let prefix = prefix.trim_end_matches(['\n', '\r']);
+        let root = Path::new(&wt.0).canonicalize().ok()?;
+        let sub = root.join(prefix).canonicalize().ok()?;
+        (sub.starts_with(&root) && sub.is_dir()).then(|| sub.to_string_lossy().into_owned())
+    })();
+    found.ok_or_else(|| {
+        let _ = run(git().args(["-C", lead, "worktree", "remove", "--force", &wt.0]), Duration::from_secs(10));
+        let _ = run(git().args(["-C", lead, "branch", "-D", &wt.1]), Duration::from_secs(10));
+        "spawn: the lead's folder isn't in the new worktree (is it committed?); spawn without `worktree`, or from the repository's root".to_string()
+    })
+}
+
 /// Runs `cmd` in a process group of its own: (exited 0, stderr). Err(None): still running after `limit`, so the
 /// whole group was killed; Err(Some(why)): it couldn't start.
 fn run_group(cmd: &mut Command, limit: Duration) -> Result<(bool, String), Option<String>> {
@@ -1871,7 +1916,9 @@ fn poll(core: &Core) {
         drop(hs);
         // An OpenCode helper's request is declined at once (best effort: one already answered is gone).
         for rid in declines {
-            let _ = core.with_chat(id, |c| c.respond_permission(&rid, false, false));
+            if let Err(e) = core.with_chat(id, |c| c.respond_permission(&rid, false, false)) {
+                eprintln!("coool-ladder: helper {id}: couldn't decline request {rid}: {e}");
+            }
         }
     }
 }
@@ -2052,6 +2099,50 @@ mod tests {
     use super::*;
     use coool_core::usage_sched::BASE_MS;
     use coool_core::ladder::{Role, Tier};
+
+    /// A worktree helper works in the lead's own subfolder inside the new worktree, never the repository's root;
+    /// a subfolder the worktree lacks fails the spawn and leaves no worktree or branch behind.
+    #[test]
+    fn a_worktree_helper_keeps_the_leads_subfolder() {
+        let base = PathBuf::from(format!("/private/tmp/coool-helper-cwd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        for d in ["apps/one", "apps/two/confidential"] {
+            std::fs::create_dir_all(repo.join(d)).unwrap();
+            std::fs::write(repo.join(d).join("f.txt"), "x").unwrap();
+        }
+        std::fs::create_dir_all(repo.join("scratch")).unwrap();
+        let g = |args: &[&str]| assert!(Command::new("git").args(coool_core::gitcfg::NO_AUTO_MAINTENANCE).arg("-C").arg(&repo).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap().status.success(), "git {args:?}");
+        g(&["init", "-q"]);
+        g(&["add", "apps"]);
+        g(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]);
+        let lead = repo.join("apps/one").to_string_lossy().into_owned();
+        let wt = make_worktree_in(&base.join("wts"), &lead, 1, 1, WORKTREE_LIMIT).unwrap();
+        let cwd = helper_cwd(&lead, &wt).unwrap();
+        assert_eq!(PathBuf::from(&cwd), Path::new(&wt.0).canonicalize().unwrap().join("apps/one"));
+        assert!(PathBuf::from(&cwd).join("f.txt").exists());
+        // From the root, the root.
+        let root_cwd = helper_cwd(&repo.to_string_lossy(), &wt).unwrap();
+        assert_eq!(PathBuf::from(root_cwd), Path::new(&wt.0).canonicalize().unwrap());
+        // An uncommitted subfolder: refused, and the worktree and branch are gone.
+        let lead2 = repo.join("scratch").to_string_lossy().into_owned();
+        let wt2 = make_worktree_in(&base.join("wts"), &lead2, 1, 2, WORKTREE_LIMIT).unwrap();
+        assert!(helper_cwd(&lead2, &wt2).unwrap_err().contains("isn't in the new worktree"));
+        assert!(!Path::new(&wt2.0).exists());
+        let branches = Command::new("git").arg("-C").arg(&repo).args(["branch", "--list", &wt2.1]).output().unwrap();
+        assert!(String::from_utf8_lossy(&branches.stdout).trim().is_empty());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A helper that can't be made unattended is stopped and the spawn fails (no brief); one that can goes on.
+    #[test]
+    fn a_helper_not_made_unattended_is_stopped() {
+        let mut stopped = false;
+        let e = unattended_or_stop(Err("unknown call Unattended"), || stopped = true).unwrap_err();
+        assert!(stopped && e.contains("sent no brief") && e.contains("unknown call Unattended"), "{e}");
+        let mut stopped = false;
+        assert!(unattended_or_stop(Ok::<(), String>(()), || stopped = true).is_ok() && !stopped);
+    }
 
     fn helper(parent: usize) -> Helper {
         Helper { parent, depth: 1, provider: Provider::Claude, model: "haiku".into(), title: "t".into(), worktree: None, started: Instant::now(), seq: 0, sent: true, last_text: String::new(), done: None, collected: false, cwd: "/p".into(), asking: Vec::new(), reported: Vec::new() }
