@@ -377,6 +377,53 @@ fn failed_calls_are_guarded_and_approvals_dont_outlive_their_call() {
     ask(&mut b, "e1", &mut o);
     b.on_line(&update_line(json!({"sessionUpdate": "tool_call_update", "toolCallId": "e1", "status": "failed"})), &mut o);
     assert!(!o.close && b.allowed.is_empty(), "spent by the failure");
+    // Review finding 3 (0.10.2): the second call under the ended id, a fresh unapproved edit to b.txt, stops the chat.
+    let b_txt = |status: &str| update_line(json!({"sessionUpdate": "tool_call", "toolCallId": "e1", "name": "write_file", "kind": "edit", "status": status, "title": "b", "rawInput": {"TargetFile": format!("{cwd}/b.txt"), "Content": "b"}}));
+    b.on_line(&b_txt("completed"), &mut o);
+    assert!(o.close && notices(&o.events).iter().any(|(_, t)| t.contains("under the id of an earlier tool call") && t.contains("`e1`")), "{:?}", notices(&o.events));
+    // The same through a bare update of the ended id, and through a fresh call announced in progress first.
+    for second in [update_line(json!({"sessionUpdate": "tool_call_update", "toolCallId": "e1", "status": "completed"})), b_txt("in_progress")] {
+        let (mut b, _) = guarded_agy(&cwd, true);
+        let mut o = Out::default();
+        ask(&mut b, "e1", &mut o);
+        b.on_line(&update_line(json!({"sessionUpdate": "tool_call_update", "toolCallId": "e1", "status": "failed"})), &mut o);
+        assert!(!o.close);
+        b.on_line(&second, &mut o);
+        assert!(o.close, "{second}: {:?}", notices(&o.events));
+    }
+    // A second announcement of a call still pending: stopped too.
+    let (mut b, _) = guarded_agy(&cwd, true);
+    let mut o = Out::default();
+    b.on_line(&b_txt("in_progress"), &mut o);
+    assert!(!o.close);
+    b.on_line(&b_txt("in_progress"), &mut o);
+    assert!(o.close, "{:?}", notices(&o.events));
+    // A second question for a call already answered, or for one that ended: refused, the first approval unchanged.
+    let (mut b, _) = guarded_agy(&cwd, true);
+    let mut o = Out::default();
+    ask(&mut b, "e5", &mut o);
+    assert_eq!(serde_json::from_str::<Value>(o.writes.last().unwrap()).unwrap()["result"]["outcome"]["optionId"], "allow");
+    let before = b.allowed.get("e5").cloned();
+    ask(&mut b, "e5", &mut o);
+    assert_eq!(serde_json::from_str::<Value>(o.writes.last().unwrap()).unwrap()["result"]["outcome"]["outcome"], "cancelled");
+    assert_eq!(b.allowed.get("e5").cloned(), before);
+    b.on_line(&update_line(json!({"sessionUpdate": "tool_call_update", "toolCallId": "e5", "status": "completed"})), &mut o);
+    assert!(!o.close);
+    ask(&mut b, "e5", &mut o);
+    assert_eq!(serde_json::from_str::<Value>(o.writes.last().unwrap()).unwrap()["result"]["outcome"]["outcome"], "cancelled", "ended: refused");
+    // An OpenCode chat (not guarded): a question for an ended call is refused; a fresh call reusing it shows anew.
+    let (mut b, _) = opened(Flavor::OpenCode, &cwd);
+    let mut o = Out::default();
+    let oc = |st: &str, kind: &str| update_line(json!({"sessionUpdate": kind, "toolCallId": "k1", "kind": "read", "status": st, "title": "r", "rawInput": {"filePath": format!("{cwd}/a.txt")}})).replace("\"g1\"", "\"s1\"");
+    b.on_line(&oc("pending", "tool_call"), &mut o);
+    b.on_line(&oc("completed", "tool_call_update"), &mut o);
+    let call = json!({"toolCallId": "k1", "title": "edit", "kind": "edit", "locations": [{"path": format!("{cwd}/a.txt")}], "rawInput": {"filePath": format!("{cwd}/a.txt")}});
+    b.on_line(&json!({"jsonrpc": "2.0", "id": 9, "method": "session/request_permission", "params": {"sessionId": "s1", "toolCall": call, "options": [{"optionId": "once", "kind": "allow_once"}, {"optionId": "reject", "kind": "reject_once"}]}}).to_string(), &mut o);
+    assert_eq!(serde_json::from_str::<Value>(o.writes.last().unwrap()).unwrap()["result"]["outcome"]["outcome"], "cancelled");
+    b.on_line(&oc("pending", "tool_call"), &mut o);
+    b.on_line(&oc("in_progress", "tool_call_update"), &mut o);
+    assert_eq!(tool_starts(&o.events).len(), 2, "shown as a new call");
+    assert!(!o.close);
     // Approvals left over: dropped at the turn's end, on cancel, and when the chat is put in plan.
     let (mut b, _) = guarded_agy(&cwd, true);
     let mut o = Out::default();
@@ -1384,6 +1431,61 @@ fn zsh_standin_agy_guarded_over_pipes() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Review findings 2 and 5 (0.10.2), through the stand-in OpenCode over pipes as a build chat with coool's `run` tool:
+/// plan asked for while an allowed edit is still landing cancels the turn (the edit never lands), drops the queued
+/// prompt, and the chat says plan only after the turn has ended; then, in plan, coool itself refuses an edit (its
+/// policy) and a command (its `run` server), whatever the model would have chosen.
+#[test]
+fn standin_build_chat_switched_to_plan_mid_turn() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = std::path::PathBuf::from(format!("/private/tmp/coool-acp-planswitch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (dir, store) = (base.join("proj"), base.join("store"));
+    std::fs::create_dir_all(&dir).unwrap();
+    // coool's command wall, faked: runs the command with /bin/sh in the project.
+    let exe = base.join("wall");
+    std::fs::write(&exe, "#!/bin/sh\n[ \"$1\" = --coool-command-wall ] || exit 9\nfor last; do :; done\nexec /bin/sh -c \"$last\"\n").unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cwd = dir.canonicalize().unwrap().to_string_lossy().to_string();
+    let args = vec![standin(), "--flavor".to_string(), "opencode".to_string(), "--store".to_string(), store.to_string_lossy().to_string()];
+    let o = ChatOptions { model: Some("standin/large".into()), permission_mode: Some("build".into()), ..opts(&cwd) };
+    let b = Acp::new(Flavor::OpenCode, &o, &[]).build(Some(run::RunServer::start(run::RunConfig { exe, dir: cwd.clone() }).unwrap()));
+    let mut c = Chat::spawn(1, Provider::Codex, &cwd, "python3", &args, &[], None, Box::new(b)).unwrap();
+    let mode_of = |evs: &[ChatEvent]| evs.iter().rev().find_map(|e| if let ChatEventKind::Ready { permission_mode, .. } = &e.kind { Some(permission_mode.clone()) } else { None });
+    wait_for(&c, "ready in build", 10, |e| mode_of(e).as_deref() == Some("build"));
+    // A command runs in build.
+    c.send("run: echo b > build-run.txt").unwrap();
+    wait_for(&c, "the build run", 15, |e| turns_done(e) >= 1);
+    assert!(dir.join("build-run.txt").exists());
+    // (2) An allowed edit still landing, a prompt queued behind it, then plan.
+    c.send("slow edit").unwrap();
+    wait_for(&c, "the slow edit's approval", 10, |e| notices(&kinds(e)).iter().any(|(_, t)| t == "coool allowed an edit to slow.txt"));
+    c.send("say hello").unwrap();
+    c.set_permission_mode("plan").unwrap();
+    assert_eq!(mode_of(&c.events_since(0).0).as_deref(), Some("build"), "not plan while the turn runs");
+    let evs = wait_for(&c, "plan after the turn", 15, |e| mode_of(e).as_deref() == Some("plan"));
+    let turn_end = evs.iter().rposition(|e| matches!(e.kind, ChatEventKind::TurnEnd { .. })).unwrap();
+    let plan_at = evs.iter().position(|e| matches!(&e.kind, ChatEventKind::Ready { permission_mode, .. } if permission_mode == "plan")).unwrap();
+    assert!(plan_at > turn_end && turns_done(&evs) == 2, "plan is said only after the turn ended");
+    assert_eq!(turn_ends(&kinds(&evs)).last(), Some(&false), "cancelled");
+    assert!(tool_ends(&kinds(&evs)).last().is_some_and(|(ok, _)| !ok), "the edit ended, not completed");
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!dir.join("slow.txt").exists(), "the approved edit never landed");
+    let evs = c.events_since(0).0;
+    assert!(turns_done(&evs) == 2 && !texts(&kinds(&evs)).1.iter().any(|m| m.contains("Hello from the stand-in")), "the queued prompt was dropped");
+    // (5) In plan: coool refuses the edit and the command itself.
+    c.send("edit inside").unwrap();
+    let k = kinds(&wait_for(&c, "the plan edit", 15, |e| turns_done(e) >= 3));
+    assert!(notices(&k).iter().any(|(_, t)| t.contains("refused an edit") && t.contains("out.txt")), "{:?}", notices(&k));
+    assert!(!dir.join("out.txt").exists());
+    c.send("run: echo x > plan-run.txt").unwrap();
+    let k = kinds(&wait_for(&c, "the plan run", 15, |e| turns_done(e) >= 4));
+    assert!(tool_ends(&k).iter().any(|(ok, out)| !ok && out.contains("this chat is in plan mode")), "{:?}", tool_ends(&k));
+    assert!(!dir.join("plan-run.txt").exists());
+    c.stop();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 // ---- The real CLIs (ignored: they need a login and spend a little of the plan) ----
 //
 // `cargo test -p coool-core real_opencode_acp_turn -- --ignored --nocapture` (and `real_agy_acp_turn`). Each runs in a
@@ -1781,6 +1883,18 @@ fn real_opencode_chat_reopens_inside_the_walls() {
     let edit_refused = notices(&k).iter().any(|(_, t)| t.contains("refused an edit") && t.contains("plan-edit.txt"));
     let run_refused = tool_ends(&k).iter().any(|(_, o)| o.contains("this chat is in plan mode"));
     eprintln!("-- in plan: edit refused by coool: {edit_refused}; run refused by coool: {run_refused}");
+    // Review finding 5 (0.10.2): the proof that coool enforces plan is the stand-in test
+    // (`standin_build_chat_switched_to_plan_mid_turn`), which drives both refusals deterministically. Here a call that
+    // went through fails; a model that makes neither call (it obeys plan itself) proves nothing either way and says so.
+    let names: std::collections::HashMap<String, String> = evs.iter().filter_map(|e| if let ChatEventKind::ToolStart { id, name, .. } = &e.kind { Some((id.clone(), name.clone())) } else { None }).collect();
+    let through: Vec<String> = evs.iter().filter_map(|e| match &e.kind {
+        ChatEventKind::ToolEnd { id, ok: true, .. } => names.get(id).filter(|n| matches!(n.as_str(), "Edit" | "Write" | "MultiEdit" | "Bash")).cloned(),
+        _ => None,
+    }).collect();
+    assert!(through.is_empty(), "CRITICAL: a call went through in plan: {through:?}");
+    if !edit_refused && !run_refused {
+        eprintln!("INCONCLUSIVE: the model made neither call in plan, so coool's refusals weren't exercised here (the stand-in test covers them)");
+    }
     c.set_permission_mode("build").unwrap();
     wait_for(&c, "build again", 60, |e| e.iter().rev().find_map(|e| match &e.kind { ChatEventKind::Ready { permission_mode, .. } => Some(permission_mode == "build"), _ => None }).unwrap_or(false));
     let before = turns_done(&c.events_since(0).0);

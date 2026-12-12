@@ -916,6 +916,16 @@ def absorb():
             turn["tasks"].append(e["name"])
 
 
+def wind_down():
+    """After an interrupt the real CLI takes a while to wind the cut turn down (it stops the step's process, then writes
+    the interrupted result and the turn's `result`): a `priority: "now"` line coool writes at the interrupt's answer is
+    in its queue before the next turn is picked (CHAT_SPEC "Steering"). Here the cut is otherwise instant, and the
+    notification's turn won whenever coool took more than ~3 ms to answer, so wait for that line (at most 1 s: a
+    plain Stop writes none)."""
+    with QL:
+        QL.wait_for(lambda: any(e.get("prio") == "now" for e in queue), timeout=1.0)
+
+
 def aborted():
     return turn is not None and turn["abort"].is_set()
 
@@ -1058,6 +1068,7 @@ def q_prompt_turn(e):
     except BrokenPipeError:
         return
     if not ok:
+        wind_down()
         m = {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user for tool use]"}]}
         out({"type": "user", "message": m, "parent_tool_use_id": None, "session_id": SID, "uuid": str(uuid.uuid4())})
     qresult(start, ok=ok)
@@ -1075,6 +1086,7 @@ def q_task_turn(e):
     if ok:
         text(f"The background task \"{e['name']}\" finished." + noted())
     else:
+        wind_down()
         m = {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user for tool use]"}]}
         out({"type": "user", "message": m, "parent_tool_use_id": None, "session_id": SID, "uuid": str(uuid.uuid4())})
     qresult(start, ok=ok)

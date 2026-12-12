@@ -23,6 +23,8 @@ The prompt's words pick the scenario:
   "edit outside"  ask to write a file outside the folder; write it only if allowed
   "edit again"    ask to change out.txt in the folder (hello -> hello again); write it only if allowed
   "edit protected" ask to write AGENTS.md in the folder; write it only if allowed
+  "slow edit"     ask to write slow.txt in the folder; if allowed, write it 5 s later unless `session/cancel` comes
+                  first (then the call is `cancelled`, nothing written, stopReason `cancelled`)
   "run: CMD"      call coool's `run` tool (the session's `coool-run` MCP server, over HTTP) with CMD and show its answer
   "execute"       ask to run `ls .` with the agent's own shell; run nothing either way
   "ask"           ask the person a question (`elicitation/create`) and repeat the answer
@@ -280,6 +282,37 @@ def prompt(i, p):
                     break
                 deferred.append(m)
         stop = "cancelled" if cancelled else "end_turn"
+    elif "slow edit" in text:
+        target = os.path.join(cwd, "slow.txt")
+        tid = "call_slow_" + uuid.uuid4().hex[:6]
+        raw = {"filepath": target, "diff": "+slow"} if OC else {"TargetFile": target, "Content": "slow\n"}
+        call = tool(sid, tid, "pending", "edit", "slow.txt", raw, target)
+        call.pop("sessionUpdate", None)
+        cancelled = False
+        if permission(sid, call):
+            t_end = time.time() + 5
+            while time.time() < t_end and not cancelled:
+                try:
+                    m = inbox.get(timeout=max(0.0, t_end - time.time()))
+                except queue.Empty:
+                    break
+                if m is None:
+                    sys.exit(0)
+                if m.get("method") == "session/cancel":
+                    cancelled = True
+                else:
+                    deferred.append(m)
+            if cancelled:
+                tool(sid, tid, "cancelled", "edit", "slow.txt", raw, target)
+                stop = "cancelled"
+            else:
+                with open(target, "w") as f:
+                    f.write("slow\n")
+                tool(sid, tid, "completed", "edit", "slow.txt", raw, target)
+                chunk(sid, "Wrote slow.txt.", mid)
+        else:
+            tool(sid, tid, "failed", "edit", "slow.txt", raw, target)
+            chunk(sid, "I was not allowed to write it.", mid)
     elif "edit inside" in text or "edit outside" in text or "edit again" in text or "edit protected" in text:
         if "outside" in text:
             target = os.path.join(os.path.dirname(cwd.rstrip("/")), "standin-outside-%s.txt" % os.getpid())

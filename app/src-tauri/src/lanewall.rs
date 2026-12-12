@@ -1614,7 +1614,12 @@ pub fn project_guards(dir: &str) -> Result<Guards, String> {
 /// managers' caches in its temp folder in the project ([`CommandPlan::work`]; their folders in the home folder are
 /// read-only to it).
 pub fn command_env(parent: impl Iterator<Item = (OsString, OsString)>, p: &CommandPlan) -> Vec<(OsString, OsString)> {
-    let mut env: Vec<(OsString, OsString)> = lane_env(parent, &p.spec).into_iter().filter(|(k, _)| k != "TMPDIR").collect();
+    let parent: Vec<(OsString, OsString)> = parent.collect();
+    // The command's marker (coool's `run` tool, crates/core/src/chat/acp/run.rs `MARK_VAR`): passed through when it has
+    // its shape (two runs of 16 hex digits), so coool can find what the command leaves running outside its group.
+    let mark = parent.iter().find(|(k, v)| k == coool_core::lanes::RUN_MARK_VAR && run_mark(&v.to_string_lossy())).cloned();
+    let mut env: Vec<(OsString, OsString)> = lane_env(parent.into_iter(), &p.spec).into_iter().filter(|(k, _)| k != "TMPDIR").collect();
+    env.extend(mark);
     let work = p.work.to_string_lossy();
     env.push(("TMPDIR".into(), format!("{work}/").into()));
     for (k, v) in [("GIT_TERMINAL_PROMPT", "0"), ("PAGER", "cat"), ("GIT_PAGER", "cat"), ("CI", "1")] {
@@ -1624,6 +1629,12 @@ pub fn command_env(parent: impl Iterator<Item = (OsString, OsString)>, p: &Comma
         env.push((k.into(), format!("{work}/cache/{sub}").into()));
     }
     env
+}
+
+/// A `run` command's marker: `<16 hex>-<16 hex>`.
+fn run_mark(v: &str) -> bool {
+    let hex = |s: &str| s.len() == 16 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    v.split_once('-').is_some_and(|(a, b)| hex(a) && hex(b))
 }
 
 /// How long a command's temp folder may be left behind (a command killed with its wrapper) before the next command
@@ -4278,6 +4289,10 @@ r opencode-login "$H/.local/share/opencode/auth.json"
         assert_eq!(get("GIT_TERMINAL_PROMPT").as_deref(), Some("0"));
         let work = format!("{}/.coool-tmp/", p.cwd.display());
         assert!(get("TMPDIR").unwrap().starts_with(&work) && get("npm_config_cache").unwrap().starts_with(&work), "the temp folder and caches are in the project");
+        // A `run` command's marker passes through when it has its shape; anything else under that name is dropped.
+        let mark = |v: &str| command_env([(coool_core::lanes::RUN_MARK_VAR, v)].iter().map(|(k, v)| (OsString::from(k), OsString::from(v))), &p).into_iter().find(|(k, _)| k == coool_core::lanes::RUN_MARK_VAR).map(|(_, v)| v.to_string_lossy().into_owned());
+        assert_eq!(mark("0123456789abcdef-fedcba9876543210").as_deref(), Some("0123456789abcdef-fedcba9876543210"));
+        assert_eq!(mark("x; rm -rf /"), None);
     }
 
     /// The real command wall around a command that tries what a prompt-injected agent might, on a made-up home folder:
