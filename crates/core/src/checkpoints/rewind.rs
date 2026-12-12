@@ -275,6 +275,9 @@ pub struct Held {
     /// What every repository in the folder keeps (its hooks folder and the way there) and the nested `.git`s git
     /// couldn't answer for: the walls' own enumeration ([`crate::chat::walls::repo_keeps`]).
     keep: Vec<std::path::PathBuf>,
+    /// Why no file may be rewound here: where every repository in the folder takes its hooks from isn't known
+    /// ([`crate::chat::walls::RepoKeeps::unknown`]), as the walls refuse to write it. None: a rewind may run.
+    refused: Option<String>,
 }
 
 impl Held {
@@ -283,7 +286,13 @@ impl Held {
         let k = crate::chat::walls::repo_keeps(root);
         let mut keep = k.keep;
         keep.extend(k.sealed);
-        Held { policy: crate::chat::acp::policy::Policy::new(&root.to_string_lossy(), &[]), keep }
+        let refused = k.unknown.map(|w| format!("coool can't tell where every git repository in this folder takes its hooks from ({w}), so it rewinds no file here (as this chat's walls change none)"));
+        Held { policy: crate::chat::acp::policy::Policy::new(&root.to_string_lossy(), &[]), keep, refused }
+    }
+
+    /// Why this folder's files can't be rewound at all, if so.
+    pub fn refusal(&self) -> Option<&str> {
+        self.refused.as_deref()
     }
 
     /// Why `git_path` (from the repository's top) is held, or None.
@@ -307,6 +316,9 @@ pub fn plan(repo: &Repo, then: &str, now_tree: &str, later: &[&str], outside: &[
 /// turn's start; the last snapshot and now). `held`: an ACP chat's protected paths ([`Held`]), each left (`held`).
 /// Reads stored objects and attributes only: no program of the repository's runs.
 pub fn plan_held(repo: &Repo, then: &str, now_tree: &str, later: &[&str], outside: &[(&str, &str)], held: Option<&Held>) -> Result<Vec<PlanFile>, GitErr> {
+    if let Some(w) = held.and_then(Held::refusal) {
+        return Err(GitErr::Failed(w.to_string()));
+    }
     let then_tree = tree_of(repo, then).ok_or_else(|| GitErr::Failed("that checkpoint isn't in the repository any more".into()))?;
     let then_tree = then_tree.as_str();
     let deltas = diff_trees(repo, then_tree, now_tree)?;
@@ -1001,6 +1013,10 @@ pub fn restore_held(repo: &Repo, root: &Path, then: &str, now_tree: &str, files:
             r.add(&f.git_path, f.rel.clone(), false, Step::Failed(why.clone()));
         }
     };
+    if let Some(w) = held.and_then(Held::refusal) {
+        fail_all(&mut r, w.to_string());
+        return r;
+    }
     let modes = match entries(repo, then, &wanted) {
         Ok(m) => m,
         Err(e) => {
@@ -1111,6 +1127,9 @@ pub fn undo(repo: &Repo, root: &Path, before: &str, target: &str, paths: Option<
 /// [`undo`] with an ACP chat's protected paths ([`Held`]) left as they are.
 #[allow(clippy::too_many_arguments)]
 pub fn undo_held(repo: &Repo, root: &Path, before: &str, target: &str, paths: Option<&[RewoundPath]>, outcomes: bool, progress: Progress, trash: Trash, held: Option<&Held>) -> Result<Restored, String> {
+    if let Some(w) = held.and_then(Held::refusal) {
+        return Err(w.to_string());
+    }
     let derived: Vec<RewoundPath>;
     let paths = if let Some(p) = paths {
         p

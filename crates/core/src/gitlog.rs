@@ -224,21 +224,53 @@ fn assemble(main: &str, limit: usize, mut side: impl FnMut(&str, &str) -> Option
     (out, more)
 }
 
-/// `git status --porcelain` lines -> how many paths changed.
-fn count_status(out: &str) -> u32 {
-    out.lines().filter(|l| l.len() > 3 && !crate::chat::walls::in_work_tmp(l)).count() as u32
+/// `git status --porcelain=v1 -z` records -> how many paths changed, but those in the project's command temp
+/// folder (`prefix`: the project's place in the repository, [`crate::chat::walls::in_work_tmp_at`]).
+fn count_status(out: &str, prefix: &str) -> u32 {
+    let (mut n, mut skip) = (0, false);
+    for r in out.split('\0') {
+        if std::mem::take(&mut skip) || r.len() < 4 {
+            continue;
+        }
+        // A rename's or copy's record is followed by its source path.
+        skip = matches!(r.as_bytes()[0], b'R' | b'C');
+        if !crate::chat::walls::in_work_tmp_at(&r[3..], prefix) {
+            n += 1;
+        }
+    }
+    n
 }
 
-/// What `git status --porcelain=v2 --branch` says: (branch, head, changed paths).
-fn parse_status_v2(out: &str) -> (Option<String>, Option<String>, u32) {
-    let (mut branch, mut head, mut n) = (None, None, 0);
-    for l in out.lines() {
+/// A `git status --porcelain=v2 -z` change record's path (headers `#` and empty records: None), and whether its
+/// source path follows as the next record (a rename or copy).
+pub(crate) fn v2_record_path(r: &str) -> Option<(&str, bool)> {
+    let fields = match r.as_bytes().first()? {
+        b'1' => 8,
+        b'2' => 9,
+        b'u' => 10,
+        b'?' | b'!' => 1,
+        _ => return None,
+    };
+    Some((r.splitn(fields + 1, ' ').nth(fields)?, r.starts_with('2')))
+}
+
+/// What `git status --porcelain=v2 -z --branch` says: (branch, head, changed paths but those in the project's command
+/// temp folder: `prefix` as for [`count_status`]).
+fn parse_status_v2(out: &str, prefix: &str) -> (Option<String>, Option<String>, u32) {
+    let (mut branch, mut head, mut n, mut skip) = (None, None, 0, false);
+    for l in out.split('\0') {
+        if std::mem::take(&mut skip) {
+            continue;
+        }
         if let Some(h) = l.strip_prefix("# branch.head ") {
             branch = Some(h.trim().to_string()).filter(|b| !b.is_empty() && b != "(detached)");
         } else if let Some(o) = l.strip_prefix("# branch.oid ") {
             head = Some(o.trim().to_string()).filter(|o| !o.is_empty() && o != "(initial)");
-        } else if !l.starts_with('#') && l.len() > 2 && !crate::chat::walls::in_work_tmp(l) {
-            n += 1;
+        } else if let Some((p, orig)) = v2_record_path(l) {
+            skip = orig;
+            if !crate::chat::walls::in_work_tmp_at(p, prefix) {
+                n += 1;
+            }
         }
     }
     (branch, head, n)
@@ -264,11 +296,11 @@ pub fn trail(dir: &Path) -> Result<GitTrail> {
         bail!("{} is not a folder", dir.display());
     }
     // `--no-ahead-behind`: the upstream comparison can walk many commits and nothing here shows it.
-    let Ok(st) = git(dir, &["status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=normal"]) else {
+    let Ok(st) = git(dir, &["status", "--porcelain=v2", "-z", "--branch", "--no-ahead-behind", "--untracked-files=normal"]) else {
         // Not a repository, or a git without v2 status: the full read says which (and works with an old git).
         return trail_uncached(dir);
     };
-    let (branch, head, uncommitted) = parse_status_v2(&st);
+    let (branch, head, uncommitted) = parse_status_v2(&st, &crate::chat::walls::repo_prefix(dir));
     let Some(h) = head.clone() else {
         // No commits yet: nothing to cache.
         return trail_uncached(dir);
@@ -305,7 +337,8 @@ fn trail_uncached(dir: &Path) -> Result<GitTrail> {
     let (commits, more) = assemble(&main, MAINLINE, |p1, p2| git(dir, &["log", "--first-parent", "-n", &side_n, LOG_FORMAT, "--name-only", &format!("{p1}..{p2}"), "--"]).ok());
     t.commits = commits;
     t.more = more;
-    t.uncommitted = git(dir, &["status", "--porcelain=v1", "--untracked-files=normal"]).ok().map(|o| count_status(&o));
+    let prefix = crate::chat::walls::prefix_in(dir, Path::new(&t.root));
+    t.uncommitted = git(dir, &["status", "--porcelain=v1", "-z", "--untracked-files=normal"]).ok().map(|o| count_status(&o, &prefix));
     Ok(t)
 }
 
@@ -403,16 +436,28 @@ mod tests {
 
     #[test]
     fn counts_status_lines() {
-        assert_eq!(count_status(" M src/a.rs\n?? new.txt\nA  b.rs\n"), 3);
-        assert_eq!(count_status(""), 0);
+        assert_eq!(count_status(" M src/a.rs\0?? new.txt\0A  b.rs\0R  c.rs\0old.rs\0", ""), 4);
+        assert_eq!(count_status("", ""), 0);
+    }
+
+    /// Peer review (oc5), finding 6: only the project's own `.coool-tmp` (the first component of the path within the
+    /// project) is left out; `notes .coool-tmp/draft.txt` and nested folders of that name are ordinary.
+    #[test]
+    fn only_the_projects_own_temp_folder_is_left_out() {
+        let v1 = "?? .coool-tmp/x\0?? notes .coool-tmp/draft.txt\0?? sub/.coool-tmp/x\0 M a.rs\0";
+        assert_eq!(count_status(v1, ""), 3);
+        assert_eq!(count_status(v1, "sub/"), 3, "in the project sub/, sub/.coool-tmp is its own; the others are ordinary");
+        let v2 = "# branch.oid abc\0# branch.head main\0? .coool-tmp/x\0? notes .coool-tmp/draft.txt\0? a/.coool-tmp/y\x001 .M N... 100644 100644 100644 a b .coool-tmp\0";
+        assert_eq!(parse_status_v2(v2, "").2, 2);
+        assert!(v2_record_path("2 R. N... 100644 100644 100644 a b R100 new name.rs").is_some_and(|(p, orig)| p == "new name.rs" && orig));
     }
 
     #[test]
     fn reads_status_v2() {
-        let out = "# branch.oid 1234567890abcdef\n# branch.head main\n# branch.upstream origin/main\n1 .M N... 100644 100644 100644 a b src/a.rs\n2 R. N... 100644 100644 100644 a b R100 new.rs\told.rs\n? new.txt\n";
-        assert_eq!(parse_status_v2(out), (Some("main".into()), Some("1234567890abcdef".into()), 3));
-        assert_eq!(parse_status_v2("# branch.oid (initial)\n# branch.head main\n"), (Some("main".into()), None, 0));
-        assert_eq!(parse_status_v2("# branch.oid abc\n# branch.head (detached)\n").0, None);
+        let out = "# branch.oid 1234567890abcdef\0# branch.head main\0# branch.upstream origin/main\x001 .M N... 100644 100644 100644 a b src/a.rs\x002 R. N... 100644 100644 100644 a b R100 new.rs\0old.rs\0? new.txt\0";
+        assert_eq!(parse_status_v2(out, ""), (Some("main".into()), Some("1234567890abcdef".into()), 3));
+        assert_eq!(parse_status_v2("# branch.oid (initial)\0# branch.head main\0", ""), (Some("main".into()), None, 0));
+        assert_eq!(parse_status_v2("# branch.oid abc\0# branch.head (detached)\0", "").0, None);
     }
 
     /// The second read of an unchanged repository reuses the history: same trail, two processes.

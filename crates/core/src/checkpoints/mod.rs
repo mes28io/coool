@@ -628,6 +628,10 @@ pub fn write_tree(folder: &Path, repo: &Repo, lim: &Limits, deadline: Instant, a
         let mut untracked: Vec<Vec<u8>> = Vec::new();
         let mut count = 0usize;
         let mut skip_next = false;
+        // The command wall's temp folder: `.coool-tmp` as the first component of a path within the folder (records'
+        // paths are the repository top's).
+        let prefix = crate::chat::walls::prefix_in(folder, &repo.top);
+        let tmp = |p: &[u8]| crate::chat::walls::in_work_tmp_at(&String::from_utf8_lossy(p), &prefix);
         let a = sb.args(&extra, &["status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=all", "--ignore-submodules=all", "--no-renames", "--", "."]);
         let a: Vec<&str> = a.iter().map(String::as_str).collect();
         let d = sb.dir.to_string_lossy().into_owned();
@@ -642,11 +646,11 @@ pub fn write_tree(folder: &Path, repo: &Repo, lim: &Limits, deadline: Instant, a
                 skip_next = true;
             }
             if let Some(p) = r.strip_prefix(b"!! ") {
-                if !crate::chat::walls::in_work_tmp(&String::from_utf8_lossy(p)) {
+                if !tmp(p) {
                     omitted.push(p.to_vec());
                 }
             } else if let Some(p) = r.strip_prefix(b"?? ") {
-                if crate::chat::walls::in_work_tmp(&String::from_utf8_lossy(p)) {
+                if tmp(p) {
                     // The command wall's temp folders (git ignores them by their own `.gitignore`; skipped here too).
                 } else if p.ends_with(b"/") || (acp && is_secret(p)) {
                     // A folder git doesn't go into (another repository); an ACP chat's secret-named file.

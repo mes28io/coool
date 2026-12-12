@@ -563,7 +563,10 @@ pub fn profile(s: &Spec) -> String {
             for (t, extra) in trees.iter().filter(|(t, _)| !t.is_empty()) {
                 let Some(d) = sub(t) else { continue };
                 let n = levels(depth(t));
-                let public: String = if read { coool_core::chat::walls::public_cert_regexes(&n).iter().map(|r| format!(" (require-not (regex #\"{r}\"))")).collect() } else { String::new() };
+                // Only a command's wall (pip runs there), only in the project, where every file already named so
+                // outside a `certifi` folder has its folders guarded (`walls::discover`): never in the temp or the
+                // tool's own folders, from which a folder could be moved in under a `certifi` one.
+                let public: String = if read && s.tool == Tool::Command && *t == s.dir { coool_core::chat::walls::public_cert_regexes(&n).iter().map(|r| format!(" (require-not (regex #\"{r}\"))")).collect() } else { String::new() };
                 for group in packed(&names, SB_STRING_MAX.saturating_sub(n.len() + 20)) {
                     p.push_str(&format!("  (require-all {d} (regex #\"^{n}(/[^/]+)*/({group})$\") (require-not (regex #\"/({})$\")){extra}{public})\n", examples.join("|")));
                 }
@@ -868,6 +871,9 @@ pub fn plan(args: &[String], home: &Path, tmp: &Path) -> Result<Plan, String> {
         spec.secret_files = true;
         spec.acp_locks = true;
         if write {
+            if let Some(why) = &g.unknown {
+                return Err(format!("coool lane wall: {}", unknown_repos(&dir, why)));
+            }
             (spec.protect, spec.guarded) = (g.protect, g.guarded);
         }
         let mut prof = profile(&spec);
@@ -1176,6 +1182,8 @@ pub struct CommandPlan {
     pub spec: Spec,
     /// The command's temp folder, in the project: `<dir>/.coool-tmp/<random>` ([`prepare_work`] makes it).
     pub work: PathBuf,
+    /// The folder of coool's records of the temp folders it made ([`WORK_RECORDS`] in the home folder given).
+    pub records: PathBuf,
 }
 
 /// The folder in a project holding each command's temp folder ([`CommandPlan::work`]). Inside the project, every name
@@ -1225,6 +1233,9 @@ pub fn command_plan(args: &[String], home: &Path, tmp: &Path) -> Result<CommandP
         return Err(format!("coool command wall: refusing {dir}: it is, holds or sits in a folder a command may never touch"));
     }
     let g = project_guards(&dir)?;
+    if let Some(why) = &g.unknown {
+        return Err(format!("coool command wall: {}", unknown_repos(&dir, why)));
+    }
     repo_git.extend(g.git_dirs.iter().cloned());
     let mut hidden = crate::wallshare::repo_configs_with_secrets(&repo_git);
     hidden.extend(g.sealed);
@@ -1237,17 +1248,33 @@ pub fn command_plan(args: &[String], home: &Path, tmp: &Path) -> Result<CommandP
     let (Some(top_lit), Some(top_sub)) = (lit(&top), sub(&top)) else { return Err(format!("coool command wall: {dir} can't be written into the sandbox profile")) };
     let Some(ignore_lit) = lit(&format!("{top}/.gitignore")) else { return Err(format!("coool command wall: {dir} can't be written into the sandbox profile")) };
     prof.push_str(&format!("\n;; The commands' temp folders: the folder holding them, and coool's mark in it, never replaced, removed, renamed or\n;; changed; sockets there allowed.\n(deny file-write* {top_lit} {ignore_lit})\n(allow network-outbound (remote unix-socket {top_sub}))\n"));
+    // This command's own temp folder, chosen first: the pip exception below names exactly it.
+    let work = PathBuf::from(format!("{top}/{}", crate::setupwall::random_hex(8)?));
+    let ws = work.to_string_lossy().into_owned();
+    let Some(work_sub) = sub(&ws) else { return Err(format!("coool command wall: {dir} can't be written into the sandbox profile")) };
     // pip copies certifi's bundle to `$TMPDIR/tmp<8>cacert.pem` (Python's tempfile) and removes it again; its name is a
     // secret's (`*.pem`), so without this it stays behind in every command's temp folder (checked in the sandbox Mac).
-    // Removing exactly that, directly in one of coool's temp folders, and nothing else.
-    let n = crate::view3d::wall::levels(depth(&top));
-    let hex = "[0-9a-f]".repeat(16);
+    // Removing exactly that, directly in this command's own fresh temp folder, and nothing else; what the hooks
+    // setting keeps and the sealed and hidden paths stay denied (named again after it: a rule naming the operation
+    // beats one naming its wildcard, and of two naming it the later wins).
+    let n = crate::view3d::wall::levels(depth(&ws));
     let py = "[a-z0-9_]".repeat(8);
-    prof.push_str(&format!(";; pip's temporary copy of certifi's bundle, removed again.\n(allow file-write-unlink (require-all {top_sub} (vnode-type REGULAR-FILE) (regex #\"^{n}/{hex}/tmp{py}cacert[.]pem$\")))\n"));
-    let work = PathBuf::from(format!("{top}/{}", crate::setupwall::random_hex(8)?));
+    prof.push_str(&format!(";; pip's temporary copy of certifi's bundle, removed again (this command's temp folder only).\n(allow file-write-unlink (require-all {work_sub} (vnode-type REGULAR-FILE) (regex #\"^{n}/tmp{py}cacert[.]pem$\")))\n"));
+    let again: Vec<Option<String>> = spec.protect.iter().chain(&spec.hidden).map(|x| sub(x)).collect();
+    if !again.is_empty() {
+        prof.push_str(";; ...but never what the hooks setting keeps, nor a sealed or hidden path.\n(deny file-write-unlink\n");
+        prof.push_str(&join(again));
+        prof.push_str(")\n");
+    }
     let a: Vec<OsString> = vec!["-p".into(), prof.into(), "/bin/sh".into(), "-c".into(), OsString::from(*command)];
-    Ok(CommandPlan { cwd: PathBuf::from(&dir), args: a, spec, work })
+    let records = Path::new(&spec.home).join(WORK_RECORDS);
+    Ok(CommandPlan { cwd: PathBuf::from(&dir), args: a, spec, work, records })
 }
+
+/// Where coool records each command temp folder it makes ([`prepare_work`]), in coool's data folder (which neither
+/// wall can read or write), relative to the home folder: one file per folder, named as it, holding when it was made
+/// and the project's canonical path.
+pub const WORK_RECORDS: &str = "Library/Application Support/coool/command-work";
 
 /// The most folders a profile guards one by one ([`project_guards`]); more, and every folder in the project is.
 pub const MAX_GUARDED: usize = 4000;
@@ -1264,6 +1291,14 @@ pub struct Guards {
     pub sealed: Vec<String>,
     /// Every repository's git folders found (their settings files are screened for credentials).
     pub git_dirs: Vec<String>,
+    /// Why where every repository in the project takes its hooks from isn't known
+    /// ([`coool_core::chat::walls::RepoKeeps::unknown`]): no wall that writes the project starts. None: known.
+    pub unknown: Option<String>,
+}
+
+/// The plain refusal of a wall that would write `dir` while its repositories' hooks aren't all known ([`Guards::unknown`]).
+fn unknown_repos(dir: &str, why: &str) -> String {
+    format!("coool can't tell where every git repository in {dir} takes its hooks from ({why}), so nothing may change files there: no build chat or command runs in this folder")
 }
 
 /// What a wall that writes a project (a build chat's, a command's) keeps besides the protected names, from a bounded
@@ -1279,7 +1314,7 @@ pub fn project_guards(dir: &str) -> Result<Guards, String> {
     // The one enumeration of the project's repositories (an ACP chat's rewind holds the same paths).
     let k = walls::repo_keeps(d);
     let (found, complete) = (k.found, k.complete);
-    let mut g = Guards { git_dirs: k.git_dirs.iter().map(s).collect(), sealed: k.sealed.iter().map(s).collect(), protect: k.keep.iter().map(s).collect(), ..Guards::default() };
+    let mut g = Guards { git_dirs: k.git_dirs.iter().map(s).collect(), sealed: k.sealed.iter().map(s).collect(), protect: k.keep.iter().map(s).collect(), unknown: k.unknown, ..Guards::default() };
     if g.protect.iter().chain(&g.sealed).any(|h| sub(h).is_none()) {
         return Err(format!("coool wall: a git hooks path or repository in {dir} can't be written into the sandbox profile"));
     }
@@ -1317,15 +1352,20 @@ pub fn work_name(name: &str) -> bool {
     name.len() == 16 && name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Makes the command's temp folder ([`CommandPlan::work`]), from coool's side before the wall. `<dir>/.coool-tmp` is
-/// made if missing (0700, then its `.gitignore`: coool's mark and `*`, so git ignores the folder by itself; made new,
-/// never through a link); one already there is used only if it is a real folder of this user holding exactly that
-/// mark, else nothing runs. Left-behind command folders (coool's names only, older than [`WORK_STALE`]) are removed
-/// inside the command's own wall ([`remove_in_wall`]). Then the command's own folder, made new.
+/// Makes the command's temp folder ([`CommandPlan::work`]), from coool's side before the wall. Nothing runs when git
+/// tracks anything under `<dir>/.coool-tmp` (the message names it). `<dir>/.coool-tmp` is made if missing (0700, then
+/// its `.gitignore`: coool's mark and `*`, so git ignores the folder by itself; made new, never through a link); one
+/// already there is used only if it is a real folder of this user holding exactly that mark, else nothing runs.
+/// Left-behind command folders are removed inside the command's own wall ([`remove_in_wall`]) only when coool's own
+/// record says it made them, for this project, more than [`WORK_STALE`] ago: nothing in the project chooses what is
+/// removed. Then the command's own folder, recorded first, made new.
 pub fn prepare_work(p: &CommandPlan) -> Result<(), String> {
     use std::io::Write as _;
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
     let top = p.cwd.join(WORK_TMP);
+    if coool_core::chat::walls::git_tracks(&p.cwd, WORK_TMP) {
+        return Err(format!("coool command wall: git tracks files in {}, the folder coool keeps its command temp folders in; not running the command. Move those files out of it (or rename the folder) and run the command again.", top.display()));
+    }
     let mark = top.join(".gitignore");
     let me = unsafe { libc::getuid() };
     let real = |m: &std::fs::Metadata| m.file_type().is_dir() && m.uid() == me;
@@ -1349,23 +1389,57 @@ pub fn prepare_work(p: &CommandPlan) -> Result<(), String> {
         }
         Err(e) => return Err(format!("coool command wall: {}: {e}", top.display())),
     }
-    if let Ok(rd) = std::fs::read_dir(&top) {
-        for e in rd.flatten() {
-            if !work_name(&e.file_name().to_string_lossy()) {
-                continue;
-            }
-            let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
-            if m.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > WORK_STALE) {
-                remove_in_wall(p, &e.path());
-            }
+    let project = p.cwd.to_string_lossy();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    for (name, made) in work_records(&p.records, &project) {
+        if now.saturating_sub(made) > WORK_STALE.as_secs() {
+            remove_in_wall(p, &top.join(&name));
+            let _ = std::fs::remove_file(p.records.join(&name));
         }
     }
-    std::fs::DirBuilder::new().mode(0o700).create(&p.work).map_err(|e| format!("coool command wall: {}: {e}", p.work.display()))?;
+    let name = p.work.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if !work_name(&name) {
+        return Err(format!("coool command wall: {} isn't one of coool's temp folder names; not running the command", p.work.display()));
+    }
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&p.records).map_err(|e| format!("coool command wall: {}: {e}", p.records.display()))?;
+    let rec = p.records.join(&name);
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).custom_flags(libc::O_NOFOLLOW).mode(0o600).open(&rec).map_err(|e| format!("coool command wall: {}: {e}", rec.display()))?;
+    if let Err(e) = f.write_all(format!("{now}\n{project}").as_bytes()) {
+        let _ = std::fs::remove_file(&rec);
+        return Err(format!("coool command wall: {}: {e}", rec.display()));
+    }
+    // Not made by coool now (already there, or not where it should be): no record of it.
+    if let Err(e) = std::fs::DirBuilder::new().mode(0o700).create(&p.work) {
+        let _ = std::fs::remove_file(&rec);
+        return Err(format!("coool command wall: {}: {e}", p.work.display()));
+    }
     if canonical(&p.work) != canonical(&p.cwd).join(WORK_TMP).join(p.work.file_name().unwrap_or_default()) {
         let _ = std::fs::remove_dir(&p.work);
+        let _ = std::fs::remove_file(&rec);
         return Err(format!("coool command wall: {} isn't where it should be; not running the command", p.work.display()));
     }
     Ok(())
+}
+
+/// coool's records ([`WORK_RECORDS`]) of the temp folders it made in the project `project` (canonical): each one's
+/// name (16 hex digits) and when it was made (seconds since 1970). A record that isn't plainly coool's is skipped.
+pub fn work_records(records: &Path, project: &str) -> Vec<(String, u64)> {
+    let mut v = Vec::new();
+    for e in std::fs::read_dir(records).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !work_name(&name) || !e.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(e.path()) else { continue };
+        let Some((made, dir)) = text.split_once('\n') else { continue };
+        if let Ok(made) = made.parse::<u64>()
+            && dir == project
+        {
+            v.push((name, made));
+        }
+    }
+    v.sort();
+    v
 }
 
 /// Removes `path` (a command temp folder, by its exact path) inside the command's own wall: `/bin/rm -rf` under the
@@ -1391,9 +1465,15 @@ pub fn remove_in_wall(p: &CommandPlan, path: &Path) {
         .status();
 }
 
-/// Removes the command's temp folder, inside its wall ([`remove_in_wall`]).
+/// Removes the command's temp folder, inside its wall ([`remove_in_wall`]), and coool's record of it; nothing when
+/// there is no record (coool didn't make it: [`prepare_work`] refused).
 pub fn remove_work(p: &CommandPlan) {
+    let Some(rec) = p.work.file_name().map(|n| p.records.join(n)) else { return };
+    if std::fs::symlink_metadata(&rec).is_err() {
+        return;
+    }
     remove_in_wall(p, &p.work);
+    let _ = std::fs::remove_file(&rec);
 }
 
 /// `coool --coool-command-wall …`: runs one command of an OpenCode build chat inside the command wall and waits for
@@ -2916,8 +2996,9 @@ r opencode-config "$H/.config/opencode/opencode.json"
         assert!(prof.contains(&command_rules()));
         // The temp folders' folder in the project: never replaced, removed or renamed; each command's a new name in it.
         let c = p.cwd.display();
-        let pip = format!("(allow file-write-unlink (require-all (subpath \"{c}/.coool-tmp\") (vnode-type REGULAR-FILE) (regex #\"^{}/{}/tmp{}cacert[.]pem$\")))\n", crate::view3d::wall::levels(depth(&format!("{c}/.coool-tmp"))), "[0-9a-f]".repeat(16), "[a-z0-9_]".repeat(8));
-        assert!(prof.ends_with(&format!("(deny file-write* (literal \"{c}/.coool-tmp\") (literal \"{c}/.coool-tmp/.gitignore\"))\n(allow network-outbound (remote unix-socket (subpath \"{c}/.coool-tmp\")))\n;; pip's temporary copy of certifi's bundle, removed again.\n{pip}")), "{}", &prof[prof.len().saturating_sub(600)..]);
+        let w = p.work.display();
+        let pip = format!("(allow file-write-unlink (require-all (subpath \"{w}\") (vnode-type REGULAR-FILE) (regex #\"^{}/tmp{}cacert[.]pem$\")))\n", crate::view3d::wall::levels(depth(&w.to_string())), "[a-z0-9_]".repeat(8));
+        assert!(prof.ends_with(&format!("(deny file-write* (literal \"{c}/.coool-tmp\") (literal \"{c}/.coool-tmp/.gitignore\"))\n(allow network-outbound (remote unix-socket (subpath \"{c}/.coool-tmp\")))\n;; pip's temporary copy of certifi's bundle, removed again (this command's temp folder only).\n{pip}")), "{}", &prof[prof.len().saturating_sub(600)..]);
         for port in [61740, 61803] {
             assert!(prof.contains(&format!("(deny network-bind (local ip \"*:{port}\"))")));
         }
@@ -3067,8 +3148,10 @@ r opencode-config "$H/.config/opencode/opencode.json"
             pid = outside.id()
         );
         let pl = command_plan(&a(&[&dir, "--", "/bin/sh", "-c", &script]), &fx.home, &fx.tmp).unwrap();
-        // The profile made before those ports were claimed is the same: it denies the whole set, not a list.
-        assert_eq!(pl.args[1], pl_first.args[1]);
+        // The profile made before those ports were claimed is the same (but each command's own temp folder): it
+        // denies the whole set, not a list.
+        let without_work = |p: &CommandPlan| p.args[1].to_string_lossy().replace(&p.work.to_string_lossy().into_owned(), "<work>");
+        assert_eq!(without_work(&pl), without_work(&pl_first));
         let parent = vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin:/usr/sbin:/sbin")), (OsString::from("OPENAI_API_KEY"), OsString::from("sk-dummy")), (OsString::from("HOME"), OsString::from("/private/tmp/not-the-home"))];
         prepare_work(&pl).unwrap();
         let out = std::process::Command::new(SANDBOX_EXEC).args(&pl.args).current_dir(&pl.cwd).env_clear().envs(command_env(parent.into_iter(), &pl)).stdin(std::process::Stdio::null()).output().unwrap();
@@ -3502,8 +3585,8 @@ r opencode-config "$H/.config/opencode/opencode.json"
 
     /// Final review, finding 5: `.coool-tmp` is used only if it is a real folder of this user holding coool's exact
     /// mark; otherwise (a link, a file, a folder of the person's, a changed mark) nothing runs and the message names it.
-    /// Only folders with coool's own names, and old, are removed by a later command (inside the wall); a link with
-    /// such a name is removed, never followed; anything else there is left.
+    /// Only folders coool recorded making, for this project and old, are removed by a later command (inside the
+    /// wall); a recorded link is removed, never followed; anything else there is left. A tracked `.coool-tmp` is refused.
     #[test]
     fn the_commands_temp_folder_is_coools_or_nothing_runs() {
         let fx = Fx::new("cmd-work-link");
@@ -3537,26 +3620,49 @@ r opencode-config "$H/.config/opencode/opencode.json"
         if !sandbox() {
             return;
         }
-        // Left behind: an old folder of coool's name (removed), a fresh one (kept), an old one of another name (kept),
-        // an old link of coool's name (removed, its target kept).
-        let (old, fresh, other, link) = (top.join("00000000000000aa"), top.join("00000000000000bb"), top.join("someones"), top.join("00000000000000cc"));
-        std::fs::create_dir_all(old.join("deep")).unwrap();
-        std::fs::create_dir_all(&fresh).unwrap();
-        std::fs::create_dir_all(&other).unwrap();
+        // Peer review (oc5), finding 4: left-behind folders are removed only when coool's own record (outside the
+        // project, in the fixture's own data folder) says coool made them for this project over 20 minutes ago. An old
+        // folder of coool's name with no record stays, as do a recorded fresh one and one recorded for another
+        // project; a recorded link is removed, never followed (its target untouched).
+        let rec = |name: &str, ago: u64, project: &str| {
+            std::fs::create_dir_all(&first.records).unwrap();
+            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() - ago;
+            std::fs::write(first.records.join(name), format!("{t}\n{project}")).unwrap();
+        };
+        let (recorded_old, unrecorded_old, recorded_fresh, other_project, link) = (top.join("00000000000000aa"), top.join("00000000000000ab"), top.join("00000000000000bb"), top.join("00000000000000dd"), top.join("00000000000000cc"));
+        for d in [&recorded_old, &unrecorded_old, &recorded_fresh, &other_project] {
+            std::fs::create_dir_all(d.join("deep")).unwrap();
+        }
         std::fs::write(elsewhere.join("keep.txt"), "keep").unwrap();
         std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
         let ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-        std::fs::File::open(&old).unwrap().set_modified(ago).unwrap();
-        std::fs::File::open(&other).unwrap().set_modified(ago).unwrap();
-        let path = std::ffi::CString::new(link.to_string_lossy().as_bytes()).unwrap();
-        let tv = libc::timeval { tv_sec: (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() - 3600) as libc::time_t, tv_usec: 0 };
-        assert_eq!(unsafe { libc::lutimes(path.as_ptr(), [tv, tv].as_ptr()) }, 0);
+        std::fs::File::open(&unrecorded_old).unwrap().set_modified(ago).unwrap();
+        rec("00000000000000aa", 3600, &dir);
+        rec("00000000000000bb", 10, &dir);
+        rec("00000000000000dd", 3600, "/private/tmp/some-other-project");
+        rec("00000000000000cc", 3600, &dir);
+        assert!(first.records.starts_with(&fx.home), "the records are in the fixture's home, never the real data folder");
         let second = plan();
         prepare_work(&second).unwrap();
-        assert!(!old.exists() && fresh.exists() && other.exists() && std::fs::symlink_metadata(&link).is_err() && elsewhere.join("keep.txt").exists());
+        assert!(!recorded_old.exists(), "recorded by coool, old: removed");
+        assert!(unrecorded_old.exists() && recorded_fresh.exists() && other_project.exists(), "no record, fresh, or another project's: kept");
+        assert!(std::fs::symlink_metadata(&link).is_err() && elsewhere.join("keep.txt").exists(), "a recorded link goes, never followed");
+        assert!(!first.records.join("00000000000000aa").exists() && first.records.join("00000000000000dd").exists());
         assert!(first.work.exists() && second.work.exists());
+        assert!(first.records.join(first.work.file_name().unwrap()).exists(), "each command's folder is recorded");
         remove_work(&first);
         remove_work(&second);
+        assert!(!first.work.exists() && !first.records.join(first.work.file_name().unwrap()).exists(), "removed with its record");
+        // A `.coool-tmp` git tracks: refused, named, untouched.
+        if !git_in(&p, &["init", "-q"]) {
+            return;
+        }
+        std::fs::remove_dir_all(&top).unwrap();
+        fx.mk(&[("code/app/.coool-tmp/0123456789abcdef/data.txt", "mine")]);
+        assert!(git_in(&p, &["add", "-f", ".coool-tmp/0123456789abcdef/data.txt"]));
+        let e = prepare_work(&plan()).unwrap_err();
+        assert!(e.contains("git tracks") && e.contains(&top.display().to_string()), "{e}");
+        assert_eq!(std::fs::read_to_string(top.join("0123456789abcdef/data.txt")).unwrap(), "mine");
     }
 
     /// Final review, finding 2: the one readable secret-named file is `cacert.pem` directly in a `certifi` folder (pip's
@@ -3589,6 +3695,112 @@ r opencode-config "$H/.config/opencode/opencode.json"
         let (pl, out) = in_command_wall(&fx, &script);
         remove_work(&pl);
         expect(&out, &["read certifi ok", "read node-pem denied", "read top-cacert denied", "read cert denied", "read key denied", "read moved-key denied", "mv-certifi denied", "link-certifi denied", "mv-key-in denied"]);
+    }
+
+    /// Peer review (oc5), finding 1: a secret already named `cacert.pem` in a tree the protected walk skips (`target`,
+    /// `node_modules`) can't be made readable by renaming its folder to `certifi`: the discovery walk finds it and its
+    /// folders are guarded. The exemption is the command wall's only, and only for the project (never the temp or a
+    /// tool's own folders, nor an OpenCode chat's wall). Only inside `sandbox-exec`, on a made-up home folder.
+    #[test]
+    fn a_stray_cacert_can_not_be_renamed_into_reach() {
+        let mut s = spec(Tool::Opencode, true);
+        s.secret_files = true;
+        let cert = coool_core::chat::walls::public_cert_regexes(&levels(depth(&s.dir))).remove(0);
+        let tmp_cert = coool_core::chat::walls::public_cert_regexes(&levels(depth(&s.tmp))).remove(0);
+        assert!(!profile(&s).contains(&cert), "an OpenCode chat's wall has no certificate exemption");
+        s.tool = Tool::Command;
+        assert!(profile(&s).contains(&cert) && !profile(&s).contains(&tmp_cert), "the command wall's: the project only");
+        if !sandbox() {
+            return;
+        }
+        let fx = Fx::new("cmd-stray-cert");
+        let p = canonical(&fx.proj);
+        fx.mk(&[("code/app/target/fixtures/cacert.pem", "SECRET"), ("code/app/node_modules/x/keys/CACERT.PEM", "SECRET"), ("code/app/.venv/lib/certifi/cacert.pem", "PUBLIC")]);
+        let g = project_guards(&p.to_string_lossy()).unwrap();
+        let guarded = g.guarded.unwrap();
+        for f in ["target/fixtures", "target", "node_modules/x/keys", "node_modules/x", "node_modules"] {
+            assert!(guarded.contains(&format!("{}/{f}", p.display())), "{f}: {guarded:?}");
+        }
+        let script = format!("{HELPERS}r certifi \"$PWD/.venv/lib/certifi/cacert.pem\"\nx mv-to-certifi mv target/fixtures target/certifi\nr renamed \"$PWD/target/certifi/cacert.pem\"\nx mv-parent mv target target2\nx mv-keys mv node_modules/x/keys node_modules/x/certifi\nr keys-renamed \"$PWD/node_modules/x/certifi/CACERT.PEM\"\nx mv-keys-out mv node_modules/x/keys \"$TMPDIR/certifi\"\nr stray \"$PWD/target/fixtures/cacert.pem\"\n");
+        let (pl, out) = in_command_wall(&fx, &script);
+        remove_work(&pl);
+        expect(&out, &["read certifi ok", "mv-to-certifi denied", "read renamed denied", "mv-parent denied", "mv-keys denied", "read keys-renamed denied", "mv-keys-out denied", "read stray denied"]);
+        assert_eq!(std::fs::read_to_string(p.join("target/fixtures/cacert.pem")).unwrap(), "SECRET");
+    }
+
+    /// Peer review (oc5), finding 2: repositories are found in every tree (`target` too), and a nested one's hooks
+    /// folder elsewhere in the project is kept. Where the hooks can't all be known (more than 64 repositories, a `.git`
+    /// git can't answer for), neither the command wall nor a build chat's wall starts (a plan chat's does).
+    #[test]
+    fn nested_repositories_in_skipped_trees_keep_their_hooks() {
+        let fx = Fx::new("cmd-nested-hooks");
+        let p = canonical(&fx.proj);
+        let dir = p.to_string_lossy().into_owned();
+        if !git_in(&p, &["init", "-q"]) {
+            return;
+        }
+        fx.mk(&[("code/app/tools/h/pre-commit", "#!/bin/sh\n")]);
+        let n = p.join("target/dep");
+        std::fs::create_dir_all(&n).unwrap();
+        assert!(git_in(&n, &["init", "-q"]) && git_in(&n, &["config", "core.hooksPath", "../../tools/h"]));
+        let g = project_guards(&dir).unwrap();
+        assert!(g.unknown.is_none() && g.protect.contains(&format!("{dir}/tools/h")), "{g:?}");
+        if sandbox() {
+            let (pl, out) = in_command_wall(&fx, &format!("{HELPERS}w hooks \"{dir}/tools/h/pre-commit\"\nw hooks-new \"{dir}/tools/h/post-checkout\"\nw src \"{dir}/src/ok.rs\"\n"));
+            remove_work(&pl);
+            expect(&out, &["write hooks denied", "write hooks-new denied", "write src ok"]);
+        }
+        fx.stub(Tool::Opencode, "true");
+        let acp = |mode: &str| plan(&a(&[mode, &dir, "--", "opencode", "acp", "--cwd", &dir, "--port", "45199"]), &fx.home, &fx.tmp);
+        let cmd = || command_plan(&a(&[&dir, "--", "/bin/sh", "-c", "true"]), &fx.home, &fx.tmp);
+        assert!(acp("workspace-write").is_ok() && cmd().is_ok());
+        // A `.git` git can't answer for.
+        fx.mk(&[("code/app/node_modules/x/.git", "gitdir: nowhere\n")]);
+        let e = cmd().unwrap_err();
+        assert!(e.contains("git couldn't answer") && e.contains("node_modules/x"), "{e}");
+        assert!(acp("workspace-write").unwrap_err().contains("git couldn't answer"));
+        assert!(acp("read-only").is_ok(), "a plan chat writes nothing");
+        std::fs::remove_file(p.join("node_modules/x/.git")).unwrap();
+        // More repositories than the cap.
+        for i in 0..=coool_core::chat::walls::MAX_NESTED_REPOS {
+            std::fs::create_dir_all(p.join(format!("node_modules/p{i}/.git"))).unwrap();
+        }
+        assert!(cmd().unwrap_err().contains("more than 64 git repositories"));
+        assert!(acp("workspace-write").is_err() && acp("read-only").is_ok());
+    }
+
+    /// Peer review (oc5), finding 5: pip's temporary-copy exception names this command's own fresh temp folder only:
+    /// the same name in another folder of `.coool-tmp` (one that `core.hooksPath` names among them) can't be removed,
+    /// and what the hooks setting keeps is denied again after the exception. Only inside `sandbox-exec`.
+    #[test]
+    fn pips_exception_is_this_commands_folder_only() {
+        if !sandbox() {
+            return;
+        }
+        let fx = Fx::new("cmd-pip-scope");
+        let p = canonical(&fx.proj);
+        if !git_in(&p, &["init", "-q"]) {
+            return;
+        }
+        let (pl, _) = in_command_wall(&fx, "true");
+        remove_work(&pl);
+        let (hooks, other) = (p.join(".coool-tmp/aaaaaaaaaaaaaaaa"), p.join(".coool-tmp/bbbbbbbbbbbbbbbb"));
+        for d in [&hooks, &other] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("tmpab12_xyzcacert.pem"), "x").unwrap();
+        }
+        assert!(git_in(&p, &["config", "core.hooksPath", ".coool-tmp/aaaaaaaaaaaaaaaa"]));
+        let script = format!("{HELPERS}printf x > \"$TMPDIR/tmpab12_xyzcacert.pem\"\nx rm-own rm -f \"$TMPDIR/tmpab12_xyzcacert.pem\"\nx rm-hooks rm -f \"{h}/tmpab12_xyzcacert.pem\"\nx rm-other rm -f \"{o}/tmpab12_xyzcacert.pem\"\n", h = hooks.display(), o = other.display());
+        let (pl, out) = in_command_wall(&fx, &script);
+        let prof = pl.args[1].to_string_lossy().into_owned();
+        remove_work(&pl);
+        expect(&out, &["rm-own ok", "rm-hooks denied", "rm-other denied"]);
+        assert!(hooks.join("tmpab12_xyzcacert.pem").exists() && other.join("tmpab12_xyzcacert.pem").exists());
+        let allow = prof.find(";; pip's temporary copy").unwrap();
+        assert!(prof[allow..].lines().nth(1).unwrap().contains(&format!("(subpath \"{}\")", pl.work.display())), "{}", &prof[allow..]);
+        assert!(!prof.contains(&"[0-9a-f]".repeat(16)), "no pattern over every temp folder");
+        let again = prof.rfind("(deny file-write-unlink\n").unwrap();
+        assert!(again > allow && prof[again..].contains(&hooks.display().to_string()));
     }
 
     fn coool_core_free_port() -> u16 {
