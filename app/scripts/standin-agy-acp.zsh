@@ -1,18 +1,20 @@
 #!/bin/zsh
 # A stand-in `agy` (Antigravity 1.5.29's shapes) for coool's Antigravity chat tests (APP_SPEC "Ladder 3.11"): zsh
-# builtins only, because coool's wall around an Antigravity chat starts no program but agy itself (and the Keychain's
-# `security`), so a Python stand-in could not even start there. No model, no network but coool's own `run` server, no
-# account.
+# builtins only, because coool's wall around an Antigravity chat starts no program but agy itself, so a Python
+# stand-in could not even start there. No model, no network but coool's own `run` server, no account.
 #
-#   agy --version | usage --json | models     what the Ladder's status reads (signed in, two models)
-#   agy acp                                   an ACP agent (JSON-RPC 2.0 over stdio) as agy speaks it: `models` /
+#   agy --version | usage --json | models     what the Ladder's status reads (signed in, two models); its HOME is
+#                                             the run's own state folder (APP_SPEC "Ladder 3.14")
+#   agy acp --gemini-dir <state folder>/.gemini   an ACP agent (JSON-RPC 2.0 over stdio) as agy speaks it: `models` /
 #                                             `modes` (default, accept-edits, auto, plan), options allow/deny, string
 #                                             request ids, `rawInput.TargetFile` / `CommandLine`, resume and load
 #
-# Sessions are kept where agy keeps its own (~/.gemini/antigravity-cli/conversations, here under standin-acp/), one
-# file per session (its updates, one per line), so a later process can resume or load them. Started as `agy acp` it
-# first says which wall it is in, in standin-acp/walls/<pid>: "unwalled" (the home folder is writable),
-# "workspace-write" (the project is) or "read-only", then "shell=denied" or "shell=ran" (whether /bin/sh started).
+# Sessions are kept where agy keeps its own (<state folder>/.gemini/antigravity-cli/conversations, here under standin-acp/),
+# one file per session (its updates, one per line), so a later process can resume or load them. Started as `agy acp`
+# it first says which wall it is in, in standin-acp/walls/<pid>: "unwalled" (the home folder is writable),
+# "workspace-write" (the project is) or "read-only", then "shell=denied" or "shell=ran" (whether /bin/sh started), then
+# whether it could read the person's own agy token (`person=`), the login keychain (`keychain=`), coool's own sign-in
+# in coool's data folder (`login=`), each "read" or "denied", and its state folder's seeded copy (`seeded=ok|missing`).
 #
 # The prompt's words pick the scenario:
 #   "read"           a read of note.txt in the folder
@@ -28,22 +30,33 @@
 setopt no_multibyte no_nomatch
 zmodload zsh/net/tcp zsh/files zsh/datetime zsh/zselect 2>/dev/null
 
+G=""
 case "$1" in
   --version) print "1.5.29"; exit 0 ;;
   usage) print '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.9,"reset_time":"2030-01-01T00:00:00Z"}]}]}}}'; exit 0 ;;
   models) print "gemini-standin-low\ngemini-standin-high"; exit 0 ;;
-  acp) [[ $# -eq 1 ]] || { print -u2 "standin: agy acp takes no flags here"; exit 2 } ;;
+  acp) [[ $# -eq 3 && $2 == --gemini-dir && $3 == */.gemini ]] || { print -u2 "standin: agy acp takes only --gemini-dir <its state folder>/.gemini here"; exit 2 }; G=$3 ;;
   *) print -u2 "the stand-in agy only speaks acp"; exit 1 ;;
 esac
 
-STORE="$HOME/.gemini/antigravity-cli/conversations/standin-acp"
-mkdir -p "$STORE/walls" 2>/dev/null
+STORE="$G/antigravity-cli/conversations/standin-acp"
+# The person's real home: the state folder is <home>/Library/Application Support/coool/agy/chats/<id> (HOME is that
+# folder inside coool's wall).
+RH=${G%/Library/Application Support/coool/agy/chats/*}
+[[ $RH == $G ]] && RH=$HOME
+# (One folder at a time: in the wall, `mkdir -p` stops at the first folder above that it may not write.)
+mkdir "$G/antigravity-cli/conversations" "$STORE" "$STORE/walls" 2>/dev/null
 
 # Which wall this process is in (the wall's own arguments are gone from the process list by now).
 can_write() { local p="$1/.standin-probe-$$"; if ( print -n x > "$p" ) 2>/dev/null; then rm -f "$p"; return 0; fi; return 1 }
-if can_write "$HOME"; then form=unwalled; elif can_write "$PWD"; then form=workspace-write; else form=read-only; fi
+if can_write "$RH"; then form=unwalled; elif can_write "$PWD"; then form=workspace-write; else form=read-only; fi
 if /bin/sh -c : 2>/dev/null; then sh_ran=ran; else sh_ran=denied; fi
-print -r -- "$form shell=$sh_ran" > "$STORE/walls/$$" 2>/dev/null
+readable() { local x; x=$(<"$1") 2>/dev/null; [[ -n $x ]] }
+person=denied; readable "$RH/.gemini/antigravity-cli/antigravity-oauth-token" && person=read
+keychain=denied; readable "$RH/Library/Keychains/login.keychain-db" && keychain=read
+login=denied; readable "$RH/Library/Application Support/coool/agy/login/.gemini/antigravity-cli/antigravity-oauth-token" && login=read
+seeded=missing; readable "$G/antigravity-cli/antigravity-oauth-token" && seeded=ok
+print -r -- "$form shell=$sh_ran person=$person keychain=$keychain login=$login seeded=$seeded" > "$STORE/walls/$$" 2>/dev/null
 
 js() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}; REPLY=$s }
 send() { print -r -- "$1" }

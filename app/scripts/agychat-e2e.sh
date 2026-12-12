@@ -33,10 +33,12 @@ cp "$HERE/readme-shots/standin-claude.py" "$ROOT/bin/claude"
 cp "$HERE/readme-shots/standin-codex.py" "$ROOT/bin/codex"
 chmod +x "$ROOT/bin/"*
 
-# coool's wall finds `agy` in the account's own home (the password database), not $HOME, and the stand-in keeps its
-# sessions where agy would (~/.gemini/antigravity-cli/conversations, the account's): the stand-in is planted at the
-# first place the wall looks and everything it left is removed at the end. Never over a real install (a file there that
-# isn't this stand-in, or a real agy elsewhere in the home, or agy's own settings or login folder): then the run stops.
+# coool's wall finds `agy` in the account's own home (the password database), not $HOME, and runs each chat on its own
+# state folder in coool's data folder there (APP_SPEC "Ladder 3.14"), seeded from coool's own sign-in (a stand-in
+# token planted here), where the stand-in keeps its sessions; a dummy token stands in for the person's own agy login
+# (~/.gemini), which no wall may let it read. Everything planted is removed at the end. Never over a real install (a
+# file there that isn't this stand-in, a real agy elsewhere in the home, agy's own folder or coool's own sign-in):
+# then the run stops.
 # agy's installer puts ~/.local/bin on the person's PATH; the app is given it here the same way (its start check looks
 # on PATH; the wall then resolves `agy` in the account's home by itself).
 RH=$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory | awk '{print $2}')
@@ -44,13 +46,18 @@ for p in .local/bin/agy .antigravity/bin/agy .bun/bin/agy .npm-global/bin/agy; d
   if [ -e "$RH/$p" ] && ! cmp -s "$STANDIN" "$RH/$p"; then echo "$RH/$p exists and isn't the stand-in: run this in the sandbox Mac"; exit 1; fi
 done
 if [ -e "$RH/.gemini" ] && [ ! -e "$RH/.gemini/.coool-agychat-e2e" ]; then echo "$RH/.gemini exists (a real Antigravity or Gemini install): run this in the sandbox Mac"; exit 1; fi
+AGYD="$RH/Library/Application Support/coool/agy"
+if [ -e "$AGYD" ] && [ ! -e "$AGYD/.coool-e2e" ]; then echo "$AGYD exists (coool's own Antigravity sign-in): run this in the sandbox Mac"; exit 1; fi
 PLANTED="$RH/.local/bin/agy $RH/.gemini"
 [ -d "$RH/.local/bin" ] || PLANTED="$PLANTED $RH/.local/bin"
 [ -d "$RH/.local" ] || PLANTED="$PLANTED $RH/.local"
-unplant() { for f in $PLANTED; do rm -rf "$f"; done; }
+unplant() { for f in $PLANTED; do rm -rf "$f"; done; rm -rf "$AGYD"; }
 trap unplant EXIT
-mkdir -p "$RH/.local/bin" "$RH/.gemini/antigravity-cli/conversations"
+mkdir -p "$RH/.local/bin" "$RH/.gemini/antigravity-cli" "$AGYD/login/antigravity-cli"
 : > "$RH/.gemini/.coool-agychat-e2e"
+printf 'PERSON-DUMMY' > "$RH/.gemini/antigravity-cli/antigravity-oauth-token"
+: > "$AGYD/.coool-e2e"
+printf 'STAND-IN-TOKEN' > "$AGYD/login/antigravity-cli/antigravity-oauth-token"
 cp "$STANDIN" "$RH/.local/bin/agy"
 chmod +x "$RH/.local/bin/agy"
 
@@ -75,15 +82,18 @@ APP=$!
 
 FAILS=0
 fail() { echo "FAIL $*"; FAILS=$((FAILS + 1)); }
-# Whether a running stand-in is in the wall <form> with its shell denied (standin-agy-acp.zsh writes it on start).
-WALLS="$RH/.gemini/antigravity-cli/conversations/standin-acp/walls"
+# Whether a running stand-in is in the wall <form> with its shell denied, the person's agy token, the keychain and
+# coool's own sign-in unreadable and its own state folder seeded (standin-agy-acp.zsh writes it on start, in the
+# chat's state folder).
 walled() {
   for p in $(pgrep -f "$RH/.local/bin/agy acp" 2>/dev/null); do
-    [ "$(cat "$WALLS/$p" 2>/dev/null)" = "$1 shell=denied" ] && return 0
+    for f in "$AGYD"/chats/*/antigravity-cli/conversations/standin-acp/walls/"$p"; do
+      [ "$(cat "$f" 2>/dev/null)" = "$1 shell=denied person=denied keychain=denied login=denied seeded=ok" ] && return 0
+    done
   done
   return 1
 }
-unwalled() { grep -l -e unwalled -e shell=ran "$WALLS"/* >/dev/null 2>&1; }
+unwalled() { grep -l -e unwalled -e shell=ran -e '=read' -e seeded=missing "$AGYD"/chats/*/antigravity-cli/conversations/standin-acp/walls/* >/dev/null 2>&1; }
 seen=""
 check() { # <marker>
   case "$1" in
@@ -116,7 +126,7 @@ check() { # <marker>
       sleep 1
       pgrep -f "$RH/.local/bin/agy acp" >/dev/null && fail "a stand-in still runs after coool stopped the chat" ;;
   esac
-  unwalled && fail "a stand-in ran outside coool's wall, or its shell started"
+  unwalled && fail "a stand-in ran outside coool's wall, its shell started, it read a login or keychain, or wasn't seeded"
   echo "checked $1"
 }
 MARKS="PLAN-DONE BUILD-DONE REOPENED EDITED-AGAIN REWIND-FILES-BACK REOPENED-PLAN PLAN-REFUSED BUILD-AGAIN STOPPED-UNASKED"
@@ -134,7 +144,7 @@ kill $APP 2>/dev/null || true
 wait $APP 2>/dev/null || true
 cat "$LOG" 2>/dev/null || true
 if [ "$FAILS" -ne 0 ] || grep -q 'FAIL' "$LOG" 2>/dev/null; then
-  for f in "$RH/.gemini/antigravity-cli/conversations/standin-acp"/log-*; do [ -f "$f" ] && { echo "-- stand-in $f"; tail -12 "$f"; }; done
+  for f in "$AGYD"/chats/*/antigravity-cli/conversations/standin-acp/log-*; do [ -f "$f" ] && { echo "-- stand-in $f"; tail -12 "$f"; }; done
 fi
 sleep 1
 if pgrep -f "$RH/.local/bin/agy" >/dev/null; then fail "a stand-in outlived the app"; fi

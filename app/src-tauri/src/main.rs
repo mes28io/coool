@@ -35,6 +35,10 @@ fn main() {
         let rest: Vec<String> = std::env::args().skip(2).collect();
         std::process::exit(coool_app_lib::lane_wall(&rest));
     }
+    // The person's "Sign in to Antigravity for coool" (in the terminal coool opened): agy's sign-in in its own wall.
+    if std::env::args().nth(1).as_deref() == Some(coool_app_lib::AGY_LOGIN_FLAG) && std::env::args().count() == 2 {
+        std::process::exit(coool_app_lib::agy_login());
+    }
     if std::env::args().nth(1).as_deref() == Some(coool_app_lib::COMMAND_WALL_FLAG) {
         let rest: Vec<String> = std::env::args().skip(2).collect();
         std::process::exit(coool_app_lib::command_wall(&rest));

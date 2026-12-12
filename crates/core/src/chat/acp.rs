@@ -33,7 +33,7 @@ pub mod walls;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use launch::{launch, password, walled, with_run_port};
+pub(crate) use launch::{launch, password, walled, with_agy_state, with_run_port};
 pub use launch::opencode_chat_config;
 pub use policy::{AGY_AUTOLOADED, AGY_DIRS, TOP_NOTES, WALL_NOTES, agy_customizations};
 use policy::{Policy, Verdict};
@@ -81,7 +81,7 @@ impl Flavor {
     fn login_hint(self) -> &'static str {
         match self {
             Flavor::OpenCode => "Sign in to OpenCode in the terminal: `opencode auth login`.",
-            Flavor::Antigravity => "Sign in to Antigravity in the terminal: `agy login`.",
+            Flavor::Antigravity => "Sign in to Antigravity for coool: Settings > Ladder > Sign in to Antigravity for coool (coool uses a sign-in of its own, never your agy login).",
         }
     }
 }
@@ -542,7 +542,7 @@ impl Acp {
         }
         // A guarded chat's settings and mode are checked before each prompt goes (APP_SPEC "Ladder 3.11").
         if self.settings_changed() {
-            self.stop_unasked(&format!("its settings (~/{AGY_SETTINGS_FILE}) changed after coool checked them"), o);
+            self.stop_unasked(&format!("its settings (the chat's {AGY_SETTINGS_FILE}) changed after coool checked them"), o);
             return;
         }
         match self.mode_bad() {
@@ -1049,7 +1049,8 @@ pub(crate) fn unasked(flavor: Flavor, call: &Value, policy: &policy::Policy, all
     None
 }
 
-/// Antigravity's own settings file, under the home folder (APP_SPEC "Ladder 3.11").
+/// Antigravity's own settings file, in a chat's own state folder (APP_SPEC "Ladder 3.11", "3.14"; the person's
+/// `~/.gemini` is never read).
 pub const AGY_SETTINGS_FILE: &str = ".gemini/antigravity-cli/settings.json";
 
 /// Whether agy's settings (`text`, its `settings.json`; None: there is none) let an Antigravity chat open: agy can't
@@ -1059,7 +1060,7 @@ pub const AGY_SETTINGS_FILE: &str = ".gemini/antigravity-cli/settings.json";
 /// (fail closed). What agy's organisation settings say can't be seen from here: the wall is what holds then.
 pub fn agy_settings_ok(text: Option<&str>) -> Result<(), String> {
     let Some(text) = text else { return Ok(()) };
-    let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("Antigravity's settings (~/{AGY_SETTINGS_FILE}) didn't read as JSON ({e})"))?;
+    let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("Antigravity's settings (the chat's {AGY_SETTINGS_FILE}) didn't read as JSON ({e})"))?;
     fn walk(v: &Value, key: &str, out: &mut Option<String>) {
         if out.is_some() {
             return;
@@ -1092,7 +1093,7 @@ pub fn agy_settings_ok(text: Option<&str>) -> Result<(), String> {
     let mut why = None;
     walk(&v, "", &mut why);
     match why {
-        Some(w) => Err(format!("Antigravity's settings (~/{AGY_SETTINGS_FILE}) let it act without asking coool: {w}. Remove that rule to chat with Antigravity in coool")),
+        Some(w) => Err(format!("Antigravity's settings (the chat's {AGY_SETTINGS_FILE}) let it act without asking coool: {w}. Remove that rule to chat with Antigravity in coool")),
         None => Ok(()),
     }
 }
@@ -1103,7 +1104,7 @@ pub fn agy_settings_read(path: Option<&std::path::Path>) -> Result<Option<Vec<u8
     match std::fs::read(p) {
         Ok(b) => Ok(Some(b)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("Antigravity's settings (~/{AGY_SETTINGS_FILE}) couldn't be read ({e})")),
+        Err(e) => Err(format!("Antigravity's settings (the chat's {AGY_SETTINGS_FILE}) couldn't be read ({e})")),
     }
 }
 
@@ -1111,7 +1112,7 @@ pub fn agy_settings_read(path: Option<&std::path::Path>) -> Result<Option<Vec<u8
 pub fn agy_settings_ok_bytes(b: Option<&[u8]>) -> Result<(), String> {
     match b {
         None => Ok(()),
-        Some(b) => agy_settings_ok(Some(std::str::from_utf8(b).map_err(|_| format!("Antigravity's settings (~/{AGY_SETTINGS_FILE}) aren't text"))?)),
+        Some(b) => agy_settings_ok(Some(std::str::from_utf8(b).map_err(|_| format!("Antigravity's settings (the chat's {AGY_SETTINGS_FILE}) aren't text"))?)),
     }
 }
 

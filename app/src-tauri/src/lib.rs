@@ -2430,6 +2430,14 @@ pub fn command_wall(args: &[String]) -> i32 {
 
 pub const COMMAND_WALL_FLAG: &str = lanewall::COMMAND_FLAG;
 
+/// `coool --coool-agy-login`: the person's "Sign in to Antigravity for coool", in the terminal coool opened for it:
+/// agy's own sign-in inside its wall, into coool's own login folder (lanewall.rs `run_login`; APP_SPEC "Ladder 3.14").
+pub fn agy_login() -> i32 {
+    lanewall::run_login()
+}
+
+pub const AGY_LOGIN_FLAG: &str = lanewall::LOGIN_FLAG;
+
 /// `coool --coool-chat-host <dir>`: the chat host, which owns the CLIs of chats so they outlive the app (APP_SPEC
 /// "Chats that outlive the app"; chathost.rs starts it).
 /// `version`: the version of the app that started it (its bundle's), else this build's.
@@ -2847,6 +2855,8 @@ pub fn run() {
             motion::motion_hints,
             ladder::ladder_status,
             ladder::ladder_refresh,
+            ladder::agy_signed_in,
+            ladder::agy_sign_in,
             ladder::ladder_usage_opened,
             ladder::lanehelper::lane_helpers,
             ladder::lanehelper::lane_helper_log,
