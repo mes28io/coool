@@ -119,6 +119,8 @@ struct Shared {
     deadline: Duration,
     admit: Mutex<Admit>,
     conns: AtomicUsize,
+    /// The chat is in plan mode (an Antigravity chat's, APP_SPEC "Ladder 3.11"): nothing runs meanwhile.
+    paused: std::sync::atomic::AtomicBool,
 }
 
 impl Shared {
@@ -153,7 +155,7 @@ impl RunServer {
         let token = walls::secret()?;
         let (l, claim): (TcpListener, _) = walls::bind_port()?;
         let port = claim.port();
-        let shared = Arc::new(Shared { cfg, token, port, deadline, admit: Mutex::new(Admit::default()), conns: AtomicUsize::new(0) });
+        let shared = Arc::new(Shared { cfg, token, port, deadline, admit: Mutex::new(Admit::default()), conns: AtomicUsize::new(0), paused: std::sync::atomic::AtomicBool::new(false) });
         let s = shared.clone();
         std::thread::Builder::new().name("coool-acp-run".into()).spawn(move || {
             for conn in l.incoming() {
@@ -173,9 +175,14 @@ impl RunServer {
         Ok(RunServer { shared, _claim: claim })
     }
 
-    #[cfg(test)]
+    /// The chat port it listens on (an Antigravity chat's wall lets agy reach this one only).
     pub fn port(&self) -> u16 {
         self.shared.port
+    }
+
+    /// While `on`, every call is refused ("plan mode") and nothing runs.
+    pub fn set_paused(&self, on: bool) {
+        self.shared.paused.store(on, Ordering::SeqCst);
     }
 
     /// The server as an entry of ACP's `mcpServers` (HTTP, with its token as a header).
@@ -373,6 +380,9 @@ pub fn wall_args(dir: &str, cmd: &str) -> Vec<String> {
 fn call(s: &Shared, cmd: &str, secs: u64) -> (String, bool) {
     if let Some(why) = refuse(cmd) {
         return (format!("coool didn't run it: {why}."), true);
+    }
+    if s.paused.load(Ordering::SeqCst) {
+        return ("coool didn't run it: this chat is in plan mode (it reads and answers only).".into(), true);
     }
     // Checked at each call: coool's program must still be where no wall can write.
     if let Err(why) = walls::exe_check(&s.cfg.exe, Path::new(&s.cfg.dir), dirs::home_dir().as_deref()) {
@@ -697,6 +707,24 @@ mod tests {
         assert!(walls::chat_ports().contains(&a.port()) && walls::chat_ports().contains(&b.port()) && a.port() != b.port());
         assert!(a.mcp_entry()["url"].as_str().unwrap().starts_with(&format!("http://127.0.0.1:{}/", a.port())));
         drop((a, b));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A chat in plan mode (an Antigravity chat switched to plan, APP_SPEC "Ladder 3.11"): nothing runs until it is
+    /// back in build.
+    #[test]
+    fn a_paused_server_runs_nothing() {
+        let (base, exe, proj) = standin("paused");
+        let log = base.join("args.txt");
+        let srv = RunServer::start(RunConfig { exe, dir: proj.to_string_lossy().into_owned() }).unwrap();
+        let (port, tok) = (srv.port(), srv.token().to_string());
+        srv.set_paused(true);
+        let r = call_tool(port, &tok, json!({"command": "echo hi"}));
+        assert_eq!((r["isError"].as_bool(), r["content"][0]["text"].as_str()), (Some(true), Some("coool didn't run it: this chat is in plan mode (it reads and answers only).")));
+        assert!(!log.exists(), "nothing ran");
+        srv.set_paused(false);
+        assert_eq!(call_tool(port, &tok, json!({"command": "echo hi"}))["isError"], false);
+        drop(srv);
         let _ = std::fs::remove_dir_all(&base);
     }
 

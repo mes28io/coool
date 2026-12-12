@@ -1664,6 +1664,9 @@ fn spawn_opencode_chat(core: &Arc<Core>, chat: usize, cli: LaneCli, a: &Value) -
     let opts = lanehelper::chat_options(&plan, &cwd);
     let app = st.app.get().ok_or("coool-ladder: not ready")?;
     let id = crate::start_chat_with(app, core, opts)?;
+    // Nobody answers it: its questions are declined where its CLI runs, the moment they come (before its brief goes;
+    // `poll` still declines any a host from before this call let through).
+    let _ = core.with_chat(id, |c| c.set_unattended(true));
     st.helpers.lock().unwrap().insert(id, Helper { parent: chat, depth: plan.depth, provider: Provider::OpenCode, model: plan.model.clone(), title, worktree: worktree.clone(), started: Instant::now(), seq: 0, sent: false, last_text: String::new(), done: None, collected: false, cwd, asking: Vec::new(), reported: Vec::new() });
     drop(slot);
     let has_setup = brief_after_setup(core, id, worktree.as_ref(), req.brief.clone())?;

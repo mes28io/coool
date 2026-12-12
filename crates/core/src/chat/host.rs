@@ -101,6 +101,11 @@ pub enum Call {
     SafeCommands {
         on: bool,
     },
+    /// Nobody answers this chat's questions: they are declined as they come ([`Chat::set_unattended`], an OpenCode
+    /// Ladder helper, APP_SPEC "Ladder 3.12"). A host from before this call answers "bad call".
+    Unattended {
+        on: bool,
+    },
 }
 
 /// Everything the app passed `Chat::start`: the host starts the chat exactly so.
@@ -699,9 +704,13 @@ impl Server {
             hc.opts.safe_commands = Some(on);
             return hc.chat.set_safe_commands(on).map(|_| Value::Null);
         }
+        if let Call::Unattended { on } = call {
+            return hc.chat.set_unattended(on).map(|_| Value::Null);
+        }
         // A chat of a provider that is off here (`COOOL_ACP_CHATS=0`) takes no new prompt or note.
         if matches!(call, Call::Send { .. } | Call::Steer { .. }) && !(*self.gate.lock().unwrap_or_else(|e| e.into_inner()))(hc.opts.provider) {
-            bail!("{} chats are off in this coool (COOOL_ACP_CHATS=0): this chat takes no more messages", hc.opts.provider.name());
+            let why = if hc.opts.provider == Provider::Antigravity { "they need a debug build with COOOL_AGY_CHATS=1" } else { "COOOL_ACP_CHATS=0" };
+            bail!("{} chats are off in this coool ({why}): this chat takes no more messages", hc.opts.provider.name());
         }
         let c = &mut hc.chat;
         match call {
@@ -719,7 +728,7 @@ impl Server {
                 Ok(Value::Null)
             }
             Call::Limit { action } => c.limit_action(&action).map(|_| Value::Null),
-            Call::Note { .. } | Call::Withdraw { .. } | Call::Ask { .. } | Call::Restart { .. } | Call::SafeCommands { .. } => unreachable!("handled above"),
+            Call::Note { .. } | Call::Withdraw { .. } | Call::Ask { .. } | Call::Restart { .. } | Call::SafeCommands { .. } | Call::Unattended { .. } => unreachable!("handled above"),
         }
     }
 

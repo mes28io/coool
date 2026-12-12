@@ -27,10 +27,11 @@ export const PERMISSION_MODES: Record<Provider, { id: string; label: string; des
     { id: "build", label: "Build", description: "Edit the project and run commands, inside coool's walls; never asks you" },
     { id: "plan", label: "Plan", description: "Read and answer only; no edits or commands" },
   ],
+  // Antigravity (APP_SPEC "Ladder 3.11"): its own `default` is coool's build (it asks before each edit and command and
+  // coool's policy answers); `accept-edits` and `auto` are never offered (the backend refuses them).
   antigravity: [
-    { id: "default", label: "Ask", description: "Read freely; coool answers its edit requests" },
-    { id: "accept-edits", label: "Accept edits", description: "Edit files in the project; no commands of its own" },
-    { id: "plan", label: "Plan", description: "Read and plan only, change nothing" },
+    { id: "default", label: "Build", description: "Edit the project and run commands, inside coool's walls; never asks you" },
+    { id: "plan", label: "Plan", description: "Read and answer only; no edits or commands" },
   ],
 };
 
@@ -56,8 +57,11 @@ export const START_MODES: Record<Provider, StartMode[]> = {
     { id: "plan", label: "Read and answer only, change nothing", cli: "plan" },
     { id: "build", label: "Edit files and run commands inside coool's walls", cli: "build" },
   ],
-  // No modes to offer yet: its chats start in the CLI's own default.
-  antigravity: [],
+  // Antigravity: the same two, by its own names (plan, default).
+  antigravity: [
+    { id: "plan", label: "Read and answer only, change nothing", cli: "plan" },
+    { id: "default", label: "Edit files and run commands inside coool's walls", cli: "default" },
+  ],
 };
 
 /**
@@ -68,6 +72,16 @@ export const OPENCODE_MODE_NOTE: Record<"plan" | "build", string> = {
   plan: "Plan reads and answers only. Its wall is read-only: nothing in the folder changes.",
   build:
     "Build edits files and runs commands in this folder without asking you. Its walls keep it out of other folders, .git, secrets like .env and agent instruction files; commands can still reach the internet.",
+};
+
+/**
+ * The same line for an Antigravity chat (APP_SPEC "Ladder 3.11"): its build is its own `default`, and coool stops a
+ * chat that acts without asking.
+ */
+export const AGY_MODE_NOTE: Record<"plan" | "default", string> = {
+  plan: "Plan reads and answers only. Its wall is read-only: nothing in the folder changes.",
+  default:
+    "Build edits files and runs commands in this folder without asking you. Its walls keep it out of other folders, .git, secrets like .env and agent instruction files, and its own shell starts nothing; commands run through coool and can still reach the internet.",
 };
 
 /**
@@ -85,10 +99,12 @@ export function startProvider(asked: Provider | undefined, chosen: Provider | nu
 
 /**
  * The mode a new chat on `p` starts in, from what was asked or saved. OpenCode takes plan or build (the backend refuses
- * anything else by name); no choice, or any other, starts it in plan, the read-only one.
+ * anything else by name); Antigravity plan or default (its build). No choice, or any other, starts either in plan, the
+ * read-only one.
  */
 export function startMode(p: Provider, mode: string | null | undefined): string | null | undefined {
   if (p === "opencode") return mode === "build" ? "build" : "plan";
+  if (p === "antigravity") return mode === "default" ? "default" : "plan";
   return mode;
 }
 

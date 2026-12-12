@@ -76,7 +76,16 @@ impl H {
         self.out().matches(what).count()
     }
     fn conn(&self) -> UnixStream {
-        let s = UnixStream::connect(self.dir.join("run/s")).unwrap();
+        // A connect can be refused for a moment while the helper is busy accepting (a full test run beside it):
+        // try again for a few seconds before calling it a failure.
+        let end = Instant::now() + Duration::from_secs(5);
+        let s = loop {
+            match UnixStream::connect(self.dir.join("run/s")) {
+                Ok(s) => break s,
+                Err(e) if Instant::now() >= end => panic!("the helper's socket refused the connection: {e}"),
+                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+            }
+        };
         s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         s
     }
@@ -255,8 +264,18 @@ fn only_four_connections_at_once() {
     }
     assert_eq!(request(&mut h.conn(), "STATUS"), Err("busy".into()));
     keep.pop();
-    std::thread::sleep(Duration::from_millis(100));
-    assert!(request(&mut h.conn(), "STATUS").is_ok());
+    // The helper frees the slot once it sees the close: a fixed wait raced it on a busy machine (a full test run
+    // beside it), so try again until it does, within a few seconds.
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match request(&mut h.conn(), "STATUS") {
+            Ok(_) => break,
+            Err(e) => {
+                assert!(std::time::Instant::now() < end, "the closed connection's slot never came back: {e}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
 }
 
 #[test]

@@ -40,7 +40,7 @@ import { getChatDefaults, getDefaultCli, useSeenModels } from "../lib/prefs";
 import { useOverlaps } from "../lib/projectChanges";
 import { accountLabel, folderDefault, keyOf, keyTail, loadPlatform, SUBSCRIPTION, usePlatform } from "../lib/platform";
 import { AccountMenu } from "./Platform";
-import { modeWords, OPENCODE_MODE_NOTE, startMode, startProvider } from "../lib/startModes";
+import { AGY_MODE_NOTE, modeWords, OPENCODE_MODE_NOTE, startMode, startProvider } from "../lib/startModes";
 import { estimateSize } from "../lib/termlite";
 import { chatModels, chatProviders, cliFound, planUsage, PROVIDER_CAPS, PROVIDER_NAME, PROVIDER_SHORT } from "../lib/providers";
 import type { Environment, Provider, Session } from "../lib/types";
@@ -804,7 +804,7 @@ export function NewSession({ initialCwd, initialProvider, close }: { initialCwd?
                   current={modeNow}
                   lidOn={false}
                   onPick={(m) => (setMode(m), setPop(null))}
-                  def={provider === "opencode" ? undefined : { label: "The CLI's default", description: "Whatever its own settings say", onPick: () => (setMode(null), setPop(null)) }}
+                  def={provider === "opencode" || provider === "antigravity" ? undefined : { label: "The CLI's default", description: "Whatever its own settings say", onPick: () => (setMode(null), setPop(null)) }}
                 />
               </Popover>
             </div>
@@ -853,6 +853,11 @@ export function NewSession({ initialCwd, initialProvider, close }: { initialCwd?
           {provider === "opencode" && !terminal && (
             <p className="px-3.5 pb-2.5 text-small text-faint" data-ns-opencode-note={modeNow === "build" ? "build" : "plan"}>
               {OPENCODE_MODE_NOTE[modeNow === "build" ? "build" : "plan"]}
+            </p>
+          )}
+          {provider === "antigravity" && !terminal && (
+            <p className="px-3.5 pb-2.5 text-small text-faint" data-ns-agy-note={modeNow === "default" ? "default" : "plan"}>
+              {AGY_MODE_NOTE[modeNow === "default" ? "default" : "plan"]}
             </p>
           )}
         </div>

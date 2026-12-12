@@ -24,7 +24,7 @@ pub use acp::run::refuse as run_refusal;
 pub use acp::live_turns as acp_turns;
 pub use acp::store as acp_store;
 pub use acp::walls;
-pub use acp::{TOP_NOTES, WALL_NOTES, opencode_chat_config};
+pub use acp::{AGY_AUTOLOADED, AGY_DIRS, TOP_NOTES, WALL_NOTES, agy_customizations, opencode_chat_config};
 pub use claude::resume_at_once;
 pub use codex::{revert_once, take_revert_outcome};
 
@@ -642,6 +642,9 @@ pub(crate) struct Shared {
     limit: limit::LimitTrack,
     /// The safe-commands judge, where the CLI's backend runs (never in a hosted chat's mirror).
     judge: Option<JudgeCfg>,
+    /// Nobody answers this chat (an OpenCode Ladder helper, APP_SPEC "Ladder 3.12"): each question or permission
+    /// request is declined as it comes, where the CLI's backend runs ([`decline_unattended`]).
+    unattended: bool,
     /// coool's own record of an ACP chat, where its CLI runs (never in a hosted chat's mirror): every event pushed
     /// goes to it ([`acp::store::Recorder`]).
     recorder: Option<acp::store::Recorder>,
@@ -807,6 +810,7 @@ impl Shared {
             open_failed: false,
             limit: limit::LimitTrack::default(),
             judge: None,
+            unattended: false,
             recorder: None,
             seeded: info.seeded,
         }
@@ -819,6 +823,7 @@ fn lock(m: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
 
 /// Applies a backend's output: queue its writes, record its events.
 fn apply(sh: &mut Shared, writer: &Sender<WriterMsg>, mut o: Out) {
+    decline_unattended(sh, &mut o);
     judge_requests(sh, &mut o);
     for w in o.writes {
         if sh.trace.is_some() {
@@ -832,6 +837,34 @@ fn apply(sh: &mut Shared, writer: &Sender<WriterMsg>, mut o: Out) {
     for e in o.events {
         sh.push(e);
     }
+}
+
+/// An unattended chat's questions and permission requests (APP_SPEC "Ladder 3.12": an OpenCode Ladder helper never
+/// asks the person; its walls and coool's policy decide) are declined the moment they come: each shows as a notice in
+/// its place, and the chat never shows as waiting for the person.
+fn decline_unattended(sh: &mut Shared, o: &mut Out) {
+    if !sh.unattended || !o.events.iter().any(|e| matches!(e, ChatEventKind::PermissionRequest { .. } | ChatEventKind::Question { .. })) {
+        return;
+    }
+    let mut extra = Out::default();
+    for e in std::mem::take(&mut o.events) {
+        match &e {
+            ChatEventKind::PermissionRequest { request_id, summary, .. } => {
+                let _ = sh.backend.respond_permission(request_id, false, false, &mut extra);
+                o.events.push(ChatEventKind::notice(NoticeLevel::Warn, format!("coool declined a request ({summary}): a Ladder helper never asks the person; its walls decide.")));
+            }
+            ChatEventKind::Question { request_id, questions } => {
+                let _ = sh.backend.respond_permission(request_id, false, false, &mut extra);
+                let q = questions.first().map(|q| crate::util::one_line(&q.question, 120)).unwrap_or_default();
+                o.events.push(ChatEventKind::notice(NoticeLevel::Warn, format!("coool declined a question (\"{q}\"): a Ladder helper never asks the person.")));
+            }
+            ChatEventKind::State { state: ChatState::WaitingPermission } => {}
+            _ => o.events.push(e),
+        }
+    }
+    // The backend's own state after the answers (working again), and what it wrote.
+    o.events.extend(extra.events);
+    o.writes.extend(extra.writes);
 }
 
 /// CHAT_SPEC "Harmless file commands": each shell permission request in `o` that the judge finds harmless is answered
@@ -1201,6 +1234,11 @@ impl Chat {
         if p == Provider::OpenCode && opts.permission_mode.as_deref().is_some_and(|m| !matches!(m.trim(), "" | "plan" | "build")) {
             return no("modes other than plan and build");
         }
+        // Antigravity chats (APP_SPEC "Ladder 3.11"): plan (read-only) or `default` (its build: edits answered by coool's
+        // policy, commands through coool's `run` tool). Never its `auto` or `accept-edits`.
+        if p == Provider::Antigravity && opts.permission_mode.as_deref().is_some_and(|m| !matches!(m.trim(), "" | "plan" | "default")) {
+            return no("modes other than plan and default (build)");
+        }
         Ok(())
     }
 
@@ -1286,23 +1324,45 @@ impl Chat {
         if flavor == acp::Flavor::OpenCode && !matches!(mode, "" | "plan" | "build") {
             return Err(Unsupported { provider: opts.provider, what: "modes other than plan and build" });
         }
+        if flavor == acp::Flavor::Antigravity && !matches!(mode, "" | "plan" | "default") {
+            return Err(Unsupported { provider: opts.provider, what: "modes other than plan and default (build)" });
+        }
         // coool's own record (APP_SPEC "Ladder 3.9"): a reopened chat keeps the wall it was started in, and its mode.
         let store = acp::store::root();
         let record = store.zip(opts.resume.as_deref()).and_then(|(root, sid)| acp::store::lookup(root, opts.provider, sid));
-        let (build, want) = if flavor == acp::Flavor::OpenCode {
-            // A reopened chat with no record (none written, or no store) is plan only, whether a store is set or not.
-            if let Some(r) = &record
-                && !acp_same_folder(r, &cwd)
-            {
-                return Err(Unsupported { provider: opts.provider, what: "reopening this chat in a folder other than the one it was started in" });
-            }
-            acp_wall(mode, record.as_ref(), opts.resume.is_some()).map_err(|what| Unsupported { provider: opts.provider, what })?
-        } else {
-            (false, Some(mode.to_string()).filter(|m| !m.is_empty()))
-        };
+        // A reopened chat with no record (none written, or no store) is plan only, whether a store is set or not.
+        if let Some(r) = &record
+            && !acp_same_folder(r, &cwd)
+        {
+            return Err(Unsupported { provider: opts.provider, what: "reopening this chat in a folder other than the one it was started in" });
+        }
+        // The same rule for both: OpenCode's build mode is `build`, agy's is `default` (read here as build).
+        let word = |m: &str| if m == flavor.build_mode() { "build".to_string() } else { m.to_string() };
+        let rec = record.as_ref().map(|r| acp::store::Record { mode: word(&r.mode), ..r.clone() });
+        let (build, want) = acp_wall(&word(mode), rec.as_ref(), opts.resume.is_some()).map_err(|what| Unsupported { provider: opts.provider, what })?;
+        let want = want.map(|m| if m == "build" { flavor.build_mode().to_string() } else { m });
+        // An Antigravity build chat reopened in plan keeps its build wall and `run` server, so it can be switched back
+        // to build; while plan is asked for, coool refuses every edit and `run` runs nothing (`Acp::guarded`).
         let opts = &ChatOptions { permission_mode: want, ..opts.clone() };
         let l = acp::launch(flavor, &cwd, port, &password, build);
-        let (program, args) = acp::walled(opts.provider, &l, &cwd, exe, build)?;
+        let (program, mut args) = acp::walled(opts.provider, &l, &cwd, exe, build)?;
+        // agy's own settings can't be overridden over ACP: a chat whose settings let commands run unasked doesn't open
+        // (APP_SPEC "Ladder 3.11"); a file that can't be read or parsed refuses too.
+        // One read of the file (from the home the child gets: the account's, as the wall sets it) is what is checked;
+        // the chat compares the file with it again once it has started and before each prompt.
+        let settings = if flavor == acp::Flavor::Antigravity {
+            let path = agy_settings_path();
+            let seen = acp::agy_settings_read(path.as_deref()).and_then(|b| acp::agy_settings_ok_bytes(b.as_deref()).map(|_| b));
+            match seen {
+                Ok(b) => path.map(|p| (p, b)),
+                Err(e) => {
+                    eprintln!("coool: an Antigravity chat didn't start: {e}");
+                    return Err(Unsupported { provider: opts.provider, what: "starting while Antigravity's own settings let it run commands or make edits without asking (see ~/.gemini/antigravity-cli/settings.json)" });
+                }
+            }
+        } else {
+            None
+        };
         if build {
             // `walled` refused without `exe`, so it is here. A command able to change coool's own program would run
             // outside every wall the next time coool starts.
@@ -1313,20 +1373,28 @@ impl Chat {
             })?;
         }
         let mut backend = acp::Acp::new(flavor, opts, mcp);
+        let start_run = || {
+            let exe = exe.map(std::path::Path::to_path_buf).unwrap_or_default();
+            acp::run::RunServer::start(acp::run::RunConfig { exe, dir: cwd.clone() }).map_err(|e| Unsupported {
+                provider: opts.provider,
+                what: if e.kind() == std::io::ErrorKind::AddrInUse { acp::walls::NO_CHAT_PORT } else { "running commands (coool's run tool couldn't start)" },
+            })
+        };
         if flavor == acp::Flavor::OpenCode {
             // Not handed to another chat of this process while this one lives.
             backend = backend.hold_port(claim);
-            backend = if build {
-                let exe = exe.map(std::path::Path::to_path_buf).unwrap_or_default();
-                let run = acp::run::RunServer::start(acp::run::RunConfig { exe, dir: cwd.clone() }).map_err(|e| Unsupported {
-                    provider: opts.provider,
-                    what: if e.kind() == std::io::ErrorKind::AddrInUse { acp::walls::NO_CHAT_PORT } else { "running commands (coool's run tool couldn't start)" },
-                })?;
-                backend.build(Some(run))
-            } else {
-                backend.plan_only()
+            backend = if build { backend.build(Some(start_run()?)) } else { backend.plan_only() }.verify_permissions(port, &password);
+        } else {
+            // Antigravity (APP_SPEC "Ladder 3.11"): stdio only (no port of its own); build: edits answered by coool's
+            // policy and commands through coool's `run` tool, as for OpenCode; watched for anything done unasked.
+            let run = if build { Some(start_run()?) } else { None };
+            if let Some(r) = &run {
+                args = acp::with_run_port(args, r.port());
             }
-            .verify_permissions(port, &password);
+            backend = if build { backend.build(run) } else { backend.plan_only() }.guarded(build);
+            if let Some((path, seen)) = settings {
+                backend = backend.watch_settings(path, seen);
+            }
         }
         if let Some(root) = store {
             let seed = opts.resume.as_deref().map(|sid| acp::store::seed(root, opts.provider, sid)).unwrap_or_default();
@@ -1335,6 +1403,26 @@ impl Chat {
         Ok((Box::new(backend), program, args, l.env))
     }
 
+}
+
+/// Where agy's settings file is (`~/.gemini/antigravity-cli/settings.json`, under the account's home from the
+/// password database: the home coool's wall gives agy, whatever `$HOME` says). Unit tests never read the account's own:
+/// they name a file of their own ([`set_agy_settings_path`]) or none.
+fn agy_settings_path() -> Option<std::path::PathBuf> {
+    #[cfg(test)]
+    return AGY_SETTINGS_PATH.with(|p| p.borrow().clone());
+    #[cfg(not(test))]
+    crate::safefs::account_home().map(|h| h.join(acp::AGY_SETTINGS_FILE))
+}
+
+#[cfg(test)]
+thread_local! {
+    static AGY_SETTINGS_PATH: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_agy_settings_path(p: Option<std::path::PathBuf>) {
+    AGY_SETTINGS_PATH.with(|x| *x.borrow_mut() = p);
 }
 
 /// Whether a reopen's folder (canonical) is the one coool recorded the chat in.
@@ -1443,6 +1531,7 @@ impl Chat {
             open_failed: false,
             limit: limit::LimitTrack::default(),
             judge: None,
+            unattended: false,
             recorder: None,
             seeded: 0,
         })),
@@ -1829,6 +1918,16 @@ impl Chat {
             Some(j) => j.on = on,
             None => sh.judge = Some(JudgeCfg { on, root: self.cwd.clone() }),
         }
+        Ok(())
+    }
+
+    /// Nobody answers this chat from now on (an OpenCode Ladder helper, APP_SPEC "Ladder 3.12"): its questions and
+    /// permission requests are declined as they come, where its CLI runs (its host, for a hosted chat).
+    pub fn set_unattended(&mut self, on: bool) -> Result<()> {
+        if let Some(r) = self.host_call(host::Call::Unattended { on }) {
+            return r.map(|_| ());
+        }
+        lock(&self.shared).unattended = on;
         Ok(())
     }
 
@@ -2338,6 +2437,29 @@ mod tests {
         sh
     }
 
+    /// APP_SPEC "Ladder 3.12": an unattended chat (an OpenCode Ladder helper) has its question declined the moment the
+    /// agent asks: the agent gets "decline", the chat a notice, and nothing waits for the person.
+    #[test]
+    fn an_unattended_chats_questions_are_declined_as_they_come() {
+        let opts = ChatOptions { provider: Provider::OpenCode, cwd: "/tmp".into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: None, fork: None, safe_commands: None };
+        let ask = r#"{"jsonrpc":"2.0","id":7,"method":"elicitation/create","params":{"sessionId":"s1","mode":"form","message":"Which colour?","requestedSchema":{"type":"object","properties":{"colour":{"type":"string","enum":["red","blue"]}}}}}"#;
+        for unattended in [false, true] {
+            let mut sh = judged(Box::new(acp::Acp::new(acp::Flavor::OpenCode, &opts, &[])), "/tmp", false);
+            sh.unattended = unattended;
+            let mut o = Out::default();
+            sh.backend.on_line(ask, &mut o);
+            assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::Question { .. })), "the agent asked");
+            decline_unattended(&mut sh, &mut o);
+            let asked = o.events.iter().any(|e| matches!(e, ChatEventKind::Question { .. } | ChatEventKind::State { state: ChatState::WaitingPermission }));
+            let declined = o.writes.iter().any(|w| w.contains("\"id\":7") && w.contains("decline"));
+            let noticed = o.events.iter().any(|e| matches!(e, ChatEventKind::Notice { text, .. } if text.contains("declined a question") && text.contains("Which colour?")));
+            assert_eq!((asked, declined, noticed), (!unattended, unattended, unattended), "unattended {unattended}: {:?} {:?}", o.events, o.writes);
+            if unattended {
+                assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::State { state } if *state != ChatState::WaitingPermission)), "it works on");
+            }
+        }
+    }
+
     fn judge_dir(tag: &str) -> std::path::PathBuf {
         let d = std::path::PathBuf::from(format!("/private/tmp/coool-judge-chat-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -2456,21 +2578,23 @@ mod tests {
     fn acp_chats_are_gated_and_never_launch_bare() {
         for p in [Provider::OpenCode, Provider::Antigravity] {
             let o = ladder_opts(p, "/tmp", false);
-            // OpenCode chats are on (APP_SPEC "Ladder 3.10") unless `COOOL_ACP_CHATS=0`; Antigravity's never start.
-            let off = p == Provider::Antigravity || std::env::var("COOOL_ACP_CHATS").as_deref() == Ok("0");
-            if off {
-                assert_eq!(Chat::can_start(&o), Err(Unsupported { provider: p, what: "starting chats in this build" }));
-            } else {
-                assert_eq!(Chat::can_start(&o), Ok(()));
-            }
-            // Never started here: refused by the gate, or (OpenCode) without coool's executable by the wall.
-            assert!(Chat::start(1, o.clone(), "coool", &[], None).is_err());
-            let fresh = |what| ChatOptions { permission_mode: Some(what), ..o.clone() };
-            if p == Provider::Antigravity {
-                for m in ["plan", "build", "default", "yolo"] {
-                    assert_eq!(Chat::can_start(&fresh(m.into())).unwrap_err().what, "starting chats in this build", "{m}");
+            // OpenCode chats are on (APP_SPEC "Ladder 3.10") unless `COOOL_ACP_CHATS=0`; Antigravity's only in a debug
+            // build with `COOOL_AGY_CHATS=1` (APP_SPEC "Ladder 3.11"). The switches given, never read from the
+            // process environment here.
+            for (acp, agy, debug) in [(None, None, true), (Some("0"), None, true), (None, Some("1"), true), (None, Some("1"), false), (Some("0"), Some("1"), true)] {
+                let on = p.enabled_by(acp, agy, debug);
+                assert_eq!(on, if p == Provider::Antigravity { debug && agy == Some("1") } else { acp != Some("0") }, "{p:?} {acp:?} {agy:?} {debug}");
+                if on {
+                    assert_eq!(Chat::can_start_when(&o, on), Ok(()));
+                } else {
+                    for m in [None, Some("plan"), Some("build"), Some("default"), Some("yolo")] {
+                        let fresh = ChatOptions { permission_mode: m.map(str::to_string), ..o.clone() };
+                        assert_eq!(Chat::can_start_when(&fresh, on).unwrap_err().what, "starting chats in this build", "{m:?}");
+                    }
                 }
             }
+            // Never started here: refused by the gate, or without coool's executable by the wall.
+            assert!(Chat::start(1, o.clone(), "coool", &[], None).is_err());
             assert_eq!(Chat::can_start_when(&o, false), Err(Unsupported { provider: p, what: "starting chats in this build" }));
             assert_eq!(Chat::can_start_when(&o, true), Ok(()));
             let resumed = ChatOptions { resume: Some("ses_1".into()), ..o.clone() };
@@ -2548,6 +2672,73 @@ mod tests {
         drop(b);
         let owned = acp::walls::owned_ports();
         assert!(!owned.contains(&build_port) && !owned.contains(&run_port), "{owned:?}");
+        // Antigravity (APP_SPEC "Ladder 3.11"): plan or `default` (its build); never auto, accept-edits or a bypass.
+        let ag = ladder_opts(Provider::Antigravity, "/tmp", false);
+        for m in ["build", "auto", "accept-edits", "yolo", "bypassPermissions", "--dangerously-skip-permissions"] {
+            let o = ChatOptions { permission_mode: Some(m.into()), ..ag.clone() };
+            let what = "modes other than plan and default (build)";
+            assert_eq!(Chat::can_start_when(&o, true), Err(Unsupported { provider: Provider::Antigravity, what }), "{m}");
+            assert_eq!(Chat::launch_acp(acp::Flavor::Antigravity, &o, &[], Some(exe)).err().map(|e| e.what), Some(what), "{m}");
+        }
+        for m in ["plan", "default", ""] {
+            assert_eq!(Chat::can_start_when(&ChatOptions { permission_mode: Some(m.into()), ..ag.clone() }, true), Ok(()), "{m}");
+        }
+        // Plan: `agy acp` exactly, behind the read-only wall; no port, no password, no environment; it opens in plan and
+        // can't go to build.
+        let (mut b, prog, args, env) = Chat::launch_acp(acp::Flavor::Antigravity, &ag, &[], Some(exe)).unwrap();
+        assert_eq!((prog.as_str(), args.as_slice(), env.is_empty()), ("/usr/bin/true", &["--coool-lane-wall", "read-only", "/private/tmp", "--", "agy", "acp"].map(String::from)[..], true));
+        let mut out = Out::default();
+        b.start(&mut out);
+        b.on_line(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#, &mut out);
+        let new: serde_json::Value = serde_json::from_str(&out.writes[1]).unwrap();
+        assert_eq!(new["params"]["mcpServers"], serde_json::json!([]), "a plan chat gets no run tool");
+        assert!(new["params"]["_meta"]["antigravity"].get("eagerMcpServers").is_none());
+        b.on_line(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"g1","modes":{"currentModeId":"default"}}}"#, &mut out);
+        let set: serde_json::Value = serde_json::from_str(out.writes.last().unwrap()).unwrap();
+        assert_eq!((set["method"].as_str(), set["params"]["modeId"].as_str()), (Some("session/set_mode"), Some("plan")));
+        assert!(b.set_permission_mode("default", &mut out).is_err());
+        // Build (`default`): workspace-write, coool's `run` server offered and loaded as its own tool.
+        let agb = ChatOptions { permission_mode: Some("default".into()), ..ag.clone() };
+        let (mut b, _, args, env) = Chat::launch_acp(acp::Flavor::Antigravity, &agb, &[], Some(exe)).unwrap();
+        // Its wall is told the one chat port it may reach: its own `run` server's (APP_SPEC "Ladder 3.11").
+        let port: u16 = args[4].parse().unwrap();
+        assert_eq!((args.as_slice(), env.is_empty()), (&["--coool-lane-wall", "workspace-write", "/private/tmp", "--agy-run-port", &port.to_string(), "--", "agy", "acp"].map(|x| x.to_string())[..], true));
+        assert!(acp::walls::chat_ports().contains(&port));
+        let mut out = Out::default();
+        b.start(&mut out);
+        b.on_line(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#, &mut out);
+        let new: serde_json::Value = serde_json::from_str(&out.writes[1]).unwrap();
+        let servers = new["params"]["mcpServers"].as_array().unwrap();
+        assert_eq!((servers.len(), servers[0]["type"].as_str(), servers[0]["name"].as_str()), (1, Some("http"), Some("coool-run")));
+        assert_eq!(servers[0]["url"].as_str(), Some(format!("http://127.0.0.1:{port}/mcp").as_str()));
+        assert_eq!(new["params"]["_meta"]["antigravity"]["eagerMcpServers"], serde_json::json!(["coool-run"]));
+        // agy opened in its `auto` (the person's default): coool puts it in `default` before anything is sent.
+        b.on_line(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"g2","modes":{"currentModeId":"auto"}}}"#, &mut out);
+        let set: serde_json::Value = serde_json::from_str(out.writes.last().unwrap()).unwrap();
+        assert_eq!(set["params"]["modeId"], "default");
+        assert!(b.set_permission_mode("auto", &mut out).is_err() && b.set_permission_mode("accept-edits", &mut out).is_err());
+        // Never while coool's own program sits in a folder the walls write.
+        let inside = std::path::PathBuf::from(format!("/private/tmp/coool-exe-check-agy-{}", std::process::id()));
+        std::fs::write(&inside, "x").unwrap();
+        let refused = Chat::launch_acp(acp::Flavor::Antigravity, &agb, &[], Some(&inside)).err().map(|e| e.what);
+        let _ = std::fs::remove_file(&inside);
+        assert!(refused.is_some_and(|w| w.starts_with("build mode while coool's own program is inside this project")), "{refused:?}");
+        // agy's own settings let commands run unasked, or can't be parsed: no chat, in either mode (a file of the
+        // test's own; never the account's).
+        let sdir = std::env::temp_dir().join(format!("coool-agy-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&sdir).unwrap();
+        let f = sdir.join("settings.json");
+        let settings_what = "starting while Antigravity's own settings let it run commands or make edits without asking (see ~/.gemini/antigravity-cli/settings.json)";
+        for (text, ok) in [(r#"{"permissions":{"allow":["command(*)"]}}"#, false), (r#"{"permissions":{"allow":["write_file(src/**)"]}}"#, false), ("{not json", false), (r#"{"permissions":{"deny":["command(*)"]},"modelProvider":"x"}"#, true)] {
+            std::fs::write(&f, text).unwrap();
+            set_agy_settings_path(Some(f.clone()));
+            for o in [&ag, &agb] {
+                let r = Chat::launch_acp(acp::Flavor::Antigravity, o, &[], Some(exe)).err().map(|e| e.what);
+                assert_eq!(r, (!ok).then_some(settings_what), "{text}");
+            }
+        }
+        set_agy_settings_path(None);
+        let _ = std::fs::remove_dir_all(&sdir);
         // Claude Code and Codex start as before.
         for p in [Provider::Claude, Provider::Codex] {
             assert_eq!(Chat::can_start(&ladder_opts(p, "/tmp", true)), Ok(()));
