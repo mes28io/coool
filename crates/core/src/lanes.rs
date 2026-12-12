@@ -611,6 +611,9 @@ pub const WALL_FLAG: &str = "--coool-lane-wall";
 /// coool's command wall flag: one command of an OpenCode build chat's `run` tool (app/src-tauri/src/lanewall.rs,
 /// `command_plan`; crate::chat::acp::run).
 pub const COMMAND_WALL_FLAG: &str = "--coool-command-wall";
+/// The environment variable carrying a `run` command's marker (crate::chat::acp::run `sweep`), passed through the
+/// command wall.
+pub const RUN_MARK_VAR: &str = "COOOL_RUN_ID";
 const OPENCODE_VALUE: &[&str] = &[
     "-m", "--model", "--agent", "--format", "-f", "--file", "--title", "--attach", "-p", "--password", "-u", "--username", "--dir", "--port", "--variant", "--command",
     "-s", "--session", "--log-level",

@@ -848,6 +848,7 @@ pub fn spawn(core: &std::sync::Arc<crate::Core>, chat: usize, cli: LaneCli, a: &
     let slot = super::Slot::take(&st.reserved);
     drop(one);
     let worktree = if req.worktree { Some(super::make_worktree_in(&lane_worktrees()?, &launched.cwd, chat, n, super::WORKTREE_LIMIT).map_err(|e| e.to_string())?) } else { None };
+    let wt_guard = super::WorktreeGuard::new(&launched.cwd, worktree.as_ref());
     let cwd = match &worktree {
         Some(w) => super::helper_cwd(&launched.cwd, w)?,
         None => launched.cwd.clone(),
@@ -856,6 +857,7 @@ pub fn spawn(core: &std::sync::Arc<crate::Core>, chat: usize, cli: LaneCli, a: &
     let has_setup = setup.is_some();
     let log_dir = st.dir.get().map(|d| d.join("lane-helpers"));
     let id = st.lanes.start(chat, &plan, &req, &cwd, worktree.clone(), &Launcher::current()?, log_dir.as_deref(), setup, LIMIT)?;
+    wt_guard.keep();
     drop(slot);
     core.kick();
     Ok(json!({
