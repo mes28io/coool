@@ -122,11 +122,15 @@ impl Provider {
     }
     /// Whether chats on it may be started (pickers, settings, the session lists, the chat start, the walls' ACP and
     /// command forms). OpenCode chats (inside coool's walls, APP_SPEC "Ladder 3.10") are on in every build unless
-    /// `COOOL_ACP_CHATS=0` turns them off; Antigravity chats stay off everywhere (no walled form exists for them).
+    /// `COOOL_ACP_CHATS=0` turns them off; Antigravity chats (APP_SPEC "Ladder 3.11") are off unless a debug build is
+    /// run with `COOOL_AGY_CHATS=1` (a release build never turns them on).
     pub fn enabled(self) -> bool {
-        self.enabled_when(acp_chats_on())
+        match self {
+            Provider::Antigravity => agy_switch(cfg!(debug_assertions), std::env::var("COOOL_AGY_CHATS").ok().as_deref()),
+            p => p.enabled_when(acp_chats_on()),
+        }
     }
-    /// [`Self::enabled`] with the ACP switch given.
+    /// [`Self::enabled`] with the ACP switch given (Antigravity: its own switch, [`agy_switch`]; off here).
     fn enabled_when(self, acp: bool) -> bool {
         match self {
             Provider::Claude | Provider::Codex => true,
@@ -149,6 +153,11 @@ fn acp_chats_on() -> bool {
 /// [`acp_chats_on`] for a value of `COOOL_ACP_CHATS`: on unless it is `0`.
 fn acp_switch(v: Option<&str>) -> bool {
     v.map(str::trim) != Some("0")
+}
+
+/// Antigravity chats (APP_SPEC "Ladder 3.11"): on only in a debug build (`debug`) with `COOOL_AGY_CHATS` exactly `1`.
+pub fn agy_switch(debug: bool, v: Option<&str>) -> bool {
+    debug && v == Some("1")
 }
 
 /// A typed refusal for a provider a site can't serve yet (instead of a panic or a silent fallback to Claude Code).
@@ -569,13 +578,20 @@ mod tests {
             assert_eq!(p.enabled_when(false), legacy, "{p:?}");
             assert_eq!(p.enabled_when(true), p != Provider::Antigravity, "{p:?}");
         }
-        // OpenCode on in every build unless switched off; Antigravity never.
+        // OpenCode on in every build unless switched off.
         assert!(acp_switch(None) && acp_switch(Some("1")) && acp_switch(Some("")) && !acp_switch(Some("0")) && !acp_switch(Some(" 0")));
-        if std::env::var("COOOL_ACP_CHATS").as_deref() != Ok("0") {
+        // Antigravity (APP_SPEC "Ladder 3.11"): a debug build with COOOL_AGY_CHATS=1, nothing else; never a release build.
+        assert!(agy_switch(true, Some("1")));
+        for (debug, v) in [(false, Some("1")), (true, None), (true, Some("")), (true, Some("0")), (true, Some("true")), (true, Some(" 1")), (true, Some("yes")), (false, None)] {
+            assert!(!agy_switch(debug, v), "{debug} {v:?}");
+        }
+        let agy = std::env::var("COOOL_AGY_CHATS").as_deref() == Ok("1") && cfg!(debug_assertions);
+        assert_eq!(Provider::Antigravity.enabled(), agy);
+        if std::env::var("COOOL_ACP_CHATS").as_deref() != Ok("0") && !agy {
             assert_eq!(Provider::enabled_all(), [Provider::Claude, Provider::Codex, Provider::OpenCode]);
         }
-        // Not from its capabilities: both ACP providers can chat; only OpenCode may start one.
-        assert!(Provider::Antigravity.caps().chat && !Provider::Antigravity.enabled());
+        // Not from its capabilities: both ACP providers can chat; Antigravity only behind its own switch.
+        assert!(Provider::Antigravity.caps().chat);
         let e = Unsupported { provider: Provider::OpenCode, what: "forking a conversation" };
         assert_eq!(e.to_string(), "OpenCode chats don't support forking a conversation yet");
     }

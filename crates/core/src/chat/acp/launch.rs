@@ -62,7 +62,8 @@ pub fn password() -> std::io::Result<String> {
 }
 
 /// The program, arguments and environment of `flavor`'s ACP server for a chat in `cwd`. `port` and `password` are
-/// OpenCode's (one of coool's chat ports, [`super::walls::claim_port`], and [`password`]); Antigravity ignores them. `build`: an OpenCode chat that edits.
+/// OpenCode's (one of coool's chat ports, [`super::walls::claim_port`], and [`password`]); Antigravity ignores them and
+/// `build` (its wall's mode is the whole difference). `build`: an OpenCode chat that edits.
 pub fn launch(flavor: Flavor, cwd: &str, port: u16, password: &str, build: bool) -> Launch {
     match flavor {
         Flavor::OpenCode => Launch {
@@ -83,11 +84,19 @@ pub fn launch(flavor: Flavor, cwd: &str, port: u16, password: &str, build: bool)
 /// with the project read-only (or, `workspace-write`, writable but for its protected names), stdin the caller's pipe, listening on 127.0.0.1:<n> only, the server password passed
 /// by name in the environment ([`launch`]) and the permission config set by the wall itself ([`opencode_chat_config`]).
 ///
-/// Antigravity: none yet. The wall has no `agy acp` form (its no-commands rule has to reach `agy acp` first).
+/// Antigravity (APP_SPEC "Ladder 3.11"): `<coool> --coool-lane-wall <read-only|workspace-write> <dir> -- agy acp`,
+/// exactly (`agy acp` takes its folder from `session/new`'s `cwd` and talks over stdio only). The wall
+/// (`agy_acp_args`) runs it with no program but agy itself and `/usr/bin/security` (its login) startable, so its own
+/// shell, hooks and MCP servers can't start anything; no port at all.
 pub fn walled(provider: Provider, l: &Launch, cwd: &str, exe: Option<&Path>, write: bool) -> Result<(String, Vec<String>), Unsupported> {
     let no = Err(Unsupported { provider, what: "starting inside coool's wall" });
     let Some(exe) = exe else { return no };
-    if provider != Provider::OpenCode || l.program != "opencode" || l.args.first().map(String::as_str) != Some("acp") {
+    let ok = match provider {
+        Provider::OpenCode => l.program == "opencode" && l.args.first().map(String::as_str) == Some("acp"),
+        Provider::Antigravity => l.program == "agy" && l.args == ["acp"] && l.env.is_empty(),
+        _ => false,
+    };
+    if !ok {
         return no;
     }
     let mode = if write { "workspace-write" } else { "read-only" };
@@ -103,12 +112,29 @@ mod tests {
     #[test]
     fn no_bare_acp_launch() {
         let no = |p| Unsupported { provider: p, what: "starting inside coool's wall" };
-        // Without coool's executable nothing starts; Antigravity has no walled form yet.
+        // Without coool's executable nothing starts.
         for (f, p) in [(Flavor::OpenCode, Provider::OpenCode), (Flavor::Antigravity, Provider::Antigravity)] {
             assert_eq!(walled(p, &launch(f, "/tmp", 0, "pw", false), "/tmp", None, false).unwrap_err(), no(p));
         }
         let exe = Path::new("/Applications/coool.app/Contents/MacOS/coool");
-        assert_eq!(walled(Provider::Antigravity, &launch(Flavor::Antigravity, "/tmp", 0, "pw", false), "/tmp", Some(exe), false).unwrap_err(), no(Provider::Antigravity));
+        // Antigravity (APP_SPEC "Ladder 3.11"): exactly `agy acp` behind the wall, read-only for plan, workspace-write
+        // for build; no flag, no environment, never a bypass.
+        for (write, mode) in [(false, "read-only"), (true, "workspace-write")] {
+            let (prog, args) = walled(Provider::Antigravity, &launch(Flavor::Antigravity, "/private/tmp/p q", 0, "pw", write), "/private/tmp/p q", Some(exe), write).unwrap();
+            assert_eq!(prog, exe.to_string_lossy());
+            assert_eq!(args, ["--coool-lane-wall", mode, "/private/tmp/p q", "--", "agy", "acp"]);
+        }
+        for odd in [
+            Launch { program: "agy", args: vec!["acp".into(), "--dangerously-skip-permissions".into()], env: Vec::new() },
+            Launch { program: "agy", args: vec!["-p".into(), "x".into()], env: Vec::new() },
+            Launch { program: "agy", args: vec!["acp".into()], env: vec![("X".into(), "y".into())] },
+            Launch { program: "opencode", args: vec!["acp".into()], env: Vec::new() },
+        ] {
+            assert_eq!(walled(Provider::Antigravity, &odd, "/tmp", Some(exe), false).unwrap_err(), no(Provider::Antigravity), "{odd:?}");
+        }
+        // Each provider only its own program.
+        assert!(walled(Provider::OpenCode, &launch(Flavor::Antigravity, "/tmp", 0, "pw", false), "/tmp", Some(exe), false).is_err());
+        assert!(walled(Provider::Claude, &launch(Flavor::OpenCode, "/tmp", 1, "pw", false), "/tmp", Some(exe), false).is_err());
         // OpenCode: coool's wrapper, read-only, the exact ACP form; the password rides in the environment only.
         let l = launch(Flavor::OpenCode, "/private/tmp/p q", 4123, "pw", false);
         let (prog, args) = walled(Provider::OpenCode, &l, "/private/tmp/p q", Some(exe), false).unwrap();

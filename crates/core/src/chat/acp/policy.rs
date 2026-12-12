@@ -126,13 +126,15 @@ pub struct Policy {
     pub mcp: Vec<String>,
     /// Git's hooks folder when `core.hooksPath` puts it in the project ([`super::walls::hooks_dir`]): protected too.
     pub hooks: Option<PathBuf>,
+    /// A plan chat whose wall is read-only (an Antigravity plan chat: agy asks before edits): every edit refused.
+    pub read_only: bool,
 }
 
 impl Policy {
     pub fn new(cwd: &str, mcp: &[String]) -> Self {
         let root = resolve_existing(&normalize(Path::new(cwd)));
         let hooks = super::walls::hooks_dir(&root);
-        Policy { root, mcp: mcp.to_vec(), hooks }
+        Policy { root, mcp: mcp.to_vec(), hooks, read_only: false }
     }
 
     /// Why the path `p` (absolute, resolved) inside the project may not be written, or None.
@@ -239,6 +241,7 @@ pub struct Decision {
 
 /// The tool call of a `session/request_permission`'s params, read the same way for both flavors.
 struct Call<'a> {
+    tc: &'a Value,
     kind: &'a str,
     /// Tool names to match: agy's `name`, the title (OpenCode titles a permission by its tool or target).
     names: Vec<&'a str>,
@@ -322,6 +325,7 @@ fn read_call(flavor: Flavor, p: &Value) -> Call<'_> {
     }
     let kind = s(&tc["kind"]).unwrap_or("other");
     Call {
+        tc,
         kind,
         names,
         title: s(&tc["title"]).or(s(&tc["name"])).unwrap_or("a tool"),
@@ -332,10 +336,30 @@ fn read_call(flavor: Flavor, p: &Value) -> Call<'_> {
     }
 }
 
-const SHELL_TOOLS: &[&str] = &["bash", "shell", "run_command", "run_terminal_command", "send_command_input", "terminal", "exec_command"];
-const EDIT_TOOLS: &[&str] = &["edit", "write", "patch", "apply_patch", "multiedit", "write_file", "write_to_file", "replace_file_content", "multi_replace_file_content", "delete_file", "move_file"];
+pub(crate) const SHELL_TOOLS: &[&str] = &["bash", "shell", "run_command", "run_terminal_command", "send_command_input", "terminal", "exec_command"];
+pub(crate) const EDIT_TOOLS: &[&str] = &["edit", "write", "patch", "apply_patch", "multiedit", "write_file", "write_to_file", "replace_file_content", "multi_replace_file_content", "delete_file", "move_file"];
 const READ_TOOLS: &[&str] = &["read", "view_file", "view_file_outline", "list_dir", "list", "grep", "glob", "grep_search", "find_by_name", "codebase_search"];
 const FETCH_TOOLS: &[&str] = &["webfetch", "read_url_content", "fetch", "websearch", "search_web", "web_search"];
+
+/// agy's lazy MCP call (`call_mcp_tool`, agy 1.5: a client's MCP tools are loaded through it unless asked otherwise):
+/// (server, tool, arguments) from its input (`ServerName` / `ToolName` / `Arguments`, any of the usual spellings;
+/// arguments as an object or as JSON text). None for any other call.
+pub(crate) fn mcp_call(tc: &Value) -> Option<(String, String, Value)> {
+    let named = [&tc["name"], &tc["title"]].iter().any(|n| n.as_str().is_some_and(|n| n.eq_ignore_ascii_case("call_mcp_tool")));
+    if !named {
+        return None;
+    }
+    let raw = &tc["rawInput"];
+    let get = |ks: &[&str]| ks.iter().find_map(|k| s(&raw[*k]).map(str::to_string));
+    let server = get(&["ServerName", "serverName", "server_name", "server", "Server"])?;
+    let tool = get(&["ToolName", "toolName", "tool_name", "tool", "Tool"])?;
+    let args = ["Arguments", "arguments", "Args", "args", "input", "Input"].iter().map(|k| &raw[*k]).find(|v| !v.is_null()).cloned().unwrap_or(Value::Null);
+    let args = match args {
+        Value::String(t) => serde_json::from_str(&t).unwrap_or(Value::Null),
+        v => v,
+    };
+    Some((server, tool, args))
+}
 
 fn named(c: &Call, list: &[&str]) -> bool {
     c.names.iter().any(|n| list.iter().any(|l| n.eq_ignore_ascii_case(l)))
@@ -373,6 +397,12 @@ fn classify(flavor: Flavor, c: &Call, policy: &Policy) -> (Verdict, Class, Strin
     if let Some(server) = c.names.iter().find_map(|n| policy.mcp_tool(n)) {
         return (Allow, Mcp, format!("coool allowed {} (its own {server} tool)", c.title));
     }
+    // agy's lazy form of an MCP call: allowed only for a server coool passed in; any other server's refused below.
+    if let Some((server, tool, _)) = mcp_call(c.tc)
+        && policy.mcp.iter().any(|m| *m == server)
+    {
+        return (Allow, Mcp, format!("coool allowed {tool} (its own {server} tool)"));
+    }
     let resolved: Vec<PathBuf> = c.paths.iter().map(|p| policy.resolve(p)).collect();
     let outside: Vec<PathBuf> = resolved.iter().filter(|p| policy.inside(p).is_none()).cloned().collect();
     // OpenCode asks `external_directory` (metadata {filepath, parentDir}) before touching anything outside the folder.
@@ -384,6 +414,9 @@ fn classify(flavor: Flavor, c: &Call, policy: &Policy) -> (Verdict, Class, Strin
     if matches!(c.kind, "edit" | "delete" | "move") || named(c, EDIT_TOOLS) {
         if resolved.is_empty() {
             return (Deny, Unknown, format!("coool refused an edit that names no file ({})", c.title));
+        }
+        if policy.read_only {
+            return (Deny, Protected, format!("coool refused an edit to {}: this chat is read-only (plan)", rel_list(policy, &resolved)));
         }
         let bad: Vec<(PathBuf, &str)> = resolved.iter().filter_map(|p| policy.protected(p).map(|why| (p.clone(), why))).collect();
         if let Some((_, why)) = bad.first() {
@@ -600,6 +633,35 @@ mod tests {
             assert_eq!(read(s).class, Class::Secret, "{s}");
         }
         assert_eq!(read(".env.example").verdict, Verdict::Allow);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// An Antigravity plan chat's policy refuses every edit; agy's lazy MCP form is allowed only for a server coool
+    /// passed in (APP_SPEC "Ladder 3.11").
+    #[test]
+    fn read_only_chats_and_lazy_mcp_calls() {
+        let d = std::env::temp_dir().join(format!("coool-policy-ro-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let mut p = Policy::new(&d.to_string_lossy(), &["coool-run".to_string()]);
+        let opts: Value = serde_json::from_str(r#"[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}]"#).unwrap();
+        let req = |tc: Value| json!({"sessionId": "s", "toolCall": tc, "options": opts});
+        let edit = json!({"toolCallId": "e", "name": "write_file", "kind": "edit", "title": "a", "rawInput": {"TargetFile": "src/a.rs", "Content": "x"}});
+        assert_eq!(decide(Flavor::Antigravity, &req(edit.clone()), &p).verdict, Verdict::Allow);
+        p.read_only = true;
+        let dec = decide(Flavor::Antigravity, &req(edit), &p);
+        assert_eq!((dec.verdict, dec.option_id.as_deref(), dec.line.as_str()), (Verdict::Deny, Some("deny"), "coool refused an edit to src/a.rs: this chat is read-only (plan)"));
+        // Reads stay allowed in a read-only chat.
+        let read = json!({"toolCallId": "r", "name": "view_file", "kind": "read", "title": "a", "rawInput": {"AbsolutePath": "src/a.rs"}});
+        assert_eq!(decide(Flavor::Antigravity, &req(read), &p).verdict, Verdict::Allow);
+        // call_mcp_tool: coool's server yes, any other no; arguments as text or an object.
+        for (server, want) in [("coool-run", Verdict::Allow), ("github", Verdict::Deny), ("coool-run-x", Verdict::Deny)] {
+            let tc = json!({"toolCallId": "m", "name": "call_mcp_tool", "kind": "other", "title": "call_mcp_tool", "rawInput": {"ServerName": server, "ToolName": "run", "Arguments": {"command": "ls"}}});
+            assert_eq!(decide(Flavor::Antigravity, &req(tc), &p).verdict, want, "{server}");
+        }
+        let tc = json!({"name": "call_mcp_tool", "rawInput": {"serverName": "coool-run", "toolName": "run", "arguments": "{\"command\":\"ls\"}"}});
+        assert_eq!(mcp_call(&tc), Some(("coool-run".to_string(), "run".to_string(), json!({"command": "ls"}))));
+        assert_eq!(mcp_call(&json!({"name": "run_command", "rawInput": {"ServerName": "coool-run", "ToolName": "run"}})), None);
+        assert_eq!(mcp_call(&json!({"name": "call_mcp_tool", "rawInput": {"ToolName": "run"}})), None);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

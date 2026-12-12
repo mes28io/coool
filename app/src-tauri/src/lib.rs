@@ -890,7 +890,7 @@ fn terminal_launch_ok(provider: Provider) -> Res<()> {
 }
 
 /// A chat starts only on a provider whose chats are on ([`Provider::enabled`]: OpenCode unless `COOOL_ACP_CHATS=0`,
-/// never Antigravity; APP_SPEC "Ladder 3.10"), whatever the caller (the page, coool Remote, a direct command).
+/// Antigravity only in a debug build with `COOOL_AGY_CHATS=1`; APP_SPEC "Ladder 3.10", "3.11"), whatever the caller (the page, coool Remote, a direct command).
 fn chat_launch_ok(provider: Provider) -> Res<()> {
     if provider.enabled() {
         Ok(())
@@ -1564,7 +1564,15 @@ fn context_map(core: State<'_, Arc<Core>>, provider: Provider, session_id: Strin
 fn environment(core: State<'_, Arc<Core>>) -> Environment {
     // OpenCode (when on) is listed once its CLI is installed and signed in to OpenCode Go, as the Ladder's status reads
     // them (`opencode --version`, `opencode auth list`, each in the status wall); the first read waits for them.
-    let chat_providers = Provider::enabled_all().into_iter().filter(|p| *p != Provider::OpenCode || opencode_ready(&core.ladder.status(true).opencode)).collect();
+    // Antigravity (only when its gate is on) the same way: `agy` installed and signed in.
+    let chat_providers = Provider::enabled_all()
+        .into_iter()
+        .filter(|p| match p {
+            Provider::OpenCode => opencode_ready(&core.ladder.status(true).opencode),
+            Provider::Antigravity => opencode_ready(&core.ladder.status(true).antigravity),
+            _ => true,
+        })
+        .collect();
     Environment {
         home: dirs::home_dir().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default(),
         claude: env::which("claude").map(|p| p.to_string_lossy().into_owned()),
@@ -1573,7 +1581,7 @@ fn environment(core: State<'_, Arc<Core>>) -> Environment {
     }
 }
 
-/// Whether OpenCode can take a chat: installed and signed in (the plan its models come from).
+/// Whether OpenCode (or Antigravity) can take a chat: installed and signed in (the plan its models come from).
 fn opencode_ready(s: &coool_core::ladder::budget::Cli) -> bool {
     s.installed && s.logged_in == Some(true)
 }
@@ -3156,11 +3164,17 @@ mod tests {
     #[test]
     fn the_start_chat_command_starts_opencode_never_antigravity() {
         let off = std::env::var("COOOL_ACP_CHATS").as_deref() == Ok("0");
-        assert_eq!(chat_launch_ok(Provider::Antigravity).unwrap_err(), "Antigravity chats are off in this build");
+        // Antigravity: off unless a debug build has COOOL_AGY_CHATS=1 (APP_SPEC "Ladder 3.11").
+        let agy = cfg!(debug_assertions) && std::env::var("COOOL_AGY_CHATS").as_deref() == Ok("1");
+        if agy {
+            assert!(chat_launch_ok(Provider::Antigravity).is_ok());
+        } else {
+            assert_eq!(chat_launch_ok(Provider::Antigravity).unwrap_err(), "Antigravity chats are off in this build");
+        }
         assert_eq!(chat_launch_ok(Provider::OpenCode).is_ok(), !off);
         assert!(chat_launch_ok(Provider::Claude).is_ok() && chat_launch_ok(Provider::Codex).is_ok());
         let listed = Provider::enabled_all();
-        assert!(!listed.contains(&Provider::Antigravity));
+        assert_eq!(listed.contains(&Provider::Antigravity), agy);
         assert_eq!(listed.contains(&Provider::OpenCode), !off);
     }
 

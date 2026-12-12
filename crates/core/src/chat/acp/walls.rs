@@ -523,9 +523,20 @@ pub fn guarded_folders(dir: &Path, found: &[PathBuf]) -> Vec<PathBuf> {
 /// The folders a build chat's walls can write besides its project: every wall's own temp folder (`coool-lane-*`, by
 /// name) and OpenCode's own folders in the home folder.
 pub const OPENCODE_STATE: &[&str] = &[".local/share/opencode", ".local/state/opencode", ".cache/opencode"];
+/// Antigravity's folders its walls (a lane's, an Antigravity chat's) can write: its state folders under
+/// `~/.gemini/antigravity-cli` (app/src-tauri/src/lanewall.rs `AGY_STATE`).
+pub const AGY_STATE: &[&str] = &[
+    ".gemini/antigravity-cli/brain",
+    ".gemini/antigravity-cli/cache",
+    ".gemini/antigravity-cli/conversations",
+    ".gemini/antigravity-cli/crashes",
+    ".gemini/antigravity-cli/log",
+    ".gemini/antigravity-cli/presence",
+    ".gemini/antigravity-cli/implicit",
+];
 
 /// Whether coool's own program `exe` lies outside every folder a build chat's walls can write: the project `dir`,
-/// any wall temp folder (`coool-lane-*`), OpenCode's folders in `home`. Compared by the folders' identity (device
+/// any wall temp folder (`coool-lane-*`), OpenCode's and Antigravity's state folders in `home`. Compared by the folders' identity (device
 /// and inode of the program's canonical path and each folder above it), so no other spelling of a path gets past.
 /// A command in a wall that could change coool's program would run outside every wall next time coool starts.
 pub fn exe_check(exe: &Path, dir: &Path, home: Option<&Path>) -> Result<(), String> {
@@ -533,7 +544,7 @@ pub fn exe_check(exe: &Path, dir: &Path, home: Option<&Path>) -> Result<(), Stri
     let exe = exe.canonicalize().map_err(|e| format!("coool's own program ({}) can't be found: {e}", exe.display()))?;
     let mut trees: Vec<PathBuf> = vec![dir.to_path_buf()];
     if let Some(h) = home {
-        trees.extend(OPENCODE_STATE.iter().map(|s| h.join(s)));
+        trees.extend(OPENCODE_STATE.iter().chain(AGY_STATE).map(|s| h.join(s)));
     }
     let ids: Vec<(PathBuf, (u64, u64))> = trees.into_iter().filter_map(|t| std::fs::metadata(&t).ok().map(|m| (t, (m.dev(), m.ino())))).collect();
     let mut a = Some(exe.as_path());

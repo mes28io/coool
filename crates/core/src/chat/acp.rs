@@ -53,11 +53,21 @@ impl Flavor {
         }
     }
 
-    /// The modes a chat may be put in. agy's `auto` (it approves commands itself) is never one of them.
+    /// The modes a chat may be put in. agy's `auto` (it approves commands itself) and `accept-edits` (it approves
+    /// edits itself, so coool's policy would never see them) are never among them (APP_SPEC "Ladder 3.11"): `default`
+    /// is an Antigravity build chat (it asks before every edit and command; coool's policy answers), `plan` a plan chat.
     pub fn modes(self) -> &'static [&'static str] {
         match self {
             Flavor::OpenCode => &["build", "plan"],
-            Flavor::Antigravity => &["default", "accept-edits", "plan"],
+            Flavor::Antigravity => &["default", "plan"],
+        }
+    }
+
+    /// The mode a build chat runs in (OpenCode `build`, agy `default`).
+    pub fn build_mode(self) -> &'static str {
+        match self {
+            Flavor::OpenCode => "build",
+            Flavor::Antigravity => "default",
         }
     }
 
@@ -179,6 +189,12 @@ pub(crate) struct Acp {
     cost_shown: f64,
     /// A loaded session's first cost reading is its earlier turns' total: a baseline, not this turn's cost.
     cost_baseline: bool,
+    /// An Antigravity chat inside coool's wall (APP_SPEC "Ladder 3.11"): agy's own permission settings can't be read
+    /// or overridden over ACP, so coool watches what it reports instead ([`Acp::guarded`]): a command of its own that
+    /// completed, an edit in the project coool never allowed, or a mode coool never offers stops the chat.
+    guard: bool,
+    /// The tool calls coool's policy allowed (their ids).
+    allowed: std::collections::HashSet<String>,
     /// What the agent said it can do at `initialize`: reopen a session without replaying it (`session/resume`, which
     /// coool prefers) or with a replay (`session/load`).
     can_resume: bool,
@@ -235,6 +251,8 @@ impl Acp {
             cost_now: 0.0,
             cost_shown: 0.0,
             cost_baseline: opts.resume.is_some(),
+            guard: false,
+            allowed: std::collections::HashSet::new(),
             can_resume: false,
             can_load: false,
             replayed: 0,
@@ -258,9 +276,23 @@ impl Acp {
 
     /// The chat stays in plan mode (OpenCode, phase 1): it is put there before its first prompt (a failure to do so
     /// ends the chat before anything is sent), put back should the agent leave it, and no other mode is taken.
+    /// An Antigravity plan chat's edits are refused by the policy too (its wall is read-only; agy asks before edits).
     pub fn plan_only(mut self) -> Self {
         self.plan_only = true;
         self.want_mode = Some("plan".into());
+        if self.flavor == Flavor::Antigravity {
+            self.policy.read_only = true;
+        }
+        self
+    }
+
+    /// An Antigravity chat run inside coool's wall (APP_SPEC "Ladder 3.11"): put in the chat's own mode before its
+    /// first prompt (`default` for build, `plan`), and watched ([`Self::guard`]).
+    pub fn guarded(mut self, build: bool) -> Self {
+        self.guard = true;
+        if !self.plan_only {
+            self.want_mode = Some(if build { "default" } else { "plan" }.into());
+        }
         self
     }
 
@@ -344,6 +376,11 @@ impl Acp {
             // agy's permission replies carry no message: what the policy refuses, and why, goes in its system prompt.
             let text = crate::agent_context::join_prompts(Some(policy::AGENT_NOTE), self.context.as_deref()).unwrap_or_default();
             p["_meta"] = json!({"antigravity": {"systemPrompt": {"append": text}}});
+            // agy 1.5 loads a client's MCP tools lazily (through `call_mcp_tool`) unless asked: coool's `run` is offered
+            // as its own tool (`mcp_coool-run_run`), as for OpenCode.
+            if self.run.is_some() {
+                p["_meta"]["antigravity"]["eagerMcpServers"] = json!([run::SERVER]);
+            }
         }
         match self.resume.clone() {
             // Reopening never falls back to a new session: without a way to reopen it, the chat says so and ends.
@@ -522,6 +559,12 @@ impl Acp {
             }
             "current_mode_update" => {
                 if let Some(m) = u["currentModeId"].as_str() {
+                    // (Before coool's own mode is confirmed the agent may still be in its default: no prompt goes then.)
+                    if self.guard && self.setup == 0 && self.session.is_some() && !self.flavor.modes().contains(&m) {
+                        self.mode = m.to_string();
+                        self.stop_unasked(&format!("it switched itself to its `{m}` mode, which coool never offers"), o);
+                        return;
+                    }
                     self.mode = m.to_string();
                     self.ready(o);
                     if self.plan_only
@@ -567,6 +610,7 @@ impl Acp {
         merge(&mut t.call, u);
         let status = t.call["status"].as_str().unwrap_or("pending").to_string();
         let done = matches!(status.as_str(), "completed" | "failed");
+        let tripped = if self.guard && status == "completed" { unasked(self.flavor, &t.call, &self.policy, self.allowed.contains(&id)) } else { None };
         // OpenCode announces a call `pending` before its input is known: it is shown once it runs (or is asked about).
         if !t.started && (status != "pending" || done) {
             self.start_tool(&id, o);
@@ -574,6 +618,16 @@ impl Acp {
         if done {
             self.end_tool(&id, o);
         }
+        if let Some(why) = tripped {
+            self.stop_unasked(&why, o);
+        }
+    }
+
+    /// The guard tripped ([`unasked`]): said plainly, and the chat stops (its CLI is ended; nothing more is sent).
+    fn stop_unasked(&mut self, why: &str, o: &mut Out) {
+        self.queue.clear();
+        o.ev(ChatEventKind::notice(NoticeLevel::Error, format!("coool stopped this {} chat: {why}. Its wall held; start a new chat to go on.", self.flavor.name())));
+        o.close = true;
     }
 
     fn start_tool(&mut self, id: &str, o: &mut Out) {
@@ -758,6 +812,11 @@ impl Acp {
                     self.start_tool(&tid, o);
                 }
                 let d = policy::decide(self.flavor, p, &self.policy);
+                if d.verdict == Verdict::Allow
+                    && let Some(tid) = p["toolCall"]["toolCallId"].as_str()
+                {
+                    self.allowed.insert(tid.to_string());
+                }
                 let outcome = match &d.option_id {
                     Some(opt) => json!({"outcome": "selected", "optionId": opt}),
                     None => json!({"outcome": "cancelled"}),
@@ -804,6 +863,81 @@ impl Acp {
                 .map(|b| if b["type"] == "image" { json!({"type": "image", "mimeType": b["source"]["media_type"], "data": b["source"]["data"]}) } else { b.clone() })
                 .collect(),
         ))
+    }
+}
+
+/// Why a completed tool call of a guarded chat ([`Acp::guarded`]) shows the agent acted without coool, or None: a
+/// command of its own (an execute call or its shell tool; coool's `run` tool is coool's), or an edit naming a path in
+/// the project that coool's policy never allowed (`allowed`). An edit outside the project (agy's plan files in its own
+/// folder) is the wall's to hold.
+pub(crate) fn unasked(flavor: Flavor, call: &Value, policy: &policy::Policy, allowed: bool) -> Option<String> {
+    let name = call["name"].as_str().unwrap_or("");
+    let title = call["title"].as_str().unwrap_or("");
+    if [name, title].iter().any(|n| run::is_run_tool(n)) || policy::mcp_call(call).is_some_and(|(srv, _, _)| policy.mcp.iter().any(|m| *m == srv)) {
+        return None;
+    }
+    let kind = call["kind"].as_str().unwrap_or("");
+    if kind == "execute" || policy::SHELL_TOOLS.iter().any(|t| name.eq_ignore_ascii_case(t)) {
+        let cmd = policy::call_command(flavor, call).unwrap_or_else(|| title.to_string());
+        return Some(format!("it ran a command coool never allowed (`{}`)", crate::util::one_line(&cmd, 80)));
+    }
+    let edit = matches!(kind, "edit" | "delete" | "move") || policy::EDIT_TOOLS.iter().any(|t| name.eq_ignore_ascii_case(t));
+    if edit && !allowed {
+        let inside: Vec<String> = policy::call_paths(call, true).iter().filter_map(|p| policy.inside(&policy.resolve(p))).map(|r| r.to_string_lossy().into_owned()).collect();
+        if let Some(first) = inside.first() {
+            let what = if first.is_empty() { "the project folder" } else { first.as_str() };
+            return Some(format!("it changed {what} without asking coool"));
+        }
+    }
+    None
+}
+
+/// Antigravity's own settings file, under the home folder (APP_SPEC "Ladder 3.11").
+pub const AGY_SETTINGS_FILE: &str = ".gemini/antigravity-cli/settings.json";
+
+/// Whether agy's settings (`text`, its `settings.json`; None: there is none) let an Antigravity chat open: agy can't
+/// be told over ACP to refuse its own shell, so coool refuses to open a chat whose settings let commands run without
+/// asking: an allow rule (any `allow` list, at any depth) naming commands (`command(...)`, `command`, `*`), or a tool
+/// execution policy of `always-proceed` / `proceed-in-sandbox` anywhere. A file that doesn't read as JSON refuses too
+/// (fail closed). What agy's organisation settings say can't be seen from here: the wall is what holds then.
+pub fn agy_settings_ok(text: Option<&str>) -> Result<(), String> {
+    let Some(text) = text else { return Ok(()) };
+    let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("Antigravity's settings (~/{AGY_SETTINGS_FILE}) didn't read as JSON ({e})"))?;
+    fn walk(v: &Value, key: &str, out: &mut Option<String>) {
+        if out.is_some() {
+            return;
+        }
+        match v {
+            Value::Object(m) => m.iter().for_each(|(k, x)| walk(x, k, out)),
+            Value::Array(a) if key.to_ascii_lowercase().contains("allow") => {
+                for e in a.iter().filter_map(Value::as_str) {
+                    let l = e.trim().to_ascii_lowercase();
+                    if l == "*" || l == "command" || l.starts_with("command(") || l.starts_with("command:") || l.starts_with("run_command") {
+                        *out = Some(format!("its allow rule `{e}` runs commands without asking"));
+                        return;
+                    }
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|x| walk(x, key, out)),
+            Value::String(s) if matches!(s.trim().to_ascii_lowercase().as_str(), "always-proceed" | "proceed-in-sandbox") => *out = Some(format!("its `{key}` is `{s}`: commands run without asking")),
+            _ => {}
+        }
+    }
+    let mut why = None;
+    walk(&v, "", &mut why);
+    match why {
+        Some(w) => Err(format!("Antigravity's settings (~/{AGY_SETTINGS_FILE}) let it run commands without asking coool: {w}. Remove that rule to chat with Antigravity in coool")),
+        None => Ok(()),
+    }
+}
+
+/// [`agy_settings_ok`] for the file at `path` (None, or no file there: no settings).
+pub fn agy_settings_ok_at(path: Option<&std::path::Path>) -> Result<(), String> {
+    let Some(p) = path else { return Ok(()) };
+    match std::fs::read_to_string(p) {
+        Ok(t) => agy_settings_ok(Some(&t)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Antigravity's settings (~/{AGY_SETTINGS_FILE}) couldn't be read ({e})")),
     }
 }
 
@@ -963,9 +1097,12 @@ fn tool_view(flavor: Flavor, tc: &Value) -> (String, String, Value) {
     let name = tc["name"].as_str().unwrap_or("");
     let kind = tc["kind"].as_str().unwrap_or("other");
     let first_path = || policy::call_paths(tc, true).into_iter().next();
-    // coool's own `run` tool (an MCP tool, `kind: other`): shown as the command it ran.
-    if [name, title].iter().any(|n| run::is_run_tool(n)) {
-        let cmd = raw["command"].as_str().unwrap_or(title).to_string();
+    // coool's own `run` tool (an MCP tool, `kind: other`; agy's lazy form `call_mcp_tool {ServerName, ToolName,
+    // Arguments}` too): shown as the command it ran.
+    let lazy_run = policy::mcp_call(tc).filter(|(srv, tool, _)| srv == run::SERVER && tool == run::TOOL).map(|(_, _, args)| args);
+    if lazy_run.is_some() || [name, title].iter().any(|n| run::is_run_tool(n)) {
+        let args = lazy_run.unwrap_or_else(|| raw.clone());
+        let cmd = args["command"].as_str().unwrap_or(title).to_string();
         let input = json!({"command": cmd, "description": "coool's command wall"});
         return ("Bash".into(), crate::util::tool_summary("Bash", &input), input);
     }

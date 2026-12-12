@@ -70,7 +70,7 @@ test("legacy providers have CLI paths, plan usage and start modes; the new ones 
   assert.deepEqual(planUsage(u, "claude"), { plan: "Max" });
   assert.equal(planUsage(u, "antigravity"), null);
   assert.equal(planUsage(null, "claude"), null);
-  assert.deepEqual(START_MODES.antigravity, []);
+  assert.deepEqual(START_MODES.antigravity.map((m) => m.id), ["plan", "default"]);
 });
 
 test("chatModels: what chats reported, else the Ladder's lists for OpenCode and Antigravity only", () => {
