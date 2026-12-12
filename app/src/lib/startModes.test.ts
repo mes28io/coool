@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AGY_MODE_NOTE, modeWords, OPENCODE_MODE_NOTE, PERMISSION_MODES, START_MODES, startMode, startProvider } from "./startModes.ts";
+import { AGY_MODE_NOTE, modeWords, OPENCODE_MODE_NOTE, PERMISSION_MODES, sameKindOfChat, START_MODES, startMode, startProvider } from "./startModes.ts";
 
 const inst = (claude: boolean, codex: boolean) => ({ claude, codex, opencode: false, antigravity: false });
 const both = inst(true, true);
@@ -51,6 +51,17 @@ test("a new OpenCode chat starts in build only when build was chosen, else plan;
   assert.equal(startMode("claude", "acceptEdits"), "acceptEdits");
   assert.equal(startMode("codex", null), null);
   assert.equal(startMode("claude", undefined), undefined);
+});
+
+test("New chat in this folder keeps the provider and mode: an OpenCode build chat starts another", () => {
+  assert.deepEqual(sameKindOfChat({ provider: "opencode", cwd: "/w", permissionMode: "build" }), { provider: "opencode", cwd: "/w", permissionMode: "build" });
+  assert.deepEqual(sameKindOfChat({ provider: "opencode", cwd: "/w", permissionMode: "plan" }).permissionMode, "plan");
+  assert.equal(startMode("opencode", sameKindOfChat({ provider: "opencode", cwd: "/w", permissionMode: "build" }).permissionMode), "build");
+  assert.deepEqual(sameKindOfChat({ provider: "claude", cwd: "/w", permissionMode: "acceptEdits" }), { provider: "claude", cwd: "/w", permissionMode: "acceptEdits" });
+  // Unknown or unlisted: Settings' default decides (and OpenCode never gets past build).
+  assert.equal(sameKindOfChat({ provider: "opencode", cwd: "/w", permissionMode: null }).permissionMode, undefined);
+  assert.equal(sameKindOfChat({ provider: "opencode", cwd: "/w", permissionMode: "bypassPermissions" }).permissionMode, undefined);
+  assert.equal(sameKindOfChat({ provider: "codex", cwd: "/w", permissionMode: "on-failure" }).permissionMode, undefined);
 });
 
 test("Antigravity offers plan and its default (build), never accept-edits or auto", () => {

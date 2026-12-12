@@ -41,7 +41,7 @@ impl Home {
         self.root.join("home/.codex")
     }
     fn opts(&self, caps: Caps) -> Options {
-        Options { claude_root: self.claude(), codex_root: self.codex(), dir: Some(self.root.join("index")), caps, own_sessions: None }
+        Options { claude_root: self.claude(), codex_root: self.codex(), dir: Some(self.root.join("index")), caps, own_sessions: None, acp_root: None }
     }
     fn mem(&self) -> Options {
         Options { dir: None, ..self.opts(Caps::default()) }
@@ -321,6 +321,59 @@ fn filters() {
     let named = |_: Provider, id: &str| (id == "b1").then(|| "Billing export".to_string());
     let p = h.query(&text("billing"), &named, None);
     assert_eq!(p.rows.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), vec!["Billing export"]);
+}
+
+/// APP_SPEC "Ladder 3.12": OpenCode chats are rows, from coool's own records only (never OpenCode's store): found
+/// by their words, by the provider filter, said to be coool's, their folder and model from the record; an
+/// Antigravity record never is one.
+#[test]
+fn opencode_chats_from_coools_records() {
+    use crate::chat::acp_store::Recorder;
+    use crate::chat::{ChatEvent, ChatEventKind};
+    let home = Home::new("acp");
+    let now = now_ms();
+    let acp = home.root.join("acp-chats");
+    let chat = |provider: Provider, sid: &str, at: u64, prompt: &str, answer: &str| {
+        let mut r = Recorder::new(&acp, provider, "/w/atlas", true);
+        let evs = [
+            ChatEventKind::UserMessage { id: "u1".into(), text: prompt.into(), steer: false, note_id: None, attachments: vec![] },
+            ChatEventKind::Ready { session_id: sid.into(), model: "opencode-go/kimi-k3".into(), cwd: "/w/atlas".into(), permission_mode: "build".into(), slash_commands: vec![], models: vec![], agents: vec![], context_window: None },
+            ChatEventKind::AssistantMessage { id: "m1".into(), text: answer.into(), model: "m".into(), parent_tool_id: None },
+            ChatEventKind::ToolStart { id: "t1".into(), name: "Write".into(), summary: "Write · out.txt".into(), input: serde_json::json!({"file_path": "/w/atlas/out.txt"}), parent_tool_id: None },
+            ChatEventKind::TurnEnd { duration_ms: 5, ok: true },
+        ];
+        for (i, k) in evs.into_iter().enumerate() {
+            r.on_event(&ChatEvent { seq: i as u64 + 1, ts: at + i as u64, kind: k });
+        }
+    };
+    chat(Provider::OpenCode, "ses_old", now - 3 * DAY, "rename the billing module", "Renamed it to ledger.");
+    chat(Provider::Antigravity, "ses_agy", now - 3 * DAY, "rename the billing module too", "done");
+    home.claude_session("a1", "/w/atlas", now - DAY, &[("one", "x")], "");
+    // Without the records' folder: no OpenCode row.
+    let mut h = History::open(home.mem());
+    run(&mut h);
+    assert!(find(&mut h, Query { providers: vec![Provider::OpenCode], ..Query::default() }).rows.is_empty());
+    let mut h = History::open(Options { acp_root: Some(acp.clone()), ..home.mem() });
+    run(&mut h);
+    let p = find(&mut h, Query { providers: vec![Provider::OpenCode], ..Query::default() });
+    if std::env::var("COOOL_ACP_CHATS").as_deref() == Ok("0") {
+        assert!(p.rows.is_empty(), "the off switch lists none");
+        return;
+    }
+    assert_eq!(p.rows.len(), 1, "OpenCode's record only, never Antigravity's");
+    let r = &p.rows[0];
+    assert_eq!((r.provider, r.id.as_str(), r.key.as_str(), r.cwd.as_str(), r.model.as_str()), (Provider::OpenCode, "ses_old", "opencode:ses_old", "/w/atlas", "opencode-go/kimi-k3"));
+    assert_eq!(r.title, "rename the billing module");
+    assert_eq!((r.place, r.via.as_str()), (Where::Coool, "coool"));
+    // Its words are searched, its edit counts as a change, and every provider is listed together.
+    let hit = find(&mut h, text("ledger"));
+    assert_eq!(hit.rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), vec!["opencode:ses_old"]);
+    assert_eq!(find(&mut h, Query { has_changes: true, ..Query::default() }).rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec!["ses_old"]);
+    assert_eq!(find(&mut h, Query::default()).total, 2);
+    assert_eq!(h.path_of(Provider::OpenCode, "ses_old"), Some(acp.join("opencode-ses_old").join("events.jsonl")));
+    // The whole timeline reads from the same log (History's "earlier" entries).
+    let full = crate::hub::Hub::full_activity(Provider::OpenCode, &acp.join("opencode-ses_old").join("events.jsonl")).unwrap();
+    assert_eq!(full.len(), 3, "{full:?}");
 }
 
 #[test]

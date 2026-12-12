@@ -842,15 +842,7 @@ pub fn spawn(core: &std::sync::Arc<crate::Core>, chat: usize, cli: LaneCli, a: &
         LaneCli::Opencode => status.opencode_models.iter().map(|m| m.id.clone()).collect(),
         _ => status.antigravity_models.iter().map(|m| m.id.clone()).collect(),
     };
-    let busy_here = req.write && !req.worktree && {
-        let hub = core.hub.lock().unwrap();
-        let h = st.helpers.lock().unwrap();
-        let chats = st.chats.lock().unwrap();
-        h.iter().any(|(id, x)| {
-            let dir = x.worktree.as_ref().map(|w| w.0.clone()).or_else(|| chats.get(&x.parent).map(|l| l.cwd.clone()));
-            x.done.is_none() && hub.chat(*id).is_some_and(|c| c.is_running()) && dir.as_deref() == Some(launched.cwd.as_str())
-        })
-    } || st.lanes.running_in(&launched.cwd);
+    let busy_here = req.write && !req.worktree && super::busy_in(core, &launched.cwd);
     let plan = check(&req, &Ctx { inputs: &i, mode: &mode, models: &models, busy_here })?;
     let n = st.helpers.lock().unwrap().len() + st.lanes.count() + st.reserved.load(std::sync::atomic::Ordering::SeqCst) as usize + 1;
     let slot = super::Slot::take(&st.reserved);
@@ -878,9 +870,59 @@ pub fn spawn(core: &std::sync::Arc<crate::Core>, chat: usize, cli: LaneCli, a: &
     }))
 }
 
+// ---------- OpenCode chats as helpers (APP_SPEC "Ladder 3.12") ----------
+
+/// `spawn {provider: "opencode", chat: true}` asks for a full OpenCode chat instead of a one-shot lane.
+pub fn wants_chat(a: &Value) -> bool {
+    a["chat"].as_bool() == Some(true)
+}
+
+/// Whether a chat helper on `cli` may start: OpenCode only, and only while OpenCode chats are on (`enabled`:
+/// `Provider::OpenCode.enabled()`, off with `COOOL_ACP_CHATS=0`). Antigravity stays lane-only.
+pub fn chat_gate(cli: LaneCli, enabled: bool) -> Result<(), String> {
+    match cli {
+        LaneCli::Opencode if enabled => Ok(()),
+        LaneCli::Opencode => Err("refused: OpenCode chats are off in this coool (COOOL_ACP_CHATS=0); spawn it as a one-shot lane (without `chat`)".into()),
+        _ => Err(format!("refused: {} helpers are one-shot lanes only; spawn it without `chat`", cli.name())),
+    }
+}
+
+/// An OpenCode chat helper's mode: `build` (its wall `workspace-write`) only for a plan the checks allowed to write
+/// (the lead may edit without asking), else `plan` (read-only). Never wider than the lead's.
+pub fn chat_mode(plan: &Plan) -> &'static str {
+    if plan.write { "build" } else { "plan" }
+}
+
+/// What an OpenCode chat helper starts with: no Ladder of its own (OpenCode can't lead one), no Claude Platform
+/// account, no coool context; the wall and the policy are its mode's (`chat::acp`).
+pub fn chat_options(plan: &Plan, cwd: &str) -> coool_core::chat::ChatOptions {
+    coool_core::chat::ChatOptions {
+        provider: coool_core::model::Provider::OpenCode,
+        cwd: cwd.to_string(),
+        resume: None,
+        model: Some(plan.model.clone()),
+        permission_mode: Some(chat_mode(plan).to_string()),
+        ladder: None,
+        context: None,
+        account: None,
+        fork: None,
+        safe_commands: None,
+    }
+}
+
+/// When each OpenCode form applies (`budget`, `route` and `can` say it).
+pub fn opencode_forms(chats_on: bool) -> &'static str {
+    if chats_on {
+        "spawn OpenCode as a one-shot lane for a self-contained piece (one answer, 14 min at most), or with `chat: true` as a full OpenCode chat (plan; build with `write`) for a longer piece the person may carry on; it never asks the person: its walls decide"
+    } else {
+        "spawn OpenCode as a one-shot lane (one answer, 14 min at most); OpenCode chats are off in this coool"
+    }
+}
+
 /// Where lane helpers' worktrees go: the account's private temp folder (a lane's wall refuses coool's data folder,
-/// which is under `~/Library`). They hold the run's uncommitted edits: merge or copy them soon.
-fn lane_worktrees() -> Result<PathBuf, String> {
+/// which is under `~/Library`). They hold the run's uncommitted edits: merge or copy them soon. OpenCode chat helpers'
+/// worktrees go here too (their wall is the lane wall).
+pub(super) fn lane_worktrees() -> Result<PathBuf, String> {
     let t = crate::lanewall::user_temp().ok_or("spawn: no private temp folder for this account")?;
     Ok(t.join("coool-lane-worktrees"))
 }

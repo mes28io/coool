@@ -169,7 +169,7 @@ function UsageTab({ chat }: { chat: Chat }) {
         <div className="text-small text-faint">Turns</div>
         <div className=" text-base font-semibold text-fg tnum">{turns}</div>
       </div>
-      <ModelsBreakdown data={data} current={chat.model} history={chat.usageHistory} />
+      <ModelsBreakdown data={data} current={chat.model} history={chat.usageHistory} provider={chat.provider} />
     </div>
   );
 }

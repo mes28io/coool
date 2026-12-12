@@ -48,7 +48,8 @@ export async function newChat(a: { provider: Provider; cwd: string; prompt?: str
     noteContextLaunched(id, !!context);
     // The sheet's own choice is this chat's from now on (its chip shows it; a resume keeps it once the session is known).
     if (a.ladder) setChatLadder({ id, provider: a.provider, sessionId: null }, a.ladder);
-    useChats.getState().ensure({ id, provider: a.provider, cwd: a.cwd, session_id: null, model: model ?? null, state: "idle", running: true });
+    // The mode it was started in, until its CLI says (a chat that never opens keeps it: "New chat in this folder").
+    useChats.getState().ensure({ id, provider: a.provider, cwd: a.cwd, session_id: null, model: model ?? null, permission_mode: mode ?? null, state: "idle", running: true });
     if (a.draft) setDraft(id, a.draft);
     // `background` (the sheet's ⇧⌘↵, a compare set): listed in the sidebar, not opened.
     if (!a.background) place({ kind: "chat", id }, a.leaf);

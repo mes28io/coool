@@ -257,6 +257,30 @@ pub fn claude_line(l: &str, m: &mut Meta, sink: &mut Sink) {
     }
 }
 
+/// One line of coool's own record of an ACP chat (`chat::acp_store`'s `events.jsonl`: a [`crate::chat::ChatEvent`]):
+/// the person's prompts (not steering notes), the replies, tool calls and the files they edited.
+pub fn acp_line(l: &str, m: &mut Meta, sink: &mut Sink) {
+    use crate::chat::ChatEventKind as K;
+    let Ok(e) = serde_json::from_str::<crate::chat::ChatEvent>(l) else { return };
+    if e.ts > 0 {
+        m.at(e.ts);
+    }
+    match &e.kind {
+        K::UserMessage { text, steer: false, .. } => m.prompt(text, sink),
+        K::AssistantMessage { text, parent_tool_id: None, .. } => sink.reply(text),
+        K::ToolStart { name, input, .. } => {
+            m.tools += 1;
+            // `chat::acp` shows an edit as Claude Code's Edit / Write with the file's path.
+            if matches!(name.as_str(), "Edit" | "Write")
+                && let Some(f) = input["file_path"].as_str()
+            {
+                m.edit(f);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// One Codex rollout line.
 pub fn codex_line(l: &str, m: &mut Meta, sink: &mut Sink) {
     if l.len() > BIG_LINE && (l.contains("\"function_call_output\"") || l.contains("\"custom_tool_call_output\"")) {

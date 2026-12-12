@@ -110,7 +110,7 @@ Before planning a job of several parts, call `budget` (every account's plan, win
 ## 8. Nested helpers
 A helper may split its own piece and start helpers of its own, down to the depth in your instructions, so each context stays small. Tell a helper it may split only when its piece has independent parts. The same rules apply at every level: explicit models, never above the helper's own, checking before reporting.
 
-`spawn` runs a helper as your child in sidebar and Jobs, watchable and stoppable: a coool chat, or a one-shot OpenCode/Antigravity lane in coool's wall (`write: true` to edit). `worktree: true` isolates it; `wait` collects it. Prefer it when the piece edits files or the person should watch; the shell form above stays valid. Refused past limits or on low budget: work around it.
+`spawn` runs a helper as your child, watchable and stoppable: a coool chat (OpenCode too: `chat: true`), or a one-shot OpenCode/Antigravity lane in coool's wall (`write: true` to edit). `worktree: true` isolates it; `wait` collects it. Prefer it when the piece edits files or the person should watch; the shell form above stays valid. Refused past limits or on low budget: work around it.
 
 ## 9. Swarm mode (big jobs)
 **Use it** when the job has at least three independent parts that touch separate files, or more than about 30 files of mechanical change, and `budget` shows room.

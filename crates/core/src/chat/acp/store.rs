@@ -105,6 +105,38 @@ pub fn read_log(root: &Path, provider: Provider, id: &str) -> Vec<ChatEvent> {
     BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str::<ChatEvent>(&l).ok()).filter(|e| kept(&e.kind)).collect()
 }
 
+/// The event logs of `provider`'s recorded chats (for the History index, APP_SPEC "Ladder 3.12"): each folder named
+/// `<provider>-<valid id>` that holds a record of that session and a log.
+pub fn logs(root: &Path, provider: Provider) -> Vec<PathBuf> {
+    let prefix = format!("{}-", provider.label());
+    fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|d| {
+            let name = d.file_name().to_string_lossy().into_owned();
+            let id = name.strip_prefix(&prefix)?;
+            let log = d.path().join(LOG);
+            (valid_id(id) && d.path().join(RECORD).is_file() && log.is_file()).then_some(log)
+        })
+        .collect()
+}
+
+/// The session id of a log [`logs`] listed (`<root>/<provider>-<id>/events.jsonl`).
+pub fn id_of_log(log: &Path, provider: Provider) -> Option<String> {
+    if log.file_name()? != LOG {
+        return None;
+    }
+    let dir = log.parent()?.file_name()?.to_str()?;
+    dir.strip_prefix(&format!("{}-", provider.label())).filter(|id| valid_id(id)).map(str::to_string)
+}
+
+/// The events of the log at `path` (one [`logs`] listed), oldest first.
+pub fn read_log_at(path: &Path) -> Vec<ChatEvent> {
+    let Ok(f) = File::open(path) else { return Vec::new() };
+    BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str::<ChatEvent>(&l).ok()).filter(|e| kept(&e.kind)).collect()
+}
+
 /// What a reopened chat shows first: its log as (time, event), then a quiet line saying where it comes from.
 pub fn seed(root: &Path, provider: Provider, id: &str) -> Vec<(u64, ChatEventKind)> {
     let log = read_log(root, provider, id);
@@ -396,8 +428,9 @@ fn stamp(dir: &Path) -> Stamp {
 }
 
 impl Lister {
-    /// The sessions of the providers `on` lets start chats, updated within `window` of now.
-    pub fn sessions(&mut self, root: &Path, window: Duration, on: impl Fn(Provider) -> bool) -> Vec<Session> {
+    /// The sessions of the providers `on` lets start chats, updated within `window` of now, and those whose log is
+    /// `pinned` (opened from History) whatever their age.
+    pub fn sessions(&mut self, root: &Path, window: Duration, on: impl Fn(Provider) -> bool, pinned: &[PathBuf]) -> Vec<Session> {
         let now = SystemTime::now();
         let mut seen = Vec::new();
         let mut out = Vec::new();
@@ -413,11 +446,11 @@ impl Lister {
                 _ => {
                     let Some(r) = lookup(root, provider, id) else { continue };
                     let s = session(&r, &read_log(root, provider, id));
-                    self.cache.insert(dir, (st, s.clone()));
+                    self.cache.insert(dir.clone(), (st, s.clone()));
                     s
                 }
             };
-            if now.duration_since(s.updated).is_ok_and(|age| age > window) {
+            if now.duration_since(s.updated).is_ok_and(|age| age > window) && !pinned.contains(&dir.join(LOG)) {
                 continue;
             }
             out.push(s);
@@ -557,7 +590,7 @@ mod tests {
         assert!(seed(&root, Provider::OpenCode, "ses_none").is_empty());
         // The session row: ended, coool's, titled by the first prompt, its timeline from the log.
         let mut l = Lister::default();
-        let rows = l.sessions(&root, Duration::from_secs(1 << 40), |_| true);
+        let rows = l.sessions(&root, Duration::from_secs(1 << 40), |_| true, &[]);
         assert_eq!(rows.len(), 1);
         let row = &rows[0];
         assert_eq!((row.provider, row.id.as_str(), row.cwd.as_str(), row.status, row.origin, row.title.as_str(), row.last_prompt.as_deref()), (Provider::OpenCode, "ses_one", "/p", Status::Ended, Origin::Coool, "prompt 1", Some("prompt 1")));
@@ -565,14 +598,39 @@ mod tests {
         assert_eq!(kinds, [ActivityKind::Prompt, ActivityKind::Text, ActivityKind::Tool, ActivityKind::Error]);
         assert!(row.activity[3].step);
         // Off providers and old records aren't listed; the cache follows the files.
-        assert!(l.sessions(&root, Duration::from_secs(1 << 40), |p| p != Provider::OpenCode).is_empty());
+        assert!(l.sessions(&root, Duration::from_secs(1 << 40), |p| p != Provider::OpenCode, &[]).is_empty());
         let mut old = lookup(&root, Provider::OpenCode, "ses_one").unwrap();
         old.updated_ms = now_ms() - 3 * 3600 * 1000;
         write_private(&root.join("opencode-ses_one").join(RECORD), &serde_json::to_vec(&old).unwrap()).unwrap();
-        assert!(l.sessions(&root, Duration::from_secs(3600), |_| true).is_empty(), "last active three hours ago");
-        assert_eq!(l.sessions(&root, Duration::from_secs(4 * 3600), |_| true).len(), 1);
+        assert!(l.sessions(&root, Duration::from_secs(3600), |_| true, &[]).is_empty(), "last active three hours ago");
+        assert_eq!(l.sessions(&root, Duration::from_secs(4 * 3600), |_| true, &[]).len(), 1);
         fs::remove_dir_all(root.join("opencode-ses_one")).unwrap();
-        assert!(l.sessions(&root, Duration::from_secs(1 << 40), |_| true).is_empty());
+        assert!(l.sessions(&root, Duration::from_secs(1 << 40), |_| true, &[]).is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// APP_SPEC "Ladder 3.12": History reads the logs by path; a chat older than the window is listed while pinned.
+    #[test]
+    fn history_finds_the_logs_and_a_pinned_old_chat_is_listed() {
+        let root = tmp("hist");
+        let mut r = Recorder::new(&root, Provider::OpenCode, "/p", true);
+        run(&mut r, "ses_h", 0, 1, "build");
+        let mut r = Recorder::new(&root, Provider::Antigravity, "/p", false);
+        run(&mut r, "ses_g", 0, 1, "plan");
+        fs::create_dir_all(root.join("opencode-.hidden")).unwrap();
+        let found = logs(&root, Provider::OpenCode);
+        assert_eq!(found, vec![root.join("opencode-ses_h").join(LOG)]);
+        assert_eq!(id_of_log(&found[0], Provider::OpenCode).as_deref(), Some("ses_h"));
+        assert_eq!(id_of_log(&found[0], Provider::Antigravity), None);
+        assert_eq!(id_of_log(&root.join("opencode-ses_h").join(RECORD), Provider::OpenCode), None);
+        assert_eq!(read_log_at(&found[0]).len(), read_log(&root, Provider::OpenCode, "ses_h").len());
+        let mut old = lookup(&root, Provider::OpenCode, "ses_h").unwrap();
+        old.updated_ms = now_ms() - 3 * 24 * 3600 * 1000;
+        write_private(&root.join("opencode-ses_h").join(RECORD), &serde_json::to_vec(&old).unwrap()).unwrap();
+        let mut l = Lister::default();
+        let day = Duration::from_secs(24 * 3600);
+        assert!(l.sessions(&root, day, |p| p == Provider::OpenCode, &[]).is_empty(), "older than the window");
+        assert_eq!(l.sessions(&root, day, |p| p == Provider::OpenCode, &found).len(), 1, "opened from History");
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -586,14 +644,14 @@ mod tests {
         let mut r = Recorder::new(&root, Provider::Antigravity, "/p", false);
         run(&mut r, "ses_agy", 0, 1, "plan");
         let mut l = Lister::default();
-        assert_eq!(l.sessions(&root, Duration::from_secs(1 << 40), |_| true).len(), 2);
+        assert_eq!(l.sessions(&root, Duration::from_secs(1 << 40), |_| true, &[]).len(), 2);
         // Antigravity's only where its chats are on (a debug build with COOOL_AGY_CHATS=1, APP_SPEC "Ladder 3.11"); the
         // switches given, never read from the process environment here.
         for (acp, agy, debug, oc, ag) in [(None, None, true, true, false), (Some("0"), None, true, false, false), (None, Some("1"), true, true, true), (None, Some("1"), false, true, false), (Some("0"), Some("1"), true, false, true)] {
-            let listed: Vec<Provider> = l.sessions(&root, Duration::from_secs(1 << 40), |p| p.enabled_by(acp, agy, debug)).iter().map(|s| s.provider).collect();
+            let listed: Vec<Provider> = l.sessions(&root, Duration::from_secs(1 << 40), |p| p.enabled_by(acp, agy, debug), &[]).iter().map(|s| s.provider).collect();
             assert_eq!((listed.contains(&Provider::OpenCode), listed.contains(&Provider::Antigravity)), (oc, ag), "{acp:?} {agy:?} {debug}");
         }
-        let only_oc: Vec<Provider> = l.sessions(&root, Duration::from_secs(1 << 40), |p| p == Provider::OpenCode).iter().map(|s| s.provider).collect();
+        let only_oc: Vec<Provider> = l.sessions(&root, Duration::from_secs(1 << 40), |p| p == Provider::OpenCode, &[]).iter().map(|s| s.provider).collect();
         assert_eq!(only_oc, [Provider::OpenCode]);
         let _ = fs::remove_dir_all(&root);
     }

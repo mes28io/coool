@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { canRewind, chatModels, chatProviders, cliFound, cliPath, isLegacyProvider, planUsage, PROVIDER_CAPS, PROVIDER_NAME, PROVIDER_SHORT, PROVIDERS, reopensFromOwnRecord } from "./providers.ts";
+import { canRewind, chatModels, chatProviders, cliFound, cliPath, isLegacyProvider, modelMark, planUsage, PROVIDER_CAPS, PROVIDER_NAME, PROVIDER_SHORT, PROVIDERS, reopensFromOwnRecord } from "./providers.ts";
 import { START_MODES } from "./startModes.ts";
 
 const ALL = ["claude", "codex", "opencode", "antigravity"];
@@ -85,4 +85,16 @@ test("chatModels: what chats reported, else the Ladder's lists for OpenCode and 
   // A model listed without a label is named by its id, less the prefix.
   const bare = { opencode_models: [{ id: "opencode-go/glm-5.3-flash", label: "" }, { id: "opencode-go/kimi-k3", label: "Kimi K3" }] };
   assert.deepEqual(chatModels("opencode", undefined, bare), [{ id: "opencode-go/glm-5.3-flash", label: "glm-5.3-flash" }, { id: "opencode-go/kimi-k3", label: "Kimi K3" }]);
+});
+
+test("modelMark: an OpenCode chat's rows carry OpenCode's mark whatever the model's name", () => {
+  assert.equal(modelMark("opencode-go/kimi-k3", "opencode"), "opencode");
+  assert.equal(modelMark("claude-sonnet-5", "opencode"), "opencode", "a model named like Claude's, run by OpenCode");
+  assert.equal(modelMark("gpt-6.2-sol", "opencode"), "opencode");
+  assert.equal(modelMark("gemini-4-hydrogen-low", "antigravity"), "antigravity");
+  // Claude Code and Codex chats (and no chat known): the model's vendor.
+  assert.equal(modelMark("gpt-6.2-sol", "claude"), "codex");
+  assert.equal(modelMark("claude-opus-5-5", "codex"), "claude");
+  assert.equal(modelMark("o4-mini"), "codex");
+  assert.equal(modelMark("sonnet", null), "claude");
 });

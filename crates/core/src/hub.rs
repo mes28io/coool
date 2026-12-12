@@ -75,6 +75,8 @@ pub struct Hub {
     /// within `acp_window`, only for providers that may start chats now.
     acp: crate::chat::acp_store::Lister,
     acp_window: Duration,
+    /// OpenCode chats' logs opened from History (APP_SPEC "Ladder 3.12"): listed whatever their age.
+    acp_pinned: Vec<PathBuf>,
 }
 
 impl Hub {
@@ -126,6 +128,7 @@ impl Hub {
             limit_offered: Default::default(),
             acp: Default::default(),
             acp_window: Duration::from_secs(24 * 3600),
+            acp_pinned: Vec::new(),
         }
     }
 
@@ -133,7 +136,7 @@ impl Hub {
     /// rows the chat linking below then marks live.
     fn acp_sessions(&mut self, root: Option<&Path>) -> Vec<Session> {
         match root {
-            Some(r) => self.acp.sessions(r, self.acp_window, Provider::enabled),
+            Some(r) => self.acp.sessions(r, self.acp_window, Provider::enabled, &self.acp_pinned),
             None => Vec::new(),
         }
     }
@@ -601,6 +604,7 @@ impl Hub {
         let of = |want: Provider| pins.iter().filter(|(p, _)| *p == want).map(|(_, x)| x.clone()).collect();
         self.claude.set_pinned(of(Provider::Claude));
         self.codex.set_pinned(of(Provider::Codex));
+        self.acp_pinned = pins.iter().filter(|(p, _)| *p == Provider::OpenCode).map(|(_, x)| x.clone()).collect();
     }
 
     /// Whether coool started or drove this session, now or before.
@@ -614,7 +618,9 @@ impl Hub {
         let kind = match provider {
             Provider::Claude => crate::loader::Kind::Claude,
             Provider::Codex => crate::loader::Kind::Codex,
-            p @ (Provider::OpenCode | Provider::Antigravity) => return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, Unsupported { provider: p, what: "transcripts" })),
+            // coool's own record of the chat (a log History listed).
+            Provider::OpenCode => return Ok(crate::chat::acp_store::activity(&crate::chat::acp_store::read_log_at(path))),
+            p @ Provider::Antigravity => return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, Unsupported { provider: p, what: "transcripts" })),
         };
         crate::loader::full_activity(path, kind)
     }

@@ -52,7 +52,8 @@ if CLI and args[0] != "acp":
     elif args[0] == "auth":
         print("\u25cf OpenCode Go oauth")
     elif args[0] == "models":
-        print("opencode-go/standin-small")
+        # A GLM model too: the one Ladder picks for OpenCode's bulk lane (the chat-helper step spawns on it).
+        print("opencode-go/standin-small\nopencode-go/glm-5.2")
     elif args[0] == "usage":
         print("{}")
     elif args[0] == "run":

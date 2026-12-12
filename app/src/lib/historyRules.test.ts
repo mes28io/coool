@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { byAgent, byDay, dayLabel, filtersOn, NO_FILTERS, promptsLabel, spanLabel, toQuery } from "./historyRules.ts";
+import { byAgent, byDay, dayLabel, filtersOn, historyProviders, NO_FILTERS, promptsLabel, spanLabel, toQuery } from "./historyRules.ts";
 
 const at = (y: number, m: number, d: number, h = 12) => new Date(y, m - 1, d, h).getTime();
 const NOW = at(2026, 11, 21, 15);
@@ -76,4 +76,11 @@ test("labels", () => {
   assert.equal(spanLabel(0, 12 * 60_000), "12 min");
   assert.equal(spanLabel(0, 5 * 3600_000), "5 h");
   assert.equal(spanLabel(0, 3 * DAY), "3 days");
+});
+
+test("historyProviders: OpenCode while its chats are on, never Antigravity", () => {
+  assert.deepEqual(historyProviders(["claude", "codex", "opencode"]), { providers: ["claude", "codex", "opencode"], all: "All" });
+  assert.deepEqual(historyProviders(["claude", "codex"]), { providers: ["claude", "codex"], all: "Both" });
+  assert.deepEqual(historyProviders(["claude", "codex", "opencode", "antigravity"]).providers, ["claude", "codex", "opencode"]);
+  assert.deepEqual(toQuery({ ...NO_FILTERS, provider: "opencode" }, NOW).providers, ["opencode"]);
 });

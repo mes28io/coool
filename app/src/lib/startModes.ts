@@ -108,6 +108,16 @@ export function startMode(p: Provider, mode: string | null | undefined): string 
   return mode;
 }
 
+/**
+ * "New chat in this folder" from a chat that ended or never opened: the same provider, folder and mode (an OpenCode
+ * build chat starts a new OpenCode build chat, APP_SPEC "Ladder 3.12"). A mode the provider doesn't list (none known
+ * yet, or an old name) leaves the choice to Settings' default (`undefined`); OpenCode never gets more than build.
+ */
+export function sameKindOfChat(c: { provider: Provider; cwd: string; permissionMode: string | null }): { provider: Provider; cwd: string; permissionMode: string | undefined } {
+  const listed = c.permissionMode && PERMISSION_MODES[c.provider].some((m) => m.id === c.permissionMode) ? c.permissionMode : undefined;
+  return { provider: c.provider, cwd: c.cwd, permissionMode: listed };
+}
+
 /** A mode in plain words ("Ask me before each change"), or its own name for one not listed here. */
 export function modeWords(p: Provider, id: string | null): string | null {
   if (!id) return null;

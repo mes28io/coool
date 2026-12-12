@@ -1010,6 +1010,8 @@ mod tests {
         }
         // `spawn` on OpenCode / Antigravity: preferred when the person should watch or the piece edits files.
         assert!(pb.contains("a one-shot OpenCode/Antigravity lane in coool's wall"), "spawn lanes in the playbook");
+        // And OpenCode as a full chat helper (APP_SPEC "Ladder 3.12").
+        assert!(pb.contains("a coool chat (OpenCode too: `chat: true`)"), "spawn's OpenCode chat in the playbook");
         assert!(pb.contains("the shell form above stays valid"));
         assert!(!pb.contains("--auto ") && !pb.contains("--dangerously") && !pb.contains("gemini -m") && !pb.contains("Gemini CLI"));
     }

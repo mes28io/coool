@@ -1,5 +1,5 @@
-//! History: every Claude Code and Codex session on this Mac, from the first one on, with full-text search
-//! (APP_SPEC "History").
+//! History: every Claude Code and Codex session on this Mac, from the first one on, and every OpenCode chat coool ran
+//! (from its own records, APP_SPEC "Ladder 3.12"), with full-text search (APP_SPEC "History").
 //!
 //! The CLIs' transcripts stay where they are and are only ever read (`~/.claude/projects/*/*.jsonl`,
 //! `~/.codex/sessions/YYYY/MM/DD/*.jsonl`, `~/.codex/archived_sessions/*.jsonl` and Codex's
@@ -61,12 +61,15 @@ pub struct Options {
     pub caps: Caps,
     /// coool's list of its own sessions (`origin::OwnSessions`), re-read when it changes: those rows say "coool".
     pub own_sessions: Option<PathBuf>,
+    /// coool's own records of its OpenCode chats (`chat::acp_store`, APP_SPEC "Ladder 3.12"): each chat's
+    /// `events.jsonl` is a row, read like a transcript. OpenCode's own session store is never read. None: none listed.
+    pub acp_root: Option<PathBuf>,
 }
 
 impl Options {
     /// The person's own CLI folders, the index in `dir`.
     pub fn for_home(home: &Path, dir: Option<PathBuf>) -> Self {
-        Self { claude_root: home.join(".claude"), codex_root: home.join(".codex"), dir, caps: Caps::default(), own_sessions: crate::origin::OwnSessions::default_path() }
+        Self { claude_root: home.join(".claude"), codex_root: home.join(".codex"), dir, caps: Caps::default(), own_sessions: crate::origin::OwnSessions::default_path(), acp_root: None }
     }
 }
 
@@ -479,6 +482,13 @@ impl History {
         let codex: Vec<PathBuf> = out.iter().filter(|(_, p, _)| *p == Provider::Codex).map(|(p, _, _)| p.clone()).collect();
         let old = crate::rollout::superseded(&codex);
         out.retain(|(p, _, _)| !old.contains(p));
+        // OpenCode chats from coool's own records, while OpenCode chats are on (`COOOL_ACP_CHATS=0` lists none, as in
+        // the sidebar); Antigravity's never.
+        if let Some(root) = &self.opts.acp_root
+            && Provider::OpenCode.enabled()
+        {
+            out.extend(crate::chat::acp_store::logs(root, Provider::OpenCode).into_iter().map(|p| (p, Provider::OpenCode, false)));
+        }
         out
     }
 
@@ -509,7 +519,12 @@ impl History {
             let i = match self.by_path.get(&path) {
                 Some(&i) => i,
                 None => {
-                    let meta = Meta { id: if provider == Provider::Claude { path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default() } else { codex_id_from_name(&path).unwrap_or_default() }, ..Meta::default() };
+                    let id = match provider {
+                        Provider::Claude => path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                        Provider::OpenCode | Provider::Antigravity => crate::chat::acp_store::id_of_log(&path, provider).unwrap_or_default(),
+                        Provider::Codex => codex_id_from_name(&path).unwrap_or_default(),
+                    };
+                    let meta = Meta { id, ..Meta::default() };
                     self.docs.push(Doc { path: path.clone(), provider, len: 0, mtime: 0, offset: 0, head: (0, 0), generation: 0, meta, used_prompt: 0, used_reply: 0, text: 0, dropped: false, archived, caught: false, gone: false });
                     if let Some(t) = &mut self.texts {
                         t.lower.push(Vec::new());
@@ -593,6 +608,13 @@ impl History {
         }
         let d = &mut self.docs[i];
         d.len = file_len;
+        // An OpenCode chat's folder and model come from coool's record beside its log.
+        if d.provider == Provider::OpenCode
+            && let Some(r) = self.opts.acp_root.as_deref().and_then(|root| crate::chat::acp_store::lookup(root, d.provider, &d.meta.id))
+        {
+            d.meta.cwd = r.cwd;
+            d.meta.model = r.model;
+        }
         if d.offset == 0 && d.head.1 == 0 {
             let n = HEAD.min(file_len);
             let mut head = vec![0u8; n as usize];
@@ -643,8 +665,9 @@ impl History {
                 match d.provider {
                     Provider::Claude => parse::claude_line(l, &mut d.meta, &mut sink),
                     Provider::Codex => parse::codex_line(l, &mut d.meta, &mut sink),
-                    // `walk` lists Claude Code's and Codex's files only (ProviderCaps::history).
-                    Provider::OpenCode | Provider::Antigravity => {}
+                    // coool's own record of an OpenCode chat (`walk` lists no Antigravity log).
+                    Provider::OpenCode => parse::acp_line(l, &mut d.meta, &mut sink),
+                    Provider::Antigravity => {}
                 }
             }
             n += 1;
@@ -906,8 +929,9 @@ impl History {
                     }
                 }
             },
-            // Not listed yet (see `walk`); named by the CLI if one ever is.
-            p @ (Provider::OpenCode | Provider::Antigravity) => (Where::App, p.name().into()),
+            // Every OpenCode row is a chat coool ran (`walk` lists coool's own records only).
+            Provider::OpenCode => (Where::Coool, "coool".into()),
+            p @ Provider::Antigravity => (Where::App, p.name().into()),
         }
     }
 

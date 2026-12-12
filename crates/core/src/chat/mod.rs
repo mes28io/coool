@@ -564,6 +564,12 @@ pub(crate) trait Backend: Send {
     fn cancel_steer(&mut self, note_id: &str, _o: &mut Out) -> Result<()> {
         bail!("no queued note {note_id}")
     }
+    /// The mode the chat starts in, known before the CLI says (an ACP chat's: the mode asked for, else its record's),
+    /// so a chat that never opens still says which mode it was started in (the open-failed card's "New chat in this
+    /// folder" starts the same kind, APP_SPEC "Ladder 3.12"). None: the CLI's own report is the first word.
+    fn start_mode(&self) -> Option<String> {
+        None
+    }
     /// The chat's mode lets edits through without asking now ("Accept edits" or wider): the only modes the judge
     /// answers in (it never widens a stricter one).
     fn edits_free(&self) -> bool {
@@ -636,6 +642,9 @@ pub(crate) struct Shared {
     limit: limit::LimitTrack,
     /// The safe-commands judge, where the CLI's backend runs (never in a hosted chat's mirror).
     judge: Option<JudgeCfg>,
+    /// Nobody answers this chat (an OpenCode Ladder helper, APP_SPEC "Ladder 3.12"): each question or permission
+    /// request is declined as it comes, where the CLI's backend runs ([`decline_unattended`]).
+    unattended: bool,
     /// coool's own record of an ACP chat, where its CLI runs (never in a hosted chat's mirror): every event pushed
     /// goes to it ([`acp::store::Recorder`]).
     recorder: Option<acp::store::Recorder>,
@@ -801,6 +810,7 @@ impl Shared {
             open_failed: false,
             limit: limit::LimitTrack::default(),
             judge: None,
+            unattended: false,
             recorder: None,
             seeded: info.seeded,
         }
@@ -813,6 +823,7 @@ fn lock(m: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
 
 /// Applies a backend's output: queue its writes, record its events.
 fn apply(sh: &mut Shared, writer: &Sender<WriterMsg>, mut o: Out) {
+    decline_unattended(sh, &mut o);
     judge_requests(sh, &mut o);
     for w in o.writes {
         if sh.trace.is_some() {
@@ -826,6 +837,34 @@ fn apply(sh: &mut Shared, writer: &Sender<WriterMsg>, mut o: Out) {
     for e in o.events {
         sh.push(e);
     }
+}
+
+/// An unattended chat's questions and permission requests (APP_SPEC "Ladder 3.12": an OpenCode Ladder helper never
+/// asks the person; its walls and coool's policy decide) are declined the moment they come: each shows as a notice in
+/// its place, and the chat never shows as waiting for the person.
+fn decline_unattended(sh: &mut Shared, o: &mut Out) {
+    if !sh.unattended || !o.events.iter().any(|e| matches!(e, ChatEventKind::PermissionRequest { .. } | ChatEventKind::Question { .. })) {
+        return;
+    }
+    let mut extra = Out::default();
+    for e in std::mem::take(&mut o.events) {
+        match &e {
+            ChatEventKind::PermissionRequest { request_id, summary, .. } => {
+                let _ = sh.backend.respond_permission(request_id, false, false, &mut extra);
+                o.events.push(ChatEventKind::notice(NoticeLevel::Warn, format!("coool declined a request ({summary}): a Ladder helper never asks the person; its walls decide.")));
+            }
+            ChatEventKind::Question { request_id, questions } => {
+                let _ = sh.backend.respond_permission(request_id, false, false, &mut extra);
+                let q = questions.first().map(|q| crate::util::one_line(&q.question, 120)).unwrap_or_default();
+                o.events.push(ChatEventKind::notice(NoticeLevel::Warn, format!("coool declined a question (\"{q}\"): a Ladder helper never asks the person.")));
+            }
+            ChatEventKind::State { state: ChatState::WaitingPermission } => {}
+            _ => o.events.push(e),
+        }
+    }
+    // The backend's own state after the answers (working again), and what it wrote.
+    o.events.extend(extra.events);
+    o.writes.extend(extra.writes);
 }
 
 /// CHAT_SPEC "Harmless file commands": each shell permission request in `o` that the judge finds harmless is answered
@@ -1443,6 +1482,7 @@ impl Chat {
         let stderr = child.stderr.take().context("stderr")?;
 
         let mut backend = backend;
+        let start_mode = backend.start_mode().unwrap_or_default();
         // An ACP chat: coool's own record of it, and (reopened) its earlier events from that record.
         let seed = backend.take_seed();
         let mut recorder = backend.take_recorder();
@@ -1484,13 +1524,14 @@ impl Chat {
             external: Vec::new(),
             session_id: None,
             model: String::new(),
-            permission_mode: String::new(),
+            permission_mode: start_mode,
             running: true,
             stderr_tail: VecDeque::new(),
             trace: std::env::var_os("COOOL_CHAT_TRACE").and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok()),
             open_failed: false,
             limit: limit::LimitTrack::default(),
             judge: None,
+            unattended: false,
             recorder: None,
             seeded: 0,
         })),
@@ -1877,6 +1918,16 @@ impl Chat {
             Some(j) => j.on = on,
             None => sh.judge = Some(JudgeCfg { on, root: self.cwd.clone() }),
         }
+        Ok(())
+    }
+
+    /// Nobody answers this chat from now on (an OpenCode Ladder helper, APP_SPEC "Ladder 3.12"): its questions and
+    /// permission requests are declined as they come, where its CLI runs (its host, for a hosted chat).
+    pub fn set_unattended(&mut self, on: bool) -> Result<()> {
+        if let Some(r) = self.host_call(host::Call::Unattended { on }) {
+            return r.map(|_| ());
+        }
+        lock(&self.shared).unattended = on;
         Ok(())
     }
 
@@ -2384,6 +2435,29 @@ mod tests {
         sh.backend = backend;
         sh.judge = Some(JudgeCfg { on, root: root.into() });
         sh
+    }
+
+    /// APP_SPEC "Ladder 3.12": an unattended chat (an OpenCode Ladder helper) has its question declined the moment the
+    /// agent asks: the agent gets "decline", the chat a notice, and nothing waits for the person.
+    #[test]
+    fn an_unattended_chats_questions_are_declined_as_they_come() {
+        let opts = ChatOptions { provider: Provider::OpenCode, cwd: "/tmp".into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: None, fork: None, safe_commands: None };
+        let ask = r#"{"jsonrpc":"2.0","id":7,"method":"elicitation/create","params":{"sessionId":"s1","mode":"form","message":"Which colour?","requestedSchema":{"type":"object","properties":{"colour":{"type":"string","enum":["red","blue"]}}}}}"#;
+        for unattended in [false, true] {
+            let mut sh = judged(Box::new(acp::Acp::new(acp::Flavor::OpenCode, &opts, &[])), "/tmp", false);
+            sh.unattended = unattended;
+            let mut o = Out::default();
+            sh.backend.on_line(ask, &mut o);
+            assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::Question { .. })), "the agent asked");
+            decline_unattended(&mut sh, &mut o);
+            let asked = o.events.iter().any(|e| matches!(e, ChatEventKind::Question { .. } | ChatEventKind::State { state: ChatState::WaitingPermission }));
+            let declined = o.writes.iter().any(|w| w.contains("\"id\":7") && w.contains("decline"));
+            let noticed = o.events.iter().any(|e| matches!(e, ChatEventKind::Notice { text, .. } if text.contains("declined a question") && text.contains("Which colour?")));
+            assert_eq!((asked, declined, noticed), (!unattended, unattended, unattended), "unattended {unattended}: {:?} {:?}", o.events, o.writes);
+            if unattended {
+                assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::State { state } if *state != ChatState::WaitingPermission)), "it works on");
+            }
+        }
     }
 
     fn judge_dir(tag: &str) -> std::path::PathBuf {

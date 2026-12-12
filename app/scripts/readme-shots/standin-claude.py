@@ -422,6 +422,30 @@ def lane_helper_turn(prompt, start):
     result(start)
 
 
+def opencode_chat_helper_turn(prompt, start):
+    """The opencode-chat self-test's helper step (app/src/selftestOpenCodeChat.ts, APP_SPEC "Ladder 3.12"): Ladder's
+    `spawn` of full OpenCode chats (`chat: true`; the stand-in `opencode` is app/scripts/standin-acp.py): a build helper
+    (`write`, this lead in Accept edits) that edits out.txt, then a plan helper whose question coool declines (an
+    OpenCode helper never asks the person), each `wait`ed for; then `helpers`. Each result is said back with a marker."""
+    m = Mcp("coool-ladder")
+    try:
+        model = "opencode-go/glm-5.2"
+        a = m.tool("spawn", {"provider": "opencode", "chat": True, "write": True, "model": model, "title": "OpenCode build helper", "brief": "edit inside"})
+        ida = json.loads(a).get("helper") if a.startswith("{") else None
+        if ida is None:
+            text(f"OCHELPER-SPAWN-FAILED {a}")
+            return
+        ra = m.tool("wait", {"helpers": [ida]})
+        b = m.tool("spawn", {"provider": "opencode", "chat": True, "model": model, "title": "OpenCode plan helper", "brief": "helper question: ask which colour"})
+        idb = json.loads(b).get("helper") if b.startswith("{") else None
+        rb = m.tool("wait", {"helpers": [idb]} if idb is not None else {})
+        hs = m.tool("helpers", {})
+        text(f"OCHELPERS build: {a}\nOCHELPERS build wait: {ra}\nOCHELPERS plan: {b}\nOCHELPERS plan wait: {rb}\nOCHELPERS helpers: {hs}")
+    finally:
+        m.close()
+        result(start)
+
+
 def helper_ask_lead_turn(prompt, start):
     """The helper-ask self-test (app/src/selftestHelperAsk.ts), the lead: Ladder's `spawn` of a Claude helper (which
     then asks for a command the person must answer), `wait` (expected back early with state needs_you), one plain
@@ -778,6 +802,8 @@ def run_turn(prompt):
             helper_ask_turn(prompt, start)
         elif "helper ask demo" in low:
             helper_ask_lead_turn(prompt, start)
+        elif "opencode chat helper demo" in low:
+            opencode_chat_helper_turn(prompt, start)
         elif "lane helper demo" in low:
             lane_helper_turn(prompt, start)
         elif "media demo" in low:

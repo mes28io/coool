@@ -7883,11 +7883,12 @@ scenarios["lane-helper"] = (c: Ctx) => laneHelperScenarios({ dir: c.cfg.dir, log
 scenarios["helper-ask"] = (c: Ctx) => helperAskScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s) })["helper-ask"]();
 // `opencode-chat` (selftestOpenCodeChat.ts, APP_SPEC "Ladder 3.9"): plan and build OpenCode chats inside coool's wall,
 // closed and reopened from coool's own record, then rewound (files only), with the stand-in `opencode`
-// (app/scripts/opencodechat-e2e.sh; OpenCode chats on, nothing to set). No model calls. Not in `all`.
-scenarios["opencode-chat"] = (c: Ctx) => openCodeChatScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s) })["opencode-chat"]();
+// (app/scripts/opencodechat-e2e.sh; OpenCode chats on, nothing to set), then OpenCode chats as Ladder helpers (APP_SPEC
+// "Ladder 3.12"). No model calls. Not in `all`.
+scenarios["opencode-chat"] = (c: Ctx) => openCodeChatScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s), invoke: (cmd, a) => invoke(cmd, a) })["opencode-chat"]();
 // `agy-chat` (selftestAgyChat.ts, APP_SPEC "Ladder 3.11"): Antigravity chats inside coool's walls against the zsh
 // stand-in `agy`, driven by app/scripts/agychat-e2e.sh (a debug build with COOOL_AGY_CHATS=1). Not in `all`.
-scenarios["agy-chat"] = (c: Ctx) => agyChatScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s) })["agy-chat"]();
+scenarios["agy-chat"] = (c: Ctx) => agyChatScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s), invoke: (cmd, a) => invoke(cmd, a) })["agy-chat"]();
 for (const n of ["projectfile", "ship"]) {
   scenarios[n] = (c: Ctx) => shipScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s), invoke: (cmd, a) => invoke(cmd, a) })[n]();
 }
