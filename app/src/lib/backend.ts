@@ -268,6 +268,10 @@ export interface Backend extends SettingsBackend, FoldersBackend, HistoryBackend
   motionHints(): Promise<MotionHints | null>;
   /** Ladder: the CLIs (installed, version, logged in), Codex's image tool and model list (APP_SPEC "Ladder"). */
   ladderStatus(): Promise<import("./ladder").LadderStatus | null>;
+  /** Whether coool's own Antigravity sign-in is there (its file's presence; APP_SPEC "Ladder 3.15"). */
+  agySignedIn(): Promise<boolean>;
+  /** "Sign in to Antigravity for coool": opens a Terminal window running agy's own sign-in inside coool's wall. */
+  agySignIn(): Promise<void>;
   /** A usage view's refresh button: reads that helper-only CLI again now (ignored within a few seconds of its last read). */
   ladderRefresh(cli: "opencode" | "antigravity"): Promise<import("./ladder").LadderStatus>;
   /** A usage view opened: the backend reads OpenCode's and Antigravity's usage again if it is stale (answer: `onLadderStatus`). */
@@ -947,6 +951,8 @@ async function tauriBackend(): Promise<Backend> {
     ladderUsageOpened: () => soft<void>("ladder_usage_opened"),
     onLadderStatus: (cb) => sub<import("./ladder").LadderStatus>("ladder-status", cb),
     ladderRefresh: (cli) => soft<import("./ladder").LadderStatus>("ladder_refresh", { cli }),
+    agySignedIn: () => soft<boolean>("agy_signed_in"),
+    agySignIn: () => soft<void>("agy_sign_in"),
     laneHelpers: () => soft<import("./laneHelpers").LaneHelperRow[]>("lane_helpers"),
     laneHelperLog: (id, from) => soft<import("./laneHelpers").LaneLogChunk>("lane_helper_log", { id, from }),
     laneHelperStop: (id) => soft<boolean>("lane_helper_stop", { id }),

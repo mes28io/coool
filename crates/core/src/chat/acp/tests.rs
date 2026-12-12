@@ -768,7 +768,7 @@ fn open_failures() {
     let mut o = Out::default();
     b.start(&mut o);
     b.on_line(r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Authentication required"}}"#, &mut o);
-    assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::Notice { needs_terminal: true, text, .. } if text.contains("agy login"))));
+    assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::Notice { needs_terminal: true, text, .. } if text.contains("Sign in to Antigravity for coool"))));
 }
 
 #[test]
@@ -1377,7 +1377,8 @@ fn zsh_standin_agy_guarded_over_pipes() {
     std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
     let cwd = dir.canonicalize().unwrap().to_string_lossy().to_string();
     let prog = format!("{}/../../app/scripts/standin-agy-acp.zsh", env!("CARGO_MANIFEST_DIR"));
-    let args = vec!["acp".to_string()];
+    // Its own state folder (APP_SPEC "Ladder 3.15"), where it keeps its sessions.
+    let args = vec!["acp".to_string(), "--gemini-dir".to_string(), base.join("state/.gemini").to_string_lossy().into_owned()];
     let env = vec![("HOME".to_string(), home.to_string_lossy().to_string())];
     let open = |id: usize, build: bool, resume: Option<String>| {
         let o = ChatOptions { permission_mode: Some(if build { "default" } else { "plan" }.into()), resume, ..opts(&cwd) };
@@ -2013,7 +2014,7 @@ fn live_turns_are_the_prompts_sent_in_this_run() {
 }
 
 fn record(build: bool, mode: &str, users: u64) -> store::Record {
-    store::Record { provider: Provider::OpenCode, session_id: "s1".into(), cwd: "/tmp".into(), title: String::new(), created_ms: 1, updated_ms: 1, build, mode: mode.into(), model: String::new(), users, turns: users, opens: 1, log_full: false }
+    store::Record { provider: Provider::OpenCode, session_id: "s1".into(), cwd: "/tmp".into(), title: String::new(), created_ms: 1, updated_ms: 1, build, mode: mode.into(), model: String::new(), users, turns: users, opens: 1, log_full: false, agy_state: String::new() }
 }
 
 /// A reopened OpenCode chat keeps the wall it was started in (APP_SPEC "Ladder 3.9"), and its last mode unless one is

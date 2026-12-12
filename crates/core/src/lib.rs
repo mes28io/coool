@@ -21,6 +21,7 @@ pub mod hublock;
 pub mod insights;
 pub mod pyjudge;
 pub mod agent_context;
+pub mod agyhome;
 pub mod ladder;
 pub mod lanes;
 pub mod lifecycle;

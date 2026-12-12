@@ -886,17 +886,9 @@ pub fn guarded_folders(dir: &Path, found: &[PathBuf]) -> Vec<PathBuf> {
 /// The folders a build chat's walls can write besides its project: every wall's own temp folder (`coool-lane-*`, by
 /// name) and OpenCode's own folders in the home folder.
 pub const OPENCODE_STATE: &[&str] = &[".local/share/opencode", ".local/state/opencode", ".cache/opencode"];
-/// Antigravity's folders its walls (a lane's, an Antigravity chat's) can write: its state folders under
-/// `~/.gemini/antigravity-cli` (app/src-tauri/src/lanewall.rs `AGY_STATE`).
-pub const AGY_STATE: &[&str] = &[
-    ".gemini/antigravity-cli/brain",
-    ".gemini/antigravity-cli/cache",
-    ".gemini/antigravity-cli/conversations",
-    ".gemini/antigravity-cli/crashes",
-    ".gemini/antigravity-cli/log",
-    ".gemini/antigravity-cli/presence",
-    ".gemini/antigravity-cli/implicit",
-];
+/// Antigravity's folders its walls can write outside their temp folders (APP_SPEC "Ladder 3.15"): every chat's own
+/// state folder, in coool's data folder ([`crate::agyhome::chats_dir`]). A lane's is in its temp folder.
+pub const AGY_STATE: &[&str] = &["Library/Application Support/coool/agy/chats"];
 
 /// A program a wall must not be able to change (coool's own, a provider's CLI) has exactly one name: a file with
 /// more hard links has another name that could sit in a folder a wall can write, which no folder check sees. Fails

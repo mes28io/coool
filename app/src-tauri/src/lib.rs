@@ -2430,6 +2430,14 @@ pub fn command_wall(args: &[String]) -> i32 {
 
 pub const COMMAND_WALL_FLAG: &str = lanewall::COMMAND_FLAG;
 
+/// `coool --coool-agy-login`: the person's "Sign in to Antigravity for coool", in the terminal coool opened for it:
+/// agy's own sign-in inside its wall, into coool's own login folder (lanewall.rs `run_login`; APP_SPEC "Ladder 3.15").
+pub fn agy_login() -> i32 {
+    lanewall::run_login()
+}
+
+pub const AGY_LOGIN_FLAG: &str = lanewall::LOGIN_FLAG;
+
 /// `coool --coool-chat-host <dir>`: the chat host, which owns the CLIs of chats so they outlive the app (APP_SPEC
 /// "Chats that outlive the app"; chathost.rs starts it).
 /// `version`: the version of the app that started it (its bundle's), else this build's.
@@ -2532,9 +2540,20 @@ pub fn run() {
                 coool_core::chat::acp_store::set_root(d.join("coool").join("acp-chats"));
                 // The discovery walk's listings between runs (an ACP chat's rewind; the walls set the same).
                 coool_core::chat::walls::set_walk_cache(Some(d.join("coool").join("walk-cache")));
+                // Antigravity's chat state folders (APP_SPEC "Ladder 3.15"): those no record names go, the recorded
+                // ones lose any copy of coool's sign-in; a running chat's (its lease held) is left alone.
+                let records = d.join("coool").join("acp-chats");
+                std::thread::spawn(move || {
+                    if let Some(home) = coool_core::agyhome::account_home() {
+                        let ids: std::collections::HashSet<String> = coool_core::chat::acp_store::list(&records).into_iter().map(|r| r.agy_state).filter(|i| !i.is_empty()).collect();
+                        coool_core::agyhome::reconcile(&home, &ids);
+                    }
+                });
             }
         }
     }
+    // Lanes' temp folders their runs left (crashed, killed): gone, never one a live run holds.
+    std::thread::spawn(lanewall::sweep_lanes);
     let usage = UsageMonitor::new();
     // Self-test runs stay off the person's accounts: free file reads only.
     // Probes send no prompt and spend no model usage; the self-test turns them on only when asked.
@@ -2847,6 +2866,8 @@ pub fn run() {
             motion::motion_hints,
             ladder::ladder_status,
             ladder::ladder_refresh,
+            ladder::agy_signed_in,
+            ladder::agy_sign_in,
             ladder::ladder_usage_opened,
             ladder::lanehelper::lane_helpers,
             ladder::lanehelper::lane_helper_log,

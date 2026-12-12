@@ -76,6 +76,10 @@ pub struct Record {
     /// The event log reached [`LOG_CAP`]: later events aren't kept.
     #[serde(default)]
     pub log_full: bool,
+    /// An Antigravity chat's own state folder id (APP_SPEC "Ladder 3.15", [`crate::agyhome::chat_root`]): a reopen
+    /// runs on the same folder (its conversation is there). Empty: none (another provider, an older record).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agy_state: String,
 }
 
 /// A session id coool will name a folder after: 1 to 128 letters, digits, `_`, `-` or `.`, not starting with `.`.
@@ -200,6 +204,8 @@ pub struct Recorder {
     build: bool,
     dir: Option<PathBuf>,
     rec: Option<Record>,
+    /// An Antigravity chat's state folder id, written into its record.
+    agy_state: String,
     pending: Vec<ChatEvent>,
     log: Option<File>,
     log_len: u64,
@@ -209,7 +215,13 @@ pub struct Recorder {
 
 impl Recorder {
     pub fn new(root: &Path, provider: Provider, cwd: &str, build: bool) -> Self {
-        Recorder { root: root.to_path_buf(), provider, cwd: cwd.to_string(), build, dir: None, rec: None, pending: Vec::new(), log: None, log_len: 0, off: false }
+        Recorder { root: root.to_path_buf(), provider, cwd: cwd.to_string(), build, dir: None, rec: None, agy_state: String::new(), pending: Vec::new(), log: None, log_len: 0, off: false }
+    }
+
+    /// An Antigravity chat's state folder id, kept in its record (APP_SPEC "Ladder 3.15").
+    pub fn agy_state(mut self, id: &str) -> Self {
+        self.agy_state = id.to_string();
+        self
     }
 
     /// The record as it stands (None before the session id is known).
@@ -272,7 +284,11 @@ impl Recorder {
             turns: 0,
             opens: 0,
             log_full: false,
+            agy_state: String::new(),
         });
+        if !self.agy_state.is_empty() {
+            rec.agy_state = self.agy_state.clone();
+        }
         rec.opens += 1;
         rec.updated_ms = now;
         self.log = OpenOptions::new().create(true).append(true).mode(0o600).open(dir.join(LOG)).ok();
@@ -539,6 +555,25 @@ mod tests {
         assert_eq!((rec.title.as_str(), rec.build, rec.mode.as_str(), rec.users, rec.turns, rec.opens), ("prompt 1", true, "plan", 2, 2, 2));
         assert_eq!(turns(&root, Provider::OpenCode, "ses_abc").iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(), ["prompt 1", "prompt 2"]);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// An Antigravity chat's state folder id is kept in its record (APP_SPEC "Ladder 3.15"), so a reopen runs on the
+    /// same folder; a reopen's recorder keeps it; other records carry none (and older records read without one).
+    #[test]
+    fn an_antigravity_chats_state_folder_is_recorded() {
+        let root = tmp("agystate");
+        let id = "0123456789abcdef0123456789abcdef";
+        let mut r = Recorder::new(&root, Provider::Antigravity, "/p", false).agy_state(id);
+        run(&mut r, "g1", 0, 1, "plan");
+        assert_eq!(lookup(&root, Provider::Antigravity, "g1").unwrap().agy_state, id);
+        let mut again = Recorder::new(&root, Provider::Antigravity, "/p", false).agy_state(id);
+        run(&mut again, "g1", 2, 1, "plan");
+        let rec = lookup(&root, Provider::Antigravity, "g1").unwrap();
+        assert_eq!((rec.agy_state.as_str(), rec.opens), (id, 2));
+        let mut o = Recorder::new(&root, Provider::OpenCode, "/p", false);
+        run(&mut o, "ses_x", 0, 1, "plan");
+        assert_eq!(lookup(&root, Provider::OpenCode, "ses_x").unwrap().agy_state, "");
+        assert!(!fs::read_to_string(root.join("opencode-ses_x").join("record.json")).unwrap().contains("agy_state"));
     }
 
     #[test]

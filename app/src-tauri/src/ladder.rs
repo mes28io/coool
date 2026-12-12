@@ -19,9 +19,10 @@
 //! images are read from the CLIs' own commands (`--version`, `codex login status`, `claude auth status`,
 //! `opencode auth list` (the provider names it lists, never the file it names), `codex debug models`,
 //! `opencode models opencode-go`, `opencode stats --days 30` (local statistics), `codex features list`,
-//! `agy models`, `agy usage --json`), none of which sends a prompt or reads a credential file. Antigravity documents
-//! no status command: it counts as signed in when `agy usage` or `agy models` answers, as not signed in when either
-//! says authentication is required, else unknown. The image check is cached per Codex version in coool's data
+//! `agy models`, `agy usage --json`), none of which sends a prompt or reads a credential file. Antigravity runs only on
+//! coool's own sign-in (APP_SPEC "Ladder 3.15", [`coool_core::agyhome`]): not signed in while that is missing (its
+//! token file's presence, never its contents; nothing else is called), else signed in when `agy usage` or `agy models`
+//! answers, not signed in when either says authentication is required, else unknown. The image check is cached per Codex version in coool's data
 //! folder, so a Codex update is re-checked once.
 //!
 //! The one exception, allowed by the person and switchable in Settings > Usage: OpenCode Go's limits, which no CLI
@@ -964,7 +965,7 @@ fn cli_status(p: Provider) -> budget::Cli {
         Provider::Claude => run(Command::new(bin).args(["auth", "status"]), Duration::from_secs(10)).and_then(|o| serde_json::from_str::<Value>(&o).ok()).and_then(|v| v["loggedIn"].as_bool()),
         Provider::OpenCode | Provider::Antigravity => None,
     };
-    budget::Cli { installed: true, version, logged_in, plan: None }
+    budget::Cli { installed: true, version, logged_in, ..Default::default() }
 }
 
 /// The first word of `--version`'s output that starts with a digit.
@@ -1007,7 +1008,7 @@ fn opencode_status() -> budget::Cli {
     let Some(v) = walled("opencode", &["--version"], Duration::from_secs(15)) else { return budget::Cli::default() };
     let names = walled("opencode", &["auth", "list"], Duration::from_secs(15)).map(|o| parse_opencode_auth(&o));
     let go = names.as_ref().map(|n| n.iter().any(|x| x.eq_ignore_ascii_case("opencode go")));
-    budget::Cli { installed: true, version: version_of(&v), logged_in: go, plan: go.filter(|g| *g).map(|_| "OpenCode Go".to_string()) }
+    budget::Cli { installed: true, version: version_of(&v), logged_in: go, plan: go.filter(|g| *g).map(|_| "OpenCode Go".to_string()), ..Default::default() }
 }
 
 /// OpenCode Go's models, one per line as `opencode models opencode-go` prints them; never one whose name says it
@@ -1049,17 +1050,23 @@ fn says_signed_out(out: &str) -> bool {
     ["authentication required", "not signed in", "not logged in", "sign in", "log in", "login required"].iter().any(|w| o.contains(w))
 }
 
-/// Antigravity (`agy`): `--version`; signed in when `agy usage --json` or `agy models` answers (it documents no status
-/// command and keeps its login in the Keychain, which coool never reads); its models; its limits when `agy usage`'s
-/// shape is recognised.
+/// Antigravity (`agy`): `--version`; not signed in while coool's own sign-in is missing (APP_SPEC "Ladder 3.15": the
+/// person's own agy login is never used); else signed in when `agy usage --json` or `agy models` answers (each on a
+/// state folder of its own, seeded with coool's sign-in); its models; its limits when `agy usage`'s shape is
+/// recognised.
 fn agy_status() -> (budget::Cli, Vec<ModelOption>, Option<Vec<coool_core::usage::UsageWindow>>) {
     let Some(v) = walled("agy", &["--version"], Duration::from_secs(15)) else { return (budget::Cli::default(), Vec::new(), None) };
+    if !coool_core::agyhome::account_home().is_some_and(|h| coool_core::agyhome::signed_in(&h)) {
+        return (budget::Cli { installed: true, version: version_of(&v), logged_in: Some(false), ..Default::default() }, Vec::new(), None);
+    }
     let usage = walled_any("agy", &["usage", "--json"], Duration::from_secs(20));
     let models = walled_any("agy", &["models"], Duration::from_secs(20));
     let ok = |r: &Option<(bool, String, String)>| r.as_ref().is_some_and(|x| x.0);
     let out_of = |r: &Option<(bool, String, String)>| r.as_ref().map(|x| format!("{}\n{}", x.1, x.2)).unwrap_or_default();
-    // agy 1.5.28 says "Error: Please sign in to …" and may still exit 0: its words come first.
-    let logged_in = if says_signed_out(&out_of(&usage)) || says_signed_out(&out_of(&models)) {
+    // agy 1.5.28 says "Error: Please sign in to …" and may still exit 0: its words come first. It was given coool's
+    // sign-in, so saying that means the sign-in has expired (APP_SPEC "Ladder 3.15"): said plainly, never silently.
+    let expired = [&usage, &models].iter().any(|r| coool_core::agyhome::says_signed_out(&out_of(r)) || says_signed_out(&out_of(r)));
+    let logged_in = if expired {
         Some(false)
     } else if ok(&usage) || ok(&models) {
         Some(true)
@@ -1068,7 +1075,7 @@ fn agy_status() -> (budget::Cli, Vec<ModelOption>, Option<Vec<coool_core::usage:
     };
     let list = models.filter(|m| m.0).map(|m| parse_agy_models(&m.1)).unwrap_or_default();
     let windows = usage.filter(|u| u.0).and_then(|u| budget::parse_agy_usage(&u.1, now_ms()));
-    (budget::Cli { installed: true, version: version_of(&v), logged_in, plan: None }, list, windows)
+    (budget::Cli { installed: true, version: version_of(&v), logged_in, plan: None, expired }, list, windows)
 }
 
 /// Codex's listed models (no turn, no usage), with what the list says of each (input modalities, context window).
@@ -1209,7 +1216,40 @@ pub fn read_for_probes() -> Vec<(LaneCli, Option<String>, Vec<(String, Option<f6
 /// nothing a lane left in the tool's folders runs outside a wall. None when it can't be walled.
 fn walled_any(program: &str, args: &[&str], limit: Duration) -> Option<(bool, String, String)> {
     let mut c = crate::lanewall::status_command(program, args)?;
+    // (Nothing goes back to coool's Antigravity sign-in: each call has its own copy, removed with it.)
     run_any(&mut c.cmd, limit)
+}
+
+/// Whether coool's own Antigravity sign-in is there (its token file's presence; never read). APP_SPEC "Ladder 3.15".
+#[tauri::command]
+pub fn agy_signed_in() -> bool {
+    coool_core::agyhome::account_home().is_some_and(|h| coool_core::agyhome::signed_in(&h))
+}
+
+/// "Sign in to Antigravity for coool" (Settings > Ladder, Usage): opens Terminal on coool's sign-in script, which runs
+/// agy's own sign-in in its wall, into coool's own login folder (`coool --coool-agy-login`, lanewall.rs `run_login`).
+/// The person finishes it in their browser; nothing here waits for it.
+#[tauri::command]
+pub fn agy_sign_in() -> Result<(), String> {
+    let home = crate::lanewall::real_home().ok_or("no home folder for this account")?;
+    // The same checks the sign-in itself makes (one name, in no folder a wall can write), said here at once.
+    crate::lanewall::sign_in_program(&crate::view3d::wall::canonical(&home))?;
+    let exe = std::env::current_exe().map_err(|e| format!("coool's own program can't be found: {e}"))?;
+    let base = coool_core::agyhome::own_tree(&home, &[])?;
+    let script = base.join(coool_core::agyhome::SIGN_IN_SCRIPT);
+    let _ = std::fs::remove_file(&script);
+    let body = format!("#!/bin/sh\n# coool: sign in to Antigravity for coool (agy's own sign-in, inside coool's wall, kept in coool's own folder).\nexec {} {}\n", crate::lanewall::shell_quote(&exe.to_string_lossy()), crate::lanewall::LOGIN_FLAG);
+    {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).custom_flags(libc::O_NOFOLLOW).mode(0o700).open(&script).map_err(|e| format!("{}: {e}", script.display()))?;
+        f.write_all(body.as_bytes()).map_err(|e| format!("{}: {e}", script.display()))?;
+    }
+    let st = Command::new("/usr/bin/open").args(["-a", "Terminal"]).arg(&script).status().map_err(|e| format!("Terminal couldn't be opened: {e}"))?;
+    if !st.success() {
+        return Err("Terminal couldn't be opened for the sign-in".into());
+    }
+    Ok(())
 }
 
 fn walled(program: &str, args: &[&str], limit: Duration) -> Option<String> {
@@ -2257,7 +2297,7 @@ mod tests {
 
     #[test]
     fn opencode_go_limits_are_asked_only_when_on_signed_in_and_not_too_often() {
-        let go = budget::Cli { installed: true, version: Some("1.17.18".into()), logged_in: Some(true), plan: Some("OpenCode Go".into()) };
+        let go = budget::Cli { installed: true, version: Some("1.17.18".into()), logged_in: Some(true), plan: Some("OpenCode Go".into()), ..Default::default() };
         let t = 1_000_000_000;
         // Off, not installed, not signed in, sign-in unknown: never asked (and nothing shown).
         assert_eq!(go_limits_due(false, &go, 0, t, BASE_MS), None);

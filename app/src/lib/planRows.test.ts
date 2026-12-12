@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LadderStatus } from "./ladder";
-import { budgetExtraLine, cliState, extraCheckedMs, extraPlanRows, OPENCODE_CONSOLE, REFRESH_GAP_MS, refreshAllowed, SETUP, spendLine } from "./planRows.ts";
+import { AGY_SIGN_IN, agySignedOutWords, budgetExtraLine, cliState, extraCheckedMs, extraPlanRows, OPENCODE_CONSOLE, REFRESH_GAP_MS, refreshAllowed, SETUP, SIGN_IN, spendLine } from "./planRows.ts";
 
 const base: LadderStatus = {
   claude: { installed: true, version: "2.1.341", logged_in: true },
@@ -114,4 +114,13 @@ test("the setup steps are the documented commands", () => {
   assert.equal(SETUP.antigravity.signIn, "agy");
   assert.equal(SETUP.opencode.install, "curl -fsSL https://opencode.ai/install | bash");
   assert.equal(SETUP.opencode.signIn, "opencode auth login");
+  // Antigravity signs in for coool with a button, never a command on the person's own agy login (APP_SPEC "Ladder 3.15").
+  assert.equal(AGY_SIGN_IN.label, "Sign in to Antigravity for coool");
+  assert.equal(SIGN_IN.antigravity.cmd, AGY_SIGN_IN.label);
+  assert.equal(SIGN_IN.antigravity.before, "Click");
+  for (const t of [SIGN_IN.antigravity.after, AGY_SIGN_IN.note, SETUP.antigravity.signInNote]) assert.match(t, /never your agy login|apart from your own agy login/);
+  assert.doesNotMatch(`${AGY_SIGN_IN.note} ${AGY_SIGN_IN.waiting}`, /Keychain|~\/\.gemini/);
+  // An expired sign-in is said plainly, never as a plain "not signed in".
+  assert.equal(agySignedOutWords({ ...base, antigravity: { installed: true, version: "1", logged_in: false, expired: true } }), "coool's Antigravity sign-in has expired: sign in again.");
+  assert.equal(agySignedOutWords({ ...base, antigravity: { installed: true, version: "1", logged_in: false } }), "Not signed in for coool.");
 });

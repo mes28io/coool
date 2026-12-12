@@ -11,10 +11,11 @@ import { PROVIDER_NAME } from "../../lib/providers";
 import type { Provider } from "../../lib/types";
 import { useState } from "react";
 import { copyText } from "../../lib/contextMenu";
-import { cliState, SETUP, STATE_WORD } from "../../lib/planRows";
+import { AGY_SIGN_IN, cliState, SETUP, STATE_WORD } from "../../lib/planRows";
 import { ICheck, ICopy } from "../icons";
 import { ExtraMark, IconButton, ProviderMark } from "../primitives";
 import { CapsRows, TestAllButton } from "./LadderCaps";
+import { AgySignInButton } from "../AgySignIn";
 import { Group, Note, Row, Select, Switch, type Option } from "./ui";
 
 const AUTO = "__auto__";
@@ -104,7 +105,7 @@ function ProviderRows({ provider }: { provider: Provider }) {
 const EXTRA_LINE: Record<ExtraCli, string> = {
   opencode: "opencode run on your OpenCode Go plan, always inside coool's wall: it writes only the chat's folder (never git's settings or hooks, nor CLAUDE.md, AGENTS.md or skills) and never reads ~/.ssh, cloud or CLI logins.",
   antigravity:
-    "agy -p on your Google account (Free, AI Pro or Ultra), always inside coool's wall: it reads and edits the files a brief names and runs no shell command at all. The wall lets it reach only its own login in the Keychain and its folder in ~/.gemini. Video files go to it too: Claude and GPT can't watch video, Gemini can.",
+    "agy -p on your Google account (Free, AI Pro or Ultra), always inside coool's wall: it reads and edits the files a brief names and runs no shell command at all. It runs on coool's own sign-in, each run in a folder of its own: never your agy login, ~/.gemini or the Keychain. Video files go to it too: Claude and GPT can't watch video, Gemini can.",
 };
 
 /** A command with a copy button (the install and sign-in steps). */
@@ -149,7 +150,9 @@ function ExtraRows({ cli }: { cli: ExtraCli }) {
     : state === "missing"
       ? `Install it, then sign in${setup.signInNote ? ` (${setup.signInNote})` : ""}. Its lanes are offered once it is ready.`
       : state === "signed-out"
-        ? `Installed. Sign in${setup.signInNote ? ` (${setup.signInNote})` : ""}; its lanes are offered once it is ready.`
+        ? cli === "antigravity" && s?.expired
+          ? `${AGY_SIGN_IN.expired} Its lanes are offered once it is ready.`
+          : `Installed. Sign in${setup.signInNote ? ` (${setup.signInNote})` : ""}; its lanes are offered once it is ready.`
         : state === "unknown"
           ? `Installed, but coool couldn't tell whether it is signed in (it reads that from ${cli === "antigravity" ? "agy usage and agy models" : "opencode auth list"}). Sign in again if its lanes don't appear.`
           : "coool reads it shortly after launch.";
@@ -178,7 +181,7 @@ function ExtraRows({ cli }: { cli: ExtraCli }) {
         {(state === "missing" || state === "signed-out" || state === "unknown") && (
           <div className="flex flex-col gap-1.5" data-ladder-setup={cli}>
             {state === "missing" && <CopyLine label="Install" cmd={setup.install} />}
-            <CopyLine label="Sign in" cmd={setup.signIn} />
+            {cli === "antigravity" ? state !== "missing" && <AgySignInButton /> : <CopyLine label="Sign in" cmd={setup.signIn} />}
           </div>
         )}
       </Row>

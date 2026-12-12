@@ -24,7 +24,7 @@ pub use acp::run::refuse as run_refusal;
 pub use acp::live_turns as acp_turns;
 pub use acp::store as acp_store;
 pub use acp::walls;
-pub use acp::{AGY_AUTOLOADED, AGY_DIRS, TOP_NOTES, WALL_NOTES, agy_customizations, opencode_chat_config};
+pub use acp::{AGY_AUTOLOADED, AGY_DIRS, AGY_SETTINGS_FILE, TOP_NOTES, WALL_NOTES, agy_customizations, opencode_chat_config};
 pub use claude::resume_at_once;
 pub use codex::{revert_once, take_revert_outcome};
 
@@ -1360,18 +1360,35 @@ impl Chat {
         let opts = &ChatOptions { permission_mode: want, ..opts.clone() };
         let l = acp::launch(flavor, &cwd, port, &password, build);
         let (program, mut args) = acp::walled(opts.provider, &l, &cwd, exe, build)?;
+        // An Antigravity chat runs on a state folder of its own, seeded by the wall with coool's own sign-in (APP_SPEC
+        // "Ladder 3.15"): none, no chat (never the person's agy login). A reopen keeps its folder (its conversation).
+        let agy_state = if flavor == acp::Flavor::Antigravity {
+            let home = agy_home().ok_or(Unsupported { provider: opts.provider, what: "starting without a home folder for coool's Antigravity sign-in" })?;
+            if !crate::agyhome::signed_in(&home) {
+                return Err(Unsupported { provider: opts.provider, what: AGY_SIGN_IN_FIRST });
+            }
+            let id = match record.as_ref().map(|r| r.agy_state.clone()).filter(|i| crate::agyhome::chat_id_ok(i)) {
+                Some(i) => i,
+                None => crate::agyhome::new_chat_id().map_err(|_| Unsupported { provider: opts.provider, what: "starting without random bytes from the system (for its state folder)" })?,
+            };
+            let root = crate::agyhome::chat_root(&home, &id).ok_or(Unsupported { provider: opts.provider, what: "starting inside coool's wall" })?;
+            args = acp::with_agy_state(args, &root);
+            Some((id, root))
+        } else {
+            None
+        };
         // agy's own settings can't be overridden over ACP: a chat whose settings let commands run unasked doesn't open
-        // (APP_SPEC "Ladder 3.11"); a file that can't be read or parsed refuses too.
-        // One read of the file (from the home the child gets: the account's, as the wall sets it) is what is checked;
-        // the chat compares the file with it again once it has started and before each prompt.
-        let settings = if flavor == acp::Flavor::Antigravity {
-            let path = agy_settings_path();
+        // (APP_SPEC "Ladder 3.11"); a file that can't be read or parsed refuses too. They are its own state folder's
+        // (never the person's `~/.gemini`): one read is what is checked; the chat compares the file with it again
+        // once it has started and before each prompt.
+        let settings = if let Some((_, root)) = &agy_state {
+            let path = agy_settings_path(root);
             let seen = acp::agy_settings_read(path.as_deref()).and_then(|b| acp::agy_settings_ok_bytes(b.as_deref()).map(|_| b));
             match seen {
                 Ok(b) => path.map(|p| (p, b)),
                 Err(e) => {
                     eprintln!("coool: an Antigravity chat didn't start: {e}");
-                    return Err(Unsupported { provider: opts.provider, what: "starting while Antigravity's own settings let it run commands or make edits without asking (see ~/.gemini/antigravity-cli/settings.json)" });
+                    return Err(Unsupported { provider: opts.provider, what: "starting while Antigravity's own settings let it run commands or make edits without asking (see the chat's .gemini/antigravity-cli/settings.json)" });
                 }
             }
         } else {
@@ -1412,26 +1429,50 @@ impl Chat {
         }
         if let Some(root) = store {
             let seed = opts.resume.as_deref().map(|sid| acp::store::seed(root, opts.provider, sid)).unwrap_or_default();
-            backend = backend.recorded(record.as_ref(), seed, Some(acp::store::Recorder::new(root, opts.provider, &cwd, build)));
+            let mut recorder = acp::store::Recorder::new(root, opts.provider, &cwd, build);
+            if let Some((id, _)) = &agy_state {
+                recorder = recorder.agy_state(id);
+            }
+            backend = backend.recorded(record.as_ref(), seed, Some(recorder));
         }
         Ok((Box::new(backend), program, args, l.env))
     }
 
 }
 
-/// Where agy's settings file is (`~/.gemini/antigravity-cli/settings.json`, under the account's home from the
-/// password database: the home coool's wall gives agy, whatever `$HOME` says). Unit tests never read the account's own:
-/// they name a file of their own ([`set_agy_settings_path`]) or none.
-fn agy_settings_path() -> Option<std::path::PathBuf> {
+/// What an Antigravity chat says when coool's own Antigravity sign-in is missing (APP_SPEC "Ladder 3.15").
+pub const AGY_SIGN_IN_FIRST: &str = "starting before Antigravity is signed in for coool (Settings > Ladder > Sign in to Antigravity for coool; coool never uses your own agy login)";
+
+/// Where agy's settings file is for a chat: its own state folder's (`<root>/.gemini/antigravity-cli/settings.json`). Unit
+/// tests name a file of their own ([`set_agy_settings_path`]) or none.
+fn agy_settings_path(root: &std::path::Path) -> Option<std::path::PathBuf> {
     #[cfg(test)]
-    return AGY_SETTINGS_PATH.with(|p| p.borrow().clone());
+    {
+        let _ = root;
+        AGY_SETTINGS_PATH.with(|p| p.borrow().clone())
+    }
     #[cfg(not(test))]
-    crate::safefs::account_home().map(|h| h.join(acp::AGY_SETTINGS_FILE))
+    Some(root.join(acp::AGY_SETTINGS_FILE))
+}
+
+/// The home folder coool's Antigravity sign-in and chat state folders are under: the account's (from the password
+/// database). Unit tests name one of their own ([`set_agy_home`]) or none.
+fn agy_home() -> Option<std::path::PathBuf> {
+    #[cfg(test)]
+    return AGY_HOME.with(|p| p.borrow().clone());
+    #[cfg(not(test))]
+    crate::agyhome::account_home()
 }
 
 #[cfg(test)]
 thread_local! {
     static AGY_SETTINGS_PATH: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+    static AGY_HOME: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_agy_home(p: Option<std::path::PathBuf>) {
+    AGY_HOME.with(|x| *x.borrow_mut() = p);
 }
 
 #[cfg(test)]
@@ -2713,10 +2754,33 @@ mod tests {
         for m in ["plan", "default", ""] {
             assert_eq!(Chat::can_start_when(&ChatOptions { permission_mode: Some(m.into()), ..ag.clone() }, true), Ok(()), "{m}");
         }
-        // Plan: `agy acp` exactly, behind the read-only wall; no port, no password, no environment; it opens in plan and
-        // can't go to build.
+        // coool's own Antigravity sign-in (APP_SPEC "Ladder 3.15"), in a home of the test's own: none, no chat (never the
+        // person's agy login); then each chat gets a state folder of its own.
+        let ahome = std::env::temp_dir().join(format!("coool-agy-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&ahome);
+        std::fs::create_dir_all(&ahome).unwrap();
+        set_agy_home(None);
+        assert_eq!(Chat::launch_acp(acp::Flavor::Antigravity, &ag, &[], Some(exe)).err().map(|e| e.what), Some("starting without a home folder for coool's Antigravity sign-in"));
+        set_agy_home(Some(ahome.clone()));
+        assert_eq!(Chat::launch_acp(acp::Flavor::Antigravity, &ag, &[], Some(exe)).err().map(|e| e.what), Some(AGY_SIGN_IN_FIRST));
+        // A token in the person's own agy folder is no sign-in for coool.
+        std::fs::create_dir_all(ahome.join(".gemini/antigravity-cli")).unwrap();
+        std::fs::write(ahome.join(".gemini/antigravity-cli/antigravity-oauth-token"), "PERSON").unwrap();
+        assert_eq!(Chat::launch_acp(acp::Flavor::Antigravity, &ag, &[], Some(exe)).err().map(|e| e.what), Some(AGY_SIGN_IN_FIRST));
+        let login = crate::agyhome::own_tree(&ahome, &[crate::agyhome::LOGIN, crate::agyhome::APP_DIR]).unwrap();
+        std::fs::write(login.join(crate::agyhome::TOKEN), "COOOL").unwrap();
+        let chats = format!("{}/{}/{}/", ahome.display(), crate::agyhome::DIR, crate::agyhome::CHATS);
+        let state_of = |args: &[String]| -> String {
+            assert_eq!(args[args.len() - 2], "--gemini-dir", "{args:?}");
+            let r = args.last().unwrap().clone();
+            assert!(r.starts_with(&chats) && r.ends_with("/.gemini") && crate::agyhome::chat_id_ok(&r[chats.len()..r.len() - 8]), "{r}");
+            r
+        };
+        // Plan: `agy acp` and its own state folder, behind the read-only wall; no port, no password, no environment; it
+        // opens in plan and can't go to build.
         let (mut b, prog, args, env) = Chat::launch_acp(acp::Flavor::Antigravity, &ag, &[], Some(exe)).unwrap();
-        assert_eq!((prog.as_str(), args.as_slice(), env.is_empty()), ("/usr/bin/true", &["--coool-lane-wall", "read-only", "/private/tmp", "--", "agy", "acp"].map(String::from)[..], true));
+        let plan_state = state_of(&args);
+        assert_eq!((prog.as_str(), &args[..args.len() - 2], env.is_empty()), ("/usr/bin/true", &["--coool-lane-wall", "read-only", "/private/tmp", "--", "agy", "acp"].map(String::from)[..], true));
         let mut out = Out::default();
         b.start(&mut out);
         b.on_line(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#, &mut out);
@@ -2732,7 +2796,8 @@ mod tests {
         let (mut b, _, args, env) = Chat::launch_acp(acp::Flavor::Antigravity, &agb, &[], Some(exe)).unwrap();
         // Its wall is told the one chat port it may reach: its own `run` server's (APP_SPEC "Ladder 3.11").
         let port: u16 = args[4].parse().unwrap();
-        assert_eq!((args.as_slice(), env.is_empty()), (&["--coool-lane-wall", "workspace-write", "/private/tmp", "--agy-run-port", &port.to_string(), "--", "agy", "acp"].map(|x| x.to_string())[..], true));
+        assert_ne!(state_of(&args), plan_state, "each chat its own state folder");
+        assert_eq!((&args[..args.len() - 2], env.is_empty()), (&["--coool-lane-wall", "workspace-write", "/private/tmp", "--agy-run-port", &port.to_string(), "--", "agy", "acp"].map(|x| x.to_string())[..], true));
         assert!(acp::walls::chat_ports().contains(&port));
         let mut out = Out::default();
         b.start(&mut out);
@@ -2758,7 +2823,7 @@ mod tests {
         let sdir = std::env::temp_dir().join(format!("coool-agy-settings-{}", std::process::id()));
         std::fs::create_dir_all(&sdir).unwrap();
         let f = sdir.join("settings.json");
-        let settings_what = "starting while Antigravity's own settings let it run commands or make edits without asking (see ~/.gemini/antigravity-cli/settings.json)";
+        let settings_what = "starting while Antigravity's own settings let it run commands or make edits without asking (see the chat's .gemini/antigravity-cli/settings.json)";
         for (text, ok) in [(r#"{"permissions":{"allow":["command(*)"]}}"#, false), (r#"{"permissions":{"allow":["write_file(src/**)"]}}"#, false), ("{not json", false), (r#"{"permissions":{"deny":["command(*)"]},"modelProvider":"x"}"#, true)] {
             std::fs::write(&f, text).unwrap();
             set_agy_settings_path(Some(f.clone()));
@@ -2769,6 +2834,8 @@ mod tests {
         }
         set_agy_settings_path(None);
         let _ = std::fs::remove_dir_all(&sdir);
+        set_agy_home(None);
+        let _ = std::fs::remove_dir_all(&ahome);
         // Claude Code and Codex start as before.
         for p in [Provider::Claude, Provider::Codex] {
             assert_eq!(Chat::can_start(&ladder_opts(p, "/tmp", true)), Ok(()));

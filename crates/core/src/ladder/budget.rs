@@ -39,6 +39,10 @@ pub struct Cli {
     /// The plan when the CLI itself names it ("OpenCode Go"); the usage reading names Claude's and Codex's.
     #[serde(default)]
     pub plan: Option<String>,
+    /// Antigravity: coool gave agy its own sign-in and agy said it isn't signed in (APP_SPEC "Ladder 3.15": no
+    /// refreshed token is ever kept, so an expired sign-in is said plainly).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expired: bool,
 }
 
 /// Whether this Codex can generate images: read from its own feature list (`codex features list`, which spends no
@@ -515,7 +519,7 @@ pub fn install_hint(c: LaneCli) -> &'static str {
         LaneCli::Claude => "install Claude Code (npm i -g @anthropic-ai/claude-code), then run `claude` once and log in",
         LaneCli::Codex => "install Codex (npm i -g @openai/codex), then run `codex login`",
         LaneCli::Opencode => "install OpenCode (curl -fsSL https://opencode.ai/install | bash), then run `opencode auth login` and choose OpenCode Go",
-        LaneCli::Antigravity => "install Antigravity (curl -fsSL https://antigravity.google/cli/install.sh | bash), then run `agy login` in a terminal and sign in with Google",
+        LaneCli::Antigravity => "install Antigravity (curl -fsSL https://antigravity.google/cli/install.sh | bash), then click Sign in to Antigravity for coool in coool's Settings > Ladder",
     }
 }
 
@@ -525,7 +529,7 @@ fn login_hint(c: LaneCli) -> &'static str {
         LaneCli::Claude => "ask the person to log in to Claude Code in a terminal (`claude`, then /login)",
         LaneCli::Codex => "ask the person to log in to Codex in a terminal (`codex login`)",
         LaneCli::Opencode => "ask the person to run `opencode auth login` in a terminal and choose OpenCode Go",
-        LaneCli::Antigravity => "ask the person to run `agy login` in a terminal and sign in with Google",
+        LaneCli::Antigravity => "ask the person to click Sign in to Antigravity for coool in coool's Settings > Ladder (or Usage) and sign in with Google (coool uses a sign-in of its own, never their agy login)",
     }
 }
 
@@ -542,7 +546,14 @@ fn cli_ok(i: &Inputs, c: LaneCli, instead: &str) -> Verdict {
         return no(how, instead);
     }
     if cli.logged_in == Some(false) {
-        return no(format!("{name} is installed but not logged in"), format!("{}; meanwhile {instead}", login_hint(c)));
+        let what = if c == LaneCli::Antigravity && cli.expired {
+            crate::agyhome::SIGN_IN_EXPIRED.to_string()
+        } else if c == LaneCli::Antigravity {
+            format!("{name} is installed but not signed in for coool (it runs only on coool's own sign-in)")
+        } else {
+            format!("{name} is installed but not logged in")
+        };
+        return no(what, format!("{}; meanwhile {instead}", login_hint(c)));
     }
     if c.provider().is_none() && i.ladder.wall.trim().is_empty() {
         return no(format!("{name} lanes run only inside coool's wall, which this chat wasn't given"), instead);
@@ -1012,7 +1023,7 @@ mod tests {
         PlanUsage { provider: p, plan: Some(plan.into()), windows: vec![win("5-hour", used, 3_600_000 * 3), win("Weekly", used / 2.0, 3_600_000 * 72)], credits: None, reset_credits: None, reset_credits_expire_ms: None, fetched_ms: 0, source: String::new(), stale: false, error: None }
     }
     fn ok_cli() -> Cli {
-        Cli { installed: true, version: Some("0.171.0".into()), logged_in: Some(true), plan: None }
+        Cli { installed: true, version: Some("0.171.0".into()), logged_in: Some(true), ..Default::default() }
     }
     fn inputs() -> Inputs {
         Inputs {
@@ -1331,7 +1342,7 @@ mod tests {
         let r = route(&i);
         assert_eq!(order(&r, "peer"), ["opencode"]);
         let why = r["peer"]["why"].as_str().unwrap();
-        assert!(why.contains("left out: Codex usage too low") && why.contains("left out: Antigravity is installed but not logged in"), "{why}");
+        assert!(why.contains("left out: Codex usage too low") && why.contains("left out: Antigravity is installed but not signed in for coool"), "{why}");
         // The lead tight: mid isn't pinned.
         i.usage_claude = Some(usage(Provider::Claude, "Max 5x", 85.0));
         let r = route(&i);
@@ -1346,7 +1357,7 @@ mod tests {
         assert!(preflight(&i, Lane::Helper(LaneCli::Antigravity)).ok);
         i.antigravity.installed = false;
         let v = preflight(&i, Lane::Helper(LaneCli::Antigravity));
-        assert!(!v.ok && v.reason.contains("Antigravity isn't installed: install Antigravity (curl -fsSL https://antigravity.google/cli/install.sh | bash), then run `agy login`"), "{v:?}");
+        assert!(!v.ok && v.reason.contains("Antigravity isn't installed: install Antigravity (curl -fsSL https://antigravity.google/cli/install.sh | bash), then click Sign in to Antigravity for coool"), "{v:?}");
         i.opencode.logged_in = Some(false);
         let v = preflight(&i, Lane::Helper(LaneCli::Opencode));
         assert!(!v.ok && v.instead.contains("opencode auth login"), "{v:?}");
@@ -1443,7 +1454,12 @@ mod tests {
         let mut s = spread();
         s.antigravity.logged_in = Some(false);
         let v = preflight(&s, Lane::Video);
-        assert!(!v.ok && v.reason.contains("not logged in") && v.instead.contains("agy login") && v.instead.contains("screenshots"), "{v:?}");
+        assert!(!v.ok && v.reason.contains("not signed in for coool") && v.instead.contains("Sign in to Antigravity for coool") && !v.instead.contains("run `agy login`") && v.instead.contains("screenshots"), "{v:?}");
+        // Given coool's sign-in, agy said it isn't signed in: said plainly as expired, with the button (APP_SPEC "Ladder 3.15").
+        s.antigravity.expired = true;
+        let v = preflight(&s, Lane::Video);
+        assert!(!v.ok && v.reason.starts_with("coool's Antigravity sign-in has expired: sign in again") && v.instead.contains("Sign in to Antigravity for coool"), "{v:?}");
+        assert!(serde_json::to_string(&s.antigravity).unwrap().contains("\"expired\":true") && !serde_json::to_string(&spread().antigravity).unwrap().contains("expired"));
         let mut w = spread();
         w.ladder.wall.clear();
         let v = preflight(&w, Lane::Video);
