@@ -14,6 +14,7 @@
 //! - [`exe_check`]: a build chat needs coool's own program outside every folder its walls can write.
 
 use std::path::{Path, PathBuf};
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 /// `n` random bytes from the OS (`getentropy`, 256 bytes at most per call), as lowercase hex.
@@ -284,6 +285,16 @@ pub struct Repo {
 /// Git's view of the repository at `at` inside the project `project` (both canonical). None when git can't say, or
 /// (`exact`) when the repository git finds isn't the one at `at` (a folder named `.git` git doesn't take for one).
 pub fn repo(at: &Path, project: &Path, exact: bool) -> Option<Repo> {
+    repo_answer(at, project, exact).ok().flatten()
+}
+
+/// [`repo`], telling "git couldn't answer" (Err: no git, git failed, more than 40 symlinks on the way to its hooks)
+/// from "not the repository at `at`" (Ok(None), with `exact`).
+pub fn repo_answer(at: &Path, project: &Path, exact: bool) -> Result<Option<Repo>, ()> {
+    repo_inner(at, project, exact).ok_or(())
+}
+
+fn repo_inner(at: &Path, project: &Path, exact: bool) -> Option<Option<Repo>> {
     let out = std::process::Command::new(git()?)
         .args(["-c", "core.fsmonitor=false", "rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir", "--git-path", "hooks"])
         .current_dir(at)
@@ -301,12 +312,12 @@ pub fn repo(at: &Path, project: &Path, exact: bool) -> Option<Repo> {
     let abs = |p: &str| if Path::new(p).is_absolute() { PathBuf::from(p) } else { at.join(p) };
     let canon = |p: PathBuf| p.canonicalize().unwrap_or(p);
     if exact && fold(&canon(abs(top)).to_string_lossy()) != fold(&canon(at.to_path_buf()).to_string_lossy()) {
-        return None;
+        return Some(None);
     }
     let mut r = Repo { git_dirs: vec![canon(abs(git_dir)), canon(abs(common))], ..Repo::default() };
     r.git_dirs.dedup();
     if hooks.is_empty() {
-        return Some(r);
+        return Some(Some(r));
     }
     let (end, mut keep) = path_entries(&abs(hooks), project)?;
     let in_git = |p: &Path| p.strip_prefix(project).is_ok_and(|rel| rel.components().any(|c| fold(&c.as_os_str().to_string_lossy()) == ".git"));
@@ -317,7 +328,23 @@ pub fn repo(at: &Path, project: &Path, exact: bool) -> Option<Repo> {
     keep.retain(|k| !in_git(k));
     keep.dedup();
     r.keep = keep;
-    Some(r)
+    Some(Some(r))
+}
+
+/// Whether git's index in the project `dir` lists anything under `rel` (`git ls-files -- <rel>`, which runs nothing
+/// of the project's). False when `dir` isn't in a repository or git can't say.
+pub fn git_tracks(dir: &Path, rel: &str) -> bool {
+    let Some(g) = git() else { return false };
+    std::process::Command::new(g)
+        .args(["-c", "core.fsmonitor=false", "ls-files", "-z", "--", rel])
+        .current_dir(dir)
+        .env_clear()
+        .env("HOME", dirs::home_dir().unwrap_or_default())
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|o| o.status.success() && !o.stdout.is_empty())
 }
 
 /// `p` inside `dir` (or `dir` itself), letter case aside (the volume ignores it).
@@ -411,11 +438,37 @@ pub fn work_tmp_gitignore() -> String {
     format!("{WORK_TMP_MARKER}\n*\n")
 }
 
-/// Whether a `git status` line (porcelain v1 or v2) or a path names something in a [`WORK_TMP`] folder: coool's
-/// checkpoints and its git counts skip them, whatever git says.
-pub fn in_work_tmp(line: &str) -> bool {
-    let w = format!("{WORK_TMP}/");
-    line.starts_with(&w) || line.contains(&format!(" {w}")) || line.contains(&format!("/{w}")) || line == WORK_TMP || line.ends_with(&format!("/{WORK_TMP}")) || line.ends_with(&format!(" {WORK_TMP}"))
+/// Whether `rel`, a path relative to the project folder (a `git status` record's path, parsed, with the project's
+/// own place in its repository taken off: [`in_work_tmp_at`]), is in the project's [`WORK_TMP`] folder: its first
+/// component is exactly that name. A folder of that name anywhere else is ordinary. coool's checkpoints and its git
+/// counts skip these, whatever git says.
+pub fn in_work_tmp(rel: &str) -> bool {
+    rel.split('/').next() == Some(WORK_TMP)
+}
+
+/// [`in_work_tmp`] for `top_rel`, a path relative to the repository's top, in the project whose place there is
+/// `prefix` ([`repo_prefix`]: "" or `a/b/`). A path outside the project is never in it.
+pub fn in_work_tmp_at(top_rel: &str, prefix: &str) -> bool {
+    top_rel.strip_prefix(prefix).is_some_and(in_work_tmp)
+}
+
+/// The project `dir`'s place in its repository as `git status` paths start with it ("" at the top, else `a/b/`):
+/// `dir` (canonical) relative to the nearest folder above it, or itself, holding a `.git`. "" when there is none.
+pub fn repo_prefix(dir: &Path) -> String {
+    let d = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let Some(top) = d.ancestors().find(|a| std::fs::symlink_metadata(a.join(".git")).is_ok()) else { return String::new() };
+    prefix_in(&d, top)
+}
+
+/// `dir` relative to `top` as a `git status` path prefix ("" or `a/b/`); both as the file system names them.
+pub fn prefix_in(dir: &Path, top: &Path) -> String {
+    let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    match canon(dir).strip_prefix(canon(top)) {
+        Ok(rel) if rel.as_os_str().is_empty() => String::new(),
+        Ok(rel) => format!("{}/", rel.to_string_lossy()),
+        // Not inside it: a prefix no path starts with.
+        Err(_) => "\0".into(),
+    }
 }
 /// The most entries a walk looks at, and how deep.
 pub const WALK_MAX: usize = 200_000;
@@ -426,35 +479,313 @@ pub const WALK_DEPTH: usize = 40;
 /// `false` with them when the walk hit its limits or couldn't read an entry (a folder it can't list may hold either).
 pub fn protected_paths(dir: &Path, extra: &[PathBuf]) -> (Vec<PathBuf>, bool) {
     let mut found: Vec<PathBuf> = extra.iter().filter(|e| e.starts_with(dir) && e.as_path() != dir).cloned().collect();
-    let mut stack: Vec<(PathBuf, usize)> = vec![(dir.to_path_buf(), 0)];
-    let mut seen = 0usize;
-    while let Some((d, depth)) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { return (found, false) };
-        for e in rd {
-            let Ok(e) = e else { return (found, false) };
-            seen += 1;
-            if seen > WALK_MAX {
-                return (found, false);
-            }
-            let p = e.path();
-            let Ok(rel) = p.strip_prefix(dir) else { continue };
-            if super::policy::protected(rel).is_some() || secret_file(&e.file_name().to_string_lossy()) {
-                found.push(p);
-                continue;
-            }
-            let Ok(t) = e.file_type() else { return (found, false) };
-            if t.is_dir() && !WALK_SKIP.iter().any(|s| e.file_name().eq_ignore_ascii_case(s)) {
-                if depth + 1 >= WALK_DEPTH {
-                    return (found, false);
-                }
-                stack.push((p, depth + 1));
-            }
+    let (hits, why, _) = walk(dir, WALK_MAX, WALK_DEPTH, None, &|_, e, is_dir| {
+        let p = e.path();
+        let Ok(rel) = p.strip_prefix(dir) else { return (None, false) };
+        if super::policy::protected(rel).is_some() || secret_file(&e.file_name().to_string_lossy()) {
+            return (Some(0), false);
         }
-    }
-    (found, true)
+        (None, is_dir && !WALK_SKIP.iter().any(|s| e.file_name().eq_ignore_ascii_case(s)))
+    });
+    found.extend(hits.into_iter().map(|(_, p)| p));
+    (found, why.is_none())
 }
 
-/// The most nested repositories a wall asks git about; past them, each one's `.git` is sealed.
+/// One folder's listing as a walk used it: the folder's identity when it was listed (device, inode, change time in
+/// seconds and nanoseconds), its entry count, what was kept in it (tag, name) and the folders gone into (names).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Listing {
+    id: (u64, u64, i64, i64),
+    seen: usize,
+    hits: Vec<(u8, String)>,
+    dirs: Vec<String>,
+}
+
+/// A folder's identity for [`Listing::id`] (never following a symlink).
+fn dir_id(d: &Path) -> Option<(u64, u64, i64, i64)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::symlink_metadata(d).ok().filter(|m| m.is_dir())?;
+    Some((m.dev(), m.ino(), m.ctime(), m.ctime_nsec()))
+}
+
+/// One bounded walk of `dir`, several folders listed at once (the cost is the kernel's, one listing per folder): for
+/// each entry, `f(its folder, it, is a real folder)` says whether to keep it (a tag) and whether to go into it. Types
+/// come from the listings (no stat, no file opened); symlinks are never followed. Returns what was kept (sorted),
+/// when the walk stopped short why (past `max` entries, `max_depth` levels, or a folder or entry it can't read,
+/// named), and the listings it used (by path relative to `dir`).
+///
+/// `cache`: listings from an earlier walk with the same `f`. One is used in place of listing its folder again only
+/// while the folder is the same one (device and inode) with the same change time: adding, removing or renaming any
+/// entry in a folder (a folder moved in or out, a name changed) sets its change time, which no program can set back
+/// (`utimes` sets it to now), so a folder whose change time is unchanged holds the same names of the same types.
+/// Every folder is still checked, from the top down, each time.
+fn walk(dir: &Path, max: usize, max_depth: usize, cache: Option<&HashMap<String, Listing>>, f: &(dyn Fn(&Path, &std::fs::DirEntry, bool) -> (Option<u8>, bool) + Sync)) -> (Vec<(u8, PathBuf)>, Option<String>, HashMap<String, Listing>) {
+    struct St {
+        todo: Vec<(PathBuf, usize)>,
+        busy: usize,
+        seen: usize,
+        hits: Vec<(u8, PathBuf)>,
+        why: Option<String>,
+        used: HashMap<String, Listing>,
+    }
+    let st = Mutex::new(St { todo: vec![(dir.to_path_buf(), 0)], busy: 0, seen: 0, hits: Vec::new(), why: None, used: HashMap::new() });
+    let cv = std::sync::Condvar::new();
+    // Four at once: more gains nothing on APFS (measured), fewer is slower.
+    let n = 4;
+    let lock = || st.lock().unwrap_or_else(|e| e.into_inner());
+    let rel_of = |d: &Path| d.strip_prefix(dir).ok().and_then(|r| r.to_str()).filter(|r| !r.contains(['\t', '\n'])).map(str::to_string);
+    std::thread::scope(|sc| {
+        for _ in 0..n {
+            sc.spawn(|| {
+                loop {
+                    let (d, depth) = {
+                        let mut g = lock();
+                        loop {
+                            if g.why.is_some() {
+                                cv.notify_all();
+                                return;
+                            }
+                            if let Some(x) = g.todo.pop() {
+                                g.busy += 1;
+                                break x;
+                            }
+                            if g.busy == 0 {
+                                cv.notify_all();
+                                return;
+                            }
+                            g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
+                        }
+                    };
+                    let (mut hits, mut dirs, mut seen, mut why) = (Vec::new(), Vec::new(), 0usize, None);
+                    let rel = rel_of(&d);
+                    // Its identity before it is listed: a change while listing shows next time.
+                    let id = dir_id(&d);
+                    let mut record: Option<Listing> = None;
+                    match (id, rel.as_ref().and_then(|r| cache.and_then(|c| c.get(r)))) {
+                        (Some(id), Some(c)) if c.id == id => {
+                            seen = c.seen;
+                            hits = c.hits.iter().map(|(k, nm)| (*k, d.join(nm))).collect();
+                            for nm in &c.dirs {
+                                if depth + 1 >= max_depth {
+                                    why = Some(format!("it is more than {max_depth} folders deep"));
+                                    break;
+                                }
+                                dirs.push((d.join(nm), depth + 1));
+                            }
+                            record = Some(c.clone());
+                        }
+                        _ => match std::fs::read_dir(&d) {
+                            Err(_) => why = Some(format!("{} can't be read", d.display())),
+                            Ok(rd) => {
+                                let mut l = id.map(|id| Listing { id, seen: 0, hits: Vec::new(), dirs: Vec::new() });
+                                for e in rd {
+                                    let Ok(e) = e else {
+                                        why = Some(format!("an entry in {} can't be read", d.display()));
+                                        break;
+                                    };
+                                    seen += 1;
+                                    if seen > max {
+                                        break;
+                                    }
+                                    let Ok(t) = e.file_type() else {
+                                        why = Some(format!("{} can't be read", e.path().display()));
+                                        break;
+                                    };
+                                    let (keep, into) = f(&d, &e, t.is_dir());
+                                    let name = e.file_name().to_str().filter(|n| !n.contains(['\t', '\n'])).map(str::to_string);
+                                    if name.is_none() && (keep.is_some() || into) {
+                                        // A name the record can't hold: this folder isn't recorded.
+                                        l = None;
+                                    }
+                                    if let Some(k) = keep {
+                                        hits.push((k, e.path()));
+                                        if let (Some(l), Some(nm)) = (l.as_mut(), &name) {
+                                            l.hits.push((k, nm.clone()));
+                                        }
+                                    }
+                                    if into {
+                                        if depth + 1 >= max_depth {
+                                            why = Some(format!("it is more than {max_depth} folders deep"));
+                                            break;
+                                        }
+                                        dirs.push((e.path(), depth + 1));
+                                        if let (Some(l), Some(nm)) = (l.as_mut(), &name) {
+                                            l.dirs.push(nm.clone());
+                                        }
+                                    }
+                                }
+                                if let Some(l) = l.as_mut() {
+                                    l.seen = seen;
+                                }
+                                record = l.filter(|_| why.is_none() && seen <= max);
+                            }
+                        },
+                    }
+                    let mut g = lock();
+                    g.busy -= 1;
+                    g.seen += seen;
+                    g.hits.append(&mut hits);
+                    g.todo.append(&mut dirs);
+                    if let (Some(r), Some(l)) = (rel, record) {
+                        g.used.insert(r, l);
+                    }
+                    if g.why.is_none() {
+                        g.why = why.or_else(|| (g.seen > max).then(|| format!("it holds more than {max} files and folders")));
+                    }
+                    cv.notify_all();
+                }
+            });
+        }
+    });
+    let St { mut hits, why, used, .. } = st.into_inner().unwrap_or_else(|e| e.into_inner());
+    hits.sort();
+    (hits, why, used)
+}
+
+/// Where [`discover`] keeps its listings between walls (coool's data folder, which no wall reads or writes); None:
+/// it keeps none (tests, and until the app sets it).
+static WALK_CACHE: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Sets where [`discover`] keeps its listings between runs (`<coool's data folder>/walk-cache`).
+pub fn set_walk_cache(dir: Option<PathBuf>) {
+    *WALK_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = dir;
+}
+
+const CACHE_HEAD: &str = "coool-walk-cache 1";
+
+/// The cache file of the project `dir` in `cache`.
+fn cache_file(cache: &Path, dir: &Path) -> PathBuf {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in dir.as_os_str().as_encoded_bytes() {
+        h = (h ^ *b as u64).wrapping_mul(0x100000001b3);
+    }
+    cache.join(format!("{h:016x}"))
+}
+
+fn load_cache(cache: &Path, dir: &Path) -> HashMap<String, Listing> {
+    let mut m = HashMap::new();
+    let Ok(text) = std::fs::read_to_string(cache_file(cache, dir)) else { return m };
+    let mut lines = text.split('\n');
+    if lines.next() != Some(&format!("{CACHE_HEAD}\t{}", dir.display())) {
+        return m;
+    }
+    let mut cur: Option<(String, Listing)> = None;
+    for l in lines {
+        let mut f = l.split('\t');
+        match f.next() {
+            Some("D") => {
+                if let Some((r, x)) = cur.take() {
+                    m.insert(r, x);
+                }
+                let v: Vec<&str> = f.collect();
+                let [dev, ino, cs, cn, seen, rel] = v.as_slice() else { return HashMap::new() };
+                let (Ok(dev), Ok(ino), Ok(cs), Ok(cn), Ok(seen)) = (dev.parse(), ino.parse(), cs.parse(), cn.parse(), seen.parse()) else { return HashMap::new() };
+                cur = Some((rel.to_string(), Listing { id: (dev, ino, cs, cn), seen, hits: Vec::new(), dirs: Vec::new() }));
+            }
+            Some("s") => {
+                let (Some((_, x)), Some(nm)) = (cur.as_mut(), f.next()) else { return HashMap::new() };
+                x.dirs.push(nm.to_string());
+            }
+            Some(k @ ("h0" | "h1")) => {
+                let (Some((_, x)), Some(nm)) = (cur.as_mut(), f.next()) else { return HashMap::new() };
+                x.hits.push((if k == "h0" { 0 } else { 1 }, nm.to_string()));
+            }
+            Some("") | None => {}
+            _ => return HashMap::new(),
+        }
+    }
+    if let Some((r, x)) = cur.take() {
+        m.insert(r, x);
+    }
+    m
+}
+
+fn save_cache(cache: &Path, dir: &Path, used: &HashMap<String, Listing>) {
+    use std::io::Write as _;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let Some(head) = dir.to_str().filter(|d| !d.contains(['\t', '\n'])) else { return };
+    let mut out = format!("{CACHE_HEAD}\t{head}\n");
+    for (rel, l) in used {
+        out.push_str(&format!("D\t{}\t{}\t{}\t{}\t{}\t{rel}\n", l.id.0, l.id.1, l.id.2, l.id.3, l.seen));
+        for nm in &l.dirs {
+            out.push_str(&format!("s\t{nm}\n"));
+        }
+        for (k, nm) in &l.hits {
+            out.push_str(&format!("h{k}\t{nm}\n"));
+        }
+    }
+    if std::fs::DirBuilder::new().recursive(true).mode(0o700).create(cache).is_err() {
+        return;
+    }
+    let to = cache_file(cache, dir);
+    let tmp = to.with_extension(format!("tmp{}-{:?}", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
+    let ok = std::fs::OpenOptions::new().write(true).create_new(true).custom_flags(libc::O_NOFOLLOW).mode(0o600).open(&tmp).and_then(|mut f| f.write_all(out.as_bytes()));
+    if ok.is_ok() {
+        let _ = std::fs::rename(&tmp, &to);
+    } else {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+/// The most entries [`discover`] looks at (every tree, [`WALK_SKIP`]'s included), and how deep.
+pub const DISCOVER_MAX: usize = 1_000_000;
+pub const DISCOVER_DEPTH: usize = 128;
+
+/// What [`discover`] finds in a project, in every tree (`node_modules`, `target` and `.coool-tmp` included).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Discovered {
+    /// Every `.git` entry but the project's own (not entered).
+    pub gits: Vec<PathBuf>,
+    /// Every entry named [`PUBLIC_CERT_FILE`] (folded) not directly in a [`PUBLIC_CERT_DIR`] folder: unreadable now,
+    /// and it must stay so (its folders are guarded: renamed to `certifi`, one would be readable).
+    pub certs: Vec<PathBuf>,
+    /// Why it couldn't see everything (too many entries, too deep, an entry it can't read); None: it did.
+    pub incomplete: Option<String>,
+}
+
+/// One bounded walk of the project `dir` (canonical) that skips no tree, for what [`protected_paths`] (which skips
+/// [`WALK_SKIP`]) mustn't miss: nested repositories and stray certificate-named files ([`Discovered`]). Symlinks
+/// and `.git` entries are not entered.
+pub fn discover(dir: &Path) -> Discovered {
+    let cache = WALK_CACHE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    discover_with(dir, DISCOVER_MAX, DISCOVER_DEPTH, cache.as_deref())
+}
+
+/// [`discover`] with its budgets, keeping its listings in `cache` ([`walk`]: each one used again only while its
+/// folder is unchanged).
+fn discover_with(dir: &Path, max: usize, max_depth: usize, cache: Option<&Path>) -> Discovered {
+    let before = cache.map(|c| load_cache(c, dir));
+    let (hits, incomplete, used) = walk(dir, max, max_depth, before.as_ref(), &|d, e, is_dir| {
+        // Names only. Folded only when it could be one of the two names: `.git` starts with a dot, `cacert.pem` with
+        // a `c` (no letter of [`FOLDS`] folds to either), and neither is longer than 3 bytes a letter.
+        let raw = e.file_name();
+        let b = raw.as_encoded_bytes();
+        if b.len() <= 30 && matches!(b.first(), Some(b'.' | b'c' | b'C')) {
+            let name = fold(&raw.to_string_lossy());
+            if name == ".git" {
+                return (if d != dir { Some(0) } else { None }, false);
+            }
+            if name == PUBLIC_CERT_FILE && (d == dir || d.file_name().map(|n| fold(&n.to_string_lossy())).as_deref() != Some(PUBLIC_CERT_DIR)) {
+                return (Some(1), is_dir);
+            }
+        }
+        (None, is_dir)
+    });
+    if let Some(c) = cache
+        && incomplete.is_none()
+        && before.as_ref() != Some(&used)
+    {
+        save_cache(c, dir, &used);
+    }
+    let mut out = Discovered { incomplete, ..Discovered::default() };
+    for (k, p) in hits {
+        if k == 0 { out.gits.push(p) } else { out.certs.push(p) }
+    }
+    out
+}
+
+/// The most nested repositories a wall asks git about; past them, each one's `.git` is sealed and the repositories
+/// are unknown ([`RepoKeeps::unknown`]).
 pub const MAX_NESTED_REPOS: usize = 64;
 
 /// What the project's repositories keep in the project ([`repo_keeps`]).
@@ -471,34 +802,66 @@ pub struct RepoKeeps {
     pub found: Vec<PathBuf>,
     /// The walk saw everything.
     pub complete: bool,
+    /// Why where every repository takes its hooks from isn't known (the discovery walk ([`discover`]) couldn't see
+    /// everything, more than [`MAX_NESTED_REPOS`] repositories, git couldn't answer for one): then no wall that
+    /// writes the project starts and an ACP chat's rewind doesn't run. None: known.
+    pub unknown: Option<String>,
 }
 
-/// The project `d` (canonical)'s repositories, by one bounded walk: the project's own ([`repo`]) and each nested one
-/// the walk finds, with what their hooks settings keep. The walls ([`crate`]'s app `lanewall::project_guards`) and an
-/// ACP chat's rewind (`checkpoints::rewind::Held`) both use this one enumeration.
+/// The project `d` (canonical)'s repositories: the project's own ([`repo`]) and each nested one the discovery walk
+/// ([`discover`], every tree) finds, with what their hooks settings keep; and the protected paths by the bounded
+/// walk ([`protected_paths`]), with the stray certificate-named files and nested `.git`s (their folders guarded).
+/// The walls ([`crate`]'s app `lanewall::project_guards`) and an ACP chat's rewind (`checkpoints::rewind::Held`)
+/// both use this one enumeration.
 pub fn repo_keeps(d: &Path) -> RepoKeeps {
     let mut k = RepoKeeps::default();
-    if let Some(r) = repo(d, d, false) {
-        k.keep.extend(r.keep);
-        k.git_dirs.extend(r.git_dirs);
+    let disc = discover(d);
+    k.unknown = disc.incomplete.clone();
+    match repo_answer(d, d, false) {
+        Ok(Some(r)) => {
+            k.keep.extend(r.keep);
+            k.git_dirs.extend(r.git_dirs);
+        }
+        Ok(None) => {}
+        // No repository here at all is fine; one git can't answer for isn't.
+        Err(()) if std::fs::symlink_metadata(d.join(".git")).is_ok() && !not_a_repo(&d.join(".git")) => k.unknown = k.unknown.or(Some(format!("git couldn't answer for the repository at {}", d.display()))),
+        Err(()) => {}
     }
     let (mut found, complete) = protected_paths(d, &k.keep);
-    let nested: Vec<PathBuf> = found.iter().filter(|f| fold(&f.file_name().unwrap_or_default().to_string_lossy()) == ".git" && f.parent() != Some(d)).cloned().collect();
-    for (i, n) in nested.iter().enumerate() {
-        let r = if i < MAX_NESTED_REPOS { n.parent().and_then(|p| repo(p, d, true)) } else { None };
+    found.extend(disc.certs.iter().cloned());
+    found.extend(disc.gits.iter().cloned());
+    if disc.gits.len() > MAX_NESTED_REPOS && k.unknown.is_none() {
+        k.unknown = Some(format!("it holds more than {MAX_NESTED_REPOS} git repositories"));
+    }
+    for (i, n) in disc.gits.iter().enumerate() {
+        let r = if i < MAX_NESTED_REPOS { n.parent().map(|p| repo_answer(p, d, true)).unwrap_or(Err(())) } else { Ok(None) };
         match r {
-            Some(r) => {
+            Ok(Some(r)) => {
                 found.extend(r.keep.iter().cloned());
                 k.keep.extend(r.keep);
                 k.git_dirs.extend(r.git_dirs);
             }
-            None => k.sealed.push(n.clone()),
+            Ok(None) => k.sealed.push(n.clone()),
+            Err(()) => {
+                k.sealed.push(n.clone());
+                if k.unknown.is_none() && !not_a_repo(n) {
+                    k.unknown = Some(format!("git couldn't answer for the repository at {}", n.parent().unwrap_or(d).display()));
+                }
+            }
         }
     }
     k.keep.sort();
     k.keep.dedup();
     (k.found, k.complete) = (found, complete);
     k
+}
+
+/// Whether the `.git` entry `g` is a folder git never takes for a repository (no `HEAD` file, `objects` or `refs`
+/// folder in it: git's own first check), so git failing there says nothing is hidden. Sealed, it stays so. A `.git`
+/// file, a link, or a folder that looks like a repository: git's failure there is a repository git can't answer for.
+fn not_a_repo(g: &Path) -> bool {
+    let is = |p: &Path, dir: bool| std::fs::symlink_metadata(p).is_ok_and(|m| if dir { m.is_dir() } else { m.is_file() });
+    is(g, true) && !(is(&g.join("HEAD"), false) && is(&g.join("objects"), true) && is(&g.join("refs"), true))
 }
 
 /// The folders between `dir` and each of `found` (not `dir`, not the protected paths themselves), once each.
@@ -634,6 +997,92 @@ mod tests {
     }
 
     /// A folder the walk can't list may hold anything: the walk is incomplete (so every folder is guarded).
+    /// Peer review (oc5), findings 1 and 2: the discovery walk skips no tree: nested `.git`s and certificate-named
+    /// files outside a `certifi` folder in `target` and `node_modules` are found (certifi's own bundle isn't), and past
+    /// its entry or depth budget it says it is incomplete.
+    #[test]
+    fn discovery_goes_into_every_tree() {
+        let d = scratch("discover");
+        for f in ["target/dep/.git/HEAD", "node_modules/x/.git", "target/fixtures/cacert.pem", "node_modules/y/CaCert.pem", "v/certifi/cacert.pem", "cacert.pem", ".git/HEAD", "src/a.rs"] {
+            std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
+            std::fs::write(d.join(f), "x").unwrap();
+        }
+        let got = discover(&d);
+        assert_eq!(got.incomplete, None);
+        assert_eq!(got.gits, vec![d.join("node_modules/x/.git"), d.join("target/dep/.git")]);
+        assert_eq!(got.certs, vec![d.join("cacert.pem"), d.join("node_modules/y/CaCert.pem"), d.join("target/fixtures/cacert.pem")]);
+        assert!(discover_with(&d, 5, DISCOVER_DEPTH, None).incomplete.is_some_and(|w| w.contains("more than 5")));
+        assert!(discover_with(&d, DISCOVER_MAX, 2, None).incomplete.is_some_and(|w| w.contains("deep")));
+        let k = repo_keeps(&d);
+        assert!(k.found.contains(&d.join("target/fixtures/cacert.pem")) && k.found.contains(&d.join("target/dep/.git")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The discovery walk's listings kept between runs are used only while each folder is unchanged: after renames
+    /// (a folder renamed to `certifi` and back), a folder replaced by another of its name, a new nested `.git` deep in
+    /// a kept folder, and a change time no program can set back (`touch -t` on the folder), every answer is the
+    /// uncached walk's.
+    #[test]
+    fn the_walk_cache_never_goes_stale() {
+        let d = scratch("walk-cache");
+        let cache = d.join("cache");
+        let p = d.join("proj");
+        for f in ["target/fixtures/cacert.pem", "node_modules/x/.git", "node_modules/y/z/a.js", "src/a.rs"] {
+            std::fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            std::fs::write(p.join(f), "x").unwrap();
+        }
+        let check = |what: &str| {
+            let cached = discover_with(&p, DISCOVER_MAX, DISCOVER_DEPTH, Some(&cache));
+            assert_eq!(cached, discover_with(&p, DISCOVER_MAX, DISCOVER_DEPTH, None), "{what}");
+            cached
+        };
+        assert_eq!(check("first").certs, vec![p.join("target/fixtures/cacert.pem")]);
+        assert!(cache_file(&cache, &p).is_file(), "kept");
+        assert_eq!(load_cache(&cache, &p).len(), 8, "every folder");
+        check("unchanged");
+        std::fs::rename(p.join("target/fixtures"), p.join("target/certifi")).unwrap();
+        assert!(check("renamed to certifi").certs.is_empty());
+        std::fs::rename(p.join("target/certifi"), p.join("target/fixtures")).unwrap();
+        // The folder's times set back by hand: its change time still moved.
+        assert!(std::process::Command::new("/usr/bin/touch").args(["-t", "200001010000"]).arg(p.join("target")).status().unwrap().success());
+        assert_eq!(check("renamed back, times set back").certs, vec![p.join("target/fixtures/cacert.pem")]);
+        std::fs::create_dir_all(p.join("node_modules/y/z/.git")).unwrap();
+        assert!(check("a new nested .git").gits.contains(&p.join("node_modules/y/z/.git")));
+        std::fs::remove_dir_all(p.join("node_modules/x")).unwrap();
+        std::fs::create_dir_all(p.join("node_modules/x/keys")).unwrap();
+        std::fs::write(p.join("node_modules/x/keys/CACERT.pem"), "x").unwrap();
+        let r = check("a folder replaced by another of its name");
+        assert!(!r.gits.contains(&p.join("node_modules/x/.git")) && r.certs.contains(&p.join("node_modules/x/keys/CACERT.pem")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The discovery walk's and the protected walk's cost on a folder: `COOOL_WALK_BENCH=<dir>`. Ignored (timing).
+    #[test]
+    #[ignore = "timing: COOOL_WALK_BENCH=<dir>"]
+    fn walk_bench() {
+        let Ok(d) = std::env::var("COOOL_WALK_BENCH") else { return };
+        let d = PathBuf::from(d).canonicalize().unwrap();
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            let got = discover(&d);
+            let a = t.elapsed();
+            let t = std::time::Instant::now();
+            let (found, _) = protected_paths(&d, &[]);
+            let b = t.elapsed();
+            let c = std::env::temp_dir().join(format!("coool-walk-bench-cache-{}", std::process::id()));
+            let t = std::time::Instant::now();
+            let _ = discover_with(&d, DISCOVER_MAX, DISCOVER_DEPTH, Some(&c));
+            let first = t.elapsed();
+            let t = std::time::Instant::now();
+            let _ = discover_with(&d, DISCOVER_MAX, DISCOVER_DEPTH, Some(&c));
+            println!("cached discover: first {first:?}, again {:?}", t.elapsed());
+            let _ = std::fs::remove_dir_all(&c);
+            let t = std::time::Instant::now();
+            let k = repo_keeps(&d);
+            println!("discover {a:?} ({} gits, {} certs, {:?}); protected walk {b:?} ({}); repo_keeps {:?} ({} sealed, unknown {:?})", got.gits.len(), got.certs.len(), got.incomplete, found.len(), t.elapsed(), k.sealed.len(), k.unknown);
+        }
+    }
+
     #[test]
     fn an_unreadable_folder_makes_the_walk_incomplete() {
         use std::os::unix::fs::PermissionsExt;

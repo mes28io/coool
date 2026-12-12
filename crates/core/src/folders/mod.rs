@@ -619,16 +619,23 @@ fn is_writable(p: &Path) -> bool {
     unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
 }
 
-/// Parses `git status --porcelain=v2 --branch`: (branch, has a commit, changed paths).
-pub fn parse_status(out: &str) -> (Option<String>, bool, u32) {
-    let (mut branch, mut head, mut n) = (None, false, 0);
-    for l in out.lines() {
+/// Parses `git status --porcelain=v2 -z --branch`: (branch, has a commit, changed paths but those in the project's
+/// command temp folder: `prefix`, the project's place in the repository, [`crate::chat::walls::in_work_tmp_at`]).
+pub fn parse_status(out: &str, prefix: &str) -> (Option<String>, bool, u32) {
+    let (mut branch, mut head, mut n, mut skip) = (None, false, 0, false);
+    for l in out.split('\0') {
+        if std::mem::take(&mut skip) {
+            continue;
+        }
         if let Some(h) = l.strip_prefix("# branch.head ") {
             branch = Some(h.trim().to_string()).filter(|b| !b.is_empty() && b != "(detached)");
         } else if let Some(o) = l.strip_prefix("# branch.oid ") {
             head = o.trim() != "(initial)";
-        } else if !l.starts_with('#') && l.len() > 2 && !crate::chat::walls::in_work_tmp(l) {
-            n += 1;
+        } else if let Some((p, orig)) = crate::gitlog::v2_record_path(l) {
+            skip = orig;
+            if !crate::chat::walls::in_work_tmp_at(p, prefix) {
+                n += 1;
+            }
         }
     }
     (branch, head, n)
@@ -640,8 +647,8 @@ fn git_info(dir: &Path) -> Option<GitInfo> {
     let mut g = GitInfo { root: root.clone(), branch: f.branch.clone(), worktree_of: f.worktree_of.clone(), at_root: Path::new(&root) == dir, ..GitInfo::default() };
     let within = Duration::from_millis(2500);
     let mut has_commit = true;
-    if let Ok(st) = git(dir, &["status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=normal"], within) {
-        let (b, h, n) = parse_status(&st);
+    if let Ok(st) = git(dir, &["status", "--porcelain=v2", "-z", "--branch", "--no-ahead-behind", "--untracked-files=normal"], within) {
+        let (b, h, n) = parse_status(&st, &crate::chat::walls::prefix_in(dir, Path::new(&root)));
         g.branch = b.or(g.branch);
         g.changes = Some(n);
         has_commit = h;

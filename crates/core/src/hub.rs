@@ -170,9 +170,23 @@ impl Hub {
     /// Takes in every chat host `c` runs that this hub doesn't hold yet (after a relaunch): their ids here, with what
     /// the host knows of them (options, MCP servers with their tokens, the app's record).
     /// The host's round trips (its list, then one attach per chat) run with the hub let go.
+    /// A chat of a provider that isn't on here (`COOOL_ACP_CHATS=0`: an OpenCode chat a host kept from before) is never
+    /// taken in: it is ended in the host (best effort) before any id is reserved, so nothing reaches it.
     pub fn adopt_in(hub: &HubMutex, c: &Arc<crate::chat::host::Client>) -> Result<Vec<(usize, crate::chat::host::Entry)>> {
+        Self::adopt_in_when(hub, c, &|p| p.enabled())
+    }
+
+    /// [`Self::adopt_in`] with the providers' gate given (tests).
+    pub(crate) fn adopt_in_when(hub: &HubMutex, c: &Arc<crate::chat::host::Client>, enabled: &dyn Fn(Provider) -> bool) -> Result<Vec<(usize, crate::chat::host::Entry)>> {
         let lock = || hub.lock().unwrap_or_else(|e| e.into_inner());
-        let entries = c.list()?;
+        let mut entries = c.list()?;
+        entries.retain(|e| {
+            let on = enabled(e.opts.provider);
+            if !on {
+                let _ = c.call(&e.key, &crate::chat::host::Call::Stop);
+            }
+            on
+        });
         let picked: Vec<(usize, crate::chat::host::Entry)> = {
             let mut h = lock();
             let mut out = Vec::new();

@@ -354,6 +354,8 @@ pub struct Server {
     last_client: Mutex<Instant>,
     /// Set when the host should exit (idle, or drained).
     done: AtomicBool,
+    /// Whether a provider's chats are on in this host ([`Provider::enabled`]; tests set their own).
+    gate: Mutex<fn(Provider) -> bool>,
 }
 
 /// One app's connection.
@@ -401,6 +403,7 @@ impl Server {
             next_id: AtomicUsize::new(0),
             clients: AtomicUsize::new(0),
             last_client: Mutex::new(Instant::now()),
+            gate: Mutex::new(Provider::enabled),
             done: AtomicBool::new(false),
         });
         {
@@ -695,6 +698,10 @@ impl Server {
             // Kept with its options too, so a restart by the host keeps it.
             hc.opts.safe_commands = Some(on);
             return hc.chat.set_safe_commands(on).map(|_| Value::Null);
+        }
+        // A chat of a provider that is off here (`COOOL_ACP_CHATS=0`) takes no new prompt or note.
+        if matches!(call, Call::Send { .. } | Call::Steer { .. }) && !(*self.gate.lock().unwrap_or_else(|e| e.into_inner()))(hc.opts.provider) {
+            bail!("{} chats are off in this coool (COOOL_ACP_CHATS=0): this chat takes no more messages", hc.opts.provider.name());
         }
         let c = &mut hc.chat;
         match call {
@@ -1223,6 +1230,34 @@ mod tests {
         assert!(l.contains("refused"), "{l}");
         // The real token works.
         client(&s).ping().unwrap();
+        cleanup(&d, &s);
+    }
+
+    /// Peer review (oc5), finding 3: with OpenCode chats off (`COOOL_ACP_CHATS=0`), a relaunched app never takes in
+    /// an OpenCode chat a host kept (no id reserved, ended in the host), and the host refuses a send or note to it; a
+    /// Claude chat beside it is taken in as before.
+    #[test]
+    fn a_disabled_providers_hosted_chat_is_neither_adopted_nor_sent_to() {
+        let (d, s) = host("gate", "read x; echo got-it; sleep 30", timing());
+        let c = client(&s);
+        let mut oc = req();
+        oc.opts.provider = Provider::OpenCode;
+        let o = c.start(&oc).unwrap();
+        let cl = c.start(&req()).unwrap();
+        *s.gate.lock().unwrap() = |p| p != Provider::OpenCode;
+        let e = c.call(&o.key, &Call::Send { text: "go".into(), attachments: vec![] }).unwrap_err();
+        assert!(format!("{e:#}").contains("OpenCode chats are off"), "{e:#}");
+        assert!(c.call(&o.key, &Call::Steer { text: "go".into(), now: false, attachments: vec![] }).is_err());
+        let hub = Arc::new(crate::hublock::HubMutex::new(crate::hub::Hub::for_test(&d.join("home"))));
+        let got = crate::hub::Hub::adopt_in_when(&hub, &c, &|p| p != Provider::OpenCode).unwrap();
+        assert_eq!(got.iter().map(|(_, e)| e.key.clone()).collect::<Vec<_>>(), vec![cl.key.clone()]);
+        let infos = hub.lock().unwrap().chats();
+        assert_eq!(infos.len(), 1, "only the Claude chat is in the hub");
+        assert_eq!(hub.lock().unwrap().chat(got[0].0).and_then(|x| x.host_key().map(str::to_string)), Some(cl.key.clone()));
+        wait_until("the OpenCode chat ended in the host", || s.handle(&o.key).is_none_or(|h| !h.is_running()));
+        // The Claude chat still takes a send.
+        c.call(&cl.key, &Call::Send { text: "go".into(), attachments: vec![] }).unwrap();
+        hub.lock().unwrap().kill_all();
         cleanup(&d, &s);
     }
 
