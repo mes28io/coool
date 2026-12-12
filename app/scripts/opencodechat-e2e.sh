@@ -3,7 +3,8 @@
 # "Ladder 3.9"), with the stand-in `opencode` (app/scripts/standin-acp.py: no model, no network, no account) inside
 # coool's wall: a plan chat (read-only wall), a build chat (workspace-write wall) with an allowed edit, a refused
 # protected edit and coool's `run` tool, the chat stopped and reopened from coool's own record (same session, same
-# wall and mode), then Restore files only to before its first turn.
+# wall and mode), then Restore files only to before its first turn; then OpenCode chats as Ladder helpers of a Claude
+# lead (APP_SPEC "Ladder 3.12": `spawn` with `chat: true`, build and plan, a declined question, `stop` and `wait`).
 #
 #   COOOL_BIN=<debug build with the current frontend> sh app/scripts/opencodechat-e2e.sh
 #
@@ -105,6 +106,10 @@ check() { # <marker>
       [ -e "$W/out.txt" ] && fail "out.txt still there after the rewind to before turn 1"
       [ -e "$W/built.txt" ] && fail "built.txt still there after the rewind to before turn 1"
       [ "$(cat "$W/note.txt" 2>/dev/null)" = "plan me" ] || fail "note.txt changed" ;;
+    OCHELPERS-DONE)
+      # The build helper (an OpenCode chat spawned by a Claude lead, APP_SPEC "Ladder 3.12") wrote out.txt again.
+      [ "$(cat "$W/out.txt" 2>/dev/null)" = "hello" ] || fail "out.txt after the OpenCode build helper: $(cat "$W/out.txt" 2>/dev/null || echo missing)"
+      [ -e "$W/AGENTS.md" ] && fail "AGENTS.md was written" ;;
   esac
   unwalled && fail "a stand-in ran outside coool's wall"
   echo "checked $1"
@@ -112,7 +117,7 @@ check() { # <marker>
 i=0
 while [ $i -lt 1600 ] && ! grep -q ' END$' "$LOG" 2>/dev/null; do
   kill -0 $APP 2>/dev/null || { echo "the app exited early (see $ROOT/logs/app.out)"; break; }
-  for m in PLAN-DONE BUILD-DONE REOPENED EDITED-AGAIN REWIND-FILES-BACK; do
+  for m in PLAN-DONE BUILD-DONE REOPENED EDITED-AGAIN REWIND-FILES-BACK OCHELPERS-DONE; do
     case " $seen " in *" $m "*) continue ;; esac
     if grep -q "$m" "$LOG" 2>/dev/null; then seen="$seen $m"; check "$m"; fi
   done
@@ -125,7 +130,7 @@ cat "$LOG" 2>/dev/null || true
 sleep 1
 # No stand-in may outlive the app, and every marker was reached.
 if pgrep -f "$RH/.opencode/bin/opencode|$ROOT/bin/opencode" >/dev/null; then fail "a stand-in outlived the app"; fi
-for m in PLAN-DONE BUILD-DONE REOPENED EDITED-AGAIN REWIND-FILES-BACK; do
+for m in PLAN-DONE BUILD-DONE REOPENED EDITED-AGAIN REWIND-FILES-BACK OCHELPERS-DONE; do
   case " $seen " in *" $m "*) ;; *) fail "never reached $m" ;; esac
 done
 grep -q '^.*FAIL' "$LOG" && exit 1

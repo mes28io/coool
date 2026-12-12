@@ -176,6 +176,33 @@ fn the_checks_refuse_what_they_must() {
     assert!(Req::from_args(LaneCli::Opencode, &json!({"model": OC})).unwrap_err().contains("brief"));
 }
 
+#[test]
+fn an_opencode_chat_helper_is_plan_or_build_never_wider_than_the_lead() {
+    let m = models();
+    let i = inputs();
+    // `chat: true` asks for the chat form; the gate is OpenCode's, and the off switch refuses it.
+    assert!(wants_chat(&json!({"chat": true})) && !wants_chat(&json!({"chat": "yes"})) && !wants_chat(&json!({})));
+    assert!(chat_gate(LaneCli::Opencode, true).is_ok());
+    assert!(chat_gate(LaneCli::Opencode, false).unwrap_err().contains("COOOL_ACP_CHATS=0"));
+    assert!(chat_gate(LaneCli::Antigravity, true).unwrap_err().contains("one-shot lanes only"));
+    // Read-only (plan) unless the lead may edit without asking and `write` is asked: then build.
+    let plan = check(&req(LaneCli::Opencode, OC), &ctx(&i, "acceptEdits", &m, false)).unwrap();
+    assert_eq!(chat_mode(&plan), "plan", "no `write`: plan even for a lead in Accept edits");
+    let wr = Req { write: true, ..req(LaneCli::Opencode, OC) };
+    assert!(check(&wr, &ctx(&i, "default", &m, false)).is_err(), "a lead that asks can't get a build helper");
+    assert!(check(&wr, &ctx(&i, "plan", &m, false)).is_err());
+    let build = check(&wr, &ctx(&i, "acceptEdits", &m, false)).unwrap();
+    assert_eq!(chat_mode(&build), "build");
+    assert_eq!(chat_mode(&check(&wr, &ctx(&i, "bypassPermissions", &m, false)).unwrap()), "build", "never more than build");
+    // What it starts with: OpenCode, its mode, the listed model; no Ladder, account or context.
+    let o = chat_options(&build, "/w");
+    assert_eq!((o.provider, o.cwd.as_str(), o.model.as_deref(), o.permission_mode.as_deref()), (Provider::OpenCode, "/w", Some(OC), Some("build")));
+    assert!(o.ladder.is_none() && o.account.is_none() && o.context.is_none() && o.resume.is_none() && o.fork.is_none());
+    assert_eq!(chat_options(&plan, "/w").permission_mode.as_deref(), Some("plan"));
+    // The forms' words.
+    assert!(opencode_forms(true).contains("`chat: true`") && !opencode_forms(false).contains("`chat: true`"));
+}
+
 /// A stand-in for `coool --coool-lane-wall …`: a script run as the wall's executable (its arguments are ignored).
 fn standin(name: &str, body: &str) -> (PathBuf, PathBuf) {
     let base = PathBuf::from(format!("/private/tmp/coool-lanehelper-test-{name}-{}", std::process::id()));

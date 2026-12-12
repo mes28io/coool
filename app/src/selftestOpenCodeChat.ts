@@ -11,10 +11,15 @@
 //   in build mode: the earlier prompts shown once each, the "Reopened" notice, a new turn edits out.txt again
 //                                                                                   REOPENED (workspace-write wall again), EDITED-AGAIN
 //   Restore files only, to before turn 1 (a turn of the earlier run, from coool's record) REWIND-FILES-BACK (out.txt and built.txt gone)
+//   OpenCode chats as Ladder helpers (APP_SPEC "Ladder 3.12"): a Claude lead in Accept edits (the stand-in `claude`,
+//   "opencode chat helper demo") spawns a build helper (`chat: true`, `write`) that edits out.txt and a plan helper
+//   whose question coool declines (never needs_you); both under the lead (ChatInfo.helper, sidebar, Jobs); `can`
+//   and `budget` name the chat form; a third helper is stopped with the lead's `stop`   OCHELPERS-DONE (out.txt hello)
 
 import { newChat, resumeSession } from "./lib/actions";
 import { api } from "./lib/backend";
 import { useChats, type ChatItem } from "./lib/chat";
+import { ladderStatusNow } from "./lib/ladder";
 import { useRewind } from "./lib/rewind";
 import { useStore } from "./store";
 
@@ -25,6 +30,7 @@ export interface OpenCodeChatKit {
   sleep: (ms: number) => Promise<unknown>;
   waitFor: <T>(what: string, f: () => T | null | undefined | false, ms?: number) => Promise<T>;
   step: (name: string, f: () => Promise<string | void>) => Promise<void>;
+  invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 }
 
 const $ = (s: string, root: ParentNode = document) => root.querySelector<HTMLElement>(s);
@@ -40,6 +46,8 @@ export const RUN_COMMAND = "echo built > built.txt && cat built.txt";
 
 export function openCodeChatScenarios(k: OpenCodeChatKit): Record<string, () => Promise<void>> {
   const { dir, shot, log, sleep, waitFor, step } = k;
+  const tool = (chat: number, name: string, args: unknown = {}) => k.invoke("selftest_ladder", { action: "tool", chat, name, args }) as Promise<{ ok: boolean; value?: unknown; error?: string }>;
+  const MODEL = "opencode-go/standin-small";
   const chats = () => useChats.getState().chats;
   const items = (id: number): ChatItem[] => chats()[id]?.items ?? [];
   const turns = (id: number) => items(id).filter((i) => i.kind === "turn").length;
@@ -196,6 +204,52 @@ export function openCodeChatScenarios(k: OpenCodeChatKit): Record<string, () => 
         await log("REWIND-FILES-BACK");
         await sleep(4_000);
         return `${title} | ${files.join(", ")} | files only: ${st[st.length - 1].files_only}`;
+      });
+
+      await step("opencode-chat: a Claude lead spawns OpenCode chat helpers (build, plan); they never need the person; stop and wait work", async () => {
+        await stop(again);
+        await waitFor("the CLIs' status", () => ladderStatusNow()?.checked_ms, 60_000);
+        const infos = () => useStore.getState().chatInfos;
+        const lead = await fresh(() => newChat({ provider: "claude", cwd: dir, model: "opus", permissionMode: "acceptEdits", prompt: "opencode chat helper demo", ladder: { on: true } }));
+        // The build helper: an OpenCode chat, the lead's child, in build mode (the lead may edit without asking).
+        const kid = (await waitFor("the build helper", () => Object.values(infos()).find((c) => c.provider === "opencode" && c.helper?.parent === lead), 60_000)).id;
+        if (infos()[kid].helper?.model !== MODEL) throw new Error(`helper model ${infos()[kid].helper?.model}`);
+        const reply = await waitFor("the lead's reply", () => said(lead).includes("OCHELPERS helpers") && said(lead), 120_000);
+        const flat = reply.replace(/\s+/g, "");
+        for (const want of ['"kind":"chat"', '"mode":"build"', '"access":"workspace-write"', '"mode":"plan"', '"access":"read-only"', "Wroteout.txt", "Youpickeddecline."]) {
+          if (!flat.includes(want)) throw new Error(`no ${want} in: ${reply.slice(0, 900)}`);
+        }
+        if (/needs_you/.test(reply)) throw new Error(`an OpenCode helper needed the person: ${reply.slice(0, 900)}`);
+        if (reply.includes("OCHELPER-SPAWN-FAILED")) throw new Error(reply.slice(0, 600));
+        // Both helpers are the lead's children: nested under it in the sidebar, cards in its Jobs panel.
+        const kids = Object.values(infos()).filter((c) => c.provider === "opencode" && c.helper?.parent === lead);
+        if (kids.length !== 2) throw new Error(`${kids.length} OpenCode helpers`);
+        const leadSid = await waitFor("the lead's session", () => chats()[lead]?.sessionId, 20_000);
+        const kidSid = await waitFor("the helper's session", () => chats()[kid]?.sessionId ?? infos()[kid]?.session_id, 20_000);
+        await waitFor("the helper nested under the lead", () => useStore.getState().allSessions.find((s) => s.id === kidSid && s.nested && s.parent === leadSid), 30_000);
+        useStore.getState().open({ kind: "chat", id: lead });
+        await waitFor("its Jobs card", () => $(`[data-agent-panel-card="job:opencode:${kidSid}"]`), 20_000).catch(() => null);
+        await shot("opencode-chat-helpers", 400);
+        await log("OCHELPERS-DONE");
+        await sleep(2_000);
+        // `can` and `budget` say when each OpenCode form applies.
+        const can = await tool(lead, "can", { what: "opencode" });
+        if (!can.ok || !JSON.stringify(can.value).includes("`chat: true`")) throw new Error(`can: ${JSON.stringify(can)}`);
+        const budget = await tool(lead, "budget");
+        if (!JSON.stringify(budget.value ?? "").includes("spawn_opencode")) throw new Error("budget has no spawn_opencode");
+        // A third helper, stopped by the lead's `stop`; `wait` then reports it ended, never needs_you.
+        const sp = await tool(lead, "spawn", { provider: "opencode", chat: true, model: MODEL, title: "Stopped helper", brief: "cancel me" });
+        const hid = (sp.value as { helper?: number } | undefined)?.helper;
+        if (!sp.ok || hid === undefined) throw new Error(`spawn: ${JSON.stringify(sp)}`);
+        await waitFor("it to run", () => chats()[hid]?.running || infos()[hid]?.running, 30_000);
+        const st = await tool(lead, "stop", { helper: hid });
+        if (!st.ok) throw new Error(`stop: ${JSON.stringify(st)}`);
+        const w = await tool(lead, "wait", { helpers: [hid], timeout_s: 30 });
+        const ws = JSON.stringify(w.value ?? w.error);
+        if (!w.ok || !/"state":"done"/.test(ws) || /needs_you/.test(ws)) throw new Error(`wait after stop: ${ws.slice(0, 400)}`);
+        await waitFor("it ended", () => !infos()[hid]?.running, 20_000);
+        await stop(lead);
+        return `helpers ${kids.map((c) => c.id).join(", ")} under lead ${lead}; stopped ${hid}: ${ws.slice(0, 160)}`;
       });
     },
   };
