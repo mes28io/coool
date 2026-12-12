@@ -1,5 +1,6 @@
-//! History (APP_SPEC "History"): every past Claude Code and Codex session on this Mac, wherever it ran, found by
-//! its words and opened in coool's session view.
+//! History (APP_SPEC "History"): every past Claude Code and Codex session on this Mac, wherever it ran, and every
+//! OpenCode chat coool ran (from coool's own records, APP_SPEC "Ladder 3.12"), found by its words and opened in
+//! coool's session view.
 //!
 //! - The index (`coool_core::history`) lives in coool's data folder (`<data>/coool/history`; a self-test keeps its
 //!   own in its folder) and is kept current by one background thread at utility priority: a first pass over every
@@ -51,6 +52,8 @@ impl HistoryState {
         let home = dirs::home_dir().unwrap_or_default();
         let mut opts = Options::for_home(&home, dir.clone());
         opts.own_sessions = own;
+        // OpenCode chats from coool's own records (APP_SPEC "Ladder 3.12"; set before this, at launch).
+        opts.acp_root = coool_core::chat::acp_store::root().map(Path::to_path_buf);
         let pins_file = dir.as_ref().map(|d| d.join("pins.json"));
         let pins: Vec<Pin> = pins_file.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         Self { index: Mutex::new(History::open(opts)), waker: Waker::new(), pins: Mutex::new(pins), pins_file, earlier: Mutex::new(None) }

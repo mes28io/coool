@@ -272,7 +272,7 @@ fn history_has_one_row_per_thread() {
     use crate::history::{Caps, History, Options, Query};
     let h = Home::all("history");
     // `Home` is a `.codex`: History wants the folder that holds `sessions`.
-    let mut idx = History::open(Options { claude_root: h.root.join("no-claude"), codex_root: h.root.clone(), dir: None, caps: Caps::default(), own_sessions: None });
+    let mut idx = History::open(Options { claude_root: h.root.join("no-claude"), codex_root: h.root.clone(), dir: None, caps: Caps::default(), own_sessions: None, acp_root: None });
     idx.request_scan();
     while idx.step(std::time::Duration::from_secs(5)) {}
     let q = |text: &str| Query { text: text.into(), agents: true, limit: 50, ..Query::default() };

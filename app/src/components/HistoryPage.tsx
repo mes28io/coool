@@ -16,8 +16,9 @@ import { api } from "../lib/backend";
 import { onContext } from "../lib/contextMenu";
 import { historyMenu } from "../lib/menus/misc";
 import { folderName, homeShort } from "../lib/format";
-import { byDay, filtersOn, NO_FILTERS, openHistoryRow, promptsLabel, spanLabel, toQuery, WHERE_LABEL, type DateRange, type HistoryFilters, type HistoryHelper, type HistoryPage as Page, type HistoryRow, type Where } from "../lib/history";
+import { byDay, filtersOn, historyProviders, NO_FILTERS, openHistoryRow, promptsLabel, spanLabel, toQuery, WHERE_LABEL, type DateRange, type HistoryFilters, type HistoryHelper, type HistoryPage as Page, type HistoryRow, type Where } from "../lib/history";
 import { modelLabel } from "../lib/models";
+import { chatProviders, PROVIDER_SHORT } from "../lib/providers";
 import { useMotion } from "../lib/motion";
 import { sessionKey, type Provider } from "../lib/types";
 import { useStore } from "../store";
@@ -29,6 +30,8 @@ const PAGE = 120;
 export function HistoryPage() {
   const req = useStore((s) => s.history);
   const close = useStore((s) => s.closeHistory);
+  const env = useStore((s) => s.env);
+  const shown = useMemo(() => historyProviders(chatProviders(env)), [env]);
   const reduce = useMotion().reduce;
   const [f, setF] = useState<HistoryFilters>(() => ({ ...NO_FILTERS, ...req?.filters }));
   // A new open (another project's "Show N more") applies its filters to the page already up.
@@ -226,11 +229,7 @@ export function HistoryPage() {
             size="sm"
             value={f.provider ?? "all"}
             onChange={(v) => setF((x) => ({ ...x, provider: v === "all" ? null : v }))}
-            options={[
-              { value: "all", label: "Both" },
-              { value: "claude", label: <><ProviderMark provider="claude" size={12} />Claude</> },
-              { value: "codex", label: <><ProviderMark provider="codex" size={12} />Codex</> },
-            ]}
+            options={[{ value: "all", label: shown.all }, ...shown.providers.map((p) => ({ value: p, label: <><ProviderMark provider={p} size={12} />{PROVIDER_SHORT[p]}</> }))]}
           />
           <WhereFilter value={f.wheres} onChange={(wheres) => setF((x) => ({ ...x, wheres }))} />
           <DateFilter f={f} onChange={(d) => setF((x) => ({ ...x, ...d }))} />
