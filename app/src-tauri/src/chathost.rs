@@ -117,7 +117,7 @@ fn adopt(app: &AppHandle, core: &Core, c: &Arc<Client>) {
     for (id, e) in &taken {
         let handle = core.hub.lock().unwrap().chat(*id).map(|x| x.handle());
         let Some(handle) = handle else { continue };
-        devices.mcp.adopt(*id, &e.mcp, &e.opts.cwd, e.opts.provider);
+        devices.mcp.adopt(*id, coool_core::ladder::devices_of(e.opts.ladder.as_ref(), *id), &e.mcp, &e.opts.cwd, e.opts.provider);
         core.ladder.adopt(*id, &e.opts, &e.mcp, &e.meta, e.started_ms);
         if let Some(v) = app.try_state::<Arc<crate::view3d::Engines>>() {
             v.mcp.adopt(*id, &e.mcp, &e.opts.cwd);

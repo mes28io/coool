@@ -180,6 +180,15 @@ test("an Opus lead: helpers on Opus (parallel only), Sonnet or Haiku, and Codex'
   assert.deepEqual(crossTable("claude", lead, CODEX6).map((t) => t.model), ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-luna"]);
 });
 
+test("the peer is the newest astra the account lists, whatever its order", () => {
+  const listed = [{ id: "gpt-6.2-astra", label: "GPT-6.2-Astra" }, ...CODEX6.slice(2), { id: "gpt-6.3-astra", label: "GPT-6.3-Astra" }, CODEX6[0]];
+  assert.deepEqual(crossTable("claude", "claude-opus-5-5", listed).map((t) => [t.role, t.model]), [
+    ["peer", "gpt-6.3-astra"],
+    ["exec", "gpt-6.2-sol"],
+    ["bulk", "gpt-6-luna"],
+  ]);
+});
+
 test("cross lanes never sit above the lead", () => {
   // Sonnet: Codex one rank below (terra, luna), never sol or astra.
   assert.deepEqual(crossTable("claude", "sonnet", CODEX6).map((t) => [t.role, t.model]), [

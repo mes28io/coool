@@ -20,6 +20,8 @@ Take the cheapest role that can carry the piece, then the lane (section 5). Unsu
 
 Do it yourself when it is a handful of tool calls or one known file, when the brief would take longer than the work, or when it needs context you can't put in a brief.
 
+Device work (sandbox Mac, Browser panel, simulator): a routine path with checkable success goes to `pilot_run`; a multi-step task that needs reading screens and judgement to the `computer-use` lane `route` names (`spawn` with `devices: true`, one at a time; brief: goal, device, success checks); a single step you do yourself.
+
 ## 3. Brief shape per role
 - **same / mid (loose).** The goal and why, the context it can't find, the constraints, what done looks like. Leave the route to it.
 - **small.** Name the files, the steps in order when order matters, the output shape, what not to touch, and when to stop and report instead of improvising. One task per helper.

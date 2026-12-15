@@ -121,6 +121,16 @@ pub struct HelperOf {
     pub parent: usize,
     /// 1: started by a lead, 2: by a helper, ...
     pub depth: u32,
+    /// A computer-use helper (`spawn` with `devices: true`, APP_SPEC "Ladder 3.17"): the chat whose device panels
+    /// (sandbox Mac, Browser panel, iPhone simulator) its `coool-device` tools drive, never the person's own screen.
+    #[serde(default)]
+    pub devices: Option<usize>,
+}
+
+/// The chat whose device panels chat `id`'s `coool-device` tools drive: its own, or for a computer-use helper the
+/// chat that lent it its devices.
+pub fn devices_of(l: Option<&Ladder>, id: usize) -> usize {
+    l.and_then(|l| l.helper).and_then(|h| h.devices).unwrap_or(id)
 }
 
 /// A chat's Ladder settings, as the app sends them in [`crate::chat::ChatOptions::ladder`] (None: off).
@@ -853,7 +863,7 @@ mod tests {
     fn depth_reaches_both_clis_and_shrinks_for_helpers() {
         let l = Ladder { depth: 3, ..full() };
         assert_eq!(claude_env(&l), vec![("CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH".to_string(), "3".to_string())]);
-        let h = Ladder { helper: Some(HelperOf { parent: 0, depth: 2 }), ..l.clone() };
+        let h = Ladder { helper: Some(HelperOf { parent: 0, depth: 2, devices: None }), ..l.clone() };
         assert_eq!(claude_env(&h)[0].1, "1");
         assert!(codex_args(&h).contains(&"agents.max_depth=1".to_string()));
         let p = policy(Cli::Claude, &h, Path::new("/nope"), Playbook::Skill);
@@ -937,6 +947,16 @@ mod tests {
         assert_eq!(rank(Provider::Codex, "gpt-6.1-terra"), Some(2));
         assert_eq!(rank(Provider::Codex, "gpt-6-luna"), Some(1));
         assert_eq!(rank(Provider::Codex, "o4"), Some(3));
+    }
+
+    #[test]
+    fn a_computer_use_helper_drives_its_leads_devices() {
+        let old: HelperOf = serde_json::from_str(r#"{"parent":3,"depth":1}"#).unwrap();
+        assert_eq!(old.devices, None, "an older helper record still loads");
+        assert_eq!(devices_of(None, 5), 5);
+        assert_eq!(devices_of(Some(&Ladder { helper: Some(old), ..Default::default() }), 5), 5);
+        assert_eq!(devices_of(Some(&Ladder { helper: Some(HelperOf { devices: Some(3), ..old }), ..Default::default() }), 5), 3);
+        assert!(playbook_text().contains("`computer-use` lane"));
     }
 
     #[test]
@@ -1076,9 +1096,9 @@ mod tests {
         let off = Ladder { tools: false, ..fresh.clone() };
         assert!(!renewed(&old, off, true).tools, "Settings turned the tools off");
         // A helper stays the same helper: its record, no swarm, its tools as spawn gave them.
-        let helper = Ladder { helper: Some(HelperOf { parent: 3, depth: 1 }), swarm: false, tools: true, ..old.clone() };
+        let helper = Ladder { helper: Some(HelperOf { parent: 3, depth: 1, devices: None }), swarm: false, tools: true, ..old.clone() };
         let r = renewed(&helper, Ladder { tools: false, swarm: true, ..fresh.clone() }, true);
-        assert_eq!((r.helper, r.swarm, r.tools), (Some(HelperOf { parent: 3, depth: 1 }), false, true));
+        assert_eq!((r.helper, r.swarm, r.tools), (Some(HelperOf { parent: 3, depth: 1, devices: None }), false, true));
         assert_eq!(r.extra, fresh.extra, "its lanes follow today's settings");
     }
 

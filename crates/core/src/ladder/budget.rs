@@ -109,6 +109,9 @@ pub struct Inputs {
     pub image: ImageCap,
     /// `ffmpeg` is on the login PATH (for `can video`'s alternative: frames read as images).
     pub ffmpeg: bool,
+    /// The device pilot has its model decider (Claude Haiku on coool's Anthropic API key), for `route`'s computer-use
+    /// fallback.
+    pub pilot_key: bool,
     pub load: Load,
     /// Helpers coool's `spawn` is running now (all chats).
     pub running: u32,
@@ -432,6 +435,7 @@ pub fn report(i: &Inputs) -> Value {
         "models": models(i),
         "route": route(i),
         "image_generation": { "available": img.ok, "lane": i.ladder.image.as_ref().map(|l| format!("{} {}", l.provider.label(), l.model)), "why": img.reason },
+        "computer_use": computer_use_line(i),
         "video_understanding": { "available": vid.ok, "lane": i.ladder.video_model().map(|m| format!("antigravity {m}")), "second_look": video_second_look(i).map(|m| format!("codex {m} from frames")), "why": vid.reason },
         "caps_key": "in: inputs beyond text; lane: what its lane form can do; `?`: a default, not tested. For a piece that needs something, call `route` with its role and needs",
         "load": { "load1": (i.load.load1 * 100.0).round() / 100.0, "cores": i.load.cores, "thermal": i.load.thermal, "low_power": i.load.low_power, "on_battery": i.load.on_battery, "strained": i.load.strained() },
@@ -484,6 +488,8 @@ pub enum Lane {
     Retired(&'static str, LaneCli),
     /// A capability (`shell`, `image-input`, …): which lanes have it.
     Need(Need),
+    /// A computer-use helper on this chat's devices (APP_SPEC "Ladder 3.17").
+    ComputerUse,
 }
 
 impl Lane {
@@ -496,6 +502,7 @@ impl Lane {
             "opencode" | "opencode-go" | "opencode go" => Some(Lane::Helper(LaneCli::Opencode)),
             "antigravity" | "agy" | "google" => Some(Lane::Helper(LaneCli::Antigravity)),
             "gemini" | "gemini-cli" | "gemini cli" => Some(Lane::Retired("Gemini CLI", LaneCli::Antigravity)),
+            other if is_computer_use(other) => Some(Lane::ComputerUse),
             other => Need::parse(other).map(Lane::Need),
         }
     }
@@ -733,6 +740,9 @@ pub fn route(i: &Inputs) -> Value {
     if rv["use"].as_array().is_some_and(|a| !a.is_empty()) {
         out.insert("review".into(), json!({ "use": rv["use"], "why": "a finished diff goes to every lane listed at once, read-only (`route` with role `review` or `security` gives the merge step)" }));
     }
+    if let Ok(m) = computer_use_lane(i) {
+        out.insert("computer-use".into(), json!({ "use": [{ "provider": "codex", "model": m, "role": "computer-use" }], "why": format!("multi-step device work: {}; routine paths with checkable success: pilot_run", spawn_form(&m)) }));
+    }
     Value::Object(out)
 }
 
@@ -891,6 +901,98 @@ pub fn video_second_look(i: &Inputs) -> Option<String> {
     can.iter().find(|t| t.role == Role::Peer).or_else(|| can.iter().max_by_key(|t| rank(Provider::Codex, &t.model))).map(|t| t.model.clone())
 }
 
+// ---------- computer use (APP_SPEC "Ladder 3.17") ----------
+
+/// The first Codex model made for computer use: GPT-6.1 Terra (ChatGPT's "Skydive"). Older terras weren't.
+pub const COMPUTER_USE_FIRST: (u32, u32) = (6, 1);
+
+/// `computer-use` as a role, a need or a `can` word.
+pub fn is_computer_use(s: &str) -> bool {
+    matches!(s.trim().to_lowercase().replace(['_', ' '], "-").as_str(), "computer-use" | "computer" | "cu" | "device" | "devices" | "device-use")
+}
+
+/// A GPT id's version: `gpt-6.1-terra` → (6, 1), `gpt-6-luna` → (6, 0); None for other ids.
+pub fn gpt_version(model: &str) -> Option<(u32, u32)> {
+    let v = model.to_lowercase();
+    let rest = v.strip_prefix("gpt-")?;
+    let num: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+    let mut it = num.split('.');
+    let major = it.next()?.parse().ok()?;
+    Some((major, it.next().and_then(|m| m.parse().ok()).unwrap_or(0)))
+}
+
+/// The Codex model a computer-use helper runs on: the newest terra from GPT-6.1 on that this Codex account lists
+/// (`codex debug models`, as `budget` reads it); None when it lists none.
+pub fn computer_use_model(i: &Inputs) -> Option<String> {
+    i.caps
+        .models
+        .iter()
+        .filter(|m| m.cli == LaneCli::Codex && m.model.to_lowercase().contains("terra"))
+        .filter_map(|m| Some((gpt_version(&m.model)?, &m.model)))
+        .filter(|(v, _)| *v >= COMPUTER_USE_FIRST)
+        .max_by_key(|(v, _)| *v)
+        .map(|(_, m)| m.clone())
+}
+
+/// The computer-use helper's model now, or why there is none: Codex lanes on for this chat (its own provider, or a
+/// Claude lead's cross lanes), the model listed, at or below the lead, Codex with room, and a free helper slot.
+pub fn computer_use_lane(i: &Inputs) -> Result<String, String> {
+    if i.provider != Provider::Codex && (i.provider != Provider::Claude || i.ladder.cross.is_empty()) {
+        return Err("Codex lanes are off for this chat (Settings > Ladder)".into());
+    }
+    let m = computer_use_model(i).ok_or("this Codex account lists no gpt-6.1-terra (or newer terra), its computer-use model")?;
+    if !within(i.provider, &i.model, Provider::Codex, &m) {
+        return Err(format!("`{m}` is above your model"));
+    }
+    let r = room(i, LaneCli::Codex);
+    if !r.ok {
+        return Err(r.why);
+    }
+    if i.running >= i.cap() {
+        return Err(format!("{} helpers already running, the cap now is {}", i.running, i.cap()));
+    }
+    Ok(m)
+}
+
+fn spawn_form(m: &str) -> String {
+    format!("`spawn` {{provider: \"codex\", model: \"{m}\", devices: true, brief}} (the goal, the device, checkable success conditions)")
+}
+
+/// What to do without the computer-use helper: the pilot (Claude Haiku when coool has an Anthropic API key, else its
+/// remembered paths only), else the lead itself.
+fn computer_use_instead(i: &Inputs) -> &'static str {
+    if i.pilot_key {
+        "pilot_run (coool's fast pilot, Claude Haiku decides new screens) for routine navigation and forms; judgement steps with the coool-device tools yourself"
+    } else {
+        "drive it yourself with the coool-device tools (pilot_run replays only paths it remembers: coool has no Anthropic API key for its Claude Haiku)"
+    }
+}
+
+/// `route` with role (or need) `computer-use`: the helper first when it can run, then the pilot, then the lead.
+pub fn computer_use(i: &Inputs) -> Value {
+    let mut order = Vec::new();
+    let mut left = Vec::new();
+    match computer_use_lane(i) {
+        Ok(m) => order.push(json!({ "provider": "codex", "model": m, "role": "computer-use", "form": spawn_form(&m), "for": "multi-step device tasks that need reading the screen and judgement: drive and verify" })),
+        Err(e) => left.push(format!("codex terra: {e}")),
+    }
+    if i.pilot_key {
+        order.push(json!({ "provider": "pilot", "form": "pilot_run {goal, target, success}", "for": "routine navigation and form filling with checkable success (remembered paths, Claude Haiku on new screens)" }));
+    } else {
+        left.push("pilot: no Anthropic API key in coool, so it replays only remembered paths".into());
+    }
+    order.push(json!({ "provider": "you", "form": "the coool-device tools", "for": "judgement calls, or taking over when a helper or the pilot is stuck" }));
+    json!({ "role": "computer-use", "use": order, "left_out": left, "why": "a computer-use helper drives this chat's sandbox Mac, Browser panel and iPhone simulator (never the person's own screen), one at a time; don't drive them yourself while it runs" })
+}
+
+/// `budget`'s one line on computer use.
+fn computer_use_line(i: &Inputs) -> Value {
+    match computer_use_lane(i) {
+        Ok(m) => json!({ "available": true, "lane": format!("codex {m} on this chat's devices"), "why": "multi-step device work; routine paths: pilot_run" }),
+        Err(e) => json!({ "available": false, "why": e, "instead": computer_use_instead(i) }),
+    }
+}
+
 /// What to do when no lane has a need.
 pub fn alternative(n: Need) -> &'static str {
     match n {
@@ -912,12 +1014,13 @@ pub fn route_for(i: &Inputs, role: Option<&str>, needs: &[Need]) -> Value {
     match role {
         Some("review") => return review_set(i, false, needs),
         Some("security" | "security-review") => return review_set(i, true, needs),
+        Some(r) if is_computer_use(r) => return computer_use(i),
         _ => {}
     }
     let roles: Vec<Role> = match role {
         Some(r) => match ROUTES.iter().find(|(k, _)| *k == r) {
             Some((_, rs)) => rs.to_vec(),
-            None => return json!({ "error": format!("unknown role {r:?} (mid, peer, exec, small, bulk, review, security, or none for every lane)") }),
+            None => return json!({ "error": format!("unknown role {r:?} (mid, peer, exec, small, bulk, review, security, computer-use, or none for every lane)") }),
         },
         None => vec![Role::Mid, Role::Peer, Role::Exec, Role::Small, Role::Bulk, Role::Same],
     };
@@ -1112,6 +1215,10 @@ pub fn preflight(i: &Inputs, lane: Lane) -> Verdict {
             }
             Verdict { ok: true, reason: format!("{} can: {}. `route` with the role and needs ranks them by room", n.word(), names.join(", ")), instead: String::new() }
         }
+        Lane::ComputerUse => match computer_use_lane(i) {
+            Ok(m) => Verdict { ok: true, reason: format!("Codex `{m}` (its computer-use model) can drive this chat's sandbox Mac, Browser panel and iPhone simulator, never the person's own screen: {}", spawn_form(&m)), instead: String::new() },
+            Err(e) => no(e, computer_use_instead(i)),
+        },
         Lane::Helper(c) => {
             let v = cli_ok(i, c, "use another lane `budget`'s `route` lists, or do it yourself");
             if v.ok && !i.ladder.offered().any(|e| e.cli == c) {
@@ -1271,6 +1378,7 @@ mod tests {
             opencode_usage_error: None,
             image: ImageCap { version: Some("0.171.0".into()), available: Some(true) },
             ffmpeg: false,
+            pilot_key: false,
             load: Load { load1: 3.0, cores: 12, thermal: "nominal".into(), ..Default::default() },
             running: 0,
             reserve: DEFAULT_RESERVE,
@@ -1418,7 +1526,7 @@ mod tests {
     fn spawn_refusals() {
         // Depth.
         let mut d = inputs();
-        d.ladder.helper = Some(HelperOf { parent: 0, depth: 2 });
+        d.ladder.helper = Some(HelperOf { parent: 0, depth: 2, devices: None });
         let e = spawn_check(&d, &SpawnReq { provider: None, model: "haiku".into() }, &caller("default")).unwrap_err();
         assert!(e.contains("depth limit (2 of 2)"), "{e}");
         // A model above the caller's.
@@ -1996,5 +2104,76 @@ mod tests {
         a.ffmpeg = true;
         a.antigravity.installed = false;
         assert!(preflight(&a, Lane::Video).instead.contains("Codex lane with image input"));
+    }
+
+    /// `spread` with these Codex models listed by the account.
+    fn listing(codex: &[&str]) -> Inputs {
+        let mut i = spread();
+        known(&mut i);
+        let offered: Vec<crate::ladder::caps::Offered> = codex.iter().map(|m| crate::ladder::caps::Offered { cli: LaneCli::Codex, model: m.to_string(), label: String::new(), listed: None }).collect();
+        i.caps = crate::ladder::caps::Book::build(&offered, &[], &Default::default(), None, &Default::default());
+        i
+    }
+
+    #[test]
+    fn computer_use_goes_to_the_newest_terra_then_the_pilot_then_the_lead() {
+        assert_eq!(gpt_version("gpt-6.1-terra"), Some((6, 1)));
+        assert_eq!(gpt_version("gpt-6-luna"), Some((6, 0)));
+        assert_eq!(gpt_version("o3"), None);
+        for w in ["computer-use", "computer use", "Computer_Use", "device"] {
+            assert!(is_computer_use(w), "{w}");
+            assert_eq!(Lane::parse(w), Some(Lane::ComputerUse));
+        }
+        // An older terra isn't the computer-use model; the newest from 6.1 is.
+        let mut i = listing(&["gpt-5.6-terra", "gpt-6.1-terra", "gpt-6.2-sol"]);
+        i.pilot_key = true;
+        assert_eq!(computer_use_model(&i).as_deref(), Some("gpt-6.1-terra"));
+        assert_eq!(computer_use_model(&listing(&["gpt-6.1-terra", "gpt-6.3-terra"])).as_deref(), Some("gpt-6.3-terra"));
+        assert_eq!(computer_use_model(&listing(&["gpt-5.6-terra", "gpt-6.2-sol"])), None);
+        let r = route_for(&i, Some("computer-use"), &[]);
+        assert_eq!(provs(&r), ["codex", "pilot", "you"], "{r}");
+        assert_eq!(r["use"][0]["model"], "gpt-6.1-terra");
+        assert!(r["use"][0]["form"].as_str().unwrap().contains("devices: true"));
+        assert!(r["why"].as_str().unwrap().contains("never the person's own screen"));
+        assert_eq!(route(&i)["computer-use"]["use"][0]["model"], "gpt-6.1-terra");
+        assert_eq!(report(&i)["computer_use"]["available"], true);
+        let v = preflight(&i, Lane::ComputerUse);
+        assert!(v.ok && v.reason.contains("`spawn` {provider: \"codex\", model: \"gpt-6.1-terra\", devices: true"), "{v:?}");
+
+        // Not listed by the account: the pilot, then the lead.
+        let mut no_terra = listing(&["gpt-6.2-sol"]);
+        no_terra.pilot_key = true;
+        let r = route_for(&no_terra, Some("computer-use"), &[]);
+        assert_eq!(provs(&r), ["pilot", "you"]);
+        assert!(r["left_out"][0].as_str().unwrap().contains("lists no gpt-6.1-terra"), "{r}");
+        assert!(route(&no_terra).get("computer-use").is_none());
+        let v = preflight(&no_terra, Lane::ComputerUse);
+        assert!(!v.ok && v.instead.starts_with("pilot_run"), "{v:?}");
+        // No Anthropic key either: the lead drives.
+        let r = route_for(&listing(&["gpt-6.2-sol"]), Some("computer-use"), &[]);
+        assert_eq!(provs(&r), ["you"]);
+        assert!(preflight(&listing(&[]), Lane::ComputerUse).instead.starts_with("drive it yourself"));
+
+        // Codex without room: no helper.
+        let mut full = listing(&["gpt-6.1-terra"]);
+        full.usage_codex = Some(PlanUsage { windows: vec![win_len("5-hour", 95.0, 60, 300)], ..usage(Provider::Codex, "Plus", 0.0) });
+        assert!(!preflight(&full, Lane::ComputerUse).ok);
+        // Codex lanes off for a Claude lead, or the cap reached.
+        let mut off = listing(&["gpt-6.1-terra"]);
+        off.ladder.cross.clear();
+        assert!(preflight(&off, Lane::ComputerUse).reason.contains("Codex lanes are off"));
+        let mut busy = listing(&["gpt-6.1-terra"]);
+        busy.running = busy.cap();
+        assert!(preflight(&busy, Lane::ComputerUse).reason.contains("cap"));
+        // A Haiku lead can't use terra (above it across providers).
+        let mut small = listing(&["gpt-6.1-terra"]);
+        small.model = "claude-haiku-5-5".into();
+        assert!(preflight(&small, Lane::ComputerUse).reason.contains("above your model"));
+        // A Codex lead on sol uses its own terra.
+        let mut codex = listing(&["gpt-6.1-terra"]);
+        codex.provider = Provider::Codex;
+        codex.model = "gpt-6.2-sol".into();
+        codex.ladder.cross.clear();
+        assert!(preflight(&codex, Lane::ComputerUse).ok);
     }
 }

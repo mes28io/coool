@@ -50,14 +50,15 @@ pub(crate) fn random_token() -> String {
 }
 
 impl Mcp {
-    /// The MCP server entry for a chat coool is starting (None until the socket is up).
-    pub fn server_for(&self, chat: usize, cwd: &str, provider: coool_core::model::Provider) -> Option<coool_core::chat::McpServer> {
+    /// The MCP server entry for a chat coool is starting (None until the socket is up). `owner`: the chat whose
+    /// devices its tools drive: the chat itself, or for a computer-use helper (APP_SPEC "Ladder 3.17") its lead, whose
+    /// project folder and label stay its own.
+    pub fn server_for(&self, chat: usize, owner: usize, cwd: &str, provider: coool_core::model::Provider) -> Option<coool_core::chat::McpServer> {
         let socket = self.socket.get()?;
-        self.cwds.lock().unwrap().insert(chat, cwd.to_string());
-        self.providers.lock().unwrap().insert(chat, provider.label());
+        self.note(chat, owner, cwd, provider);
         let exe = std::env::current_exe().ok()?;
         let token = random_token();
-        self.tokens.lock().unwrap().insert(token.clone(), chat);
+        self.tokens.lock().unwrap().insert(token.clone(), owner);
         Some(coool_core::chat::McpServer {
             name: SERVER_NAME.into(),
             command: exe.to_string_lossy().into_owned(),
@@ -73,11 +74,21 @@ impl Mcp {
 
     /// A hosted chat taken in again after a relaunch (chathost.rs): the token its proxy still holds (from the host's
     /// record of its MCP servers) names it again, so the same proxy is accepted by this app.
-    pub fn adopt(&self, chat: usize, mcp: &[coool_core::chat::McpServer], cwd: &str, provider: coool_core::model::Provider) {
+    pub fn adopt(&self, chat: usize, owner: usize, mcp: &[coool_core::chat::McpServer], cwd: &str, provider: coool_core::model::Provider) {
         let Some(token) = mcp.iter().find(|m| m.name == SERVER_NAME).and_then(|m| m.env.iter().find(|(k, _)| k == TOKEN_ENV)).map(|(_, v)| v.clone()) else { return };
-        self.tokens.lock().unwrap().insert(token, chat);
-        self.cwds.lock().unwrap().insert(chat, cwd.to_string());
-        self.providers.lock().unwrap().insert(chat, provider.label());
+        self.tokens.lock().unwrap().insert(token, owner);
+        self.note(chat, owner, cwd, provider);
+    }
+
+    /// A chat's folder and provider label, kept under its owner; a borrowing helper never replaces its lead's.
+    fn note(&self, chat: usize, owner: usize, cwd: &str, provider: coool_core::model::Provider) {
+        if chat == owner {
+            self.cwds.lock().unwrap().insert(chat, cwd.to_string());
+            self.providers.lock().unwrap().insert(chat, provider.label());
+        } else {
+            self.cwds.lock().unwrap().entry(owner).or_insert_with(|| cwd.to_string());
+            self.providers.lock().unwrap().entry(owner).or_insert(provider.label());
+        }
     }
 
     /// Registers a token for a chat without a CLI (the self-test's scripted client).
@@ -1125,6 +1136,26 @@ fn device_tools() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_computer_use_helpers_token_names_its_leads_devices() {
+        use coool_core::model::Provider;
+        let m = Mcp::default();
+        let _ = m.socket.set(PathBuf::from("/tmp/coool-device-test.sock"));
+        let lead = m.server_for(3, 3, "/p", Provider::Claude).unwrap();
+        let helper = m.server_for(9, 3, "/p/wt", Provider::Codex).unwrap();
+        let tok = |s: &coool_core::chat::McpServer| s.env.iter().find(|(k, _)| k == TOKEN_ENV).unwrap().1.clone();
+        let t = m.tokens.lock().unwrap().clone();
+        assert_eq!((t[&tok(&lead)], t[&tok(&helper)]), (3, 3), "the helper drives the lead's panels");
+        assert_eq!((m.cwd(3).as_deref(), m.provider(3)), (Some("/p"), Some("claude")), "the lead's folder and label stay");
+        assert_eq!(m.cwd(9), None);
+        // Taken in again after a relaunch: the same mapping.
+        let again = Mcp::default();
+        again.adopt(9, 3, &[helper], "/p/wt", Provider::Codex);
+        assert_eq!(again.tokens.lock().unwrap().values().copied().collect::<Vec<_>>(), [3]);
+        let own = m.server_for(4, 4, "/q", Provider::Codex).unwrap();
+        assert_eq!(m.tokens.lock().unwrap()[&tok(&own)], 4);
+    }
 
     #[test]
     fn protocol_basics_without_a_device() {
