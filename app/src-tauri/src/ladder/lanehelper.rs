@@ -440,11 +440,42 @@ pub struct LogChunk {
     pub state: RunState,
 }
 
+fn budget_region(t: &str) -> bool {
+    coool_core::ladder::budget::region_refused(t)
+}
+
+/// How long a CLI that said it hit its usage limit stays out of the routes (its reset is rarely said; a later error
+/// marks it again).
+pub const LIMIT_HOLD: Duration = Duration::from_secs(60 * 60);
+
+impl Lanes {
+    /// The models refused for their region this app run, and the CLIs that hit a usage limit within [`LIMIT_HOLD`]
+    /// (as `(cli, budget::LIMITED)`).
+    pub fn unavailable(&self) -> Vec<(LaneCli, String)> {
+        let mut v = self.refused.lock().unwrap().clone();
+        let mut l = self.limited.lock().unwrap();
+        l.retain(|(_, at)| at.elapsed() < LIMIT_HOLD);
+        v.extend(l.iter().map(|(c, _)| (*c, coool_core::ladder::budget::LIMITED.to_string())));
+        v
+    }
+    /// A helper on `cli` said its account hit a usage limit: every route leaves the CLI out for a while.
+    pub fn mark_limited(&self, cli: LaneCli) {
+        let mut l = self.limited.lock().unwrap();
+        l.retain(|(c, _)| *c != cli);
+        l.push((cli, Instant::now()));
+    }
+}
+
 /// Every lane helper of this app run.
 #[derive(Default)]
 pub struct Lanes {
     next: AtomicUsize,
     map: Mutex<BTreeMap<usize, LaneHelper>>,
+    /// Models an OpenCode lane refused for their hosting region this app run (`budget::region_refused`, read from its
+    /// answer in passing): left out of `route` and the review set until coool restarts (APP_SPEC "Ladder 3.16").
+    refused: Mutex<Vec<(LaneCli, String)>>,
+    /// CLIs a lane or chat helper said hit their usage limit, and when ([`Lanes::mark_limited`]).
+    limited: Mutex<Vec<(LaneCli, Instant)>>,
 }
 
 /// `git status --porcelain` of a folder as (path, status and the file's size and time), None when it isn't in a
@@ -614,6 +645,17 @@ impl Lanes {
         let r = h.run.lock().unwrap();
         let done = r.state != RunState::Running;
         let text = if done { answer(&r) } else { String::new() };
+        // A usage limit, from a failed run's output or its error line (never from a finished answer).
+        let limit = coool_core::ladder::budget::limit_said;
+        if done && (r.why.as_deref().is_some_and(limit) || (r.state == RunState::Failed && (limit(&text) || limit(&r.log.buf)))) {
+            self.mark_limited(h.cli);
+        }
+        if done && h.cli == LaneCli::Opencode && (budget_region(&text) || budget_region(&r.log.buf) || r.why.as_deref().is_some_and(budget_region)) {
+            let mut x = self.refused.lock().unwrap();
+            if !x.iter().any(|(c, m)| *c == h.cli && *m == h.model) {
+                x.push((h.cli, h.model.clone()));
+            }
+        }
         let secs = r.ended.unwrap_or_else(Instant::now).duration_since(h.started).as_secs();
         let v = json!({
             "helper": id,

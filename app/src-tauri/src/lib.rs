@@ -3048,7 +3048,7 @@ pub fn run() {
             // The 3D judge never asks: it reads through the person's `claude` CLI (the insights key as a fallback) and keeps its record in coool's data folder.
             engines.judge.set_host(Box::new(JudgeHost { core: Arc::downgrade(&c), app: handle.clone() }));
             let eng = engines.clone();
-            c.hub.lock().unwrap().set_chat_mcp(Some(Box::new(move |id, opts| d.mcp.server_for(id, &opts.cwd, opts.provider).into_iter().chain(lad.server_for(id, opts)).chain(eng.mcp.server_for(&eng, id, &opts.cwd)).collect())));
+            c.hub.lock().unwrap().set_chat_mcp(Some(Box::new(move |id, opts| d.mcp.server_for(id, coool_core::ladder::devices_of(opts.ladder.as_ref(), id), &opts.cwd, opts.provider).into_iter().chain(lad.server_for(id, opts)).chain(eng.mcp.server_for(&eng, id, &opts.cwd)).collect())));
             // Chats a chat host kept running while coool was closed (or across an update): taken in again.
             chathost::init(&handle, &c);
             // Voice (APP_SPEC "Voice"): its folder (the self-test's own during a run) and the Fn key watcher; coool

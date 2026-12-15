@@ -126,6 +126,36 @@ pub fn mode_of(mode: &str) -> Mode {
     }
 }
 
+/// The stricter of two modes (Deny over Ask over Free).
+pub fn stricter(a: Mode, b: Mode) -> Mode {
+    let rank = |m: Mode| match m {
+        Mode::Free => 0,
+        Mode::Ask => 1,
+        Mode::Deny => 2,
+    };
+    if rank(a) >= rank(b) { a } else { b }
+}
+
+thread_local! {
+    /// The computer-use helper whose call this thread serves for another chat's devices ([`acting_as`]).
+    static ACTING: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// For as long as the guard lives, the gate on this thread answers by the stricter of the devices' chat's mode and
+/// `caller`'s (a computer-use helper, APP_SPEC "Ladder 3.17": a lead in Bypass never lifts a helper that asks).
+pub fn acting_as(caller: Option<usize>) -> ActingGuard {
+    let before = ACTING.with(|a| a.replace(caller));
+    ActingGuard(before)
+}
+
+pub struct ActingGuard(Option<usize>);
+
+impl Drop for ActingGuard {
+    fn drop(&mut self) {
+        ACTING.with(|a| a.set(self.0));
+    }
+}
+
 // ---------- sites ----------
 
 /// Public suffixes under which every name is someone else's (two labels, or hosting platforms where each subdomain is
@@ -390,9 +420,14 @@ impl Gate {
     /// The chat's mode, for callers that do extra work (a page inspection) only when the gate may ask. Free when
     /// coool didn't start the chat (the headless server, the self-test's scripted client).
     pub fn mode(&self, chat: usize) -> Mode {
-        match self.asker.get().and_then(|a| a.mode(chat)) {
+        let of = |c: usize| match self.asker.get().and_then(|a| a.mode(c)) {
             Some(m) => mode_of(&m),
             None => Mode::Free,
+        };
+        match ACTING.with(|a| a.get()).filter(|c| *c != chat) {
+            // A computer-use helper's call: the stricter of its own mode and the lead's (unknown: ask).
+            Some(c) => stricter(of(chat), self.asker.get().and_then(|a| a.mode(c)).map_or(Mode::Ask, |m| mode_of(&m))),
+            None => of(chat),
         }
     }
 

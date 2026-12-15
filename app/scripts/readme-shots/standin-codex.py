@@ -28,6 +28,10 @@ if ARGS[:2] == ["login", "status"]:
         sys.exit(0)
     sys.stderr.write("Not logged in\n")
     sys.exit(1)
+# `codex debug models`: the models <HOME>/.standin-codex-models lists (the device-helper e2e); otherwise exit 1.
+if ARGS[:2] == ["debug", "models"] and (Path(os.environ["HOME"]) / ".standin-codex-models").exists():
+    print((Path(os.environ["HOME"]) / ".standin-codex-models").read_text())
+    sys.exit(0)
 if "app-server" not in ARGS:
     sys.exit(1)
 
@@ -125,7 +129,47 @@ def echo_turn(turn, prompt):
     roll({"type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": ""}})
 
 
+def mcp_server(name):
+    """The MCP server coool gave this chat (`-c mcp_servers.<name>.command=…` / `.args=[…]`; its env is ours)."""
+    conf = {}
+    for i, a in enumerate(ARGS[:-1]):
+        if a == "-c" and ARGS[i + 1].startswith(f"mcp_servers.{name}."):
+            k, v = ARGS[i + 1][len(f"mcp_servers.{name}."):].split("=", 1)
+            conf[k] = v
+    return json.loads(conf["command"]), json.loads(conf.get("args", "[]"))
+
+
+def device_turn(turn, prompt):
+    """The device-helper e2e: a computer-use helper lists the tools its `coool-device` server offers (through the
+    proxy coool configured, with the token in its env) and says whether its brief carried coool's preamble."""
+    import subprocess
+    t0 = time.time()
+    notify("turn/started", {"turn": {"id": turn}})
+    try:
+        cmd, args = mcp_server("coool-device")
+        p = subprocess.Popen([cmd, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        def call(n, method, params):
+            p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": n, "method": method, "params": params}) + "\n")
+            p.stdin.flush()
+            while True:
+                v = json.loads(p.stdout.readline())
+                if v.get("id") == n:
+                    return v
+        call(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "codex", "version": "0.171.0"}})
+        names = [t["name"] for t in call(2, "tools/list", {}).get("result", {}).get("tools", [])]
+        p.stdin.close()
+        p.wait(timeout=5)
+        has = " ".join(f"{t}={'yes' if t in names else 'no'}" for t in ("mac_observe", "browser_navigate", "pilot_run", "observe"))
+        said = f"DEVTOOLS count={len(names)} {has} preamble={'yes' if prompt.startswith('You are a computer-use helper.') else 'no'}"
+    except Exception as e:
+        said = f"DEVTOOLS-FAILED {e!r}"
+    message(turn, said)
+    notify("turn/completed", {"turn": {"id": turn, "status": "completed", "durationMs": int((time.time() - t0) * 1000)}})
+
+
 def turn_run(turn, prompt):
+    if "device helper demo" in prompt.lower():
+        return device_turn(turn, prompt)
     if (HOME / ".standin-echo").exists():
         return echo_turn(turn, prompt)
     if "changes demo" in prompt.lower():

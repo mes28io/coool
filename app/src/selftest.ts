@@ -80,6 +80,7 @@ import { flow2Scenarios } from "./selftestFlow2";
 import { shipScenarios } from "./selftestFlow2Ship";
 import { laneHelperScenarios } from "./selftestLaneHelper";
 import { helperAskScenarios } from "./selftestHelperAsk";
+import { deviceHelperScenarios } from "./selftestDeviceHelper";
 import { agyChatScenarios } from "./selftestAgyChat";
 import { openCodeChatScenarios } from "./selftestOpenCodeChat";
 import { typingScenarios } from "./selftestTyping";
@@ -7881,6 +7882,9 @@ scenarios["lane-helper"] = (c: Ctx) => laneHelperScenarios({ dir: c.cfg.dir, log
 // the lead's wait answers it, and coool's judge allows its harmless copy, with the stand-in CLI
 // (app/scripts/helperask-e2e.sh). No model calls. Not in `all`.
 scenarios["helper-ask"] = (c: Ctx) => helperAskScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s) })["helper-ask"]();
+// `device-helper` (selftestDeviceHelper.ts, APP_SPEC "Ladder 3.17"): a Codex computer-use helper on the lead's devices
+// with the stand-in CLIs (app/scripts/devicehelper-e2e.sh). No model calls. Not in `all`.
+scenarios["device-helper"] = (c: Ctx) => deviceHelperScenarios({ dir: c.cfg.dir, waitFor, step, shot: (x, s) => shot(x, undefined, s) })["device-helper"]();
 // `opencode-chat` (selftestOpenCodeChat.ts, APP_SPEC "Ladder 3.9"): plan and build OpenCode chats inside coool's wall,
 // closed and reopened from coool's own record, then rewound (files only), with the stand-in `opencode`
 // (app/scripts/opencodechat-e2e.sh; OpenCode chats on, nothing to set), then OpenCode chats as Ladder helpers (APP_SPEC

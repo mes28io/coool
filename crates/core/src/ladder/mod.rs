@@ -85,11 +85,11 @@ impl Role {
     fn work(self) -> &'static str {
         match self {
             Role::Same => "medium-high pieces run in parallel, only when time matters",
-            Role::Mid => "multi-file work, debugging, research needing judgment, review",
+            Role::Mid => "multi-file work, debugging, research needing judgment",
             Role::Small => "scoped edits, pattern clones, lookups, summaries",
             Role::Bulk => "mechanical bulk work from an exact rule set",
             Role::Exec => "small self-contained parts (a function, script, test file), step-by-step brief",
-            Role::Peer => "a second opinion on a hard call, or a review of a diff, as a peer question",
+            Role::Peer => "a second opinion on a hard call, as a peer question",
         }
     }
 }
@@ -121,6 +121,16 @@ pub struct HelperOf {
     pub parent: usize,
     /// 1: started by a lead, 2: by a helper, ...
     pub depth: u32,
+    /// A computer-use helper (`spawn` with `devices: true`, APP_SPEC "Ladder 3.17"): the chat whose device panels
+    /// (sandbox Mac, Browser panel, iPhone simulator) its `coool-device` tools drive, never the person's own screen.
+    #[serde(default)]
+    pub devices: Option<usize>,
+}
+
+/// The chat whose device panels chat `id`'s `coool-device` tools drive: its own, or for a computer-use helper the
+/// chat that lent it its devices.
+pub fn devices_of(l: Option<&Ladder>, id: usize) -> usize {
+    l.and_then(|l| l.helper).and_then(|h| h.devices).unwrap_or(id)
 }
 
 /// A chat's Ladder settings, as the app sends them in [`crate::chat::ChatOptions::ladder`] (None: off).
@@ -485,10 +495,16 @@ fn cross_lines(cli: Cli, l: &Ladder) -> String {
     for e in l.offered() {
         let what = match e.cli {
             LaneCli::Opencode => " (inside coool's wall; `plan` with read-only, `build` with workspace-write)",
-            LaneCli::Antigravity => " (inside coool's wall; `--mode accept-edits` only with workspace-write; no shell or file listing: name the files in the brief)",
+            LaneCli::Antigravity => " (inside coool's wall, read-only; no shell or file listing: name the files in the brief)",
             _ => "",
         };
-        s.push_str(&format!("\n{} lanes{what}, run as {}:\n{}", e.cli.short(), extra_command(e.cli, &l.wall), tier_lines(&e.tiers)));
+        // Antigravity (Gemini) is for video and web research only, never code or reviews (the owner's rule, APP_SPEC
+        // "Ladder 3.17"): its strongest model, without the code roles.
+        let lines = match (e.cli, l.video_model()) {
+            (LaneCli::Antigravity, Some(m)) => format!("  `{m}`: only video and web research (`route` role `research`), never code or reviews"),
+            _ => tier_lines(&e.tiers),
+        };
+        s.push_str(&format!("\n{} lanes{what}, run as {}:\n{lines}", e.cli.short(), extra_command(e.cli, &l.wall)));
     }
     s
 }
@@ -510,7 +526,8 @@ fn route_line(l: &Ladder) -> String {
         (f, true) => format!(" Now: {f}. This changes: re-check `budget` before a multi-part job."),
         (f, false) => format!(" At launch: {f}."),
     };
-    format!("\n- Routing is a rule: role by difficulty, then {rank}. A small, exec, bulk or peer piece goes there unless it can't be put in a self-contained brief; a diff review of finished work goes to another provider's peer lane. `mid` and `same` stay on yours unless it is tight.{now} Lanes run read-only unless the piece edits files and this chat may edit without asking. A lane with usage unknown takes small pieces only; stop using it on its first limit error.")
+    let review = if l.tools { "`route` role `review` (`security`) lists them" } else { "GPT, two OpenCode families" };
+    format!("\n- Routing is a rule: role by difficulty, then {rank}. Every piece goes there unless it can't be put in a self-contained brief; `mid` stays on yours only while its window is clearly ahead of its time, `same` always. Review finished work with several other families at once ({review}), read-only; merge, then verify each finding.{now} Lanes run read-only unless the piece edits files and this chat may edit without asking. Usage unknown: small pieces only; stop on its first limit error.")
 }
 
 fn image_line(cli: Cli, l: &Ladder) -> String {
@@ -852,7 +869,7 @@ mod tests {
     fn depth_reaches_both_clis_and_shrinks_for_helpers() {
         let l = Ladder { depth: 3, ..full() };
         assert_eq!(claude_env(&l), vec![("CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH".to_string(), "3".to_string())]);
-        let h = Ladder { helper: Some(HelperOf { parent: 0, depth: 2 }), ..l.clone() };
+        let h = Ladder { helper: Some(HelperOf { parent: 0, depth: 2, devices: None }), ..l.clone() };
         assert_eq!(claude_env(&h)[0].1, "1");
         assert!(codex_args(&h).contains(&"agents.max_depth=1".to_string()));
         let p = policy(Cli::Claude, &h, Path::new("/nope"), Playbook::Skill);
@@ -939,6 +956,16 @@ mod tests {
     }
 
     #[test]
+    fn a_computer_use_helper_drives_its_leads_devices() {
+        let old: HelperOf = serde_json::from_str(r#"{"parent":3,"depth":1}"#).unwrap();
+        assert_eq!(old.devices, None, "an older helper record still loads");
+        assert_eq!(devices_of(None, 5), 5);
+        assert_eq!(devices_of(Some(&Ladder { helper: Some(old), ..Default::default() }), 5), 5);
+        assert_eq!(devices_of(Some(&Ladder { helper: Some(HelperOf { devices: Some(3), ..old }), ..Default::default() }), 5), 3);
+        assert!(playbook_text().contains("`computer-use` lane"));
+    }
+
+    #[test]
     fn token_costs() {
         // Printed for the docs (`cargo test -p coool-core token_costs -- --nocapture`).
         let p = policy(Cli::Claude, &full(), Path::new("/nope"), Playbook::Skill);
@@ -980,11 +1007,14 @@ mod tests {
         let p = policy(Cli::Claude, &with_extra(), Path::new("/nope"), Playbook::Skill);
         assert!(p.contains("OpenCode lanes (inside coool's wall; `plan` with read-only, `build` with workspace-write), run as `'/Applications/coool.app/Contents/MacOS/coool' --coool-lane-wall <read-only|workspace-write> \"<dir>\" -- opencode run -m <model> --dir \"<dir>\" --agent <plan|build> --format default \"<brief>\" < /dev/null`:"), "{p}");
         assert!(p.contains("  peer Kimi K2.6 (`opencode-go/kimi-k2.6`)"));
-        assert!(p.contains("Antigravity lanes (inside coool's wall; `--mode accept-edits` only with workspace-write; no shell or file listing: name the files in the brief), run as `'/Applications/coool.app/Contents/MacOS/coool' --coool-lane-wall <read-only|workspace-write> \"<dir>\" -- agy -p \"<brief>\" --model <model> [--mode accept-edits] --output-format text < /dev/null`:"), "{p}");
-        assert!(p.contains("  bulk Gemini 4 Hydrogen (`gemini-4-hydrogen-medium`)"));
+        assert!(p.contains("Antigravity lanes (inside coool's wall, read-only; no shell or file listing: name the files in the brief), run as `'/Applications/coool.app/Contents/MacOS/coool' --coool-lane-wall <read-only|workspace-write> \"<dir>\" -- agy -p \"<brief>\" --model <model> [--mode accept-edits] --output-format text < /dev/null`:"), "{p}");
+        assert!(p.contains("  `gemini-4-neon-xhigh`: only video and web research (`route` role `research`), never code or reviews"), "{p}");
+        assert!(!p.contains("bulk Gemini") && !p.contains("peer Gemini"), "Gemini takes no code roles");
         assert!(!p.contains("Gemini CLI") && !p.contains("gemini -"), "no Gemini CLI lane any more");
         assert!(p.contains("Routing is a rule: role by difficulty, then the first lane in `budget`'s `route`."), "{p}");
-        assert!(p.contains("usage unknown takes small pieces only"));
+        assert!(p.contains("Usage unknown: small pieces only"));
+        // Reviews go to several families at once, through `route`'s review set, and every finding is verified.
+        assert!(p.contains("Review finished work with several other families at once (`route` role `review` (`security`) lists them), read-only; merge, then verify each finding."), "{p}");
         for bad in ["--auto ", "yolo", "--dangerously", "bypass", "skip-permissions", "--mode auto", "always-proceed"] {
             assert!(!p.to_lowercase().contains(bad), "{bad}");
         }
@@ -1014,6 +1044,14 @@ mod tests {
         assert!(pb.contains("a coool chat (OpenCode too: `chat: true`)"), "spawn's OpenCode chat in the playbook");
         assert!(pb.contains("the shell form above stays valid"));
         assert!(!pb.contains("--auto ") && !pb.contains("--dangerously") && !pb.contains("gemini -m") && !pb.contains("Gemini CLI"));
+        // Reviews fan out to several families and are merged and verified (APP_SPEC "Ladder 3.16").
+        for want in ["## 5b. Reviews: several families at once", "role `review` (or `security`)", "the other lead provider's strongest (GPT from a Claude lead), two OpenCode families", "`security` puts the OpenCode models first. Never Gemini.", "every finding is a claim", "Verify each against the code", "A lane refused for its region (\"hosted outside Europe and the United States\") or stopped by a usage limit is unavailable: use the next family and tell the person once.", "## 6d. Web search and research", "Only for video (6b) and web research (6d), never code or reviews"] {
+            assert!(pb.contains(want), "{want}");
+        }
+        // `mid` leaves the lead's provider unless its window is clearly ahead; OpenCode chat helpers for multi-file edits.
+        assert!(pb.contains("`mid` stays on your provider only while its window is clearly ahead of its time") && pb.contains("prefer an OpenCode chat helper (`spawn`, `chat: true`, `write: true`)"));
+        // Antigravity runs on coool's own sign-in since 0.10.3 (APP_SPEC "Ladder 3.15"): no stale Keychain line.
+        assert!(!pb.contains("only its own login (Keychain)") && pb.contains("It runs on coool's own sign-in, in a private folder per run; the Keychain and the person's agy login are closed to it."));
     }
 
     #[test]
@@ -1045,7 +1083,7 @@ mod tests {
         assert_eq!(h.video_model(), Some("gemini-4-hydrogen-medium"));
         // The playbook has the section, with the command and the checks.
         let pb = playbook_text();
-        for want in ["## 6b. Watching a video", "--print-timeout 240s", "strongest Gemini", "Ask for timestamps", "check its account against a few frames", "call `can` with `video` and its `path`", "`video_parts`", "timestamps shifted to the original", "**Shrink**", "## 6c. Capabilities", "`route` with role and needs", "| Antigravity (wall) | never | no |", "never goes to a lane without `shell`"] {
+        for want in ["## 6b. Watching a video", "--print-timeout 240s", "strongest Gemini", "Ask for timestamps", "check its account against a few frames", "**GPT's second look**", "a Codex lane with image input answers the same question", "No ffmpeg: Gemini alone", "call `can` with `video` and its `path`", "`video_parts`", "timestamps shifted to the original", "**Shrink**", "## 6c. Capabilities", "`route` with role and needs", "| Antigravity (wall) | never | no |", "never goes to a lane without `shell`"] {
             assert!(pb.contains(want), "{want}");
         }
         let sec = &pb[pb.find("## 6b.").unwrap()..pb.find("## 7.").unwrap()];
@@ -1065,9 +1103,9 @@ mod tests {
         let off = Ladder { tools: false, ..fresh.clone() };
         assert!(!renewed(&old, off, true).tools, "Settings turned the tools off");
         // A helper stays the same helper: its record, no swarm, its tools as spawn gave them.
-        let helper = Ladder { helper: Some(HelperOf { parent: 3, depth: 1 }), swarm: false, tools: true, ..old.clone() };
+        let helper = Ladder { helper: Some(HelperOf { parent: 3, depth: 1, devices: None }), swarm: false, tools: true, ..old.clone() };
         let r = renewed(&helper, Ladder { tools: false, swarm: true, ..fresh.clone() }, true);
-        assert_eq!((r.helper, r.swarm, r.tools), (Some(HelperOf { parent: 3, depth: 1 }), false, true));
+        assert_eq!((r.helper, r.swarm, r.tools), (Some(HelperOf { parent: 3, depth: 1, devices: None }), false, true));
         assert_eq!(r.extra, fresh.extra, "its lanes follow today's settings");
     }
 
@@ -1075,12 +1113,14 @@ mod tests {
     fn the_first_picks_come_before_the_other_rules() {
         let p = policy(Cli::Claude, &full(), Path::new("/nope"), Playbook::Skill);
         assert!(p.contains("Now: exec and small to Codex `gpt-6.2-sol`; peer to Codex `gpt-6.2-astra`; bulk to Codex `gpt-6-luna`; mid stays on Claude `sonnet`. This changes: re-check `budget` before a multi-part job."), "{p}");
-        assert!(p.contains("A small, exec, bulk or peer piece goes there unless it can't be put in a self-contained brief; a diff review of finished work goes to another provider's peer lane."));
+        assert!(p.contains("Every piece goes there unless it can't be put in a self-contained brief; `mid` stays on yours only while its window is clearly ahead of its time, `same` always."), "{p}");
         // The rule sits right under the tier table, before the per-helper rules.
         assert!(p.find("Routing is a rule").unwrap() < p.find("Give every helper an explicit model").unwrap());
         // Without the tools: the launch picks, said as such.
         let off = Ladder { tools: false, ..full() };
-        assert!(policy(Cli::Claude, &off, Path::new("/nope"), Playbook::Skill).contains("At launch: exec and small to Codex"));
+        let o = policy(Cli::Claude, &off, Path::new("/nope"), Playbook::Skill);
+        assert!(o.contains("At launch: exec and small to Codex"));
+        assert!(o.contains("several other families at once (GPT, two OpenCode families)") && !o.contains("`route`"), "{o}");
         // Not known: the rule without picks.
         let unknown = Ladder { first: String::new(), ..full() };
         let u = policy(Cli::Claude, &unknown, Path::new("/nope"), Playbook::Skill);

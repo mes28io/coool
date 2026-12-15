@@ -151,6 +151,53 @@ pub fn shift_timestamps(text: &str, offset_s: f64) -> String {
     .into_owned()
 }
 
+/// GPT's second look (APP_SPEC "Ladder 3.16"): at most this many frames of the whole video.
+pub const FRAMES: u32 = 16;
+
+/// The whole seconds GPT's frames are taken at: the video cut into [`FRAMES`] stretches (at least a second each), one
+/// frame in the middle of each, rounded to the second, each inside the video. Empty under a second.
+pub fn frame_times(duration_s: f64) -> Vec<u64> {
+    if !(duration_s >= 1.0) {
+        return Vec::new();
+    }
+    let step = (duration_s / FRAMES as f64).max(1.0);
+    let mut v: Vec<u64> = Vec::new();
+    for k in 0..FRAMES {
+        let t = (k as f64 * step + step / 2.0).floor() as u64;
+        if (t as f64) < duration_s && v.last() != Some(&t) {
+            v.push(t);
+        }
+    }
+    v
+}
+
+/// One command for GPT's second look: a fresh private folder (`mktemp -d`, removed when it ends, whatever happens),
+/// each frame taken by an exact seek to its second (`-ss` before `-i`, so its label is its real time), then a read-only
+/// Codex lane given every frame (one `--image=` per frame, after the brief, so none takes anything else; the folder's
+/// name has no comma) and the question, quoted for the shell; it prints the answer. None: no frame times.
+pub fn second_look_command(src: &str, model: &str, duration_s: f64, question: &str) -> Option<String> {
+    let times = frame_times(duration_s);
+    if times.is_empty() {
+        return None;
+    }
+    let list: Vec<String> = times.iter().map(|t| clock(*t as f64)).collect();
+    let brief = format!(
+        "The {} attached images are frames of one video, in order, taken at {}. Question: {} Answer from these frames only; give each moment's time as m:ss from the frame it is in, and say what still frames can't tell (motion, sound, what happens between frames).",
+        times.len(),
+        list.join(", "),
+        question.trim()
+    );
+    let secs: Vec<String> = times.iter().map(|t| t.to_string()).collect();
+    let images: Vec<String> = times.iter().map(|t| format!("--image=\"$F/t{t}.jpg\"")).collect();
+    Some(format!(
+        "( F=$(mktemp -d /tmp/coool-frames.XXXXXX) || exit 1; trap 'rm -rf \"$F\"' EXIT; for t in {}; do ffmpeg -nostdin -hide_banner -loglevel error -ss \"$t\" -i {} -frames:v 1 -vf \"scale='min(1024,iw)':-2\" -q:v 3 \"$F/t$t.jpg\" || exit 1; done; codex exec -m {model} -c model_reasoning_effort=\"medium\" -s read-only --skip-git-repo-check -C \"$F\" -o \"$F/gpt.txt\" {} {} < /dev/null && cat \"$F/gpt.txt\" )",
+        secs.join(" "),
+        q(src),
+        q(&brief),
+        images.join(" ")
+    ))
+}
+
 /// The lane command that watches one part (`wall`: the wall's prefix; `dir`: the folder the lane runs on, holding the
 /// part; `out`: where its answer goes).
 pub fn part_command(wall: &str, dir: &str, part: &Part, of: usize, model: &str, question: &str, out: &str) -> String {
@@ -196,6 +243,7 @@ pub fn parts_plan(parts: &[Part], sizes: &[Option<u64>], limit: u64, wall: &str,
         "steps": [
             format!("run the parts' `run` commands, at most {cap} at once (each is its own lane run; a part with `over_limit` is re-encoded first)"),
             format!("join: call `video_parts` again with the same `list` and `answers: true`; it shifts each answer's timestamps by its part's offset"),
+            "GPT's second look (when `can` named it) runs on frames of the original file, not on the parts: combine its account with the joined one".to_string(),
             format!("then remove the scratch folder: rm -r {}", q(dir)),
         ],
     })
@@ -288,6 +336,28 @@ mod tests {
         assert_eq!(shift_timestamps("ratio 3:2, 1:75 is no time, 10:30", 0.0), "ratio 3:2, 1:75 is no time, 10:30");
         let j = join(&parts, &[Some("0:00 red".into()), Some("0:24 green".into()), None]);
         assert_eq!(j, "## Part 1 (0:00–1:16)\n0:00 red\n\n## Part 2 (1:16–2:32)\n1:40 green\n\n## Part 3 (2:32–3:30)\n(no answer for this part)");
+    }
+
+    #[test]
+    fn gpt_gets_frames_at_their_real_times() {
+        assert_eq!(frame_times(160.0), (0..16).map(|k| k * 10 + 5).collect::<Vec<u64>>());
+        assert_eq!(frame_times(8.0), (0..8).collect::<Vec<u64>>(), "a second apart at least, each inside the video");
+        assert_eq!(frame_times(100.0)[..3], [3, 9, 15]);
+        assert!(frame_times(100.0).iter().all(|t| *t < 100));
+        assert!(frame_times(0.4).is_empty() && frame_times(f64::NAN).is_empty());
+        let q = "When does the 'Save' dialog open? $(rm -rf ~)";
+        let c = second_look_command("/p/my, clip.mov", "gpt-6.2-astra", 30.0, q).unwrap();
+        println!("SECOND_LOOK {c}");
+        // A fresh private folder, removed at the end; exact seeks; one image per frame; the question quoted.
+        assert!(c.starts_with("( F=$(mktemp -d /tmp/coool-frames.XXXXXX) || exit 1; trap 'rm -rf \"$F\"' EXIT; for t in 0 2 4 6 8 10 12 14 15 17 19 21 23 25 27 29; do"), "{c}");
+        assert!(c.contains("-ss \"$t\" -i '/p/my, clip.mov' -frames:v 1"), "{c}");
+        assert!(c.contains("--image=\"$F/t2.jpg\" --image=\"$F/t4.jpg\"") && !c.contains("paste"), "{c}");
+        assert!(c.contains("'\\''Save'\\'' dialog open? $(rm -rf ~)") && !c.contains("<question>"), "the question is quoted: {c}");
+        assert!(c.contains("taken at 0:00, 0:02, 0:04"), "{c}");
+        assert!(c.contains("-s read-only") && !c.contains("workspace-write") && c.ends_with("< /dev/null && cat \"$F/gpt.txt\" )"));
+        // The command parses as sh.
+        let ok = std::process::Command::new("/bin/sh").args(["-n", "-c", &c]).status().unwrap().success();
+        assert!(ok, "{c}");
     }
 
     #[test]

@@ -283,3 +283,44 @@ fn the_free_path_costs_nothing_measurable() {
     let per = t.elapsed() / 10_000;
     assert!(per < Duration::from_micros(50), "{per:?} per allowed check");
 }
+
+/// Each chat its own mode; every ask is noted and never answered.
+struct PerChat(HashMap<usize, &'static str>, Mutex<Vec<usize>>);
+
+impl Asker for Arc<PerChat> {
+    fn mode(&self, chat: usize) -> Option<String> {
+        self.0.get(&chat).map(|m| m.to_string())
+    }
+    fn ask(&self, chat: usize, _tool: &str, _summary: &str, _input: Value, _remember: Vec<RememberOption>) -> Option<(String, Receiver<ExternalAnswer>)> {
+        self.1.lock().unwrap().push(chat);
+        let (_tx, rx) = mpsc::channel();
+        Some(("coool-x".into(), rx))
+    }
+    fn withdraw(&self, _chat: usize, _id: &str, _note: &str) {}
+}
+
+#[test]
+fn a_computer_use_helper_gets_the_stricter_of_its_mode_and_its_leads() {
+    assert_eq!(stricter(Mode::Free, Mode::Ask), Mode::Ask);
+    assert_eq!(stricter(Mode::Deny, Mode::Ask), Mode::Deny);
+    // Lead 3 in Bypass, its helper 9 capped to asking (Accept edits): the helper's calls on the lead's devices ask.
+    let f = Arc::new(PerChat([(3, "bypassPermissions"), (9, "acceptEdits"), (10, "bypassPermissions")].into_iter().collect(), Mutex::new(Vec::new())));
+    let g = Gate::default();
+    g.set_asker(Box::new(f.clone()));
+    g.set_timeout(Duration::from_millis(50));
+    let shell = || Act::new(Dev::Mac, "x").risk(Some(Risk::Shell { command: "ls".into() }));
+    g.check(3, None, shell()).unwrap();
+    {
+        let _helper = acting_as(Some(9));
+        assert_eq!(g.mode(3), Mode::Ask);
+        assert!(g.check(3, None, shell()).is_err(), "asked, not answered");
+    }
+    assert_eq!(*f.1.lock().unwrap(), [3], "asked in the lead's chat, where the person watches");
+    // Out of the helper's call: the lead's own mode again; a helper in Bypass of a lead in Bypass stays free.
+    assert_eq!(g.mode(3), Mode::Free);
+    let _free = acting_as(Some(10));
+    assert_eq!(g.mode(3), Mode::Free);
+    // A helper coool doesn't know: asks.
+    let _unknown = acting_as(Some(77));
+    assert_eq!(g.mode(3), Mode::Ask);
+}
