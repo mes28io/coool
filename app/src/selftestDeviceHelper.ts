@@ -11,6 +11,7 @@
 
 import { newChat } from "./lib/actions";
 import { useChats } from "./lib/chat";
+import { ladderStatusNow } from "./lib/ladder";
 import { useStore } from "./store";
 
 export interface DeviceHelperKit {
@@ -27,6 +28,8 @@ export function deviceHelperScenarios(k: DeviceHelperKit): Record<string, () => 
     async "device-helper"() {
       let lead = -1;
       await step("device-helper: a lead spawns a Codex computer-use helper on its devices", async () => {
+        // The lead's Codex lanes come from the CLIs' status (the stand-in lists gpt-6.1-terra): wait for its first read.
+        await waitFor("Codex in Ladder's status", () => ladderStatusNow()?.codex_models.some((m) => m.id === "gpt-6.1-terra") && ladderStatusNow()?.codex.logged_in, 30_000);
         const before = new Set(Object.keys(useChats.getState().chats).map(Number));
         await newChat({ provider: "claude", cwd: dir, model: "opus", permissionMode: "acceptEdits", prompt: "device helper demo", ladder: { on: true } });
         lead = (await waitFor("the lead chat", () => {
@@ -39,7 +42,13 @@ export function deviceHelperScenarios(k: DeviceHelperKit): Record<string, () => 
       });
       await step("device-helper: route, the helper's device tools, one at a time, chat helpers only", async () => {
         const all = await waitFor("the lead's DEVHELPER lines", () => texts(lead).find((t) => t.startsWith("DEVHELPER route:")), 90_000);
-        const line = (key: string) => all.split("\n").find((l) => l.startsWith(`DEVHELPER ${key}:`)) ?? "";
+        // Each part runs from its marker to the next one (the tools' answers span several lines).
+        const line = (key: string) => {
+          const at = all.indexOf(`DEVHELPER ${key}:`);
+          if (at < 0) return "";
+          const next = all.indexOf("\nDEVHELPER ", at + 1);
+          return all.slice(at, next < 0 ? undefined : next);
+        };
         const flat = (s: string) => s.replace(/\s+/g, "");
         if (!flat(line("route")).includes('"model":"gpt-6.1-terra"') || !line("route").includes("devices: true")) throw new Error(`route: ${line("route").slice(0, 600)}`);
         if (!flat(line("spawn")).includes('"devices":')) throw new Error(`spawn: ${line("spawn").slice(0, 600)}`);
