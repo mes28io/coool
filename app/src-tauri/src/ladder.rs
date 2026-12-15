@@ -942,6 +942,7 @@ impl State {
             running,
             reserve: l.ladder.reserve,
             caps: Book::default(),
+            unavailable: self.lanes.unavailable(),
         };
         let mut i = i;
         i.caps = self.book(&self.status.lock().unwrap().clone());
@@ -1327,6 +1328,7 @@ pub fn first_choices(core: &Core, provider: Provider, model: Option<&str>, l: &L
         running: 0,
         reserve: l.reserve,
         caps: Book::default(),
+        unavailable: core.ladder.lanes.unavailable(),
     };
     budget::first_choices(&i)
 }
@@ -1439,7 +1441,7 @@ const INSTRUCTIONS: &str = "Ladder's planning tools (coool). Call `budget` befor
 fn tools() -> Value {
     json!([
         { "name": "budget", "description": "Plans, usage per limit window with reset times (Claude, Codex, OpenCode, Antigravity; \"usage unknown\" when a CLI can't say), models per provider with relative cost, `route`: per role the lanes ranked by room (use the first), image generation and video understanding availability, machine load, helpers running and the parallel cap now. Read it before planning a multi-part job.", "inputSchema": { "type": "object", "properties": {} } },
-        { "name": "can", "description": "Preflight before a request: `image` (image generation through Codex), `video` (watching a video file through an Antigravity lane; give `path` for the exact plan: watch, split into parts under the reader's size limit, or shrink, plus GPT's second look from ffmpeg frames when it can), `codex`, `claude`, `opencode` or `antigravity` (a cross-provider lane or helper), or a capability (`shell`, `image-input`, `video-input`, `audio-input`, `pdf-input`, `file-search`, `edit`, `network`, `image-output`: which lanes have it). Returns ok, the reason (with the exact lane form when it names one), and what to do instead. Never send the request when ok is false.", "inputSchema": { "type": "object", "properties": { "what": { "type": "string" }, "path": { "type": "string", "description": "with `video`: the video file, inside this chat's folder" } }, "required": ["what"] } },
+        { "name": "can", "description": "Preflight before a request: `image` (image generation through Codex), `video` (watching a video file through an Antigravity lane; give `path` for the exact plan: watch, split into parts under the reader's size limit, or shrink, plus GPT's second look from ffmpeg frames when it can), `codex`, `claude`, `opencode` or `antigravity` (a cross-provider lane or helper), or a capability (`shell`, `image-input`, `video-input`, `audio-input`, `pdf-input`, `file-search`, `edit`, `network`, `image-output`: which lanes have it). Returns ok, the reason (with the exact lane form when it names one), and what to do instead. Never send the request when ok is false.", "inputSchema": { "type": "object", "properties": { "what": { "type": "string" }, "path": { "type": "string", "description": "with `video`: the video file, inside this chat's folder" }, "question": { "type": "string", "description": "with `video` and `path`: your question, for GPT's second-look command (quoted by coool)" } }, "required": ["what"] } },
         { "name": "route", "description": "The lanes for one piece by what it needs: `role` (mid, peer, exec, small, bulk; omit for every lane) and `needs` (shell, image-input, video-input, audio-input, pdf-input, file-search, edit, network, image-output). Returns the lanes that can do all of it, tested ones first then by room, with any need that is only a default (`untested`); the lanes that can't and why; and what to do when none can. Give the piece to the first. Role `review` (or `security`) for a finished diff instead returns the SET of reviewer lanes from different model families (GPT, OpenCode's Kimi/DeepSeek/GLM, Gemini; never your own while others have room): run them all at once, read-only, then merge and verify each finding.", "inputSchema": { "type": "object", "properties": { "role": { "type": "string" }, "needs": { "type": "array", "items": { "type": "string" } }, "detail": { "type": "boolean", "description": "also the full profile of each lane listed" } } } },
         { "name": "video_parts", "description": "After `can video` said to split a file and you ran its ffmpeg command: give `list` (the parts.csv it named) and your `question`. Returns each part's file, offset in the original and exact lane command, and the re-encode command for a part still over the limit. Once the parts' answers are written, call it again with `answers: true` to get them joined, timestamps shifted to the original.", "inputSchema": { "type": "object", "properties": { "list": { "type": "string" }, "question": { "type": "string" }, "answers": { "type": "boolean" } }, "required": ["list"] } },
         { "name": "spawn", "description": "Start a helper the person sees as your child and can stop. `claude` / `codex` (default: yours): a full coool chat; give a model at or below yours. `opencode` / `antigravity`: a one-shot lane coool runs inside its wall and the person watches live (no follow-ups, 14 min at most); give a model that CLI lists (`budget`), read-only unless `write: true` and this chat may edit without asking. `opencode` with `chat: true`: a full OpenCode chat in its walls instead (plan; build with `write`), for a longer piece the person may carry on; it never asks the person. Give the whole brief. `worktree: true` gives it its own git worktree and branch (edits that must not collide; required for `write` while another helper runs in this folder). Refused past the depth or concurrency limit, when the provider can't take it, or when usage is under the reserve. Returns the helper id; collect its result with `wait`.", "inputSchema": { "type": "object", "properties": { "model": { "type": "string" }, "brief": { "type": "string" }, "provider": { "type": "string", "enum": ["claude", "codex", "opencode", "antigravity"] }, "worktree": { "type": "boolean" }, "write": { "type": "boolean", "description": "opencode / antigravity only: the lane (or OpenCode chat, in build mode) may edit files in its folder" }, "chat": { "type": "boolean", "description": "opencode only: a full OpenCode chat instead of a one-shot lane" }, "title": { "type": "string" } }, "required": ["model", "brief"] } },
@@ -1489,7 +1491,7 @@ pub fn call(core: &Arc<Core>, chat: usize, name: &str, a: &Value) -> Result<Valu
             if let (Lane::Video, Some(p)) = (lane, a["path"].as_str().filter(|p| !p.trim().is_empty())) {
                 let file = inside_chat(&l.cwd, p)?;
                 let f = file.to_string_lossy().into_owned();
-                return Ok(serde_json::to_value(budget::video_plan(&i, &f, video_meta(&file).as_ref())).unwrap_or_default());
+                return Ok(serde_json::to_value(budget::video_plan(&i, &f, video_meta(&file).as_ref(), a["question"].as_str())).unwrap_or_default());
             }
             let mut v = budget::preflight(&i, lane);
             if lane == Lane::Helper(LaneCli::Opencode) && v.ok {
@@ -2580,12 +2582,13 @@ mod tests {
             running: 0,
             reserve: 10.0,
             caps: Book::build(&offered(&st), &runs, &versions(&st), None, &Default::default()),
+            unavailable: Vec::new(),
         };
         let file = std::fs::canonicalize(&path).unwrap();
         let meta = video_meta(&file).expect("ffprobe reads it");
         println!("META {meta:?}");
         let f = file.to_string_lossy().into_owned();
-        let v = budget::video_plan(&i, &f, Some(&meta));
+        let v = budget::video_plan(&i, &f, Some(&meta), None);
         println!("CAN_VIDEO {}", serde_json::to_string_pretty(&v).unwrap());
         assert!(v.ok && v.reason.contains("split it into"), "{v:?}");
         let sh = |cmd: &str| {
@@ -2725,6 +2728,7 @@ mod tests {
             running: 0,
             reserve: ladder.reserve,
             caps: Book::default(),
+            unavailable: Vec::new(),
         };
         let mut i = i;
         let st = read_status_now();

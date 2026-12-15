@@ -69,9 +69,9 @@ A Codex lead in a `workspace-write` sandbox can't start the wall; it asks the pe
 Read a `workspace-write` lane's diff before running any of its code: the wall can't guard `package.json` scripts, Makefiles, build files or symlinks. Make `<scratch>` with `mktemp -d`, never inside a lane's folder.
 
 ## 5b. Reviews: several families at once
-A review of finished work (a diff; a security review above all) never goes to one peer. Call `route` with role `review` (or `security`): the reviewer set, ranked: the strongest GPT, two or more OpenCode models of different families (Kimi, DeepSeek, GLM…), Gemini when available; `security` puts the OpenCode models and GPT first. It skips lanes out of room, with usage unknown or refused by `can`, caps the set at the parallel cap, and leaves your own family out while others have room.
+A review of finished work (a diff; a security review above all) goes to several model families at once when they have room. Call `route` with role `review` (or `security`): the reviewer set, ranked: the other lead provider's strongest (GPT from a Claude lead), two OpenCode families (Kimi, DeepSeek, GLM…), Gemini; `security` puts the OpenCode models and GPT first. One per family, never yours while another can. It skips lanes out of room, with usage unknown or refused by `can`, and fits the free helper slots, so it may hold one lane or none (its `note` says why; say so in your answer).
 1. Write the diff to `<scratch>/review.diff`. One peer brief for all: what changed and why, what to look for (security: auth, injection, secrets, paths, permissions), "list findings as file:line, severity, evidence; say none if none".
-2. Run them all at once, read-only (`-s read-only`, `--agent plan`, `agy` without `--mode`).
+2. Run them all at once, read-only (each entry's `form`). A lane refused for its region ("hosted outside Europe and the United States") is unavailable: use the next family and tell the person once.
 3. Merge: dedupe; a finding several families report ranks higher, but every finding is a claim. Verify each against the code or a test before acting, drop what fails, and say who found what.
 
 ## 6. Image generation
@@ -88,7 +88,7 @@ Claude and GPT can't watch video; Gemini can, through an Antigravity lane. Copy 
 - **Under the reader's limit**: `<wall> read-only "<folder>" -- agy -p "Watch the video file <path>. <question> Give timestamps." --model <strongest Gemini> --output-format text --print-timeout 240s < /dev/null`.
 - **Over it: split.** Run its ffmpeg command, call `video_parts` with the list and question, run the parts up to the cap; `video_parts` with `answers: true` joins them with timestamps shifted to the original.
 - **Shrink** (720p, one run) when fine detail doesn't matter.
-- **GPT's second look** (when ffmpeg is there and Codex has room, the plan names it): ffmpeg extracts frames at known times and a Codex lane with image input answers the same question from them. Run it beside Gemini.
+- **GPT's second look** (ffmpeg there, Codex with room): `can` with `path` and `question` gives one command: frames at known times, and a Codex lane with image input answers the same question from them. Run it beside Gemini.
 
 Use the strongest Gemini. Ask for timestamps. Combine: timestamps and the account from Gemini; GPT's frames check its account against a few frames. Where they disagree, look at those frames yourself. No ffmpeg: Gemini alone. Remove the scratch folder.
 

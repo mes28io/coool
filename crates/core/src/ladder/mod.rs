@@ -1018,7 +1018,7 @@ mod tests {
         assert!(pb.contains("the shell form above stays valid"));
         assert!(!pb.contains("--auto ") && !pb.contains("--dangerously") && !pb.contains("gemini -m") && !pb.contains("Gemini CLI"));
         // Reviews fan out to several families and are merged and verified (APP_SPEC "Ladder 3.16").
-        for want in ["## 5b. Reviews: several families at once", "role `review` (or `security`)", "the strongest GPT, two or more OpenCode models of different families", "`security` puts the OpenCode models and GPT first", "every finding is a claim", "Verify each against the code", "read-only (`-s read-only`, `--agent plan`"] {
+        for want in ["## 5b. Reviews: several families at once", "role `review` (or `security`)", "the other lead provider's strongest (GPT from a Claude lead), two OpenCode families", "`security` puts the OpenCode models and GPT first", "every finding is a claim", "Verify each against the code", "A lane refused for its region (\"hosted outside Europe and the United States\") is unavailable: use the next family and tell the person once."] {
             assert!(pb.contains(want), "{want}");
         }
         // `mid` leaves the lead's provider unless its window is clearly ahead; OpenCode chat helpers for multi-file edits.

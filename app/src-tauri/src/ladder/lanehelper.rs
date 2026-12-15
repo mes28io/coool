@@ -440,11 +440,25 @@ pub struct LogChunk {
     pub state: RunState,
 }
 
+fn budget_region(t: &str) -> bool {
+    coool_core::ladder::budget::region_refused(t)
+}
+
+impl Lanes {
+    /// The models refused for their region this app run.
+    pub fn unavailable(&self) -> Vec<(LaneCli, String)> {
+        self.refused.lock().unwrap().clone()
+    }
+}
+
 /// Every lane helper of this app run.
 #[derive(Default)]
 pub struct Lanes {
     next: AtomicUsize,
     map: Mutex<BTreeMap<usize, LaneHelper>>,
+    /// Models an OpenCode lane refused for their hosting region this app run (`budget::region_refused`, read from its
+    /// answer in passing): left out of `route` and the review set until coool restarts (APP_SPEC "Ladder 3.16").
+    refused: Mutex<Vec<(LaneCli, String)>>,
 }
 
 /// `git status --porcelain` of a folder as (path, status and the file's size and time), None when it isn't in a
@@ -614,6 +628,12 @@ impl Lanes {
         let r = h.run.lock().unwrap();
         let done = r.state != RunState::Running;
         let text = if done { answer(&r) } else { String::new() };
+        if done && h.cli == LaneCli::Opencode && (budget_region(&text) || budget_region(&r.log.buf) || r.why.as_deref().is_some_and(budget_region)) {
+            let mut x = self.refused.lock().unwrap();
+            if !x.iter().any(|(c, m)| *c == h.cli && *m == h.model) {
+                x.push((h.cli, h.model.clone()));
+            }
+        }
         let secs = r.ended.unwrap_or_else(Instant::now).duration_since(h.started).as_secs();
         let v = json!({
             "helper": id,

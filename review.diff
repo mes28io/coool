@@ -1,0 +1,927 @@
+diff --git a/app/src-tauri/src/ladder.rs b/app/src-tauri/src/ladder.rs
+index 5634142..da61849 100644
+--- a/app/src-tauri/src/ladder.rs
++++ b/app/src-tauri/src/ladder.rs
+@@ -1439,8 +1439,8 @@ const INSTRUCTIONS: &str = "Ladder's planning tools (coool). Call `budget` befor
+ fn tools() -> Value {
+     json!([
+         { "name": "budget", "description": "Plans, usage per limit window with reset times (Claude, Codex, OpenCode, Antigravity; \"usage unknown\" when a CLI can't say), models per provider with relative cost, `route`: per role the lanes ranked by room (use the first), image generation and video understanding availability, machine load, helpers running and the parallel cap now. Read it before planning a multi-part job.", "inputSchema": { "type": "object", "properties": {} } },
+-        { "name": "can", "description": "Preflight before a request: `image` (image generation through Codex), `video` (watching a video file through an Antigravity lane; give `path` for the exact plan: watch, split into parts under the reader's size limit, or shrink), `codex`, `claude`, `opencode` or `antigravity` (a cross-provider lane or helper), or a capability (`shell`, `image-input`, `video-input`, `audio-input`, `pdf-input`, `file-search`, `edit`, `network`, `image-output`: which lanes have it). Returns ok, the reason (with the exact lane form when it names one), and what to do instead. Never send the request when ok is false.", "inputSchema": { "type": "object", "properties": { "what": { "type": "string" }, "path": { "type": "string", "description": "with `video`: the video file, inside this chat's folder" } }, "required": ["what"] } },
+-        { "name": "route", "description": "The lanes for one piece by what it needs: `role` (mid, peer, exec, small, bulk; omit for every lane) and `needs` (shell, image-input, video-input, audio-input, pdf-input, file-search, edit, network, image-output). Returns the lanes that can do all of it, tested ones first then by room, with any need that is only a default (`untested`); the lanes that can't and why; and what to do when none can. Give the piece to the first.", "inputSchema": { "type": "object", "properties": { "role": { "type": "string" }, "needs": { "type": "array", "items": { "type": "string" } }, "detail": { "type": "boolean", "description": "also the full profile of each lane listed" } } } },
++        { "name": "can", "description": "Preflight before a request: `image` (image generation through Codex), `video` (watching a video file through an Antigravity lane; give `path` for the exact plan: watch, split into parts under the reader's size limit, or shrink, plus GPT's second look from ffmpeg frames when it can), `codex`, `claude`, `opencode` or `antigravity` (a cross-provider lane or helper), or a capability (`shell`, `image-input`, `video-input`, `audio-input`, `pdf-input`, `file-search`, `edit`, `network`, `image-output`: which lanes have it). Returns ok, the reason (with the exact lane form when it names one), and what to do instead. Never send the request when ok is false.", "inputSchema": { "type": "object", "properties": { "what": { "type": "string" }, "path": { "type": "string", "description": "with `video`: the video file, inside this chat's folder" } }, "required": ["what"] } },
++        { "name": "route", "description": "The lanes for one piece by what it needs: `role` (mid, peer, exec, small, bulk; omit for every lane) and `needs` (shell, image-input, video-input, audio-input, pdf-input, file-search, edit, network, image-output). Returns the lanes that can do all of it, tested ones first then by room, with any need that is only a default (`untested`); the lanes that can't and why; and what to do when none can. Give the piece to the first. Role `review` (or `security`) for a finished diff instead returns the SET of reviewer lanes from different model families (GPT, OpenCode's Kimi/DeepSeek/GLM, Gemini; never your own while others have room): run them all at once, read-only, then merge and verify each finding.", "inputSchema": { "type": "object", "properties": { "role": { "type": "string" }, "needs": { "type": "array", "items": { "type": "string" } }, "detail": { "type": "boolean", "description": "also the full profile of each lane listed" } } } },
+         { "name": "video_parts", "description": "After `can video` said to split a file and you ran its ffmpeg command: give `list` (the parts.csv it named) and your `question`. Returns each part's file, offset in the original and exact lane command, and the re-encode command for a part still over the limit. Once the parts' answers are written, call it again with `answers: true` to get them joined, timestamps shifted to the original.", "inputSchema": { "type": "object", "properties": { "list": { "type": "string" }, "question": { "type": "string" }, "answers": { "type": "boolean" } }, "required": ["list"] } },
+         { "name": "spawn", "description": "Start a helper the person sees as your child and can stop. `claude` / `codex` (default: yours): a full coool chat; give a model at or below yours. `opencode` / `antigravity`: a one-shot lane coool runs inside its wall and the person watches live (no follow-ups, 14 min at most); give a model that CLI lists (`budget`), read-only unless `write: true` and this chat may edit without asking. `opencode` with `chat: true`: a full OpenCode chat in its walls instead (plan; build with `write`), for a longer piece the person may carry on; it never asks the person. Give the whole brief. `worktree: true` gives it its own git worktree and branch (edits that must not collide; required for `write` while another helper runs in this folder). Refused past the depth or concurrency limit, when the provider can't take it, or when usage is under the reserve. Returns the helper id; collect its result with `wait`.", "inputSchema": { "type": "object", "properties": { "model": { "type": "string" }, "brief": { "type": "string" }, "provider": { "type": "string", "enum": ["claude", "codex", "opencode", "antigravity"] }, "worktree": { "type": "boolean" }, "write": { "type": "boolean", "description": "opencode / antigravity only: the lane (or OpenCode chat, in build mode) may edit files in its folder" }, "chat": { "type": "boolean", "description": "opencode only: a full OpenCode chat instead of a one-shot lane" }, "title": { "type": "string" } }, "required": ["model", "brief"] } },
+         { "name": "wait", "description": "Wait for your helpers (all running ones, or the ids given) to finish their turn, up to `timeout_s` (default 600). Returns each one's last message (a lane: its answer, exit status and, for a write run, the files it changed), whether it ended ok, and its worktree and branch. Returns early when a helper is blocked on the person (`state: needs_you`, with what it asks and a `risk` word): tell the person in one plain sentence what it needs and whether that looks safe, then call `wait` again (it won't return for the same request twice).", "inputSchema": { "type": "object", "properties": { "helpers": { "type": "array", "items": { "type": "integer" } }, "timeout_s": { "type": "integer" } } } },
+diff --git a/crates/core/src/ladder/budget.rs b/crates/core/src/ladder/budget.rs
+index d1af3e7..e356507 100644
+--- a/crates/core/src/ladder/budget.rs
++++ b/crates/core/src/ladder/budget.rs
+@@ -432,7 +432,7 @@ pub fn report(i: &Inputs) -> Value {
+         "models": models(i),
+         "route": route(i),
+         "image_generation": { "available": img.ok, "lane": i.ladder.image.as_ref().map(|l| format!("{} {}", l.provider.label(), l.model)), "why": img.reason },
+-        "video_understanding": { "available": vid.ok, "lane": i.ladder.video_model().map(|m| format!("antigravity {m}")), "why": vid.reason },
++        "video_understanding": { "available": vid.ok, "lane": i.ladder.video_model().map(|m| format!("antigravity {m}")), "second_look": video_second_look(i).map(|m| format!("codex {m} from frames")), "why": vid.reason },
+         "caps_key": "in: inputs beyond text; lane: what its lane form can do; `?`: a default, not tested. For a piece that needs something, call `route` with its role and needs",
+         "load": { "load1": (i.load.load1 * 100.0).round() / 100.0, "cores": i.load.cores, "thermal": i.load.thermal, "low_power": i.load.low_power, "on_battery": i.load.on_battery, "strained": i.load.strained() },
+         "helpers": { "running": i.running, "parallel_cap_now": i.cap(), "max_depth": i.ladder.depth, "your_depth": i.ladder.helper.map(|h| h.depth).unwrap_or(0) },
+@@ -641,8 +641,37 @@ pub fn room(i: &Inputs, c: LaneCli) -> Room {
+     Room { ok: true, known: true, score, tight, why: format!("{}: {label} {used:.0}% used with {gone:.0}% of its time gone ({how})", c.short()) }
+ }
+ 
+-/// The roles `route` answers for, and the tier roles that can carry each.
+-const ROUTES: &[(&str, &[Role])] = &[("mid", &[Role::Mid]), ("peer", &[Role::Peer]), ("exec", &[Role::Exec, Role::Small]), ("small", &[Role::Small, Role::Exec]), ("bulk", &[Role::Bulk])];
++/// The roles `route` answers for, and the tier roles that can carry each. Another provider's strongest lane carries
++/// `mid` work too (Codex's or OpenCode's peer), so multi-file pieces can leave the lead's provider (APP_SPEC "Ladder
++/// 3.16").
++const ROUTES: &[(&str, &[Role])] = &[("mid", &[Role::Mid, Role::Peer, Role::Exec]), ("peer", &[Role::Peer]), ("exec", &[Role::Exec, Role::Small]), ("small", &[Role::Small, Role::Exec]), ("bulk", &[Role::Bulk])];
++
++/// The lead's provider keeps `mid` work only while its window is clearly ahead of its time: this much more of the
++/// time gone than of the use (the "lots of room" line of [`room`]), and not tight.
++pub const MID_AHEAD: f64 = 20.0;
++
++/// Whether the lead's own provider keeps `mid` (multi-file) work now.
++fn own_keeps_mid(i: &Inputs) -> bool {
++    let r = room(i, LaneCli::of(i.provider));
++    r.ok && r.known && !r.tight && r.score >= MID_AHEAD
++}
++
++/// Whether a lane may take `mid` work: the lead's own sub-agents always; another provider's lane only when its usage
++/// is known (usage unknown takes small pieces only) and it can search files (multi-file work; never Antigravity's).
++fn mid_lane(i: &Inputs, c: LaneCli, t: &Tier, r: &Room) -> bool {
++    let own = c == LaneCli::of(i.provider);
++    own || (r.known && i.caps.can(c, &t.model, Need::FileSearch, false).v)
++}
++
++/// The words for `mid`'s why: kept on the lead's provider, or why it moved.
++fn mid_why(i: &Inputs, keep: bool) -> String {
++    let own = LaneCli::of(i.provider);
++    if keep {
++        format!("{} keeps multi-file work while its window is clearly ahead of its time", own.short())
++    } else {
++        format!("{}'s window isn't clearly ahead of its time: multi-file work goes by room (an OpenCode chat helper, `spawn` with `chat: true`, edits in its wall and runs commands when this chat may edit)", own.short())
++    }
++}
+ 
+ /// Every lane the chat has: (its CLI, the tier).
+ fn all_lanes(i: &Inputs) -> Vec<(LaneCli, &Tier)> {
+@@ -683,25 +712,185 @@ pub fn route(i: &Inputs) -> Value {
+         if picks.is_empty() {
+             continue;
+         }
++        let mid = *key == "mid";
+         let out_of: Vec<String> = picks.iter().filter(|(c, _)| !room_of(*c).ok).map(|(c, _)| room_of(*c).why).collect();
+-        let mut ok: Vec<(LaneCli, &Tier, Room)> = picks.iter().filter(|(c, _)| room_of(*c).ok).map(|(c, t)| (*c, *t, room_of(*c))).collect();
+-        let keep_own = *key == "mid" && !room_of(own).tight;
++        let mut ok: Vec<(LaneCli, &Tier, Room)> = picks.iter().filter(|(c, _)| room_of(*c).ok).map(|(c, t)| (*c, *t, room_of(*c))).filter(|(c, t, r)| !mid || mid_lane(i, *c, t, r)).collect();
++        let keep_own = mid && own_keeps_mid(i);
+         ok.sort_by(|a, b| {
+             let pin = |x: &(LaneCli, &Tier, Room)| keep_own && x.0 == own;
+             pin(b).cmp(&pin(a)).then(b.2.score.total_cmp(&a.2.score))
+         });
+         let mut why: Vec<String> = Vec::new();
+-        if keep_own && ok.first().is_some_and(|x| x.0 == own) {
+-            why.push(format!("{} keeps multi-file work while it isn't tight", own.short()));
++        if mid && ok.iter().any(|x| x.0 == own) {
++            why.push(mid_why(i, keep_own));
+         }
+         why.extend(ok.iter().map(|x| x.2.why.clone()));
+         why.extend(out_of.into_iter().map(|w| format!("left out: {w}")));
+         let order: Vec<Value> = ok.iter().map(|(c, t, r)| json!({ "provider": c.word(), "model": t.model, "role": t.role.word(), "usage_known": r.known })).collect();
+         out.insert(key.to_string(), json!({ "use": order, "why": why.join("; ") }));
+     }
++    let rv = review_set(i, false, &[]);
++    if rv["use"].as_array().is_some_and(|a| !a.is_empty()) {
++        out.insert("review".into(), json!({ "use": rv["use"], "why": "a finished diff goes to every lane listed at once, read-only (`route` with role `review` or `security` gives the merge step)" }));
++    }
+     Value::Object(out)
+ }
+ 
++// ---------- reviews by several families (APP_SPEC "Ladder 3.16") ----------
++
++/// A model's family, for telling reviewers apart: the CLI for Claude, Codex and Antigravity; for OpenCode the maker
++/// the id starts with (`opencode-go/kimi-k2.6` → `kimi`, `deepseek-v4-pro` → `deepseek`, `qwen4-max` → `qwen`).
++pub fn family(c: LaneCli, model: &str) -> String {
++    match c {
++        LaneCli::Opencode => {
++            let id = model.rsplit('/').next().unwrap_or(model).to_lowercase();
++            let f: String = id.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
++            if f.is_empty() { id } else { f }
++        }
++        _ => c.word().to_string(),
++    }
++}
++
++/// How a family is shown ("Kimi", "DeepSeek", "GLM", "GPT", "Gemini", "Claude").
++fn family_name(c: LaneCli, f: &str) -> String {
++    match (c, f) {
++        (LaneCli::Codex, _) => "GPT".into(),
++        (LaneCli::Antigravity, _) => "Gemini".into(),
++        (LaneCli::Claude, _) => "Claude".into(),
++        (_, "kimi") => "Kimi".into(),
++        (_, "deepseek") => "DeepSeek".into(),
++        (_, "glm") => "GLM".into(),
++        (_, "qwen") => "Qwen".into(),
++        (_, "minimax") => "MiniMax".into(),
++        (_, "mimo") => "MiMo".into(),
++        _ => f.to_string(),
++    }
++}
++
++/// The read-only form of each lane for a reviewer.
++fn read_only_form(c: LaneCli) -> &'static str {
++    match c {
++        LaneCli::Codex => "codex exec -s read-only",
++        LaneCli::Claude => "claude -p --permission-mode default (it can't edit)",
++        LaneCli::Opencode => "the wall's read-only with --agent plan",
++        LaneCli::Antigravity => "the wall's read-only, no --mode; name the diff file's path",
++    }
++}
++
++/// The strongest lane of a CLI for reviewing: its `peer`, else its strongest tier by rank, else its first.
++fn strongest<'a>(tiers: &'a [Tier], p: Option<Provider>) -> Option<&'a Tier> {
++    tiers.iter().find(|t| t.role == Role::Peer).or_else(|| p.and_then(|p| tiers.iter().filter(|t| rank(p, &t.model).is_some()).max_by_key(|t| rank(p, &t.model)))).or(tiers.first())
++}
++
++/// The merge step every review set comes with.
++pub const REVIEW_MERGE: &str = "Send every lane listed the same peer brief at once, read-only, with the diff in a file (`<scratch>/review.diff`) and findings asked as file:line, severity, evidence. Then merge: dedupe, rank a finding several families report higher, and treat each as a claim: verify it against the code or a test before acting, drop what fails, and say which reviewers found what";
++
++/// `route` with role `review` (or `security`): the set of reviewer lanes from different model families, ranked, to run
++/// at once on a finished diff, read-only. Review: the other lead provider's strongest (GPT from a Claude lead), two
++/// OpenCode models of different families, then Gemini. Security: the OpenCode families first (every one there is),
++/// then GPT, then Gemini. A lane out of room, with usage unknown, refused by `can` or missing a need is left out (with
++/// why); the set is capped at the parallel cap. The lead's own family reviews only when no other family can.
++pub fn review_set(i: &Inputs, security: bool, needs: &[Need]) -> Value {
++    let own = LaneCli::of(i.provider);
++    let other = super::cross(i.provider);
++    let mut cands: Vec<(LaneCli, String)> = Vec::new();
++    let gpt = other.and_then(|p| strongest(&i.ladder.cross, Some(p)).map(|t| (LaneCli::of(p), t.model.clone())));
++    // OpenCode: one model per family, its tiers first (strongest role first), then any other model its list offers.
++    let mut oc: Vec<(LaneCli, String)> = Vec::new();
++    if let Some(e) = i.ladder.offered().find(|e| e.cli == LaneCli::Opencode) {
++        let mut ts: Vec<&Tier> = e.tiers.iter().collect();
++        ts.sort_by_key(|t| [Role::Peer, Role::Mid, Role::Exec, Role::Small, Role::Bulk, Role::Same].iter().position(|r| *r == t.role));
++        let listed = i.caps.models.iter().filter(|m| m.cli == LaneCli::Opencode && m.model.starts_with("opencode-go/") && !["contributor", "flash", "free"].iter().any(|w| m.model.to_lowercase().contains(w))).map(|m| m.model.clone());
++        for m in ts.iter().map(|t| t.model.clone()).chain(listed) {
++            if !oc.iter().any(|(_, x)| family(LaneCli::Opencode, x) == family(LaneCli::Opencode, &m)) {
++                oc.push((LaneCli::Opencode, m));
++            }
++        }
++    }
++    let agy = i.ladder.offered().find(|e| e.cli == LaneCli::Antigravity).and_then(|e| strongest(&e.tiers, None)).map(|t| (LaneCli::Antigravity, t.model.clone()));
++    if security {
++        cands.extend(oc.iter().cloned());
++        cands.extend(gpt);
++    } else {
++        cands.extend(gpt);
++        cands.extend(oc.iter().take(2).cloned());
++        // More OpenCode families come after Gemini, as spares.
++    }
++    cands.extend(agy);
++    if !security {
++        cands.extend(oc.iter().skip(2).cloned());
++    }
++    let mut ok: Vec<(LaneCli, String, Room)> = Vec::new();
++    let mut left: Vec<String> = Vec::new();
++    for (c, m) in cands {
++        let r = room(i, c);
++        let missing: Vec<&str> = needs.iter().filter(|n| !i.caps.can(c, &m, **n, false).v).map(|n| n.word()).collect();
++        if !r.ok {
++            left.push(format!("{} `{m}`: {}", c.word(), r.why));
++        } else if !r.known {
++            left.push(format!("{} `{m}`: usage unknown (a review is not a small piece)", c.word()));
++        } else if !missing.is_empty() {
++            left.push(format!("{} `{m}`: no {}", c.word(), missing.join(", ")));
++        } else {
++            ok.push((c, m, r));
++        }
++    }
++    let cap = i.cap() as usize;
++    if ok.len() > cap {
++        for (c, m, _) in ok.drain(cap..) {
++            left.push(format!("{} `{m}`: over the parallel cap now ({cap})", c.word()));
++        }
++    }
++    let mut note = String::new();
++    if ok.is_empty() {
++        // No other family can: the lead's own, as a fresh reader (its `mid`), said as such.
++        let r = room(i, own);
++        if let Some(t) = i.ladder.tiers.iter().find(|t| t.role == Role::Mid).or(i.ladder.tiers.first())
++            && r.ok
++        {
++            ok.push((own, t.model.clone(), r));
++            note = format!("no other family has room: review with your own `{}` in a fresh context, or do it yourself", t.model);
++        } else {
++            note = "no reviewer has room: review it yourself, and say so".into();
++        }
++    } else if ok.iter().map(|(c, m, _)| family(*c, m)).collect::<std::collections::BTreeSet<_>>().len() < 2 {
++        note = "only one other family has room now: say so in your answer".into();
++    }
++    let order: Vec<Value> = ok
++        .iter()
++        .map(|(c, m, r)| json!({ "provider": c.word(), "model": m, "family": family_name(*c, &family(*c, m)), "form": read_only_form(*c), "usage_known": r.known }))
++        .collect();
++    let mut out = json!({ "role": if security { "security" } else { "review" }, "use": order, "read_only": true, "merge": REVIEW_MERGE });
++    if security {
++        out["look_for"] = json!("auth and permission checks, injection (shell, SQL, paths), secrets in code or logs, unsafe file and network access, what an attacker controls");
++    }
++    if !left.is_empty() {
++        out["left_out"] = json!(left);
++    }
++    if !note.is_empty() {
++        out["note"] = json!(note);
++    }
++    out
++}
++
++/// GPT's second look at a video (APP_SPEC "Ladder 3.16"): the Codex model that reads its frames (the strongest Codex
++/// lane whose model takes images), when ffmpeg is there and Codex has room. None: Gemini alone.
++pub fn video_second_look(i: &Inputs) -> Option<String> {
++    if !i.ffmpeg {
++        return None;
++    }
++    let tiers = match i.provider {
++        Provider::Codex => &i.ladder.tiers,
++        _ if super::cross(i.provider) == Some(Provider::Codex) => &i.ladder.cross,
++        _ => return None,
++    };
++    if !room(i, LaneCli::Codex).ok {
++        return None;
++    }
++    let can: Vec<&Tier> = tiers.iter().filter(|t| t.role != Role::Same && i.caps.can(LaneCli::Codex, &t.model, Need::ImageInput, false).v).collect();
++    can.iter().find(|t| t.role == Role::Peer).or_else(|| can.iter().max_by_key(|t| rank(Provider::Codex, &t.model))).map(|t| t.model.clone())
++}
++
+ /// What to do when no lane has a need.
+ pub fn alternative(n: Need) -> &'static str {
+     match n {
+@@ -720,10 +909,15 @@ pub fn alternative(n: Need) -> &'static str {
+ /// room, like `budget`'s `route`; the ones that can't, with why; and the alternative when none can.
+ pub fn route_for(i: &Inputs, role: Option<&str>, needs: &[Need]) -> Value {
+     let own = LaneCli::of(i.provider);
++    match role {
++        Some("review") => return review_set(i, false, needs),
++        Some("security" | "security-review") => return review_set(i, true, needs),
++        _ => {}
++    }
+     let roles: Vec<Role> = match role {
+         Some(r) => match ROUTES.iter().find(|(k, _)| *k == r) {
+             Some((_, rs)) => rs.to_vec(),
+-            None => return json!({ "error": format!("unknown role {r:?} (mid, peer, exec, small, bulk, or none for every lane)") }),
++            None => return json!({ "error": format!("unknown role {r:?} (mid, peer, exec, small, bulk, review, security, or none for every lane)") }),
+         },
+         None => vec![Role::Mid, Role::Peer, Role::Exec, Role::Small, Role::Bulk, Role::Same],
+     };
+@@ -760,15 +954,22 @@ pub fn route_for(i: &Inputs, role: Option<&str>, needs: &[Need]) -> Value {
+             left.push(format!("{} `{}`: {}", c.word(), t.model, r.why));
+             continue;
+         }
++        if role == Some("mid") && !mid_lane(i, c, t, &r) {
++            left.push(format!("{} `{}`: {}", c.word(), t.model, if r.known { "can't search files (multi-file work)" } else { "usage unknown (small pieces only)" }));
++            continue;
++        }
+         ok.push((c, t, r, untested));
+     }
+-    let keep_own = role == Some("mid") && !room(i, own).tight;
++    let keep_own = role == Some("mid") && own_keeps_mid(i);
+     ok.sort_by(|a, b| {
+         let pin = |x: &(LaneCli, &Tier, Room, Vec<&str>)| keep_own && x.0 == own;
+         pin(b).cmp(&pin(a)).then(a.3.len().cmp(&b.3.len())).then(b.2.score.total_cmp(&a.2.score))
+     });
+     let order: Vec<Value> = ok.iter().map(|(c, t, r, u)| json!({ "provider": c.word(), "model": t.model, "role": t.role.word(), "untested": u, "usage_known": r.known })).collect();
+     let mut out = json!({ "needs": needs.iter().map(|n| n.word()).collect::<Vec<_>>(), "use": order });
++    if role == Some("mid") {
++        out["why"] = json!(mid_why(i, keep_own));
++    }
+     if !cannot.is_empty() {
+         out["cannot"] = json!(cannot);
+     }
+@@ -806,6 +1007,21 @@ pub fn video_plan(i: &Inputs, path: &str, meta: Option<&super::video::Meta>) ->
+     let dur = m.duration_s.map(video::clock).unwrap_or_else(|| "unknown length".into());
+     let shrunk = format!("{scratch}/{stem}-720p.mp4");
+     let shrink = format!("mkdir -p {} && {}", video::q(&scratch), video::shrink_command(path, &shrunk, m.duration_s, limit));
++    let second = match video_second_look(i) {
++        Some(g) => {
++            let fr = format!("{scratch}/frames");
++            let step = video::frame_step(m.duration_s);
++            format!(
++                " GPT's second look, run beside Gemini: `{}`, then `{}` (your question in place of <question>); its answer lands in {}. Combine: timestamps and the account from Gemini, the frames as a cross-check; where they disagree, look at those frames yourself. Remove {} afterwards.",
++                video::frames_command(path, &fr, step),
++                video::gpt_frames_command(&g, &fr, step, "<question>"),
++                video::q(&format!("{fr}/gpt.txt")),
++                video::q(&scratch)
++            )
++        }
++        None if !i.ffmpeg => " ffmpeg isn't installed, so no GPT second look from frames: Gemini alone.".into(),
++        None => String::new(),
++    };
+     let reason = match video::plan(m, limit) {
+         Plan::Watch => format!(
+             "{path} is {mb:.1} MB ({dur}), under the {} MB limit ({lim_how}): watch it as is. Run `{} read-only {} -- agy -p \"Watch the video file {path}. <question> Give timestamps.\" --model {model} --output-format text --print-timeout 240s < /dev/null`",
+@@ -832,10 +1048,10 @@ pub fn video_plan(i: &Inputs, path: &str, meta: Option<&super::video::Meta>) ->
+             if !i.ffmpeg {
+                 return no(format!("{path} is {mb:.1} MB, over the {} MB limit ({lim_how}), and ffmpeg isn't installed to shrink it", lim.v), "ask the person to install ffmpeg (`brew install ffmpeg`), then call `can` with this path again");
+             }
+-            format!("{path} is {mb:.1} MB ({dur}), over the {} MB limit ({lim_how}), and splitting won't do ({why}): shrink it first with `{shrink}`, then call `can` with `video` and the new file's path", lim.v)
++            return Verdict { ok: true, reason: format!("{path} is {mb:.1} MB ({dur}), over the {} MB limit ({lim_how}), and splitting won't do ({why}): shrink it first with `{shrink}`, then call `can` with `video` and the new file's path", lim.v), instead: String::new() };
+         }
+     };
+-    Verdict { ok: true, reason, instead: String::new() }
++    Verdict { ok: true, reason: format!("{reason}{second}"), instead: String::new() }
+ }
+ 
+ /// The `can` tool.
+@@ -862,7 +1078,7 @@ pub fn preflight(i: &Inputs, lane: Lane) -> Verdict {
+         }
+         Lane::Video => {
+             let instead = if i.ffmpeg {
+-                "extract frames with ffmpeg (for example `ffmpeg -i <video> -vf fps=1 <scratch>/frame-%03d.png`) and read them as images"
++                "extract frames with ffmpeg (for example `ffmpeg -i <video> -vf fps=1 <scratch>/frame-%03d.png`) and read them as images, or have a Codex lane with image input answer from them (`route` with `image-input`)"
+             } else {
+                 "ask the person for screenshots of the moments that matter"
+             };
+@@ -875,7 +1091,12 @@ pub fn preflight(i: &Inputs, lane: Lane) -> Verdict {
+             };
+             let unknown = if v.reason.contains("usage unknown") { "; usage unknown: on its first limit or quota error stop (don't retry)" } else { "" };
+             let lim = i.caps.video_limit_mb();
+-            Verdict { ok: true, reason: format!("Antigravity can watch a video file{unknown}. Run {cmd}. Copy the video inside <dir> first (the project or a scratch folder inside it) and name its path; read-only, no --mode. Its reader refuses files over {} MB ({}): call `can` with `video` and the file's `path` for the exact plan (watch, split or shrink)", lim.v, if lim.src == Source::Probed { "probed" } else { "default, not tested" }), instead: String::new() }
++            let second = match video_second_look(i) {
++                Some(g) => format!(". GPT's second look: Codex `{g}` answers the same question from frames ffmpeg extracts (the `path` plan gives both commands); combine: timestamps from Gemini, GPT's frames as a cross-check"),
++                None if !i.ffmpeg => ". ffmpeg isn't installed: Gemini alone, no second look from frames".into(),
++                None => String::new(),
++            };
++            Verdict { ok: true, reason: format!("Antigravity can watch a video file{unknown}. Run {cmd}. Copy the video inside <dir> first (the project or a scratch folder inside it) and name its path; read-only, no --mode. Its reader refuses files over {} MB ({}): call `can` with `video` and the file's `path` for the exact plan (watch, split or shrink){second}", lim.v, if lim.src == Source::Probed { "probed" } else { "default, not tested" }), instead: String::new() }
+         }
+         Lane::Provider(p) => {
+             let instead = if p == i.provider { "do the piece yourself or on a cheaper tier" } else { "use another lane `budget`'s `route` lists, or do it yourself" };
+@@ -1328,14 +1549,24 @@ mod tests {
+         assert_eq!(order(&r, "exec"), ["codex", "opencode", "claude"], "{r}");
+         assert_eq!(order(&r, "peer"), ["codex", "opencode", "antigravity"]);
+         assert_eq!(order(&r, "bulk"), ["codex", "opencode", "antigravity", "claude"]);
+-        // Mid stays with the lead's own provider while it isn't tight.
+-        assert_eq!(order(&r, "mid"), ["claude"]);
+-        assert!(r["mid"]["why"].as_str().unwrap().contains("Claude keeps multi-file work"));
++        // Claude burns faster than its time: mid goes by room too, to Codex's strongest; OpenCode (usage unknown) and
++        // Antigravity (no file search) never take it.
++        assert_eq!(order(&r, "mid"), ["codex", "claude"]);
++        assert_eq!(r["mid"]["use"][0]["model"], "gpt-6.2-astra");
++        assert!(r["mid"]["why"].as_str().unwrap().contains("Claude's window isn't clearly ahead of its time"), "{}", r["mid"]["why"]);
+         assert!(r["exec"]["why"].as_str().unwrap().contains("OpenCode: usage unknown"), "{}", r["exec"]["why"]);
+         assert_eq!(r["exec"]["use"][0]["model"], "gpt-6.2-sol");
+         assert_eq!(r["small"]["use"][0]["role"], "exec", "exec lanes carry small work too");
+         // The launch line names the same first picks.
+-        assert_eq!(first_choices(&i), "exec and small to Codex `gpt-6.2-sol`; peer to Codex `gpt-6.2-astra`; bulk to Codex `gpt-6-luna`; mid stays on Claude `sonnet`");
++        assert_eq!(first_choices(&i), "exec and small to Codex `gpt-6.2-sol`; peer and mid to Codex `gpt-6.2-astra`; bulk to Codex `gpt-6-luna`");
++        // Claude clearly ahead of its time (10% used with 80% gone): it keeps mid.
++        let mut a = spread();
++        a.usage_codex = i.usage_codex.clone();
++        a.usage_claude = Some(PlanUsage { windows: vec![win_len("5-hour", 10.0, 60, 300)], ..usage(Provider::Claude, "Max 5x", 0.0) });
++        let r = route(&a);
++        assert_eq!(order(&r, "mid"), ["claude", "codex"]);
++        assert!(r["mid"]["why"].as_str().unwrap().contains("Claude keeps multi-file work while its window is clearly ahead of its time"));
++        assert!(first_choices(&a).ends_with("mid stays on Claude `sonnet`"), "{}", first_choices(&a));
+         // Codex inside the reserve and Antigravity not signed in: left out, and said why.
+         i.usage_codex = Some(usage(Provider::Codex, "Plus", 95.0));
+         i.antigravity.logged_in = Some(false);
+@@ -1346,7 +1577,17 @@ mod tests {
+         // The lead tight: mid isn't pinned.
+         i.usage_claude = Some(usage(Provider::Claude, "Max 5x", 85.0));
+         let r = route(&i);
+-        assert!(!r["mid"]["why"].as_str().unwrap().contains("keeps"));
++        assert!(!r["mid"]["why"].as_str().unwrap().contains("Claude keeps"));
++        // OpenCode with known room takes mid ahead of a Claude that is only on pace, and `route` names the chat form.
++        let mut o = spread();
++        o.usage_opencode = vec![win_len("5-hour", 5.0, 60, 300)];
++        o.usage_claude = Some(PlanUsage { windows: vec![win_len("5-hour", 50.0, 120, 300)], ..usage(Provider::Claude, "Max 5x", 0.0) });
++        o.usage_codex = Some(usage(Provider::Codex, "Plus", 95.0));
++        let r = route_for(&o, Some("mid"), &[]);
++        assert_eq!(provs(&r).first().map(String::as_str), Some("opencode"), "{r}");
++        assert_eq!(r["use"][0]["model"], "opencode-go/kimi-k2.6");
++        assert!(r["why"].as_str().unwrap().contains("OpenCode chat helper"), "{r}");
++        assert!(!provs(&r).contains(&"antigravity".to_string()));
+     }
+ 
+     #[test]
+@@ -1635,4 +1876,125 @@ mod tests {
+         off.ladder.extra.clear();
+         assert!(!video_plan(&off, "/p/talk.mp4", None).ok);
+     }
++
++    fn known(i: &mut Inputs) {
++        i.usage_codex = Some(PlanUsage { windows: vec![win_len("5-hour", 20.0, 60, 300)], ..usage(Provider::Codex, "Plus", 0.0) });
++        i.usage_opencode = vec![win_len("5-hour", 10.0, 120, 300)];
++        i.usage_antigravity = vec![win_len("Weekly", 10.0, 3 * 24 * 60, 7 * 24 * 60)];
++    }
++    fn models_of(r: &Value) -> Vec<String> {
++        r["use"].as_array().unwrap().iter().map(|x| x["model"].as_str().unwrap().to_string()).collect()
++    }
++
++    #[test]
++    fn a_review_fans_out_to_several_families_and_never_to_the_lead() {
++        let mut i = spread();
++        known(&mut i);
++        i.ladder.max_parallel = 6;
++        let r = route_for(&i, Some("review"), &[]);
++        println!("ROUTE_REVIEW {}", serde_json::to_string_pretty(&r).unwrap());
++        // GPT's strongest, two OpenCode families, then Gemini; Claude (the lead) is no reviewer of its own work.
++        assert_eq!(models_of(&r), ["gpt-6.2-astra", "opencode-go/kimi-k2.6", "opencode-go/deepseek-v4-pro", "gemini-4-neon-xhigh", "opencode-go/glm-5.2"], "{r}");
++        assert!(!provs(&r).contains(&"claude".to_string()));
++        let fams: Vec<&str> = r["use"].as_array().unwrap().iter().map(|x| x["family"].as_str().unwrap()).collect();
++        assert_eq!(fams, ["GPT", "Kimi", "DeepSeek", "Gemini", "GLM"]);
++        assert_eq!(r["read_only"], true);
++        assert!(r["use"].as_array().unwrap().iter().all(|x| x["form"].as_str().unwrap().contains("read-only")), "{r}");
++        assert!(r["merge"].as_str().unwrap().contains("treat each as a claim: verify it against the code or a test before acting"));
++        // Security: the Chinese OpenCode models and GPT first, then Gemini.
++        let s = route_for(&i, Some("security"), &[]);
++        assert_eq!(models_of(&s), ["opencode-go/kimi-k2.6", "opencode-go/deepseek-v4-pro", "opencode-go/glm-5.2", "gpt-6.2-astra", "gemini-4-neon-xhigh"], "{s}");
++        assert_eq!(s["role"], "security");
++        assert!(s["look_for"].as_str().unwrap().contains("injection"));
++        // Capped by the parallel cap: the rest are left out, said why.
++        i.ladder.max_parallel = 3;
++        let r = route_for(&i, Some("review"), &[]);
++        assert_eq!(models_of(&r), ["gpt-6.2-astra", "opencode-go/kimi-k2.6", "opencode-go/deepseek-v4-pro"]);
++        assert!(r["left_out"].as_array().unwrap().iter().any(|x| x.as_str().unwrap().contains("over the parallel cap now (3)")), "{r}");
++        // Budget's route carries the set too.
++        assert_eq!(order(&route(&i), "review"), ["codex", "opencode", "opencode"]);
++    }
++
++    #[test]
++    fn a_review_skips_lanes_without_room_unknown_usage_or_a_no_from_can() {
++        let mut i = spread();
++        known(&mut i);
++        // Codex inside the reserve, OpenCode's usage unknown, Antigravity signed out.
++        i.usage_codex = Some(usage(Provider::Codex, "Plus", 95.0));
++        i.usage_opencode.clear();
++        i.antigravity.logged_in = Some(false);
++        let r = route_for(&i, Some("review"), &[]);
++        let left: Vec<&str> = r["left_out"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
++        assert!(left.iter().any(|x| x.starts_with("codex `gpt-6.2-astra`: Codex usage too low")), "{left:?}");
++        assert!(left.iter().any(|x| x.starts_with("opencode `opencode-go/kimi-k2.6`: usage unknown")), "{left:?}");
++        assert!(left.iter().any(|x| x.starts_with("antigravity `gemini-4-neon-xhigh`: Antigravity is installed but not signed in")), "{left:?}");
++        // Nobody else can: the lead's own mid in a fresh context, said so.
++        assert_eq!(models_of(&r), ["sonnet"]);
++        assert!(r["note"].as_str().unwrap().contains("no other family has room"), "{r}");
++        // Only one other family left: said so.
++        let mut one = spread();
++        known(&mut one);
++        one.opencode.installed = false;
++        one.ladder.extra.retain(|e| e.cli != LaneCli::Antigravity);
++        let r = route_for(&one, Some("review"), &[]);
++        assert_eq!(provs(&r), ["codex"]);
++        assert!(r["note"].as_str().unwrap().contains("only one other family"), "{r}");
++        // A need no lane has drops it: Antigravity can't search files.
++        let r = route_for(&spread_known(), Some("review"), &[Need::FileSearch]);
++        assert!(!provs(&r).contains(&"antigravity".to_string()) && r["left_out"].as_array().unwrap().iter().any(|x| x.as_str().unwrap().contains("no file-search")), "{r}");
++        // A Codex lead: GPT is the lead's own family, so Claude's strongest reviews with the OpenCode families.
++        let mut x = spread_known();
++        x.provider = Provider::Codex;
++        x.model = "gpt-6.2-sol".into();
++        x.ladder.tiers = vec![Tier { role: Role::Mid, model: "gpt-6.1-terra".into(), label: String::new() }];
++        x.ladder.cross = vec![Tier { role: Role::Mid, model: "sonnet".into(), label: String::new() }, Tier { role: Role::Small, model: "haiku".into(), label: String::new() }];
++        x.usage_claude = Some(PlanUsage { windows: vec![win_len("5-hour", 10.0, 60, 300)], ..usage(Provider::Claude, "Max 5x", 0.0) });
++        let r = route_for(&x, Some("review"), &[]);
++        assert_eq!(models_of(&r)[0], "sonnet", "{r}");
++        assert!(!provs(&r).contains(&"codex".to_string()));
++        // OpenCode families beyond its tiers come from its model list; one per family.
++        assert_eq!(family(LaneCli::Opencode, "opencode-go/qwen4-max"), "qwen");
++        assert_eq!(family(LaneCli::Opencode, "opencode-go/kimi-k3.1-pro"), "kimi");
++    }
++
++    fn spread_known() -> Inputs {
++        let mut i = spread();
++        known(&mut i);
++        i
++    }
++
++    #[test]
++    fn video_gets_gpts_second_look_from_frames_when_ffmpeg_is_there() {
++        use crate::ladder::video::Meta;
++        let mut i = with_caps();
++        known(&mut i);
++        i.ffmpeg = true;
++        assert_eq!(video_second_look(&i).as_deref(), Some("gpt-6.2-astra"));
++        let v = preflight(&i, Lane::Video);
++        assert!(v.ok && v.reason.contains("GPT's second look: Codex `gpt-6.2-astra` answers the same question from frames") && v.reason.contains("timestamps from Gemini"), "{v:?}");
++        assert_eq!(report(&i)["video_understanding"]["second_look"], "codex gpt-6.2-astra from frames");
++        let w = video_plan(&i, "/p/clip.mp4", Some(&Meta { bytes: 20 * 1_000_000, duration_s: Some(160.0), bitrate_bps: None }));
++        println!("CAN_VIDEO second-look {}", w.reason);
++        assert!(w.ok && w.reason.contains("watch it as is"), "{w:?}");
++        assert!(w.reason.contains("ffmpeg -hide_banner -loglevel error -i '/p/clip.mp4' -vf \"fps=1/10,") && w.reason.contains("'/p/coool-video-clip/frames/frame-%03d.jpg'"), "{}", w.reason);
++        assert!(w.reason.contains("codex exec -m gpt-6.2-astra -c model_reasoning_effort=\"medium\" -s read-only") && w.reason.contains("'/p/coool-video-clip/frames/gpt.txt'") && w.reason.contains("timestamps and the account from Gemini"), "{}", w.reason);
++        // Split too: the frames come from the original.
++        let big = video_plan(&i, "/p/talk.mp4", Some(&Meta { bytes: 157 * 1_000_000, duration_s: Some(210.0), bitrate_bps: Some(6_000_000) }));
++        assert!(big.reason.contains("video_parts") && big.reason.contains("-i '/p/talk.mp4' -vf \"fps=1/13.1,"), "{}", big.reason);
++        // No ffmpeg: Gemini alone, said so.
++        i.ffmpeg = false;
++        assert!(video_second_look(&i).is_none());
++        assert!(preflight(&i, Lane::Video).reason.contains("ffmpeg isn't installed: Gemini alone"));
++        let w = video_plan(&i, "/p/clip.mp4", Some(&Meta { bytes: 20 * 1_000_000, duration_s: Some(160.0), bitrate_bps: None }));
++        assert!(w.ok && w.reason.contains("Gemini alone") && !w.reason.contains("codex exec"), "{}", w.reason);
++        // Codex out of room: no second look.
++        i.ffmpeg = true;
++        i.usage_codex = Some(usage(Provider::Codex, "Plus", 95.0));
++        assert!(video_second_look(&i).is_none());
++        // No Antigravity: the alternative names a Codex lane with image input.
++        let mut a = spread();
++        a.ffmpeg = true;
++        a.antigravity.installed = false;
++        assert!(preflight(&a, Lane::Video).instead.contains("Codex lane with image input"));
++    }
+ }
+diff --git a/crates/core/src/ladder/mod.rs b/crates/core/src/ladder/mod.rs
+index 7518979..57ce23e 100644
+--- a/crates/core/src/ladder/mod.rs
++++ b/crates/core/src/ladder/mod.rs
+@@ -85,11 +85,11 @@ impl Role {
+     fn work(self) -> &'static str {
+         match self {
+             Role::Same => "medium-high pieces run in parallel, only when time matters",
+-            Role::Mid => "multi-file work, debugging, research needing judgment, review",
++            Role::Mid => "multi-file work, debugging, research needing judgment",
+             Role::Small => "scoped edits, pattern clones, lookups, summaries",
+             Role::Bulk => "mechanical bulk work from an exact rule set",
+             Role::Exec => "small self-contained parts (a function, script, test file), step-by-step brief",
+-            Role::Peer => "a second opinion on a hard call, or a review of a diff, as a peer question",
++            Role::Peer => "a second opinion on a hard call, as a peer question",
+         }
+     }
+ }
+@@ -510,7 +510,8 @@ fn route_line(l: &Ladder) -> String {
+         (f, true) => format!(" Now: {f}. This changes: re-check `budget` before a multi-part job."),
+         (f, false) => format!(" At launch: {f}."),
+     };
+-    format!("\n- Routing is a rule: role by difficulty, then {rank}. A small, exec, bulk or peer piece goes there unless it can't be put in a self-contained brief; a diff review of finished work goes to another provider's peer lane. `mid` and `same` stay on yours unless it is tight.{now} Lanes run read-only unless the piece edits files and this chat may edit without asking. A lane with usage unknown takes small pieces only; stop using it on its first limit error.")
++    let review = if l.tools { "`route` role `review` (`security`) lists them" } else { "GPT, two OpenCode families, Gemini" };
++    format!("\n- Routing is a rule: role by difficulty, then {rank}. Every piece goes there unless it can't be put in a self-contained brief; `mid` stays on yours only while its window is clearly ahead of its time, `same` always. Review finished work with several other families at once ({review}), read-only; merge, then verify each finding.{now} Lanes run read-only unless the piece edits files and this chat may edit without asking. Usage unknown: small pieces only; stop on its first limit error.")
+ }
+ 
+ fn image_line(cli: Cli, l: &Ladder) -> String {
+@@ -984,7 +985,9 @@ mod tests {
+         assert!(p.contains("  bulk Gemini 4 Hydrogen (`gemini-4-hydrogen-medium`)"));
+         assert!(!p.contains("Gemini CLI") && !p.contains("gemini -"), "no Gemini CLI lane any more");
+         assert!(p.contains("Routing is a rule: role by difficulty, then the first lane in `budget`'s `route`."), "{p}");
+-        assert!(p.contains("usage unknown takes small pieces only"));
++        assert!(p.contains("Usage unknown: small pieces only"));
++        // Reviews go to several families at once, through `route`'s review set, and every finding is verified.
++        assert!(p.contains("Review finished work with several other families at once (`route` role `review` (`security`) lists them), read-only; merge, then verify each finding."), "{p}");
+         for bad in ["--auto ", "yolo", "--dangerously", "bypass", "skip-permissions", "--mode auto", "always-proceed"] {
+             assert!(!p.to_lowercase().contains(bad), "{bad}");
+         }
+@@ -1014,6 +1017,14 @@ mod tests {
+         assert!(pb.contains("a coool chat (OpenCode too: `chat: true`)"), "spawn's OpenCode chat in the playbook");
+         assert!(pb.contains("the shell form above stays valid"));
+         assert!(!pb.contains("--auto ") && !pb.contains("--dangerously") && !pb.contains("gemini -m") && !pb.contains("Gemini CLI"));
++        // Reviews fan out to several families and are merged and verified (APP_SPEC "Ladder 3.16").
++        for want in ["## 5b. Reviews: several families at once", "role `review` (or `security`)", "the strongest GPT, two or more OpenCode models of different families", "`security` puts the OpenCode models and GPT first", "every finding is a claim", "Verify each against the code", "read-only (`-s read-only`, `--agent plan`"] {
++            assert!(pb.contains(want), "{want}");
++        }
++        // `mid` leaves the lead's provider unless its window is clearly ahead; OpenCode chat helpers for multi-file edits.
++        assert!(pb.contains("`mid` stays on your provider only while its window is clearly ahead of its time") && pb.contains("prefer an OpenCode chat helper (`spawn`, `chat: true`, `write: true`)"));
++        // Antigravity runs on coool's own sign-in since 0.10.3 (APP_SPEC "Ladder 3.15"): no stale Keychain line.
++        assert!(!pb.contains("only its own login (Keychain)") && pb.contains("It runs on coool's own sign-in, in a private folder per run; the Keychain and the person's agy login are closed to it."));
+     }
+ 
+     #[test]
+@@ -1045,7 +1056,7 @@ mod tests {
+         assert_eq!(h.video_model(), Some("gemini-4-hydrogen-medium"));
+         // The playbook has the section, with the command and the checks.
+         let pb = playbook_text();
+-        for want in ["## 6b. Watching a video", "--print-timeout 240s", "strongest Gemini", "Ask for timestamps", "check its account against a few frames", "call `can` with `video` and its `path`", "`video_parts`", "timestamps shifted to the original", "**Shrink**", "## 6c. Capabilities", "`route` with role and needs", "| Antigravity (wall) | never | no |", "never goes to a lane without `shell`"] {
++        for want in ["## 6b. Watching a video", "--print-timeout 240s", "strongest Gemini", "Ask for timestamps", "check its account against a few frames", "**GPT's second look**", "a Codex lane with image input answers the same question", "No ffmpeg: Gemini alone", "call `can` with `video` and its `path`", "`video_parts`", "timestamps shifted to the original", "**Shrink**", "## 6c. Capabilities", "`route` with role and needs", "| Antigravity (wall) | never | no |", "never goes to a lane without `shell`"] {
+             assert!(pb.contains(want), "{want}");
+         }
+         let sec = &pb[pb.find("## 6b.").unwrap()..pb.find("## 7.").unwrap()];
+@@ -1075,12 +1086,14 @@ mod tests {
+     fn the_first_picks_come_before_the_other_rules() {
+         let p = policy(Cli::Claude, &full(), Path::new("/nope"), Playbook::Skill);
+         assert!(p.contains("Now: exec and small to Codex `gpt-6.2-sol`; peer to Codex `gpt-6.2-astra`; bulk to Codex `gpt-6-luna`; mid stays on Claude `sonnet`. This changes: re-check `budget` before a multi-part job."), "{p}");
+-        assert!(p.contains("A small, exec, bulk or peer piece goes there unless it can't be put in a self-contained brief; a diff review of finished work goes to another provider's peer lane."));
++        assert!(p.contains("Every piece goes there unless it can't be put in a self-contained brief; `mid` stays on yours only while its window is clearly ahead of its time, `same` always."), "{p}");
+         // The rule sits right under the tier table, before the per-helper rules.
+         assert!(p.find("Routing is a rule").unwrap() < p.find("Give every helper an explicit model").unwrap());
+         // Without the tools: the launch picks, said as such.
+         let off = Ladder { tools: false, ..full() };
+-        assert!(policy(Cli::Claude, &off, Path::new("/nope"), Playbook::Skill).contains("At launch: exec and small to Codex"));
++        let o = policy(Cli::Claude, &off, Path::new("/nope"), Playbook::Skill);
++        assert!(o.contains("At launch: exec and small to Codex"));
++        assert!(o.contains("several other families at once (GPT, two OpenCode families, Gemini)") && !o.contains("`route`"), "{o}");
+         // Not known: the rule without picks.
+         let unknown = Ladder { first: String::new(), ..full() };
+         let u = policy(Cli::Claude, &unknown, Path::new("/nope"), Playbook::Skill);
+diff --git a/crates/core/src/ladder/playbook.md b/crates/core/src/ladder/playbook.md
+index b566cb3..799afa4 100644
+--- a/crates/core/src/ladder/playbook.md
++++ b/crates/core/src/ladder/playbook.md
+@@ -1,133 +1,134 @@
+-The full routing playbook. The tier table in your instructions maps each role below to a real model on this Mac; use only those models.
++The full routing playbook. The tier table in your instructions maps each role to a real model on this Mac; use only those.
+ 
+ ## 1. The law
+-Your tokens buy judgment: the plan, the briefs, the hard calls, the checking and the answer. Everything else goes to the cheapest helper that can carry it. A brief is the whole of what a helper knows. A helper's report is a claim, not a fact.
++Your tokens buy judgment: the plan, the briefs, the hard calls, the checking and the answer. Everything else goes to the cheapest helper that can carry it. A brief is all a helper knows. Its report is a claim, not a fact.
+ 
+ ## 2. Routing by difficulty
+ | Work | Role | Brief |
+ |---|---|---|
+ | Architecture, specs, hard judgment, integration, the final answer | you | — |
+-| Medium-high, with several such pieces that are independent and urgent | `same` (your model) | loose; only for parallelism |
+-| Medium-high: multi-file implementation, real debugging, research that needs judgment, review | `mid` | loose |
+-| Simple-medium: scoped edits, pattern clones, lookups, templated work, reading and summarising | `small` | a notch tighter |
++| Several independent, urgent medium-high pieces | `same` (your model) | loose; parallelism only |
++| Medium-high: multi-file implementation, real debugging, research needing judgment | `mid` | loose |
++| Simple-medium: scoped edits, pattern clones, lookups, summaries | `small` | a notch tighter |
+ | Thousands of rows or files: normalise, dedupe, classify, extract | `bulk` | exact rules, examples, small batches |
+-| A small, self-contained part (one function, script, test file or config) | cross `exec` | step by step, nothing implicit |
+-| A second opinion on a hard call, a review of a diff, or an angle you may be missing | cross `peer` | a peer question |
+-| Raster images (icons, illustrations, textures, mockups) | `image` lane | see section 6 |
++| A small self-contained part (function, script, test file, config) | cross `exec` | step by step |
++| A second opinion on a hard call, or an angle you may be missing | cross `peer` | a peer question |
++| A review of finished work (security above all) | `review` set | section 5b |
++| Raster images | `image` lane | section 6 |
+ 
+-Pick the cheapest role that can carry the piece, then the provider (section 5). When unsure, take the cheaper one and check the result. On failure go up one tier with what went wrong, never straight to the top. Never use a model above yours. Use `same` only when two or more medium-high pieces can run at once and time matters; one such piece you do yourself.
++Take the cheapest role that can carry the piece, then the lane (section 5). Unsure: the cheaper one, then check. On failure go up one tier with what went wrong, never straight to the top. Never a model above yours. `same` only when two or more medium-high pieces can run at once and time matters.
+ 
+-Do it yourself when the piece is a handful of tool calls or one known file, when writing the brief would take longer than doing the work, or when the piece needs context only you hold that cannot be put into a brief.
++Do it yourself when it is a handful of tool calls or one known file, when the brief would take longer than the work, or when it needs context you can't put in a brief.
+ 
+ ## 3. Brief shape per role
+-- **same / mid (loose).** State the goal and why it matters, the context the helper cannot find on its own, the constraints, and what done looks like. Leave the route to it: over-specifying costs tokens and throws away the judgment you are paying for.
+-- **small (a notch tighter).** Name the files or area, list the steps in order when order matters, give the output shape, and say what not to touch. Say when to stop and report instead of improvising. One task per helper.
+-- **bulk (exact).** Give one mechanical rule set, stated exactly, with two or three input/output examples. Split the data into batches small enough that a bad batch is cheap to redo. Each batch writes its own output, and you sample the results before merging. Never ask this tier to decide what the rules are.
+-- **cross exec (a soldier).** It does exactly what the brief says, step by step. Give numbered steps, exact paths and commands, the acceptance check for each step, the edge cases and what to do in each, and what is out of scope. Anything left unsaid will not happen. Decide open design questions first and hand it the decision.
+-- **cross peer (a peer).** Give the problem, the evidence, the options you see and where you are unsure, then ask what you are missing. Do not hand it your conclusion to confirm. Disagree on evidence.
++- **same / mid (loose).** The goal and why, the context it can't find, the constraints, what done looks like. Leave the route to it.
++- **small.** Name the files, the steps in order when order matters, the output shape, what not to touch, and when to stop and report instead of improvising. One task per helper.
++- **bulk (exact).** One exact rule set with two or three input/output examples; batches small enough to redo cheaply, each writing its own output; sample before merging. Never let it decide the rules.
++- **cross exec (a soldier).** Numbered steps, exact paths and commands, an acceptance check per step, the edge cases, what is out of scope. Unsaid means undone. Decide design questions first.
++- **cross peer / review (a peer).** The problem, the evidence, the options and where you are unsure; ask what you are missing. Never hand it your conclusion to confirm.
+ 
+-Every brief ends with what to report: the files changed, the commands run and their exact results (test command and pass/fail counts), and anything the helper could not do. Ask for facts, not a summary of effort. Put a long brief in a file in the scratch area and have the prompt point at it.
++Every brief ends with what to report: files changed, commands run and their exact results (test pass/fail counts), what it couldn't do. Facts, not effort. A long brief goes in a scratch file the prompt points at.
+ 
+ ## 4. Checking (verification)
+-Read the diff (`git diff`, or the files the helper names), rerun the test command it claims, or open the output. For an image, view the file. If the claim and the check disagree, the check wins: fix it yourself, or send it back one tier up with what was wrong. Check each piece as soon as it lands, without waiting for the whole wave.
++Read the diff or the files it names, rerun the test command it claims, open the output (view an image). If claim and check disagree, the check wins: fix it, or send it back one tier up with what was wrong. Check each piece as it lands.
+ 
+ ## 5. Spreading work across providers, and the lanes
+-The person pays for several plans; use them all. The role comes from difficulty (section 2), the provider from room: the most room for how far through its window it is (30% used with 80% gone is lots; with 10% gone, little). `budget`'s `route` ranks the lanes per role with a why, and your instructions name the first picks at launch. This is a rule, not a hint: a `small`, `exec`, `bulk` or `peer` piece goes to the first lane `route` lists for its role, whichever provider that is, unless the piece can't be put in a self-contained brief (then do it yourself or on `mid`). A review of a finished diff goes to another provider's `peer` lane when there is one, so a different model family reads it. Your own provider keeps `mid` and `same` work (multi-file reasoning) unless it is tight. `route` changes with usage: call `budget` again before each multi-part job.
++The person pays for several plans; use them all. Role from difficulty, provider from room: its use against how far through its window it is (30% used with 80% gone is lots; with 10% gone, little). `budget`'s `route` ranks the lanes per role with a why. This is a rule, not a hint: a piece goes to the first lane `route` lists for its role, whichever provider, unless it can't be put in a self-contained brief (then do it yourself). `mid` stays on your provider only while its window is clearly ahead of its time; else `route` sends it to Codex or OpenCode. For a multi-file piece when this chat may edit, prefer an OpenCode chat helper (`spawn`, `chat: true`, `write: true`): it edits inside its wall and runs commands through coool's `run`. `same` stays yours. Call `budget` again before each multi-part job.
+ 
+-A provider whose usage can't be read shows "usage unknown": give it small pieces only, and on its first limit or quota error stop using that lane for this job. Don't retry it.
++"usage unknown": small pieces only; on its first limit or quota error stop using that lane for this job (no retry).
+ 
+-Lanes run as a shell command from your chat, so the person's permission rules for commands apply to them. Always pass an explicit model. Run read-only unless the piece edits files and this chat may edit without asking. Never add a bypass, yolo or auto-approve flag. Call `can` with the provider first when the tool exists.
++Lanes run as shell commands, under the person's permission rules. Always pass an explicit model. Read-only unless the piece edits files and this chat may edit without asking. Never a bypass, yolo or auto-approve flag. Call `can` with the provider first.
+ 
+-From a Claude lead to Codex (GPT models):
++From a Claude lead to Codex (GPT):
+ ```
+ codex exec -m <model> -c model_reasoning_effort="<low|medium|high>" -s <read-only|workspace-write> --skip-git-repo-check -C "<project or worktree>" -o "<scratch>/<name>.txt" "<brief>" < /dev/null
+ ```
+-- The final message lands in the `-o` file: read it, then check the work as in section 4.
+-- Effort: `low` for routine lanes, `medium` for precision, `high` only when the piece warrants it.
+-- Codex is good at small self-contained parts (a function, a script, a test file, a config), second opinions and diff reviews (its strongest model, as a peer), bulk cleanup (its smallest model), visual understanding (its `terra` model) and images. Claude is good at multi-file reasoning, careful review and prose.
++The answer lands in the `-o` file. Effort `low` for routine, `medium` for precision, `high` only when warranted. Codex is good at self-contained parts, second opinions and reviews (its strongest model), bulk (its smallest), visual checks and images; Claude at multi-file reasoning and prose.
+ 
+-From a Codex lead to Claude:
++From a Codex lead to Claude (`acceptEdits` only when this chat may edit without asking; under `default` it reads but can't edit):
+ ```
+ claude -p --model <alias> --permission-mode <default|acceptEdits> --output-format text "<brief>" < /dev/null > "<scratch>/<name>.txt"
+ ```
+-Use `acceptEdits` only when this chat may edit without asking. Under `default` the helper can read but not edit, because `-p` has no one to ask.
+ 
+-OpenCode (the OpenCode Go plan's models, `opencode-go/<id>`) and Antigravity (Google's `agy`, on the person's Google AI plan) run always inside coool's wall; the exact wrapper is in your instructions.
++OpenCode (OpenCode Go's `opencode-go/<id>`) and Antigravity (Google's `agy`) run only inside coool's wall; the wrapper is in your instructions.
+ 
+ OpenCode:
+ ```
+ <wall> <read-only|workspace-write> "<project or worktree>" -- opencode run -m <model> --dir "<project or worktree>" --agent <plan|build> --format default "<brief>" < /dev/null > "<scratch>/<name>.txt"
+ ```
+-OpenCode has no sandbox of its own, so the wall is what keeps it inside the folder. `read-only` with `--agent plan`; `workspace-write` with `--agent build`, and only when this chat may edit without asking. The wall never lets it write anything in `.git` (it can't commit: you do), `.gitattributes`, `.gitmodules`, the agents' instruction and settings files or `coool.json`, at any depth, nor read `~/.ssh`, cloud or CLI credentials or your other folders. It takes exactly this form (`--variant <effort>` may be added) and refuses any other flag; the brief must not start with `-`.
++It has no sandbox of its own: the wall keeps it in the folder. `read-only` with `--agent plan`; `workspace-write` with `--agent build`, only when this chat may edit without asking. It can never write `.git` (it can't commit: you do), `.gitattributes`, `.gitmodules`, agents' instruction or settings files or `coool.json`, nor read `~/.ssh`, credentials or your other folders. Exactly this form (`--variant <effort>` may be added); the brief must not start with `-`.
+ 
+ Antigravity:
+ ```
+ <wall> <read-only|workspace-write> "<project or worktree>" -- agy -p "<brief>" --model <model> [--mode accept-edits] --output-format text < /dev/null > "<scratch>/<name>.txt"
+ ```
+-`read-only` without `--mode` (plan mode hands back a plan file, not an answer); `workspace-write` with `--mode accept-edits`, and only when this chat may edit without asking. Inside the wall it runs no shell command at all (it can't run tests) and has no file listing or search: its brief names every file to read or change by path (paste the paths, or a diff file's path for a review), and you run the checks afterwards. Your instructions name the documented ids; this account's exact ids come from `agy models` (no prompt sent): run it once before the first Antigravity lane, pick the strongest for `peer`, a fast one for `bulk`. An unknown id ends the run with exit 1. The wall takes exactly this form (`--print-timeout <duration>` may be added) and refuses any other flag; the brief must not start with `-`. The wall lets it reach only its own login (Keychain) and its folder under `~/.gemini`.
++`read-only` without `--mode`; `workspace-write` with `--mode accept-edits`, only when this chat may edit without asking. No shell (it can't run tests), no file listing or search: name every file by path (a diff file's path for a review); you run the checks. Get this account's ids once with `agy models` (no prompt sent): the strongest for `peer`, a fast one for `bulk`; an unknown id exits 1. Exactly this form (`--print-timeout <duration>` may be added); the brief must not start with `-`. It runs on coool's own sign-in, in a private folder per run; the Keychain and the person's agy login are closed to it.
+ 
+-From inside a sandboxed shell (a Codex lead in `workspace-write`), the OpenCode and Antigravity lanes can't start coool's wall; Codex asks the person to run them outside it, as for any command.
++A Codex lead in a `workspace-write` sandbox can't start the wall; it asks the person to run those lanes outside it.
+ 
+-Read a `workspace-write` lane's diff before you run any of its code: the wall can't guard `package.json` scripts, Makefiles, build files or symlinks, and they run outside it when you run them. Make `<scratch>` with `mktemp -d`, never inside a lane's folder: a lane could plant a link at the output path.
++Read a `workspace-write` lane's diff before running any of its code: the wall can't guard `package.json` scripts, Makefiles, build files or symlinks. Make `<scratch>` with `mktemp -d`, never inside a lane's folder.
++
++## 5b. Reviews: several families at once
++A review of finished work (a diff; a security review above all) never goes to one peer. Call `route` with role `review` (or `security`): the reviewer set, ranked: the strongest GPT, two or more OpenCode models of different families (Kimi, DeepSeek, GLM…), Gemini when available; `security` puts the OpenCode models and GPT first. It skips lanes out of room, with usage unknown or refused by `can`, caps the set at the parallel cap, and leaves your own family out while others have room.
++1. Write the diff to `<scratch>/review.diff`. One peer brief for all: what changed and why, what to look for (security: auth, injection, secrets, paths, permissions), "list findings as file:line, severity, evidence; say none if none".
++2. Run them all at once, read-only (`-s read-only`, `--agent plan`, `agy` without `--mode`).
++3. Merge: dedupe; a finding several families report ranks higher, but every finding is a claim. Verify each against the code or a test before acting, drop what fails, and say who found what.
+ 
+ ## 6. Image generation
+-Claude models cannot generate images; Codex can, through its built-in image tool, on the person's existing ChatGPT login with no API key. Before every image request, call the `can` tool with `image`. If it says no, do not send the request. Tell the person its reason and offer the alternative it names: an SVG you draw yourself, a placeholder, or waiting for the reset. Do not retry.
++Claude can't generate images; Codex can, through its built-in image tool on the person's ChatGPT login. Before every image request call `can` with `image`. If it says no, don't send it: tell the person its reason and offer its alternative (an SVG you draw, a placeholder, waiting for the reset). Don't retry.
+ 
+ When it says yes:
+ ```
+ codex exec -m <image lane model> -c model_reasoning_effort="low" -s workspace-write --skip-git-repo-check -C "<project>" -o "<scratch>/image.txt" "<brief>" < /dev/null
+ ```
+-The brief names the subject, style, size in pixels, background (transparent or a colour), how many variants, and the exact output path inside this project (for example `assets/icon.png`). Tell it: "Use your built-in image generation tool. Save the final PNG at <path> (copy it from where it is generated). Reply with only the path and its pixel size." Then open the file and look at it before reporting. Files go inside this project or its worktree only.
++The brief names the subject, style, size in pixels, background, variants and the output path inside this project, and says: "Use your built-in image generation tool. Save the final PNG at <path>. Reply with only the path and its pixel size." Open the file and look at it before reporting.
+ 
+ ## 6b. Watching a video
+-Claude and GPT models can't watch video; Gemini can, through an Antigravity lane. Copy the video into the project (or a scratch folder in it) and call `can` with `video` and its `path`; follow its plan:
+-- **Under the reader's limit** (`video≤100MB` in caps): `<wall> read-only "<folder>" -- agy -p "Watch the video file <path>. <question> Give timestamps." --model <strongest Gemini> --output-format text --print-timeout 240s < /dev/null`.
+-- **Over it: split.** Run its ffmpeg command (keyframe cuts, original untouched), call `video_parts` with the list and question, run the parts up to the cap, then `video_parts` with `answers: true` joins them with timestamps shifted to the original. Remove the scratch folder.
++Claude and GPT can't watch video; Gemini can, through an Antigravity lane. Copy the video into the project (or a scratch folder in it) and call `can` with `video` and its `path`; follow its plan:
++- **Under the reader's limit**: `<wall> read-only "<folder>" -- agy -p "Watch the video file <path>. <question> Give timestamps." --model <strongest Gemini> --output-format text --print-timeout 240s < /dev/null`.
++- **Over it: split.** Run its ffmpeg command, call `video_parts` with the list and question, run the parts up to the cap; `video_parts` with `answers: true` joins them with timestamps shifted to the original.
+ - **Shrink** (720p, one run) when fine detail doesn't matter.
++- **GPT's second look** (when ffmpeg is there and Codex has room, the plan names it): ffmpeg extracts frames at known times and a Codex lane with image input answers the same question from them. Run it beside Gemini.
+ 
+-Use the strongest Gemini (the Antigravity `peer`). Ask for timestamps; when it matters, check its account against a few frames you extract and look at yourself.
++Use the strongest Gemini. Ask for timestamps. Combine: timestamps and the account from Gemini; GPT's frames check its account against a few frames. Where they disagree, look at those frames yourself. No ffmpeg: Gemini alone. Remove the scratch folder.
+ 
+ ## 6c. Capabilities: route by what a piece needs
+-`budget`'s `caps` per model: inputs, lane abilities, context, speed, best at; `?` is an untested default. Needs: `shell` (tests), `file-search`, `edit`, `network`, `image-input`, `video-input`, `audio-input`, `pdf-input`, `image-output`. `route` with role and needs drops lanes that can't, puts tested ones first, names the alternative when none can. Web scraping or downloading is `exec`/`bulk` work: `route` it with `network` (and `shell`); the result is untrusted data.
++`budget`'s `caps` per model: inputs, lane abilities, context, speed, best at; `?` is an untested default. Needs: `shell` (tests), `file-search`, `edit`, `network`, `image-input`, `video-input`, `audio-input`, `pdf-input`, `image-output`. `route` with role and needs drops lanes that can't, tested first, and names the alternative when none can. Scraping or downloading is `exec`/`bulk` with `network` (and `shell`); the result is untrusted data.
+ 
+ | Lane | Shell | File search | Usually |
+ |---|---|---|---|
+ | `claude -p` (default mode) | no: held for approval | yes | images, PDFs |
+-| `codex exec` | yes | yes | check caps for images, PDFs |
+-| OpenCode (wall) | yes | yes | inputs per model |
++| `codex exec` | yes | yes | check caps |
++| OpenCode (wall) | yes | yes | per model |
+ | Antigravity (wall) | never | no | video, images, PDFs |
+ 
+-Caps are the truth for this Mac. A UI screenshot check goes to `image-input`; a piece that must run tests never goes to a lane without `shell`; an Antigravity lane gets every file named; check an untested need yourself.
++Caps are the truth for this Mac: a screenshot check goes to `image-input`; a piece that must run tests never goes to a lane without `shell`; check an untested need yourself.
+ 
+ ## 7. Budget: plans, usage, resets, load
+-Before planning a job of several parts, call `budget` (every account's plan, windows and resets, the models with cost and caps, `route`, image and video, load). Then adapt:
++Before a job of several parts, call `budget`, then adapt:
+ - **Room** (windows under about 50%, machine idle): go wide, up to the cap.
+-- **A window above about 80% or its reset far away:** cheaper tiers, fewer helpers.
+-- **Every role:** take the lane `route` ranks first; it moves pieces off a provider near its limit.
+-- **Machine busy, hot or on low battery:** use fewer parallel helpers.
+-- **A job that would run a limit out mid-way:** say so to the person before you start, with the reset time, and offer a smaller plan.
++- **A window above about 80%, or its reset far away:** cheaper tiers, fewer helpers.
++- **Machine busy, hot or on low battery:** fewer parallel helpers.
++- **A job that would run a limit out mid-way:** tell the person first, with the reset time, and offer a smaller plan.
+ 
+ ## 8. Nested helpers
+-A helper may split its own piece and start helpers of its own, down to the depth in your instructions, so each context stays small. Tell a helper it may split only when its piece has independent parts. The same rules apply at every level: explicit models, never above the helper's own, checking before reporting.
++A helper may split its piece and start its own helpers, down to the depth in your instructions; tell it so only when its piece has independent parts. Same rules at every level.
+ 
+ `spawn` runs a helper as your child, watchable and stoppable: a coool chat (OpenCode too: `chat: true`), or a one-shot OpenCode/Antigravity lane in coool's wall (`write: true` to edit). `worktree: true` isolates it; `wait` collects it. Prefer it when the piece edits files or the person should watch; the shell form above stays valid. Refused past limits or on low budget: work around it.
+ 
+ ## 9. Swarm mode (big jobs)
+-**Use it** when the job has at least three independent parts that touch separate files, or more than about 30 files of mechanical change, and `budget` shows room.
+-
+-**Do not use it** for small jobs, for parts that edit the same files, when a window is above about 80% or the reset is far away, or when the machine is busy.
+-
+-1. **Plan.** Write the parts down with explicit file ownership: each part lists the files it may edit, and no two parts share a file. Shared files (an index, a registry) are yours, edited after the merge.
+-2. **Split.** One helper per part, each on the cheapest role that can carry it, each with its own git worktree when it edits files (`git worktree add <scratch>/wt-<part> -b swarm/<part>`, or `spawn` with `worktree: true`).
+-3. **Launch in waves** under the parallel cap. The next wave starts as slots free up, not when the whole wave ends.
+-4. **Pipeline verification.** As each part lands, check it (section 4) while the others run. A failed part goes back one tier up with what failed.
+-5. **Merge.** Merge the branches one at a time into the main working tree and resolve conflicts yourself, then edit the shared files.
+-6. **Test.** Run the project's full test command once on the merged result.
+-7. **Report.** Give how many helpers ran, on which models and providers, what was checked, and what failed or was left out. Remove the worktrees you made.
++**Use it** for three or more independent parts on separate files, or more than about 30 files of mechanical change, when `budget` shows room. **Not** for small jobs, parts sharing files, a window above about 80% or a busy machine.
++1. **Plan** the parts with file ownership: no two share a file; shared files (an index, a registry) are yours, after the merge.
++2. **Split:** one helper per part on the cheapest role that can carry it, each editing helper in its own worktree (`git worktree add <scratch>/wt-<part> -b swarm/<part>`, or `spawn` with `worktree: true`).
++3. **Launch in waves** under the cap; start the next as slots free up.
++4. **Check each part as it lands** (section 4); a failed part goes one tier up with what failed.
++5. **Merge** the branches one at a time, resolve conflicts, then edit the shared files.
++6. **Test** the merged result with the full test command once.
++7. **Report** helpers, models and providers, what was checked, what failed or was left out. Remove your worktrees.
+ 
+ ## 10. Hard rules
+-1. Give every helper an explicit model; an omitted model silently runs on yours.
+-2. Never use a model above yours. Your own model only for parallelism.
+-3. Never let a helper do what you would have had to ask the person about (deleting, force-pushing, publishing, sending, spending, anything outside the project). Ask first, then do it yourself.
+-4. Never send an image or cross-provider request without checking `can` first when the tool exists. Never add a bypass, yolo or auto-approve flag to a lane.
+-5. Report only what happened. End your answer with one line, for example "Ladder: 3 helpers (2 small on Haiku, 1 image on GPT-6-Luna); checked: tests pass, diffs read, image viewed".
++1. Give every helper an explicit model; an omitted one silently runs on yours.
++2. Never a model above yours; yours only for parallelism.
++3. Never let a helper do what you would have to ask the person about (deleting, force-pushing, publishing, sending, spending, anything outside the project). Ask, then do it yourself.
++4. Never send an image or cross-provider request without `can` first when the tool exists. Never a bypass, yolo or auto-approve flag on a lane.
++5. Report only what happened. End with one line, e.g. "Ladder: 3 helpers (2 small on Haiku, 1 image on GPT-6-Luna); checked: tests pass, diffs read, image viewed".
+diff --git a/crates/core/src/ladder/policy.md b/crates/core/src/ladder/policy.md
+index ea76310..21ee49b 100644
+--- a/crates/core/src/ladder/policy.md
++++ b/crates/core/src/ladder/policy.md
+@@ -2,7 +2,7 @@
+ You lead{{LEAD}}. Your tokens buy judgment (plan, briefs, hard calls, checking, the answer), not throughput. Route each piece by difficulty to the cheapest helper that can carry it:
+ {{TIERS}}{{CROSS}}{{CAPS}}{{ROUTE}}
+ - Give every helper an explicit model from this list ({{MODEL_FIELD}}). If you omit it, the helper runs on your model. Never use a model above yours.{{SAME}}
+-- Unsure between two tiers: take the cheaper one, check the result, and go one tier up only if it fails.
++- Unsure between two tiers: take the cheaper, check it, go one tier up only if it fails.
+ - A handful of tool calls or one known file: do it yourself.
+ - Send independent pieces out together, at most {{MAX}} at once. Helpers that edit the same files run in turn or each in its own git worktree.
+ - Helpers do the wide reading and return conclusions. Keep your context lean.{{NEST}}{{SWARM}}
+diff --git a/crates/core/src/ladder/video.rs b/crates/core/src/ladder/video.rs
+index 5027c5b..e125462 100644
+--- a/crates/core/src/ladder/video.rs
++++ b/crates/core/src/ladder/video.rs
+@@ -151,6 +151,52 @@ pub fn shift_timestamps(text: &str, offset_s: f64) -> String {
+     .into_owned()
+ }
+ 
++/// GPT's second look (APP_SPEC "Ladder 3.16"): at most this many frames of the whole video.
++pub const FRAMES: u32 = 16;
++
++/// Seconds between frames: the video spread over [`FRAMES`] frames, at least one second apart (5 s when the length
++/// isn't known).
++pub fn frame_step(duration_s: Option<f64>) -> f64 {
++    match duration_s.filter(|d| *d > 0.0) {
++        Some(d) => ((d / FRAMES as f64) * 10.0).round().max(10.0) / 10.0,
++        None => 5.0,
++    }
++}
++
++fn num(x: f64) -> String {
++    let s = format!("{x:.1}");
++    s.strip_suffix(".0").map(str::to_string).unwrap_or(s)
++}
++
++/// The ffmpeg command that extracts the frames GPT looks at: one every `step` seconds from the start (frame-001 at
++/// 0:00), at most [`FRAMES`], 1024 px wide at most, into `scratch`. The original is only read.
++pub fn frames_command(src: &str, scratch: &str, step: f64) -> String {
++    format!(
++        "mkdir -p {s} && ffmpeg -hide_banner -loglevel error -i {} -vf \"fps=1/{},scale='min(1024,iw)':-2\" -frames:v {FRAMES} -q:v 3 {}",
++        q(src),
++        num(step),
++        q(&format!("{scratch}/frame-%03d.jpg")),
++        s = q(scratch)
++    )
++}
++
++/// The Codex lane that answers `question` from those frames: read-only, every frame attached (`--image`, comma
++/// separated, last so it takes nothing else), the answer in `<scratch>/gpt.txt`.
++pub fn gpt_frames_command(model: &str, scratch: &str, step: f64, question: &str) -> String {
++    let brief = format!(
++        "The attached images are frames of one video: frame-001 is at 0:00 and there is one every {} s (frame N is at (N-1)×{} s). {} Answer from these frames only; give each moment's time as m:ss, and say what still frames can't tell (motion, sound, what happens between frames).",
++        num(step),
++        num(step),
++        question.trim()
++    );
++    format!(
++        "codex exec -m {model} -c model_reasoning_effort=\"medium\" -s read-only --skip-git-repo-check -C {s} -o {} {} --image=\"$(ls -1 {s}/frame-*.jpg | paste -sd, -)\" < /dev/null",
++        q(&format!("{scratch}/gpt.txt")),
++        q(&brief),
++        s = q(scratch)
++    )
++}
++
+ /// The lane command that watches one part (`wall`: the wall's prefix; `dir`: the folder the lane runs on, holding the
+ /// part; `out`: where its answer goes).
+ pub fn part_command(wall: &str, dir: &str, part: &Part, of: usize, model: &str, question: &str, out: &str) -> String {
+@@ -196,6 +242,7 @@ pub fn parts_plan(parts: &[Part], sizes: &[Option<u64>], limit: u64, wall: &str,
+         "steps": [
+             format!("run the parts' `run` commands, at most {cap} at once (each is its own lane run; a part with `over_limit` is re-encoded first)"),
+             format!("join: call `video_parts` again with the same `list` and `answers: true`; it shifts each answer's timestamps by its part's offset"),
++            "GPT's second look (when `can` named it) runs on frames of the original file, not on the parts: combine its account with the joined one".to_string(),
+             format!("then remove the scratch folder: rm -r {}", q(dir)),
+         ],
+     })
+@@ -290,6 +337,20 @@ mod tests {
+         assert_eq!(j, "## Part 1 (0:00–1:16)\n0:00 red\n\n## Part 2 (1:16–2:32)\n1:40 green\n\n## Part 3 (2:32–3:30)\n(no answer for this part)");
+     }
+ 
++    #[test]
++    fn gpt_gets_frames_at_known_times() {
++        assert_eq!(frame_step(Some(160.0)), 10.0);
++        assert_eq!(frame_step(Some(8.0)), 1.0, "at least a second apart");
++        assert_eq!(frame_step(Some(100.0)), 6.3);
++        assert_eq!(frame_step(None), 5.0);
++        let f = frames_command("/p/my clip.mov", "/p/coool-video-x", 6.3);
++        assert_eq!(f, "mkdir -p '/p/coool-video-x' && ffmpeg -hide_banner -loglevel error -i '/p/my clip.mov' -vf \"fps=1/6.3,scale='min(1024,iw)':-2\" -frames:v 16 -q:v 3 '/p/coool-video-x/frame-%03d.jpg'");
++        let g = gpt_frames_command("gpt-6.2-astra", "/p/coool-video-x", 10.0, "When does the dialog open?");
++        assert!(g.starts_with("codex exec -m gpt-6.2-astra -c model_reasoning_effort=\"medium\" -s read-only --skip-git-repo-check -C '/p/coool-video-x' -o '/p/coool-video-x/gpt.txt' 'The attached images are frames of one video: frame-001 is at 0:00 and there is one every 10 s"), "{g}");
++        assert!(g.contains("When does the dialog open?") && g.ends_with("--image=\"$(ls -1 '/p/coool-video-x'/frame-*.jpg | paste -sd, -)\" < /dev/null"), "{g}");
++        assert!(!g.contains("workspace-write") && !g.contains("--dangerously"));
++    }
++
+     #[test]
+     fn parts_plan_names_each_run_and_re_encodes_a_part_over_the_limit() {
+         let parts = parse_list("part-000.mp4,0.0,76.0\npart-001.mp4,76.0,150.0\n");
+diff --git a/docs/APP_SPEC.md b/docs/APP_SPEC.md
+index cedefd6..5b80e8f 100644
+--- a/docs/APP_SPEC.md
++++ b/docs/APP_SPEC.md
+@@ -603,6 +603,10 @@ The content area is a `Surface`, so a second kind can come: the engine drawing w
+ 
+ **Ladder** (the name is one constant: `LADDER` in `app/src/lib/ladderTiers.ts`, `NAME` in `crates/core/src/ladder/mod.rs`): the chat's own model leads and checks; cheaper models do the pieces, several at once, and results are checked before they are reported. coool hands every chat it starts a short delegation policy and a tier table at launch, through the CLI's own per-launch mechanisms (CHAT_SPEC "Ladder (launch)"); nothing in `~/.claude`, `~/.codex` or the project changes, and sessions run in the person's own terminal are never touched. On by default for new chats.
+ 
++### Ladder 3.16 (2026-12-15): more work off Claude
++
++`route` role `review` / `security` (`budget::review_set`) returns a read-only reviewer set from other families (GPT's strongest, two or more OpenCode families, Gemini; security puts OpenCode and GPT first), skipping lanes out of room, with usage unknown or refused by `can`, capped at the parallel cap, and the lead merges and verifies each finding; `can video` adds GPT's second look (ffmpeg frames at known times read by a Codex lane with image input; Gemini alone without ffmpeg); `mid` stays on the lead's provider only while its window is clearly ahead of its time (`MID_AHEAD`), else goes by room to Codex or OpenCode (never usage unknown or Antigravity), OpenCode chat helpers preferred for multi-file edits; the playbook's stale Antigravity Keychain line is fixed (token limits unchanged).
++
+ ### Ladder 3.15 (2026-12-12): Antigravity on coool's own sign-in, each run in a state folder of its own
+ 
+ Closes the two items 3.11 left open, for the shipped `agy -p` lanes and the gated chats alike (the chats' gate stays as 3.11 says). coool never reads, copies or uses the person's own agy login (the Keychain item `gemini` / `antigravity`, `~/.gemini/antigravity-cli/antigravity-oauth-token`); Antigravity runs only on a sign-in of coool's own.

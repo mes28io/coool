@@ -116,6 +116,22 @@ pub struct Inputs {
     pub reserve: f64,
     /// What each model and lane can do ([`super::caps`]): probed, listed by its CLI, or a default.
     pub caps: super::caps::Book,
+    /// Models a lane refused this session for where they are hosted ([`region_refused`]): left out of every route.
+    pub unavailable: Vec<(LaneCli, String)>,
+}
+
+/// An OpenCode Go model refused for its hosting region ("This OpenCode Go model is hosted outside Europe and the
+/// United States. Turn on 'Allow models hosted in China'…"), read from a lane's own output.
+pub fn region_refused(text: &str) -> bool {
+    let t = text.to_lowercase();
+    t.contains("hosted outside europe and the united states") || t.contains("allow models hosted in china")
+}
+
+impl Inputs {
+    /// Whether a model was refused for its region this session.
+    pub fn refused(&self, c: LaneCli, model: &str) -> bool {
+        self.unavailable.iter().any(|(x, m)| *x == c && super::caps::same_model(c, m, model))
+    }
 }
 
 impl Inputs {
@@ -683,6 +699,7 @@ fn all_lanes(i: &Inputs) -> Vec<(LaneCli, &Tier)> {
     for e in i.ladder.offered() {
         v.extend(e.tiers.iter().map(|t| (e.cli, t)));
     }
+    v.retain(|(c, t)| !i.refused(*c, &t.model));
     v
 }
 
@@ -718,7 +735,8 @@ pub fn route(i: &Inputs) -> Value {
         let keep_own = mid && own_keeps_mid(i);
         ok.sort_by(|a, b| {
             let pin = |x: &(LaneCli, &Tier, Room)| keep_own && x.0 == own;
-            pin(b).cmp(&pin(a)).then(b.2.score.total_cmp(&a.2.score))
+            // `mid`: a lane whose usage is known before one whose isn't (an unknown own window counts as 0).
+            pin(b).cmp(&pin(a)).then((mid && b.2.known).cmp(&(mid && a.2.known))).then(b.2.score.total_cmp(&a.2.score))
         });
         let mut why: Vec<String> = Vec::new();
         if mid && ok.iter().any(|x| x.0 == own) {
@@ -738,91 +756,107 @@ pub fn route(i: &Inputs) -> Value {
 
 // ---------- reviews by several families (APP_SPEC "Ladder 3.16") ----------
 
-/// A model's family, for telling reviewers apart: the CLI for Claude, Codex and Antigravity; for OpenCode the maker
-/// the id starts with (`opencode-go/kimi-k2.6` → `kimi`, `deepseek-v4-pro` → `deepseek`, `qwen4-max` → `qwen`).
+/// A model's family, for telling reviewers apart: `gpt` for Codex, `gemini` for Antigravity, `claude` for Claude; for
+/// OpenCode the maker the id starts with (`opencode-go/kimi-k2.6` → `kimi`, `deepseek-v4-pro` → `deepseek`,
+/// `qwen4-max` → `qwen`; an OpenCode-hosted `claude-*` or `gpt-*` is that family).
 pub fn family(c: LaneCli, model: &str) -> String {
     match c {
         LaneCli::Opencode => {
             let id = model.rsplit('/').next().unwrap_or(model).to_lowercase();
             let f: String = id.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
-            if f.is_empty() { id } else { f }
+            match f.as_str() {
+                "" => id,
+                "o" | "codex" => "gpt".into(),
+                _ => f,
+            }
         }
-        _ => c.word().to_string(),
+        LaneCli::Codex => "gpt".into(),
+        LaneCli::Antigravity => "gemini".into(),
+        LaneCli::Claude => "claude".into(),
     }
 }
 
 /// How a family is shown ("Kimi", "DeepSeek", "GLM", "GPT", "Gemini", "Claude").
-fn family_name(c: LaneCli, f: &str) -> String {
-    match (c, f) {
-        (LaneCli::Codex, _) => "GPT".into(),
-        (LaneCli::Antigravity, _) => "Gemini".into(),
-        (LaneCli::Claude, _) => "Claude".into(),
-        (_, "kimi") => "Kimi".into(),
-        (_, "deepseek") => "DeepSeek".into(),
-        (_, "glm") => "GLM".into(),
-        (_, "qwen") => "Qwen".into(),
-        (_, "minimax") => "MiniMax".into(),
-        (_, "mimo") => "MiMo".into(),
+fn family_name(f: &str) -> String {
+    match f {
+        "gpt" => "GPT".into(),
+        "gemini" => "Gemini".into(),
+        "claude" => "Claude".into(),
+        "kimi" => "Kimi".into(),
+        "deepseek" => "DeepSeek".into(),
+        "glm" => "GLM".into(),
+        "qwen" => "Qwen".into(),
+        "minimax" => "MiniMax".into(),
+        "mimo" => "MiMo".into(),
         _ => f.to_string(),
     }
 }
 
-/// The read-only form of each lane for a reviewer.
+/// The read-only form of each lane for a reviewer. A Claude reviewer runs in plan mode with the edit tools
+/// disallowed: `default` would honour the project's own Edit/Write grants.
 fn read_only_form(c: LaneCli) -> &'static str {
     match c {
         LaneCli::Codex => "codex exec -s read-only",
-        LaneCli::Claude => "claude -p --permission-mode default (it can't edit)",
+        LaneCli::Claude => "claude -p --permission-mode plan --disallowedTools Edit,Write,NotebookEdit",
         LaneCli::Opencode => "the wall's read-only with --agent plan",
         LaneCli::Antigravity => "the wall's read-only, no --mode; name the diff file's path",
     }
 }
 
 /// The strongest lane of a CLI for reviewing: its `peer`, else its strongest tier by rank, else its first.
-fn strongest<'a>(tiers: &'a [Tier], p: Option<Provider>) -> Option<&'a Tier> {
-    tiers.iter().find(|t| t.role == Role::Peer).or_else(|| p.and_then(|p| tiers.iter().filter(|t| rank(p, &t.model).is_some()).max_by_key(|t| rank(p, &t.model)))).or(tiers.first())
+fn strongest<'a>(tiers: &[&'a Tier], p: Option<Provider>) -> Option<&'a Tier> {
+    tiers.iter().copied().find(|t| t.role == Role::Peer).or_else(|| p.and_then(|p| tiers.iter().copied().filter(|t| rank(p, &t.model).is_some()).max_by_key(|t| rank(p, &t.model)))).or(tiers.first().copied())
 }
 
 /// The merge step every review set comes with.
-pub const REVIEW_MERGE: &str = "Send every lane listed the same peer brief at once, read-only, with the diff in a file (`<scratch>/review.diff`) and findings asked as file:line, severity, evidence. Then merge: dedupe, rank a finding several families report higher, and treat each as a claim: verify it against the code or a test before acting, drop what fails, and say which reviewers found what";
+pub const REVIEW_MERGE: &str = "Send every lane listed the same peer brief at once, read-only, with the diff in a file (`<scratch>/review.diff`) and findings asked as file:line, severity, evidence. A lane refused for its region (\"hosted outside Europe and the United States\") is unavailable: use the next family and tell the person once. Then merge: dedupe, rank a finding several families report higher, and treat each as a claim: verify it against the code or a test before acting, drop what fails, and say which reviewers found what";
 
 /// `route` with role `review` (or `security`): the set of reviewer lanes from different model families, ranked, to run
 /// at once on a finished diff, read-only. Review: the other lead provider's strongest (GPT from a Claude lead), two
-/// OpenCode models of different families, then Gemini. Security: the OpenCode families first (every one there is),
-/// then GPT, then Gemini. A lane out of room, with usage unknown, refused by `can` or missing a need is left out (with
-/// why); the set is capped at the parallel cap. The lead's own family reviews only when no other family can.
+/// OpenCode models of different families, then Gemini. Security: the OpenCode families first (every one in its
+/// tiers), then the other lead provider, then Gemini. One lane per family, never the lead's own family while another
+/// can; only the chat's own tiers (so never above what the lead may use). A lane out of room, with usage unknown,
+/// refused by `can`, refused for its region this session or missing a need is left out (with why); the set is capped
+/// at the free helper slots (the parallel cap minus the helpers running).
 pub fn review_set(i: &Inputs, security: bool, needs: &[Need]) -> Value {
     let own = LaneCli::of(i.provider);
+    let own_family = family(own, "");
     let other = super::cross(i.provider);
-    let mut cands: Vec<(LaneCli, String)> = Vec::new();
-    let gpt = other.and_then(|p| strongest(&i.ladder.cross, Some(p)).map(|t| (LaneCli::of(p), t.model.clone())));
-    // OpenCode: one model per family, its tiers first (strongest role first), then any other model its list offers.
+    fn live<'a>(i: &Inputs, c: LaneCli, ts: &'a [Tier]) -> Vec<&'a Tier> {
+        ts.iter().filter(|t| t.role != Role::Same && !i.refused(c, &t.model)).collect()
+    }
+    let gpt = other.and_then(|p| strongest(&live(i, LaneCli::of(p), &i.ladder.cross), Some(p)).map(|t| (LaneCli::of(p), t.model.clone())));
+    // OpenCode: its tiers, strongest role first (each family once, below).
     let mut oc: Vec<(LaneCli, String)> = Vec::new();
     if let Some(e) = i.ladder.offered().find(|e| e.cli == LaneCli::Opencode) {
-        let mut ts: Vec<&Tier> = e.tiers.iter().collect();
-        ts.sort_by_key(|t| [Role::Peer, Role::Mid, Role::Exec, Role::Small, Role::Bulk, Role::Same].iter().position(|r| *r == t.role));
-        let listed = i.caps.models.iter().filter(|m| m.cli == LaneCli::Opencode && m.model.starts_with("opencode-go/") && !["contributor", "flash", "free"].iter().any(|w| m.model.to_lowercase().contains(w))).map(|m| m.model.clone());
-        for m in ts.iter().map(|t| t.model.clone()).chain(listed) {
-            if !oc.iter().any(|(_, x)| family(LaneCli::Opencode, x) == family(LaneCli::Opencode, &m)) {
-                oc.push((LaneCli::Opencode, m));
-            }
-        }
+        let mut ts = live(i, LaneCli::Opencode, &e.tiers);
+        ts.sort_by_key(|t| [Role::Peer, Role::Mid, Role::Exec, Role::Small, Role::Bulk].iter().position(|r| *r == t.role));
+        oc.extend(ts.iter().map(|t| (LaneCli::Opencode, t.model.clone())));
     }
-    let agy = i.ladder.offered().find(|e| e.cli == LaneCli::Antigravity).and_then(|e| strongest(&e.tiers, None)).map(|t| (LaneCli::Antigravity, t.model.clone()));
+    let agy = i.ladder.offered().find(|e| e.cli == LaneCli::Antigravity).and_then(|e| strongest(&live(i, LaneCli::Antigravity, &e.tiers), None)).map(|t| (LaneCli::Antigravity, t.model.clone()));
+    let mut cands: Vec<(LaneCli, String)> = Vec::new();
     if security {
         cands.extend(oc.iter().cloned());
         cands.extend(gpt);
+        cands.extend(agy);
     } else {
+        // Two OpenCode families before Gemini; any more after it, as spares.
         cands.extend(gpt);
-        cands.extend(oc.iter().take(2).cloned());
-        // More OpenCode families come after Gemini, as spares.
-    }
-    cands.extend(agy);
-    if !security {
-        cands.extend(oc.iter().skip(2).cloned());
+        cands.extend(oc.iter().cloned());
+        cands.extend(agy);
     }
     let mut ok: Vec<(LaneCli, String, Room)> = Vec::new();
     let mut left: Vec<String> = Vec::new();
+    let mut seen: Vec<String> = vec![own_family.clone()];
+    let mut oc_taken = 0;
     for (c, m) in cands {
+        let f = family(c, &m);
+        if seen.contains(&f) {
+            if f == own_family {
+                left.push(format!("{} `{m}`: your own family ({})", c.word(), family_name(&f)));
+            }
+            continue;
+        }
         let r = room(i, c);
         let missing: Vec<&str> = needs.iter().filter(|n| !i.caps.can(c, &m, **n, false).v).map(|n| n.word()).collect();
         if !r.ok {
@@ -832,33 +866,51 @@ pub fn review_set(i: &Inputs, security: bool, needs: &[Need]) -> Value {
         } else if !missing.is_empty() {
             left.push(format!("{} `{m}`: no {}", c.word(), missing.join(", ")));
         } else {
+            seen.push(f);
             ok.push((c, m, r));
+            if c == LaneCli::Opencode {
+                oc_taken += 1;
+            }
+        }
+    }
+    // A review (not security): Gemini goes before the third OpenCode family.
+    if !security && oc_taken > 2 {
+        let third = ok.iter().enumerate().filter(|(_, x)| x.0 == LaneCli::Opencode).nth(2).map(|(k, _)| k);
+        let gem = ok.iter().position(|x| x.0 == LaneCli::Antigravity);
+        if let (Some(t), Some(g)) = (third, gem)
+            && g > t
+        {
+            let x = ok.remove(g);
+            ok.insert(t, x);
         }
     }
     let cap = i.cap() as usize;
-    if ok.len() > cap {
-        for (c, m, _) in ok.drain(cap..) {
-            left.push(format!("{} `{m}`: over the parallel cap now ({cap})", c.word()));
+    let free = cap.saturating_sub(i.running as usize);
+    if ok.len() > free {
+        for (c, m, _) in ok.drain(free..) {
+            left.push(format!("{} `{m}`: no free helper slot ({} running, cap now {cap})", c.word(), i.running));
         }
     }
     let mut note = String::new();
-    if ok.is_empty() {
-        // No other family can: the lead's own, as a fresh reader (its `mid`), said as such.
+    if free == 0 {
+        note = format!("no free helper slot ({} running, cap now {cap}): `wait` for one, or review it yourself", i.running);
+    } else if ok.is_empty() {
+        // No other family can: the lead's own, as a fresh reader (its `mid`), only with known room and every need.
         let r = room(i, own);
-        if let Some(t) = i.ladder.tiers.iter().find(|t| t.role == Role::Mid).or(i.ladder.tiers.first())
-            && r.ok
-        {
-            ok.push((own, t.model.clone(), r));
-            note = format!("no other family has room: review with your own `{}` in a fresh context, or do it yourself", t.model);
-        } else {
-            note = "no reviewer has room: review it yourself, and say so".into();
+        let t = i.ladder.tiers.iter().find(|t| t.role == Role::Mid).or(i.ladder.tiers.iter().find(|t| t.role != Role::Same));
+        match t {
+            Some(t) if r.ok && r.known && needs.iter().all(|n| i.caps.can(own, &t.model, *n, true).v) => {
+                ok.push((own, t.model.clone(), r));
+                note = format!("no other family has room: review with your own `{}` in a fresh context, or do it yourself", t.model);
+            }
+            _ => note = "no reviewer has room: review it yourself, and say so".into(),
         }
-    } else if ok.iter().map(|(c, m, _)| family(*c, m)).collect::<std::collections::BTreeSet<_>>().len() < 2 {
+    } else if ok.len() < 2 {
         note = "only one other family has room now: say so in your answer".into();
     }
     let order: Vec<Value> = ok
         .iter()
-        .map(|(c, m, r)| json!({ "provider": c.word(), "model": m, "family": family_name(*c, &family(*c, m)), "form": read_only_form(*c), "usage_known": r.known }))
+        .map(|(c, m, r)| json!({ "provider": c.word(), "model": m, "family": family_name(&family(*c, m)), "form": read_only_form(*c), "usage_known": r.known }))
         .collect();
     let mut out = json!({ "role": if security { "security" } else { "review" }, "use": order, "read_only": true, "merge": REVIEW_MERGE });
     if security {
@@ -874,7 +926,8 @@ pub fn review_set(i: &Inputs, security: bool, needs: &[Need]) -> Value {
 }
 
 /// GPT's second look at a video (APP_SPEC "Ladder 3.16"): the Codex model that reads its frames (the strongest Codex
-/// lane whose model takes images), when ffmpeg is there and Codex has room. None: Gemini alone.
+/// lane whose model takes images), when ffmpeg is there and Codex has room with its usage known (16 frames is not a
+/// small piece). None: Gemini alone.
 pub fn video_second_look(i: &Inputs) -> Option<String> {
     if !i.ffmpeg {
         return None;
@@ -884,10 +937,11 @@ pub fn video_second_look(i: &Inputs) -> Option<String> {
         _ if super::cross(i.provider) == Some(Provider::Codex) => &i.ladder.cross,
         _ => return None,
     };
-    if !room(i, LaneCli::Codex).ok {
+    let r = room(i, LaneCli::Codex);
+    if !r.ok || !r.known {
         return None;
     }
-    let can: Vec<&Tier> = tiers.iter().filter(|t| t.role != Role::Same && i.caps.can(LaneCli::Codex, &t.model, Need::ImageInput, false).v).collect();
+    let can: Vec<&Tier> = tiers.iter().filter(|t| t.role != Role::Same && !i.refused(LaneCli::Codex, &t.model) && i.caps.can(LaneCli::Codex, &t.model, Need::ImageInput, false).v).collect();
     can.iter().find(|t| t.role == Role::Peer).or_else(|| can.iter().max_by_key(|t| rank(Provider::Codex, &t.model))).map(|t| t.model.clone())
 }
 
@@ -963,7 +1017,8 @@ pub fn route_for(i: &Inputs, role: Option<&str>, needs: &[Need]) -> Value {
     let keep_own = role == Some("mid") && own_keeps_mid(i);
     ok.sort_by(|a, b| {
         let pin = |x: &(LaneCli, &Tier, Room, Vec<&str>)| keep_own && x.0 == own;
-        pin(b).cmp(&pin(a)).then(a.3.len().cmp(&b.3.len())).then(b.2.score.total_cmp(&a.2.score))
+        let mid = role == Some("mid");
+        pin(b).cmp(&pin(a)).then(a.3.len().cmp(&b.3.len())).then((mid && b.2.known).cmp(&(mid && a.2.known))).then(b.2.score.total_cmp(&a.2.score))
     });
     let order: Vec<Value> = ok.iter().map(|(c, t, r, u)| json!({ "provider": c.word(), "model": t.model, "role": t.role.word(), "untested": u, "usage_known": r.known })).collect();
     let mut out = json!({ "needs": needs.iter().map(|n| n.word()).collect::<Vec<_>>(), "use": order });
@@ -986,7 +1041,7 @@ pub fn route_for(i: &Inputs, role: Option<&str>, needs: &[Need]) -> Value {
 
 /// `can video` with a file: the plan (watch as is, split, or shrink) with the exact commands, from what ffprobe said
 /// (`meta`; None: ffprobe isn't there or couldn't read it). `path` is the file, inside the chat's folder.
-pub fn video_plan(i: &Inputs, path: &str, meta: Option<&super::video::Meta>) -> Verdict {
+pub fn video_plan(i: &Inputs, path: &str, meta: Option<&super::video::Meta>, question: Option<&str>) -> Verdict {
     use super::video::{self, Plan};
     let base = preflight(i, Lane::Video);
     if !base.ok {
@@ -1007,20 +1062,15 @@ pub fn video_plan(i: &Inputs, path: &str, meta: Option<&super::video::Meta>) -> 
     let dur = m.duration_s.map(video::clock).unwrap_or_else(|| "unknown length".into());
     let shrunk = format!("{scratch}/{stem}-720p.mp4");
     let shrink = format!("mkdir -p {} && {}", video::q(&scratch), video::shrink_command(path, &shrunk, m.duration_s, limit));
-    let second = match video_second_look(i) {
-        Some(g) => {
-            let fr = format!("{scratch}/frames");
-            let step = video::frame_step(m.duration_s);
-            format!(
-                " GPT's second look, run beside Gemini: `{}`, then `{}` (your question in place of <question>); its answer lands in {}. Combine: timestamps and the account from Gemini, the frames as a cross-check; where they disagree, look at those frames yourself. Remove {} afterwards.",
-                video::frames_command(path, &fr, step),
-                video::gpt_frames_command(&g, &fr, step, "<question>"),
-                video::q(&format!("{fr}/gpt.txt")),
-                video::q(&scratch)
-            )
-        }
-        None if !i.ffmpeg => " ffmpeg isn't installed, so no GPT second look from frames: Gemini alone.".into(),
-        None => String::new(),
+    let second = match (video_second_look(i), m.duration_s, question.map(str::trim).filter(|q| !q.is_empty())) {
+        (Some(g), Some(d), Some(qn)) => match video::second_look_command(path, &g, d, qn) {
+            Some(c) => format!(" GPT's second look, run beside Gemini (it prints Codex `{g}`'s answer from frames at known times, in a fresh folder it removes): `{c}`. Combine: timestamps and the account from Gemini, the frames as a cross-check; where they disagree, look at those frames yourself."),
+            None => String::new(),
+        },
+        (Some(g), Some(_), None) => format!(" GPT's second look (Codex `{g}` from frames): call `can` with `video`, this `path` and your `question` for its command."),
+        (Some(_), None, _) => " ffprobe gave no length, so no GPT second look from frames: Gemini alone.".into(),
+        (None, _, _) if !i.ffmpeg => " ffmpeg isn't installed, so no GPT second look from frames: Gemini alone.".into(),
+        (None, _, _) => String::new(),
     };
     let reason = match video::plan(m, limit) {
         Plan::Watch => format!(
@@ -1048,7 +1098,7 @@ pub fn video_plan(i: &Inputs, path: &str, meta: Option<&super::video::Meta>) -> 
             if !i.ffmpeg {
                 return no(format!("{path} is {mb:.1} MB, over the {} MB limit ({lim_how}), and ffmpeg isn't installed to shrink it", lim.v), "ask the person to install ffmpeg (`brew install ffmpeg`), then call `can` with this path again");
             }
-            return Verdict { ok: true, reason: format!("{path} is {mb:.1} MB ({dur}), over the {} MB limit ({lim_how}), and splitting won't do ({why}): shrink it first with `{shrink}`, then call `can` with `video` and the new file's path", lim.v), instead: String::new() };
+            format!("{path} is {mb:.1} MB ({dur}), over the {} MB limit ({lim_how}), and splitting won't do ({why}): shrink it first with `{shrink}`, then call `can` with `video` and the new file's path", lim.v)
         }
     };
     Verdict { ok: true, reason: format!("{reason}{second}"), instead: String::new() }
@@ -1092,7 +1142,7 @@ pub fn preflight(i: &Inputs, lane: Lane) -> Verdict {
             let unknown = if v.reason.contains("usage unknown") { "; usage unknown: on its first limit or quota error stop (don't retry)" } else { "" };
             let lim = i.caps.video_limit_mb();
             let second = match video_second_look(i) {
-                Some(g) => format!(". GPT's second look: Codex `{g}` answers the same question from frames ffmpeg extracts (the `path` plan gives both commands); combine: timestamps from Gemini, GPT's frames as a cross-check"),
+                Some(g) => format!(". GPT's second look: Codex `{g}` answers the same question from frames ffmpeg extracts (`can` with `path` and `question` gives its command); combine: timestamps from Gemini, GPT's frames as a cross-check"),
                 None if !i.ffmpeg => ". ffmpeg isn't installed: Gemini alone, no second look from frames".into(),
                 None => String::new(),
             };
@@ -1275,6 +1325,7 @@ mod tests {
             running: 0,
             reserve: DEFAULT_RESERVE,
             caps: Default::default(),
+            unavailable: Vec::new(),
         }
     }
 
@@ -1588,6 +1639,12 @@ mod tests {
         assert_eq!(r["use"][0]["model"], "opencode-go/kimi-k2.6");
         assert!(r["why"].as_str().unwrap().contains("OpenCode chat helper"), "{r}");
         assert!(!provs(&r).contains(&"antigravity".to_string()));
+        // An unknown own window (score 0) never beats a lane whose room is known, even one on pace below 0.
+        let mut k = spread();
+        k.usage_claude = None;
+        k.usage_codex = Some(PlanUsage { windows: vec![win_len("5-hour", 50.0, 120, 300)], ..usage(Provider::Codex, "Plus", 0.0) });
+        assert_eq!(order(&route(&k), "mid"), ["codex", "claude"]);
+        assert_eq!(provs(&route_for(&k, Some("mid"), &[])).first().map(String::as_str), Some("codex"));
     }
 
     #[test]
@@ -1856,25 +1913,25 @@ mod tests {
         let mut i = with_caps();
         i.ffmpeg = true;
         let mb = 1_000_000;
-        let small = video_plan(&i, "/p/clip.mp4", Some(&Meta { bytes: 20 * mb, duration_s: Some(30.0), bitrate_bps: None }));
+        let small = video_plan(&i, "/p/clip.mp4", Some(&Meta { bytes: 20 * mb, duration_s: Some(30.0), bitrate_bps: None }), None);
         assert!(small.ok && small.reason.contains("under the 100 MB limit (probed): watch it as is"), "{small:?}");
-        let big = video_plan(&i, "/p/talk.mp4", Some(&Meta { bytes: 157 * mb, duration_s: Some(210.0), bitrate_bps: Some(6_000_000) }));
+        let big = video_plan(&i, "/p/talk.mp4", Some(&Meta { bytes: 157 * mb, duration_s: Some(210.0), bitrate_bps: Some(6_000_000) }), None);
         println!("CAN_VIDEO split {}", big.reason);
         assert!(big.ok && big.reason.contains("split it into about 3 parts of about 100 s"), "{big:?}");
         assert!(big.reason.contains("-c copy -f segment -segment_time 100") && big.reason.contains("'/p/coool-video-talk/parts.csv'") && big.reason.contains("`video_parts`") && big.reason.contains("rm -r '/p/coool-video-talk'"));
         assert!(big.reason.contains("shrink it to one file under the limit"));
-        let hot = video_plan(&i, "/p/raw.mov", Some(&Meta { bytes: 2_000 * mb, duration_s: Some(60.0), bitrate_bps: None }));
+        let hot = video_plan(&i, "/p/raw.mov", Some(&Meta { bytes: 2_000 * mb, duration_s: Some(60.0), bitrate_bps: None }), None);
         assert!(hot.ok && hot.reason.contains("shrink it first"), "{hot:?}");
         let mut nof = with_caps();
         nof.ffmpeg = false;
-        let v = video_plan(&nof, "/p/talk.mp4", Some(&Meta { bytes: 157 * mb, duration_s: Some(210.0), bitrate_bps: None }));
+        let v = video_plan(&nof, "/p/talk.mp4", Some(&Meta { bytes: 157 * mb, duration_s: Some(210.0), bitrate_bps: None }), None);
         assert!(!v.ok && v.instead.contains("brew install ffmpeg"), "{v:?}");
-        let v = video_plan(&i, "/p/x.bin", None);
+        let v = video_plan(&i, "/p/x.bin", None, None);
         assert!(v.ok && v.reason.starts_with("couldn't measure"), "{v:?}");
         // No Antigravity: the plain no.
         let mut off = with_caps();
         off.ladder.extra.clear();
-        assert!(!video_plan(&off, "/p/talk.mp4", None).ok);
+        assert!(!video_plan(&off, "/p/talk.mp4", None, None).ok);
     }
 
     fn known(i: &mut Inputs) {
@@ -1910,9 +1967,32 @@ mod tests {
         i.ladder.max_parallel = 3;
         let r = route_for(&i, Some("review"), &[]);
         assert_eq!(models_of(&r), ["gpt-6.2-astra", "opencode-go/kimi-k2.6", "opencode-go/deepseek-v4-pro"]);
-        assert!(r["left_out"].as_array().unwrap().iter().any(|x| x.as_str().unwrap().contains("over the parallel cap now (3)")), "{r}");
+        assert!(r["left_out"].as_array().unwrap().iter().any(|x| x.as_str().unwrap().contains("no free helper slot (0 running, cap now 3)")), "{r}");
         // Budget's route carries the set too.
         assert_eq!(order(&route(&i), "review"), ["codex", "opencode", "opencode"]);
+        // Helpers already running take slots: 2 of 3 used leaves one reviewer.
+        i.running = 2;
+        let r = route_for(&i, Some("review"), &[]);
+        assert_eq!(models_of(&r), ["gpt-6.2-astra"], "{r}");
+        i.running = 3;
+        let r = route_for(&i, Some("review"), &[]);
+        assert!(models_of(&r).is_empty() && r["note"].as_str().unwrap().contains("no free helper slot"), "{r}");
+        i.running = 0;
+        // A model refused for its region this session is skipped: the next family takes its place.
+        i.unavailable = vec![(LaneCli::Opencode, "opencode-go/deepseek-v4-pro".into())];
+        let r = route_for(&i, Some("review"), &[]);
+        assert_eq!(models_of(&r), ["gpt-6.2-astra", "opencode-go/kimi-k2.6", "opencode-go/glm-5.2"], "{r}");
+        assert!(!order(&route(&i), "exec").is_empty() && route(&i)["exec"]["use"].as_array().unwrap().iter().all(|x| x["model"] != "opencode-go/deepseek-v4-pro"));
+        assert!(region_refused("Error: This OpenCode Go model is hosted outside Europe and the United States. Turn on 'Allow models hosted in China'") && !region_refused("rate limited"));
+        i.unavailable.clear();
+        // An OpenCode-hosted Claude is the lead's own family: never a reviewer of a Claude lead's work.
+        i.ladder.max_parallel = 6;
+        i.ladder.extra[0].tiers[0].model = "opencode-go/claude-sonnet-5".into();
+        let r = route_for(&i, Some("review"), &[]);
+        assert!(!models_of(&r).contains(&"opencode-go/claude-sonnet-5".to_string()), "{r}");
+        assert!(r["left_out"].as_array().unwrap().iter().any(|x| x.as_str().unwrap().contains("your own family (Claude)")), "{r}");
+        // Claude reviewers (from a Codex lead) are truly read-only: plan mode, no edit tools.
+        assert_eq!(read_only_form(LaneCli::Claude), "claude -p --permission-mode plan --disallowedTools Edit,Write,NotebookEdit");
     }
 
     #[test]
@@ -1931,6 +2011,12 @@ mod tests {
         // Nobody else can: the lead's own mid in a fresh context, said so.
         assert_eq!(models_of(&r), ["sonnet"]);
         assert!(r["note"].as_str().unwrap().contains("no other family has room"), "{r}");
+        // ...but never for a need it lacks (video) or with its own usage unknown.
+        let r = route_for(&i, Some("review"), &[Need::VideoInput]);
+        assert!(models_of(&r).is_empty() && r["note"].as_str().unwrap().contains("review it yourself"), "{r}");
+        let mut u = i.clone();
+        u.usage_claude = None;
+        assert!(models_of(&route_for(&u, Some("review"), &[])).is_empty());
         // Only one other family left: said so.
         let mut one = spread();
         known(&mut one);
@@ -1973,19 +2059,31 @@ mod tests {
         let v = preflight(&i, Lane::Video);
         assert!(v.ok && v.reason.contains("GPT's second look: Codex `gpt-6.2-astra` answers the same question from frames") && v.reason.contains("timestamps from Gemini"), "{v:?}");
         assert_eq!(report(&i)["video_understanding"]["second_look"], "codex gpt-6.2-astra from frames");
-        let w = video_plan(&i, "/p/clip.mp4", Some(&Meta { bytes: 20 * 1_000_000, duration_s: Some(160.0), bitrate_bps: None }));
+        let meta = Meta { bytes: 20 * 1_000_000, duration_s: Some(160.0), bitrate_bps: None };
+        // Without a question: how to get the command, never a placeholder to fill in by hand.
+        let w = video_plan(&i, "/p/clip.mp4", Some(&meta), None);
+        assert!(w.ok && w.reason.contains("watch it as is") && w.reason.contains("call `can` with `video`, this `path` and your `question`") && !w.reason.contains("codex exec"), "{}", w.reason);
+        let w = video_plan(&i, "/p/clip.mp4", Some(&meta), Some("Who's first?"));
         println!("CAN_VIDEO second-look {}", w.reason);
-        assert!(w.ok && w.reason.contains("watch it as is"), "{w:?}");
-        assert!(w.reason.contains("ffmpeg -hide_banner -loglevel error -i '/p/clip.mp4' -vf \"fps=1/10,") && w.reason.contains("'/p/coool-video-clip/frames/frame-%03d.jpg'"), "{}", w.reason);
-        assert!(w.reason.contains("codex exec -m gpt-6.2-astra -c model_reasoning_effort=\"medium\" -s read-only") && w.reason.contains("'/p/coool-video-clip/frames/gpt.txt'") && w.reason.contains("timestamps and the account from Gemini"), "{}", w.reason);
-        // Split too: the frames come from the original.
-        let big = video_plan(&i, "/p/talk.mp4", Some(&Meta { bytes: 157 * 1_000_000, duration_s: Some(210.0), bitrate_bps: Some(6_000_000) }));
-        assert!(big.reason.contains("video_parts") && big.reason.contains("-i '/p/talk.mp4' -vf \"fps=1/13.1,"), "{}", big.reason);
+        assert!(w.reason.contains("mktemp -d") && w.reason.contains("-ss \"$t\" -i '/p/clip.mp4'") && w.reason.contains("for t in 5 15 25"), "{}", w.reason);
+        assert!(w.reason.contains("codex exec -m gpt-6.2-astra") && w.reason.contains("Who'\\''s first?") && w.reason.contains("timestamps and the account from Gemini"), "{}", w.reason);
+        // Split and shrink too: the frames come from the original.
+        let big = video_plan(&i, "/p/talk.mp4", Some(&Meta { bytes: 157 * 1_000_000, duration_s: Some(210.0), bitrate_bps: Some(6_000_000) }), Some("q"));
+        assert!(big.reason.contains("video_parts") && big.reason.contains("-i '/p/talk.mp4' -frames:v 1"), "{}", big.reason);
+        let hot = video_plan(&i, "/p/raw.mov", Some(&Meta { bytes: 2_000 * 1_000_000, duration_s: Some(60.0), bitrate_bps: None }), Some("q"));
+        assert!(hot.reason.contains("shrink it first") && hot.reason.contains("GPT's second look"), "{}", hot.reason);
+        // No length known: Gemini alone, said so.
+        let n = video_plan(&i, "/p/clip.mp4", Some(&Meta { bytes: 20 * 1_000_000, duration_s: None, bitrate_bps: None }), Some("q"));
+        assert!(n.reason.contains("no length") && !n.reason.contains("codex exec"), "{}", n.reason);
+        // Codex usage unknown: no 16-frame look.
+        let mut u = i.clone();
+        u.usage_codex = None;
+        assert!(video_second_look(&u).is_none());
         // No ffmpeg: Gemini alone, said so.
         i.ffmpeg = false;
         assert!(video_second_look(&i).is_none());
         assert!(preflight(&i, Lane::Video).reason.contains("ffmpeg isn't installed: Gemini alone"));
-        let w = video_plan(&i, "/p/clip.mp4", Some(&Meta { bytes: 20 * 1_000_000, duration_s: Some(160.0), bitrate_bps: None }));
+        let w = video_plan(&i, "/p/clip.mp4", Some(&meta), Some("q"));
         assert!(w.ok && w.reason.contains("Gemini alone") && !w.reason.contains("codex exec"), "{}", w.reason);
         // Codex out of room: no second look.
         i.ffmpeg = true;
