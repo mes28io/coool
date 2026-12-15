@@ -446,6 +446,26 @@ def opencode_chat_helper_turn(prompt, start):
         result(start)
 
 
+def device_helper_lead_turn(prompt, start):
+    """The device-helper self-test (app/src/selftestDeviceHelper.ts, APP_SPEC "Ladder 3.17"), the lead: `route` for
+    computer use, `spawn` of a Codex computer-use helper (`devices: true`) on gpt-6.1-terra, a second one at once
+    (refused: one per device set), one on OpenCode (refused: chat helpers only), then `wait`. Each said back with a
+    marker."""
+    m = Mcp("coool-ladder")
+    try:
+        r = m.tool("route", {"role": "computer-use"})
+        brief = "device helper demo: list your device tools"
+        a = m.tool("spawn", {"provider": "codex", "model": "gpt-6.1-terra", "devices": True, "title": "Device helper", "brief": brief})
+        b = m.tool("spawn", {"provider": "codex", "model": "gpt-6.1-terra", "devices": True, "title": "Second device helper", "brief": brief})
+        c = m.tool("spawn", {"provider": "opencode", "model": "opencode-go/glm-5.2", "devices": True, "brief": brief})
+        hid = json.loads(a).get("helper") if a.startswith("{") else None
+        w = m.tool("wait", {"helpers": [hid]}) if hid is not None else "no helper"
+        text(f"DEVHELPER route: {r}\nDEVHELPER spawn: {a}\nDEVHELPER second: {b}\nDEVHELPER opencode: {c}\nDEVHELPER wait: {w}")
+    finally:
+        m.close()
+        result(start)
+
+
 def helper_ask_lead_turn(prompt, start):
     """The helper-ask self-test (app/src/selftestHelperAsk.ts), the lead: Ladder's `spawn` of a Claude helper (which
     then asks for a command the person must answer), `wait` (expected back early with state needs_you), one plain
@@ -798,7 +818,9 @@ def run_turn(prompt):
     status_line()
     low = prompt.lower()
     try:
-        if "renders helper demo" in low:
+        if "device helper demo" in low:
+            device_helper_lead_turn(prompt, start)
+        elif "renders helper demo" in low:
             helper_ask_turn(prompt, start)
         elif "helper ask demo" in low:
             helper_ask_lead_turn(prompt, start)

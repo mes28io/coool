@@ -44,6 +44,7 @@ fn inputs() -> Inputs {
         running: 0,
         reserve: 10.0,
         caps: Default::default(),
+        unavailable: Vec::new(),
     }
 }
 
