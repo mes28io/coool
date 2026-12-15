@@ -151,6 +151,52 @@ pub fn shift_timestamps(text: &str, offset_s: f64) -> String {
     .into_owned()
 }
 
+/// GPT's second look (APP_SPEC "Ladder 3.16"): at most this many frames of the whole video.
+pub const FRAMES: u32 = 16;
+
+/// Seconds between frames: the video spread over [`FRAMES`] frames, at least one second apart (5 s when the length
+/// isn't known).
+pub fn frame_step(duration_s: Option<f64>) -> f64 {
+    match duration_s.filter(|d| *d > 0.0) {
+        Some(d) => ((d / FRAMES as f64) * 10.0).round().max(10.0) / 10.0,
+        None => 5.0,
+    }
+}
+
+fn num(x: f64) -> String {
+    let s = format!("{x:.1}");
+    s.strip_suffix(".0").map(str::to_string).unwrap_or(s)
+}
+
+/// The ffmpeg command that extracts the frames GPT looks at: one every `step` seconds from the start (frame-001 at
+/// 0:00), at most [`FRAMES`], 1024 px wide at most, into `scratch`. The original is only read.
+pub fn frames_command(src: &str, scratch: &str, step: f64) -> String {
+    format!(
+        "mkdir -p {s} && ffmpeg -hide_banner -loglevel error -i {} -vf \"fps=1/{},scale='min(1024,iw)':-2\" -frames:v {FRAMES} -q:v 3 {}",
+        q(src),
+        num(step),
+        q(&format!("{scratch}/frame-%03d.jpg")),
+        s = q(scratch)
+    )
+}
+
+/// The Codex lane that answers `question` from those frames: read-only, every frame attached (`--image`, comma
+/// separated, last so it takes nothing else), the answer in `<scratch>/gpt.txt`.
+pub fn gpt_frames_command(model: &str, scratch: &str, step: f64, question: &str) -> String {
+    let brief = format!(
+        "The attached images are frames of one video: frame-001 is at 0:00 and there is one every {} s (frame N is at (N-1)×{} s). {} Answer from these frames only; give each moment's time as m:ss, and say what still frames can't tell (motion, sound, what happens between frames).",
+        num(step),
+        num(step),
+        question.trim()
+    );
+    format!(
+        "codex exec -m {model} -c model_reasoning_effort=\"medium\" -s read-only --skip-git-repo-check -C {s} -o {} {} --image=\"$(ls -1 {s}/frame-*.jpg | paste -sd, -)\" < /dev/null",
+        q(&format!("{scratch}/gpt.txt")),
+        q(&brief),
+        s = q(scratch)
+    )
+}
+
 /// The lane command that watches one part (`wall`: the wall's prefix; `dir`: the folder the lane runs on, holding the
 /// part; `out`: where its answer goes).
 pub fn part_command(wall: &str, dir: &str, part: &Part, of: usize, model: &str, question: &str, out: &str) -> String {
@@ -196,6 +242,7 @@ pub fn parts_plan(parts: &[Part], sizes: &[Option<u64>], limit: u64, wall: &str,
         "steps": [
             format!("run the parts' `run` commands, at most {cap} at once (each is its own lane run; a part with `over_limit` is re-encoded first)"),
             format!("join: call `video_parts` again with the same `list` and `answers: true`; it shifts each answer's timestamps by its part's offset"),
+            "GPT's second look (when `can` named it) runs on frames of the original file, not on the parts: combine its account with the joined one".to_string(),
             format!("then remove the scratch folder: rm -r {}", q(dir)),
         ],
     })
@@ -288,6 +335,20 @@ mod tests {
         assert_eq!(shift_timestamps("ratio 3:2, 1:75 is no time, 10:30", 0.0), "ratio 3:2, 1:75 is no time, 10:30");
         let j = join(&parts, &[Some("0:00 red".into()), Some("0:24 green".into()), None]);
         assert_eq!(j, "## Part 1 (0:00–1:16)\n0:00 red\n\n## Part 2 (1:16–2:32)\n1:40 green\n\n## Part 3 (2:32–3:30)\n(no answer for this part)");
+    }
+
+    #[test]
+    fn gpt_gets_frames_at_known_times() {
+        assert_eq!(frame_step(Some(160.0)), 10.0);
+        assert_eq!(frame_step(Some(8.0)), 1.0, "at least a second apart");
+        assert_eq!(frame_step(Some(100.0)), 6.3);
+        assert_eq!(frame_step(None), 5.0);
+        let f = frames_command("/p/my clip.mov", "/p/coool-video-x", 6.3);
+        assert_eq!(f, "mkdir -p '/p/coool-video-x' && ffmpeg -hide_banner -loglevel error -i '/p/my clip.mov' -vf \"fps=1/6.3,scale='min(1024,iw)':-2\" -frames:v 16 -q:v 3 '/p/coool-video-x/frame-%03d.jpg'");
+        let g = gpt_frames_command("gpt-6.2-astra", "/p/coool-video-x", 10.0, "When does the dialog open?");
+        assert!(g.starts_with("codex exec -m gpt-6.2-astra -c model_reasoning_effort=\"medium\" -s read-only --skip-git-repo-check -C '/p/coool-video-x' -o '/p/coool-video-x/gpt.txt' 'The attached images are frames of one video: frame-001 is at 0:00 and there is one every 10 s"), "{g}");
+        assert!(g.contains("When does the dialog open?") && g.ends_with("--image=\"$(ls -1 '/p/coool-video-x'/frame-*.jpg | paste -sd, -)\" < /dev/null"), "{g}");
+        assert!(!g.contains("workspace-write") && !g.contains("--dangerously"));
     }
 
     #[test]

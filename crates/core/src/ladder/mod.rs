@@ -85,11 +85,11 @@ impl Role {
     fn work(self) -> &'static str {
         match self {
             Role::Same => "medium-high pieces run in parallel, only when time matters",
-            Role::Mid => "multi-file work, debugging, research needing judgment, review",
+            Role::Mid => "multi-file work, debugging, research needing judgment",
             Role::Small => "scoped edits, pattern clones, lookups, summaries",
             Role::Bulk => "mechanical bulk work from an exact rule set",
             Role::Exec => "small self-contained parts (a function, script, test file), step-by-step brief",
-            Role::Peer => "a second opinion on a hard call, or a review of a diff, as a peer question",
+            Role::Peer => "a second opinion on a hard call, as a peer question",
         }
     }
 }
@@ -510,7 +510,8 @@ fn route_line(l: &Ladder) -> String {
         (f, true) => format!(" Now: {f}. This changes: re-check `budget` before a multi-part job."),
         (f, false) => format!(" At launch: {f}."),
     };
-    format!("\n- Routing is a rule: role by difficulty, then {rank}. A small, exec, bulk or peer piece goes there unless it can't be put in a self-contained brief; a diff review of finished work goes to another provider's peer lane. `mid` and `same` stay on yours unless it is tight.{now} Lanes run read-only unless the piece edits files and this chat may edit without asking. A lane with usage unknown takes small pieces only; stop using it on its first limit error.")
+    let review = if l.tools { "`route` role `review` (`security`) lists them" } else { "GPT, two OpenCode families, Gemini" };
+    format!("\n- Routing is a rule: role by difficulty, then {rank}. Every piece goes there unless it can't be put in a self-contained brief; `mid` stays on yours only while its window is clearly ahead of its time, `same` always. Review finished work with several other families at once ({review}), read-only; merge, then verify each finding.{now} Lanes run read-only unless the piece edits files and this chat may edit without asking. Usage unknown: small pieces only; stop on its first limit error.")
 }
 
 fn image_line(cli: Cli, l: &Ladder) -> String {
@@ -984,7 +985,9 @@ mod tests {
         assert!(p.contains("  bulk Gemini 4 Hydrogen (`gemini-4-hydrogen-medium`)"));
         assert!(!p.contains("Gemini CLI") && !p.contains("gemini -"), "no Gemini CLI lane any more");
         assert!(p.contains("Routing is a rule: role by difficulty, then the first lane in `budget`'s `route`."), "{p}");
-        assert!(p.contains("usage unknown takes small pieces only"));
+        assert!(p.contains("Usage unknown: small pieces only"));
+        // Reviews go to several families at once, through `route`'s review set, and every finding is verified.
+        assert!(p.contains("Review finished work with several other families at once (`route` role `review` (`security`) lists them), read-only; merge, then verify each finding."), "{p}");
         for bad in ["--auto ", "yolo", "--dangerously", "bypass", "skip-permissions", "--mode auto", "always-proceed"] {
             assert!(!p.to_lowercase().contains(bad), "{bad}");
         }
@@ -1014,6 +1017,14 @@ mod tests {
         assert!(pb.contains("a coool chat (OpenCode too: `chat: true`)"), "spawn's OpenCode chat in the playbook");
         assert!(pb.contains("the shell form above stays valid"));
         assert!(!pb.contains("--auto ") && !pb.contains("--dangerously") && !pb.contains("gemini -m") && !pb.contains("Gemini CLI"));
+        // Reviews fan out to several families and are merged and verified (APP_SPEC "Ladder 3.16").
+        for want in ["## 5b. Reviews: several families at once", "role `review` (or `security`)", "the strongest GPT, two or more OpenCode models of different families", "`security` puts the OpenCode models and GPT first", "every finding is a claim", "Verify each against the code", "read-only (`-s read-only`, `--agent plan`"] {
+            assert!(pb.contains(want), "{want}");
+        }
+        // `mid` leaves the lead's provider unless its window is clearly ahead; OpenCode chat helpers for multi-file edits.
+        assert!(pb.contains("`mid` stays on your provider only while its window is clearly ahead of its time") && pb.contains("prefer an OpenCode chat helper (`spawn`, `chat: true`, `write: true`)"));
+        // Antigravity runs on coool's own sign-in since 0.10.3 (APP_SPEC "Ladder 3.15"): no stale Keychain line.
+        assert!(!pb.contains("only its own login (Keychain)") && pb.contains("It runs on coool's own sign-in, in a private folder per run; the Keychain and the person's agy login are closed to it."));
     }
 
     #[test]
@@ -1045,7 +1056,7 @@ mod tests {
         assert_eq!(h.video_model(), Some("gemini-4-hydrogen-medium"));
         // The playbook has the section, with the command and the checks.
         let pb = playbook_text();
-        for want in ["## 6b. Watching a video", "--print-timeout 240s", "strongest Gemini", "Ask for timestamps", "check its account against a few frames", "call `can` with `video` and its `path`", "`video_parts`", "timestamps shifted to the original", "**Shrink**", "## 6c. Capabilities", "`route` with role and needs", "| Antigravity (wall) | never | no |", "never goes to a lane without `shell`"] {
+        for want in ["## 6b. Watching a video", "--print-timeout 240s", "strongest Gemini", "Ask for timestamps", "check its account against a few frames", "**GPT's second look**", "a Codex lane with image input answers the same question", "No ffmpeg: Gemini alone", "call `can` with `video` and its `path`", "`video_parts`", "timestamps shifted to the original", "**Shrink**", "## 6c. Capabilities", "`route` with role and needs", "| Antigravity (wall) | never | no |", "never goes to a lane without `shell`"] {
             assert!(pb.contains(want), "{want}");
         }
         let sec = &pb[pb.find("## 6b.").unwrap()..pb.find("## 7.").unwrap()];
@@ -1075,12 +1086,14 @@ mod tests {
     fn the_first_picks_come_before_the_other_rules() {
         let p = policy(Cli::Claude, &full(), Path::new("/nope"), Playbook::Skill);
         assert!(p.contains("Now: exec and small to Codex `gpt-6.2-sol`; peer to Codex `gpt-6.2-astra`; bulk to Codex `gpt-6-luna`; mid stays on Claude `sonnet`. This changes: re-check `budget` before a multi-part job."), "{p}");
-        assert!(p.contains("A small, exec, bulk or peer piece goes there unless it can't be put in a self-contained brief; a diff review of finished work goes to another provider's peer lane."));
+        assert!(p.contains("Every piece goes there unless it can't be put in a self-contained brief; `mid` stays on yours only while its window is clearly ahead of its time, `same` always."), "{p}");
         // The rule sits right under the tier table, before the per-helper rules.
         assert!(p.find("Routing is a rule").unwrap() < p.find("Give every helper an explicit model").unwrap());
         // Without the tools: the launch picks, said as such.
         let off = Ladder { tools: false, ..full() };
-        assert!(policy(Cli::Claude, &off, Path::new("/nope"), Playbook::Skill).contains("At launch: exec and small to Codex"));
+        let o = policy(Cli::Claude, &off, Path::new("/nope"), Playbook::Skill);
+        assert!(o.contains("At launch: exec and small to Codex"));
+        assert!(o.contains("several other families at once (GPT, two OpenCode families, Gemini)") && !o.contains("`route`"), "{o}");
         // Not known: the rule without picks.
         let unknown = Ladder { first: String::new(), ..full() };
         let u = policy(Cli::Claude, &unknown, Path::new("/nope"), Playbook::Skill);

@@ -603,6 +603,10 @@ The content area is a `Surface`, so a second kind can come: the engine drawing w
 
 **Ladder** (the name is one constant: `LADDER` in `app/src/lib/ladderTiers.ts`, `NAME` in `crates/core/src/ladder/mod.rs`): the chat's own model leads and checks; cheaper models do the pieces, several at once, and results are checked before they are reported. coool hands every chat it starts a short delegation policy and a tier table at launch, through the CLI's own per-launch mechanisms (CHAT_SPEC "Ladder (launch)"); nothing in `~/.claude`, `~/.codex` or the project changes, and sessions run in the person's own terminal are never touched. On by default for new chats.
 
+### Ladder 3.16 (2026-12-15): more work off Claude
+
+`route` role `review` / `security` (`budget::review_set`) returns a read-only reviewer set from other families (GPT's strongest, two or more OpenCode families, Gemini; security puts OpenCode and GPT first), skipping lanes out of room, with usage unknown or refused by `can`, capped at the parallel cap, and the lead merges and verifies each finding; `can video` adds GPT's second look (ffmpeg frames at known times read by a Codex lane with image input; Gemini alone without ffmpeg); `mid` stays on the lead's provider only while its window is clearly ahead of its time (`MID_AHEAD`), else goes by room to Codex or OpenCode (never usage unknown or Antigravity), OpenCode chat helpers preferred for multi-file edits; the playbook's stale Antigravity Keychain line is fixed (token limits unchanged).
+
 ### Ladder 3.15 (2026-12-12): Antigravity on coool's own sign-in, each run in a state folder of its own
 
 Closes the two items 3.11 left open, for the shipped `agy -p` lanes and the gated chats alike (the chats' gate stays as 3.11 says). coool never reads, copies or uses the person's own agy login (the Keychain item `gemini` / `antigravity`, `~/.gemini/antigravity-cli/antigravity-oauth-token`); Antigravity runs only on a sign-in of coool's own.
