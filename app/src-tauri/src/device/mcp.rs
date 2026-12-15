@@ -30,8 +30,11 @@ const TOKEN_ENV: &str = "COOOL_DEVICE_TOKEN";
 #[derive(Default)]
 pub struct Mcp {
     socket: OnceLock<PathBuf>,
-    /// token -> chat id
+    /// token -> chat id (whose devices its calls drive)
     tokens: Mutex<HashMap<String, usize>>,
+    /// token -> the computer-use helper that holds it, when that isn't the token's chat (APP_SPEC "Ladder 3.17"):
+    /// the gate then answers by the stricter of the two chats' modes.
+    callers: Mutex<HashMap<String, usize>>,
     /// Per chat: the last screen it was shown, for id lookup and "unchanged".
     last: Mutex<HashMap<usize, (Tree, String)>>,
     /// Per chat: its project folder (the pilot's muscle memory is per project).
@@ -59,6 +62,9 @@ impl Mcp {
         let exe = std::env::current_exe().ok()?;
         let token = random_token();
         self.tokens.lock().unwrap().insert(token.clone(), owner);
+        if chat != owner {
+            self.callers.lock().unwrap().insert(token.clone(), chat);
+        }
         Some(coool_core::chat::McpServer {
             name: SERVER_NAME.into(),
             command: exe.to_string_lossy().into_owned(),
@@ -76,6 +82,9 @@ impl Mcp {
     /// record of its MCP servers) names it again, so the same proxy is accepted by this app.
     pub fn adopt(&self, chat: usize, owner: usize, mcp: &[coool_core::chat::McpServer], cwd: &str, provider: coool_core::model::Provider) {
         let Some(token) = mcp.iter().find(|m| m.name == SERVER_NAME).and_then(|m| m.env.iter().find(|(k, _)| k == TOKEN_ENV)).map(|(_, v)| v.clone()) else { return };
+        if chat != owner {
+            self.callers.lock().unwrap().insert(token.clone(), chat);
+        }
         self.tokens.lock().unwrap().insert(token, owner);
         self.note(chat, owner, cwd, provider);
     }
@@ -189,6 +198,9 @@ fn serve(devices: Arc<Devices>, conn: UnixStream) {
         return;
     };
     super::presence::begin_connection();
+    // A computer-use helper's calls: the gate takes the stricter of its mode and its lead's, on this connection's thread.
+    let caller = devices.mcp.callers.lock().unwrap().get(&token).copied();
+    let _acting = super::gate::acting_as(caller);
     let mut session = Session { devices, chat };
     for line in lines {
         let Ok(line) = line else { break };
@@ -1147,6 +1159,8 @@ mod tests {
         let tok = |s: &coool_core::chat::McpServer| s.env.iter().find(|(k, _)| k == TOKEN_ENV).unwrap().1.clone();
         let t = m.tokens.lock().unwrap().clone();
         assert_eq!((t[&tok(&lead)], t[&tok(&helper)]), (3, 3), "the helper drives the lead's panels");
+        assert_eq!(m.callers.lock().unwrap().get(&tok(&helper)), Some(&9), "and the gate knows who calls");
+        assert!(!m.callers.lock().unwrap().contains_key(&tok(&lead)));
         assert_eq!((m.cwd(3).as_deref(), m.provider(3)), (Some("/p"), Some("claude")), "the lead's folder and label stay");
         assert_eq!(m.cwd(9), None);
         // Taken in again after a relaunch: the same mapping.

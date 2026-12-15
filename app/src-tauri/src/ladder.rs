@@ -102,8 +102,6 @@ struct Helper {
     asking: Vec<asks::Ask>,
     /// The requests a `wait` already told its lead about: they don't end the next `wait` again.
     reported: Vec<String>,
-    /// A computer-use helper (`spawn` with `devices: true`): the chat whose device panels it drives.
-    devices: Option<usize>,
 }
 
 /// What the UI shows of a helper (ChatRow.helper).
@@ -276,8 +274,9 @@ pub struct State {
     spawning: Mutex<()>,
     /// Spawns past their check whose helper isn't recorded yet (each counts as running).
     reserved: std::sync::atomic::AtomicU32,
-    /// Chats whose devices a computer-use spawn has claimed and whose helper isn't recorded yet ([`DeviceClaim`]).
-    device_claims: Mutex<std::collections::HashSet<usize>>,
+    /// Per chat whose devices a computer-use helper holds: that helper (None while its spawn is on its way), for the
+    /// helper's whole life ([`DeviceClaim`], released on `stop`, close or crash).
+    device_claims: Mutex<HashMap<usize, Option<usize>>>,
     /// Orphaned hosted helpers whose Stop is on its way to the chat host ([`State::stop_orphans`]).
     stopping: Arc<Mutex<std::collections::HashSet<usize>>>,
     /// Lane helpers: `spawn` on OpenCode or Antigravity ([`lanehelper`]).
@@ -379,9 +378,12 @@ impl State {
                 cwd: opts.cwd.clone(),
                 asking: Vec::new(),
                 reported: Vec::new(),
-                devices: opts.ladder.as_ref().and_then(|l| l.helper).and_then(|h| h.devices),
             },
         );
+        // A computer-use helper taken in again still holds its lead's devices.
+        if let Some(owner) = opts.ladder.as_ref().and_then(|l| l.helper).and_then(|h| h.devices) {
+            self.device_claims.lock().unwrap().insert(owner, Some(chat));
+        }
     }
 
     /// A chat restarted with its Ladder renewed (APP_SPEC "Ladder 3.1"): `budget`, `can` and `spawn` answer from what
@@ -1453,8 +1455,8 @@ const INSTRUCTIONS: &str = "Ladder's planning tools (coool). Call `budget` befor
 fn tools() -> Value {
     json!([
         { "name": "budget", "description": "Plans, usage per limit window with reset times (Claude, Codex, OpenCode, Antigravity; \"usage unknown\" when a CLI can't say), models per provider with relative cost, `route`: per role the lanes ranked by room (use the first), image generation and video understanding availability, machine load, helpers running and the parallel cap now. Read it before planning a multi-part job.", "inputSchema": { "type": "object", "properties": {} } },
-        { "name": "can", "description": "Preflight before a request: `image` (image generation through Codex), `video` (watching a video file through an Antigravity lane; give `path` for the exact plan: watch, split into parts under the reader's size limit, or shrink, plus GPT's second look from ffmpeg frames when it can), `codex`, `claude`, `opencode` or `antigravity` (a cross-provider lane or helper), `computer-use` (a helper that drives your sandbox Mac, Browser panel and simulator), or a capability (`shell`, `image-input`, `video-input`, `audio-input`, `pdf-input`, `file-search`, `edit`, `network`, `image-output`: which lanes have it). Returns ok, the reason (with the exact lane form when it names one), and what to do instead. Never send the request when ok is false.", "inputSchema": { "type": "object", "properties": { "what": { "type": "string" }, "path": { "type": "string", "description": "with `video`: the video file, inside this chat's folder" }, "question": { "type": "string", "description": "with `video` and `path`: your question, for GPT's second-look command (quoted by coool)" } }, "required": ["what"] } },
-        { "name": "route", "description": "The lanes for one piece by what it needs: `role` (mid, peer, exec, small, bulk, computer-use; omit for every lane) and `needs` (shell, image-input, video-input, audio-input, pdf-input, file-search, edit, network, image-output, computer-use). Returns the lanes that can do all of it, tested ones first then by room, with any need that is only a default (`untested`); the lanes that can't and why; and what to do when none can. Give the piece to the first. Role `review` (or `security`) for a finished diff instead returns the SET of reviewer lanes from different model families (GPT, OpenCode's Kimi/DeepSeek/GLM, Gemini; never your own while others have room): run them all at once, read-only, then merge and verify each finding.", "inputSchema": { "type": "object", "properties": { "role": { "type": "string" }, "needs": { "type": "array", "items": { "type": "string" } }, "detail": { "type": "boolean", "description": "also the full profile of each lane listed" } } } },
+        { "name": "can", "description": "Preflight before a request: `image` (image generation through Codex), `video` (watching a video file through an Antigravity lane; give `path` for the exact plan: watch, split into parts under the reader's size limit, or shrink, plus GPT's second look from ffmpeg frames when it can), `codex`, `claude`, `opencode` or `antigravity` (a cross-provider lane or helper), `computer-use` (a helper that drives your sandbox Mac, Browser panel and simulator), `research` (web search through Gemini, else your own), or a capability (`shell`, `image-input`, `video-input`, `audio-input`, `pdf-input`, `file-search`, `edit`, `network`, `image-output`: which lanes have it). Returns ok, the reason (with the exact lane form when it names one), and what to do instead. Never send the request when ok is false.", "inputSchema": { "type": "object", "properties": { "what": { "type": "string" }, "path": { "type": "string", "description": "with `video`: the video file, inside this chat's folder" }, "question": { "type": "string", "description": "with `video` and `path`: your question, for GPT's second-look command (quoted by coool)" } }, "required": ["what"] } },
+        { "name": "route", "description": "The lanes for one piece by what it needs: `role` (mid, peer, exec, small, bulk, computer-use, research; omit for every lane) and `needs` (shell, image-input, video-input, audio-input, pdf-input, file-search, edit, network, image-output, computer-use, research). Returns the lanes that can do all of it, tested ones first then by room, with any need that is only a default (`untested`); the lanes that can't and why; and what to do when none can. Give the piece to the first. Role `review` (or `security`) for a finished diff instead returns the SET of reviewer lanes from different model families (GPT, OpenCode's Kimi/DeepSeek/GLM; never Gemini, never your own while others have room): run them all at once, read-only, then merge and verify each finding.", "inputSchema": { "type": "object", "properties": { "role": { "type": "string" }, "needs": { "type": "array", "items": { "type": "string" } }, "detail": { "type": "boolean", "description": "also the full profile of each lane listed" } } } },
         { "name": "video_parts", "description": "After `can video` said to split a file and you ran its ffmpeg command: give `list` (the parts.csv it named) and your `question`. Returns each part's file, offset in the original and exact lane command, and the re-encode command for a part still over the limit. Once the parts' answers are written, call it again with `answers: true` to get them joined, timestamps shifted to the original.", "inputSchema": { "type": "object", "properties": { "list": { "type": "string" }, "question": { "type": "string" }, "answers": { "type": "boolean" } }, "required": ["list"] } },
         { "name": "spawn", "description": "Start a helper the person sees as your child and can stop. `claude` / `codex` (default: yours): a full coool chat; give a model at or below yours. `opencode` / `antigravity`: a one-shot lane coool runs inside its wall and the person watches live (no follow-ups, 14 min at most); give a model that CLI lists (`budget`), read-only unless `write: true` and this chat may edit without asking. `opencode` with `chat: true`: a full OpenCode chat in its walls instead (plan; build with `write`), for a longer piece the person may carry on; it never asks the person. Give the whole brief. `worktree: true` gives it its own git worktree and branch (edits that must not collide; required for `write` while another helper runs in this folder). `devices: true` (claude / codex): a computer-use helper whose coool-device tools drive YOUR sandbox Mac, Browser panel and iPhone simulator (one at a time; `route` with role `computer-use` names its model). Refused past the depth or concurrency limit, when the provider can't take it, or when usage is under the reserve. Returns the helper id; collect its result with `wait`.", "inputSchema": { "type": "object", "properties": { "model": { "type": "string" }, "brief": { "type": "string" }, "provider": { "type": "string", "enum": ["claude", "codex", "opencode", "antigravity"] }, "worktree": { "type": "boolean" }, "devices": { "type": "boolean", "description": "claude / codex only: drive this chat's device panels (computer use)" }, "write": { "type": "boolean", "description": "opencode / antigravity only: the lane (or OpenCode chat, in build mode) may edit files in its folder" }, "chat": { "type": "boolean", "description": "opencode only: a full OpenCode chat instead of a one-shot lane" }, "title": { "type": "string" } }, "required": ["model", "brief"] } },
         { "name": "wait", "description": "Wait for your helpers (all running ones, or the ids given) to finish their turn, up to `timeout_s` (default 600). Returns each one's last message (a lane: its answer, exit status and, for a write run, the files it changed), whether it ended ok, and its worktree and branch. Returns early when a helper is blocked on the person (`state: needs_you`, with what it asks and a `risk` word): tell the person in one plain sentence what it needs and whether that looks safe, then call `wait` again (it won't return for the same request twice).", "inputSchema": { "type": "object", "properties": { "helpers": { "type": "array", "items": { "type": "integer" } }, "timeout_s": { "type": "integer" } } } },
@@ -1514,10 +1516,22 @@ pub fn call(core: &Arc<Core>, chat: usize, name: &str, a: &Value) -> Result<Valu
         "route" => {
             let mut needs = Vec::new();
             let asked: Vec<&str> = a["needs"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            // Computer use is a lane of its own (a helper on this chat's devices), whatever the role says.
-            if asked.iter().any(|n| budget::is_computer_use(n)) {
+            // Computer use and web research are lanes of their own (a helper on this chat's devices; Gemini's web
+            // search): a role given beside them is said to be ignored.
+            let own: Option<(&str, fn(&budget::Inputs) -> Value)> = if asked.iter().any(|n| budget::is_computer_use(n)) {
+                Some(("computer-use", budget::computer_use))
+            } else if asked.iter().any(|n| budget::is_research(n)) {
+                Some(("research", budget::research))
+            } else {
+                None
+            };
+            if let Some((word, f)) = own {
                 let (i, _, _) = st.inputs(core, chat)?;
-                return Ok(budget::computer_use(&i));
+                let mut v = f(&i);
+                if let Some(r) = a["role"].as_str().filter(|r| !r.is_empty() && *r != word) {
+                    v["note"] = json!(format!("role `{r}` ignored: {word} is a lane of its own; route the rest of the piece separately"));
+                }
+                return Ok(v);
             }
             for n in asked {
                 needs.push(caps::Need::parse(n).ok_or_else(|| format!("route: unknown need {n:?} ({})", caps::Need::ALL.iter().map(|n| n.word()).collect::<Vec<_>>().join(", ")))?);
@@ -1585,6 +1599,7 @@ pub fn call(core: &Arc<Core>, chat: usize, name: &str, a: &Value) -> Result<Valu
                 c.stop();
                 Ok(())
             })?;
+            release_devices(&st.device_claims, hid);
             Ok(json!(format!("helper {hid} stopped")))
         }
         _ => Err(format!("unknown tool {name}")),
@@ -1626,7 +1641,12 @@ fn spawn(core: &Arc<Core>, chat: usize, a: &Value) -> Result<Value, String> {
         let _one = st.spawning.lock().unwrap();
         let (i, launched, mode) = st.inputs(core, chat)?;
         let plan = budget::spawn_check(&i, &req, &Caller { mode, allow_bypass: launched.ladder.bypass_helpers })?;
-        let claim = if a["devices"].as_bool() == Some(true) { Some(DeviceClaim::take(core, chat, &launched)?) } else { None };
+        let claim = if a["devices"].as_bool() == Some(true) {
+            devices_provider(plan.provider)?;
+            Some(DeviceClaim::take(core, chat, &launched)?)
+        } else {
+            None
+        };
         let n = st.helpers.lock().unwrap().len() + st.reserved.load(Ordering::SeqCst) as usize + 1;
         (plan, launched, claim, n, Slot::take(&st.reserved))
     };
@@ -1645,9 +1665,12 @@ fn spawn(core: &Arc<Core>, chat: usize, a: &Value) -> Result<Value, String> {
     let app = st.app.get().ok_or("coool-ladder: not ready")?;
     let opts_cwd = opts.cwd.clone();
     let id = crate::start_chat_with(app, core, opts)?;
-    st.helpers.lock().unwrap().insert(id, Helper { parent: chat, depth: plan.depth, provider: plan.provider, model: plan.model.clone(), title: title.clone(), worktree: worktree.clone(), started: Instant::now(), seq: 0, sent: false, last_text: String::new(), done: None, collected: false, cwd: opts_cwd, asking: Vec::new(), reported: Vec::new(), devices });
+    st.helpers.lock().unwrap().insert(id, Helper { parent: chat, depth: plan.depth, provider: plan.provider, model: plan.model.clone(), title: title.clone(), worktree: worktree.clone(), started: Instant::now(), seq: 0, sent: false, last_text: String::new(), done: None, collected: false, cwd: opts_cwd, asking: Vec::new(), reported: Vec::new() });
     wt_guard.keep();
-    drop((slot, claim));
+    if let Some(c) = claim {
+        c.keep(id);
+    }
+    drop(slot);
     let has_setup = brief_after_setup(core, id, worktree.as_ref(), brief)?;
     Ok(json!({
         "helper": id,
@@ -1666,43 +1689,64 @@ fn spawn(core: &Arc<Core>, chat: usize, a: &Value) -> Result<Value, String> {
 /// What a computer-use helper (`spawn` with `devices: true`, APP_SPEC "Ladder 3.17") reads above its brief.
 pub const DEVICE_HELPER: &str = "You are a computer-use helper. Your `coool-device` tools drive your lead's sandbox Mac (`mac_*`), Browser panel (`browser_*`) and iPhone simulator, which the person watches live: use only those, never this Mac's own screen, apps or browser (no screenshots or input outside them, no `open`, AppleScript or GUI scripting from the shell). Observe first, act by element id, verify each step on the screen it returns, and for a routine stretch with checkable success hand it to `pilot_run`. Stop and report instead of anything destructive or outward-facing (buying, sending, posting, deleting, signing in) the brief doesn't name. Report what you did, what the final screen shows against each check in the brief, and where you got stuck.";
 
-/// A computer-use spawn's hold on a chat's devices, from its check until its helper is recorded (or the spawn fails):
-/// the check and the claim happen under one lock, so two spawns at once can't both pass.
+/// A computer-use spawn's hold on a chat's devices (APP_SPEC "Ladder 3.17"). The check and the claim happen under one
+/// lock, so two spawns at once can't both pass; a spawn that fails lets go ([`Drop`]), one that succeeds hands the hold
+/// to its helper ([`DeviceClaim::keep`]) for the helper's whole life: between its turns and through a restart, until
+/// it is stopped (`stop`), closed or crashes.
 struct DeviceClaim<'a> {
-    set: &'a Mutex<std::collections::HashSet<usize>>,
+    claims: &'a Mutex<HashMap<usize, Option<usize>>>,
     owner: usize,
+    kept: bool,
 }
 
 impl<'a> DeviceClaim<'a> {
-    /// Claims the devices a new computer-use helper of `chat` drives (its own, or the ones its lead was lent), unless
-    /// another computer-use helper drives them now or is being started on them (two would fight over one screen).
+    /// Claims the devices a new computer-use helper of `chat` drives (its own, or the ones its lead was lent).
     fn take(core: &'a Core, chat: usize, launched: &Launched) -> Result<Self, String> {
         let owner = coool_core::ladder::devices_of(Some(&launched.ladder), chat);
-        // Lock order: the hub, then the helpers, then the claims.
+        // Lock order: the hub, then the claims.
         let hub = core.hub.lock().unwrap();
-        let helpers = core.ladder.helpers.lock().unwrap();
         let mut claims = core.ladder.device_claims.lock().unwrap();
-        claim_devices(&mut claims, owner, helpers.iter().filter(|(id, h)| h.done.is_none() && hub.chat(**id).is_some_and(|c| c.is_running())).filter_map(|(id, h)| (h.devices == Some(owner)).then_some(*id)).next())?;
-        Ok(DeviceClaim { set: &core.ladder.device_claims, owner })
+        claim_devices(&mut claims, owner, |id| hub.chat(id).is_some_and(|c| c.is_running()) || hub.is_restarting(id))?;
+        Ok(DeviceClaim { claims: &core.ladder.device_claims, owner, kept: false })
+    }
+    /// The helper is recorded: it holds the devices from now on.
+    fn keep(mut self, helper: usize) {
+        self.claims.lock().unwrap().insert(self.owner, Some(helper));
+        self.kept = true;
     }
 }
 
 impl Drop for DeviceClaim<'_> {
     fn drop(&mut self) {
-        self.set.lock().unwrap().remove(&self.owner);
+        if !self.kept {
+            self.claims.lock().unwrap().remove(&self.owner);
+        }
     }
 }
 
-/// The compare-and-set behind [`DeviceClaim`]: `owner`'s devices are claimed unless a running helper (`busy`) or
-/// another spawn already holds them.
-fn claim_devices(claims: &mut std::collections::HashSet<usize>, owner: usize, busy: Option<usize>) -> Result<(), String> {
-    if let Some(id) = busy {
-        return Err(format!("spawn: helper {id} drives these devices now; `wait` for it (or `stop` it) first: two helpers would fight over one screen"));
+/// The compare-and-set behind [`DeviceClaim`]: `owner`'s devices are claimed unless another spawn is starting a helper
+/// on them, or a helper that holds them is alive (`alive`: its chat is open and running or restarting).
+fn claim_devices(claims: &mut HashMap<usize, Option<usize>>, owner: usize, alive: impl Fn(usize) -> bool) -> Result<(), String> {
+    match claims.get(&owner) {
+        Some(None) => return Err("spawn: another computer-use helper is being started on these devices; `wait` for it first".into()),
+        Some(Some(id)) if alive(*id) => return Err(format!("spawn: helper {id} drives these devices (until it is stopped or closed); `stop` it first: two helpers would fight over one screen")),
+        _ => {}
     }
-    if !claims.insert(owner) {
-        return Err("spawn: another computer-use helper is being started on these devices; `wait` for it first".into());
-    }
+    claims.insert(owner, None);
     Ok(())
+}
+
+/// Only a Claude or Codex chat helper drives devices (an omitted provider is the lead's, which may be neither).
+fn devices_provider(p: Provider) -> Result<(), String> {
+    match p {
+        Provider::Claude | Provider::Codex => Ok(()),
+        _ => Err(format!("spawn: `devices` is for a Claude or Codex chat helper, not {} (computer use: `route` with role `computer-use`)", p.label())),
+    }
+}
+
+/// A helper stopped by its lead lets go of the devices it held.
+fn release_devices(claims: &Mutex<HashMap<usize, Option<usize>>>, helper: usize) {
+    claims.lock().unwrap().retain(|_, h| *h != Some(helper));
 }
 
 /// Sends a new helper chat its brief. APP_SPEC "Project file": a new worktree of a project with a coool.json gets its
@@ -1792,7 +1836,7 @@ fn spawn_opencode_chat(core: &Arc<Core>, chat: usize, cli: LaneCli, a: &Value) -
             Ok(())
         });
     })?;
-    st.helpers.lock().unwrap().insert(id, Helper { parent: chat, depth: plan.depth, provider: Provider::OpenCode, model: plan.model.clone(), title, worktree: worktree.clone(), started: Instant::now(), seq: 0, sent: false, last_text: String::new(), done: None, collected: false, cwd, asking: Vec::new(), reported: Vec::new(), devices: None });
+    st.helpers.lock().unwrap().insert(id, Helper { parent: chat, depth: plan.depth, provider: Provider::OpenCode, model: plan.model.clone(), title, worktree: worktree.clone(), started: Instant::now(), seq: 0, sent: false, last_text: String::new(), done: None, collected: false, cwd, asking: Vec::new(), reported: Vec::new() });
     wt_guard.keep();
     drop(slot);
     let has_setup = brief_after_setup(core, id, worktree.as_ref(), req.brief.clone())?;
@@ -2051,6 +2095,8 @@ fn poll(core: &Core) {
             match e.kind {
                 ChatEventKind::AssistantMessage { text, parent_tool_id: None, .. } if !text.trim().is_empty() => h.last_text = text,
                 ChatEventKind::TurnEnd { ok, .. } => h.done = Some((ok, h.last_text.clone())),
+                // Its CLI hit a usage limit: every route leaves that CLI out for a while (APP_SPEC "Ladder 3.17").
+                ChatEventKind::Limit { provider, .. } => st.lanes.mark_limited(LaneCli::of(provider)),
                 ChatEventKind::Exited { .. } if h.done.is_none() => h.done = Some((false, format!("(the helper exited) {}", h.last_text))),
                 // The person restarted the helper itself (the exit and the restart read together): it goes on.
                 ChatEventKind::Restarted if h.done.as_ref().is_some_and(|d| d.1.starts_with("(the helper exited)")) => h.done = None,
@@ -2325,7 +2371,7 @@ mod tests {
     }
 
     fn helper(parent: usize) -> Helper {
-        Helper { parent, depth: 1, provider: Provider::Claude, model: "haiku".into(), title: "t".into(), worktree: None, started: Instant::now(), seq: 0, sent: true, last_text: String::new(), done: None, collected: false, cwd: "/p".into(), asking: Vec::new(), reported: Vec::new(), devices: None }
+        Helper { parent, depth: 1, provider: Provider::Claude, model: "haiku".into(), title: "t".into(), worktree: None, started: Instant::now(), seq: 0, sent: true, last_text: String::new(), done: None, collected: false, cwd: "/p".into(), asking: Vec::new(), reported: Vec::new() }
     }
 
     fn opts(tools: bool) -> ChatOptions {
@@ -2597,23 +2643,39 @@ mod tests {
 
     #[test]
     fn one_computer_use_helper_per_device_set_even_when_spawned_at_once() {
-        let set = Mutex::new(std::collections::HashSet::new());
+        let claims = Mutex::new(HashMap::new());
         let wins = std::sync::atomic::AtomicU32::new(0);
         std::thread::scope(|s| {
             for _ in 0..8 {
                 s.spawn(|| {
-                    if claim_devices(&mut set.lock().unwrap(), 3, None).is_ok() {
+                    if claim_devices(&mut claims.lock().unwrap(), 3, |_| false).is_ok() {
                         wins.fetch_add(1, Ordering::SeqCst);
                     }
                 });
             }
         });
         assert_eq!(wins.load(Ordering::SeqCst), 1);
-        assert!(claim_devices(&mut set.lock().unwrap(), 4, None).is_ok(), "other devices are free");
-        assert!(claim_devices(&mut set.lock().unwrap(), 5, Some(9)).unwrap_err().contains("helper 9 drives"));
-        let claim = DeviceClaim { set: &set, owner: 3 };
-        drop(claim);
-        assert!(claim_devices(&mut set.lock().unwrap(), 3, None).is_ok(), "a finished or failed spawn lets go");
+        assert!(claim_devices(&mut claims.lock().unwrap(), 3, |_| false).unwrap_err().contains("being started"));
+        assert!(claim_devices(&mut claims.lock().unwrap(), 4, |_| false).is_ok(), "other devices are free");
+        // A failed spawn lets go; a kept one holds for the helper's life.
+        drop(DeviceClaim { claims: &claims, owner: 4, kept: false });
+        assert!(!claims.lock().unwrap().contains_key(&4));
+        DeviceClaim { claims: &claims, owner: 3, kept: false }.keep(9);
+        // Between turns or restarting (alive): still held, whatever its last turn said.
+        assert!(claim_devices(&mut claims.lock().unwrap(), 3, |id| id == 9).unwrap_err().contains("helper 9 drives"));
+        // Closed or crashed (not alive): free again.
+        assert!(claim_devices(&mut claims.lock().unwrap(), 3, |_| false).is_ok());
+        // Stopped by its lead: released.
+        claims.lock().unwrap().insert(3, Some(9));
+        release_devices(&claims, 9);
+        assert!(claim_devices(&mut claims.lock().unwrap(), 3, |_| true).is_ok());
+    }
+
+    #[test]
+    fn only_claude_and_codex_helpers_drive_devices() {
+        assert!(devices_provider(Provider::Claude).is_ok() && devices_provider(Provider::Codex).is_ok());
+        assert!(devices_provider(Provider::OpenCode).unwrap_err().contains("Claude or Codex"));
+        assert!(devices_provider(Provider::Antigravity).is_err());
     }
 
     #[test]

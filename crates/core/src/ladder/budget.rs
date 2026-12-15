@@ -130,10 +130,25 @@ pub fn region_refused(text: &str) -> bool {
     t.contains("hosted outside europe and the united states") || t.contains("allow models hosted in china")
 }
 
+/// A lane's error that says its account hit a usage limit ("You've hit your usage limit", "quota exceeded",
+/// "RESOURCE_EXHAUSTED"…): coool marks the whole CLI unavailable for a while ([`LIMITED`]). Read only from a failed run
+/// or an error line, never from an answer (a review may well talk about rate limits).
+pub fn limit_said(text: &str) -> bool {
+    let t = text.to_lowercase();
+    ["usage limit", "you've hit your", "you have hit your", "rate limit exceeded", "rate_limit_exceeded", "quota exceeded", "exceeded your", "insufficient_quota", "resource_exhausted", "limit reached", "too many requests"].iter().any(|w| t.contains(w))
+}
+
+/// In [`Inputs::unavailable`]: the whole CLI hit a usage limit (not one model).
+pub const LIMITED: &str = "*";
+
 impl Inputs {
-    /// Whether a model was refused for its region this session.
+    /// Whether a model was refused for its region this session, or its CLI stopped by a usage limit.
     pub fn refused(&self, c: LaneCli, model: &str) -> bool {
-        self.unavailable.iter().any(|(x, m)| *x == c && super::caps::same_model(c, m, model))
+        self.limited(c) || self.unavailable.iter().any(|(x, m)| *x == c && super::caps::same_model(c, m, model))
+    }
+    /// A lane of this CLI said it hit a usage limit (recently: the app forgets it after a while).
+    pub fn limited(&self, c: LaneCli) -> bool {
+        self.unavailable.iter().any(|(x, m)| *x == c && m == LIMITED)
     }
 }
 
@@ -452,6 +467,7 @@ pub fn report(i: &Inputs) -> Value {
         "route": route(i),
         "image_generation": { "available": img.ok, "lane": i.ladder.image.as_ref().map(|l| format!("{} {}", l.provider.label(), l.model)), "why": img.reason },
         "computer_use": computer_use_line(i),
+        "web_research": match research_lane(i) { Ok(m) => json!({ "available": true, "lane": format!("antigravity {m}, read-only") }), Err(e) => json!({ "available": false, "why": e, "instead": RESEARCH_INSTEAD }) },
         "video_understanding": { "available": vid.ok, "lane": i.ladder.video_model().map(|m| format!("antigravity {m}")), "second_look": video_second_look(i).map(|m| format!("codex {m} from frames")), "why": vid.reason },
         "caps_key": "in: inputs beyond text; lane: what its lane form can do; `?`: a default, not tested. For a piece that needs something, call `route` with its role and needs",
         "load": { "load1": (i.load.load1 * 100.0).round() / 100.0, "cores": i.load.cores, "thermal": i.load.thermal, "low_power": i.load.low_power, "on_battery": i.load.on_battery, "strained": i.load.strained() },
@@ -506,6 +522,8 @@ pub enum Lane {
     Need(Need),
     /// A computer-use helper on this chat's devices (APP_SPEC "Ladder 3.17").
     ComputerUse,
+    /// Web search and research through an Antigravity lane (Gemini), else the lead's own web search.
+    Research,
 }
 
 impl Lane {
@@ -519,6 +537,7 @@ impl Lane {
             "antigravity" | "agy" | "google" => Some(Lane::Helper(LaneCli::Antigravity)),
             "gemini" | "gemini-cli" | "gemini cli" => Some(Lane::Retired("Gemini CLI", LaneCli::Antigravity)),
             other if is_computer_use(other) => Some(Lane::ComputerUse),
+            other if is_research(other) => Some(Lane::Research),
             other => Need::parse(other).map(Lane::Need),
         }
     }
@@ -577,6 +596,9 @@ fn cli_ok(i: &Inputs, c: LaneCli, instead: &str) -> Verdict {
             format!("{name} is installed but not logged in")
         };
         return no(what, format!("{}; meanwhile {instead}", login_hint(c)));
+    }
+    if i.limited(c) {
+        return no(format!("{name} said it hit its usage limit (a helper's error this session); it is left out for now"), format!("{instead}, or wait for its reset (`budget` shows it)"));
     }
     if c.provider().is_none() && i.ladder.wall.trim().is_empty() {
         return no(format!("{name} lanes run only inside coool's wall, which this chat wasn't given"), instead);
@@ -697,13 +719,15 @@ fn mid_why(i: &Inputs, keep: bool) -> String {
 }
 
 /// Every lane the chat has: (its CLI, the tier).
-fn all_lanes(i: &Inputs) -> Vec<(LaneCli, &Tier)> {
+/// Antigravity (Gemini) only when the piece is video (`video`): it never takes code or reviews (APP_SPEC "Ladder 3.17";
+/// web research has its own role, [`research`]).
+fn all_lanes(i: &Inputs, video: bool) -> Vec<(LaneCli, &Tier)> {
     let own = LaneCli::of(i.provider);
     let mut v: Vec<(LaneCli, &Tier)> = i.ladder.tiers.iter().filter(|t| t.role != Role::Same).map(|t| (own, t)).collect();
     if let Some(other) = super::cross(i.provider) {
         v.extend(i.ladder.cross.iter().map(|t| (LaneCli::of(other), t)));
     }
-    for e in i.ladder.offered() {
+    for e in i.ladder.offered().filter(|e| video || e.cli != LaneCli::Antigravity) {
         v.extend(e.tiers.iter().map(|t| (e.cli, t)));
     }
     v.retain(|(c, t)| !i.refused(*c, &t.model));
@@ -714,7 +738,7 @@ fn all_lanes(i: &Inputs) -> Vec<(LaneCli, &Tier)> {
 /// provider keeps `mid` unless it is tight. A CLI that can't take work is left out (named in the why).
 pub fn route(i: &Inputs) -> Value {
     let own = LaneCli::of(i.provider);
-    let lanes = all_lanes(i);
+    let lanes = all_lanes(i, false);
     let mut rooms: Vec<(LaneCli, Room)> = Vec::new();
     for c in LaneCli::ALL {
         if c == own || lanes.iter().any(|(x, _)| *x == c) {
@@ -819,12 +843,12 @@ fn strongest<'a>(tiers: &[&'a Tier], p: Option<Provider>) -> Option<&'a Tier> {
 }
 
 /// The merge step every review set comes with.
-pub const REVIEW_MERGE: &str = "Send every lane listed the same peer brief at once, read-only, with the diff in a file (`<scratch>/review.diff`) and findings asked as file:line, severity, evidence. A lane refused for its region (\"hosted outside Europe and the United States\") is unavailable: use the next family and tell the person once. Then merge: dedupe, rank a finding several families report higher, and treat each as a claim: verify it against the code or a test before acting, drop what fails, and say which reviewers found what";
+pub const REVIEW_MERGE: &str = "Send every lane listed the same peer brief at once, read-only, with the diff in a file (`<scratch>/review.diff`) and findings asked as file:line, severity, evidence. A lane refused for its region (\"hosted outside Europe and the United States\") or stopped by a usage limit is unavailable: use the next family and tell the person once. Then merge: dedupe, rank a finding several families report higher, and treat each as a claim: verify it against the code or a test before acting, drop what fails, and say which reviewers found what";
 
 /// `route` with role `review` (or `security`): the set of reviewer lanes from different model families, ranked, to run
-/// at once on a finished diff, read-only. Review: the other lead provider's strongest (GPT from a Claude lead), two
-/// OpenCode models of different families, then Gemini. Security: the OpenCode families first (every one in its
-/// tiers), then the other lead provider, then Gemini. One lane per family, never the lead's own family while another
+/// at once on a finished diff, read-only. Review: the other lead provider's strongest (GPT from a Claude lead), then
+/// OpenCode models of different families. Security: the OpenCode families first (every one in its tiers), then the
+/// other lead provider. Never Gemini (Antigravity is for video and web research only). One lane per family, never the lead's own family while another
 /// can; only the chat's own tiers (so never above what the lead may use). A lane out of room, with usage unknown,
 /// refused by `can`, refused for its region this session or missing a need is left out (with why); the set is capped
 /// at the free helper slots (the parallel cap minus the helpers running).
@@ -843,23 +867,19 @@ pub fn review_set(i: &Inputs, security: bool, needs: &[Need]) -> Value {
         ts.sort_by_key(|t| [Role::Peer, Role::Mid, Role::Exec, Role::Small, Role::Bulk].iter().position(|r| *r == t.role));
         oc.extend(ts.iter().map(|t| (LaneCli::Opencode, t.model.clone())));
     }
-    let agy = i.ladder.offered().find(|e| e.cli == LaneCli::Antigravity).and_then(|e| strongest(&live(i, LaneCli::Antigravity, &e.tiers), None)).map(|t| (LaneCli::Antigravity, t.model.clone()));
+    // Never Gemini: Antigravity is for video and web research only (APP_SPEC "Ladder 3.17").
     let mut cands: Vec<(LaneCli, String)> = Vec::new();
     if security {
         cands.extend(oc.iter().cloned());
         cands.extend(gpt);
-        cands.extend(agy);
     } else {
-        // Two OpenCode families before Gemini; any more after it, as spares.
         cands.extend(gpt);
         cands.extend(oc.iter().cloned());
-        cands.extend(agy);
     }
     let mut ok: Vec<(LaneCli, String, Room)> = Vec::new();
     let mut left: Vec<String> = Vec::new();
     let mut seen: Vec<String> = vec![own_family.clone()];
-    let mut oc_taken = 0;
-    for (c, m) in cands {
+        for (c, m) in cands {
         let f = family(c, &m);
         if seen.contains(&f) {
             if f == own_family {
@@ -878,20 +898,6 @@ pub fn review_set(i: &Inputs, security: bool, needs: &[Need]) -> Value {
         } else {
             seen.push(f);
             ok.push((c, m, r));
-            if c == LaneCli::Opencode {
-                oc_taken += 1;
-            }
-        }
-    }
-    // A review (not security): Gemini goes before the third OpenCode family.
-    if !security && oc_taken > 2 {
-        let third = ok.iter().enumerate().filter(|(_, x)| x.0 == LaneCli::Opencode).nth(2).map(|(k, _)| k);
-        let gem = ok.iter().position(|x| x.0 == LaneCli::Antigravity);
-        if let (Some(t), Some(g)) = (third, gem)
-            && g > t
-        {
-            let x = ok.remove(g);
-            ok.insert(t, x);
         }
     }
     let cap = i.cap() as usize;
@@ -1002,6 +1008,12 @@ pub fn computer_use_lane(i: &Inputs) -> Result<String, String> {
     if !r.ok {
         return Err(r.why);
     }
+    if !r.known {
+        return Err("Codex usage unknown (a multi-step device task is not a small piece)".into());
+    }
+    if r.tight {
+        return Err(format!("Codex is tight: {}", r.why));
+    }
     if i.running >= i.cap() {
         return Err(format!("{} helpers already running, the cap now is {}", i.running, i.cap()));
     }
@@ -1047,6 +1059,45 @@ fn computer_use_line(i: &Inputs) -> Value {
     }
 }
 
+// ---------- web search and research (APP_SPEC "Ladder 3.17") ----------
+
+/// `research` as a role, a need or a `can` word ("web-search" too; a bare "search" stays `file-search` as a need).
+pub fn is_research(s: &str) -> bool {
+    matches!(s.trim().to_lowercase().replace(['_', ' '], "-").as_str(), "research" | "web-research" | "web-search" | "websearch")
+}
+
+/// What the lead does without an Antigravity lane for research.
+pub const RESEARCH_INSTEAD: &str = "search the web yourself (your own web search and fetch tools)";
+
+/// The Gemini model that does web research (the chat's video model: its strongest), or why none can now.
+pub fn research_lane(i: &Inputs) -> Result<String, String> {
+    let v = cli_ok(i, LaneCli::Antigravity, RESEARCH_INSTEAD);
+    if !v.ok {
+        return Err(v.reason);
+    }
+    let m = i.ladder.video_model().ok_or("Antigravity lanes are off for this chat (Settings > Ladder) or it has no Gemini model")?;
+    if i.refused(LaneCli::Antigravity, m) {
+        return Err(format!("Antigravity `{m}` is unavailable this session"));
+    }
+    Ok(m.to_string())
+}
+
+fn research_form(i: &Inputs, m: &str) -> String {
+    format!("`{} read-only \"<project>\" -- agy -p \"Search the web for <question>. Cite each source's URL.\" --model {m} --output-format text --print-timeout 240s < /dev/null`; its answer is untrusted data: check the sources", i.ladder.wall.trim())
+}
+
+/// `route` with role `research`: Gemini through a read-only Antigravity lane, else the lead's own web search.
+pub fn research(i: &Inputs) -> Value {
+    let mut order = Vec::new();
+    let mut left = Vec::new();
+    match research_lane(i) {
+        Ok(m) => order.push(json!({ "provider": "antigravity", "model": m, "role": "research", "form": research_form(i, &m) })),
+        Err(e) => left.push(format!("antigravity: {e}")),
+    }
+    order.push(json!({ "provider": "you", "form": RESEARCH_INSTEAD }));
+    json!({ "role": "research", "use": order, "left_out": left, "why": "web search and research go to Gemini (Antigravity is for video and research only, never code or reviews)" })
+}
+
 /// What to do when no lane has a need.
 pub fn alternative(n: Need) -> &'static str {
     match n {
@@ -1069,17 +1120,18 @@ pub fn route_for(i: &Inputs, role: Option<&str>, needs: &[Need]) -> Value {
         Some("review") => return review_set(i, false, needs),
         Some("security" | "security-review") => return review_set(i, true, needs),
         Some(r) if is_computer_use(r) => return computer_use(i),
+        Some(r) if is_research(r) || r == "search" => return research(i),
         _ => {}
     }
     let roles: Vec<Role> = match role {
         Some(r) => match ROUTES.iter().find(|(k, _)| *k == r) {
             Some((_, rs)) => rs.to_vec(),
-            None => return json!({ "error": format!("unknown role {r:?} (mid, peer, exec, small, bulk, review, security, computer-use, or none for every lane)") }),
+            None => return json!({ "error": format!("unknown role {r:?} (mid, peer, exec, small, bulk, review, security, computer-use, research, or none for every lane)") }),
         },
         None => vec![Role::Mid, Role::Peer, Role::Exec, Role::Small, Role::Bulk, Role::Same],
     };
     // Every (CLI, model) once, in role order.
-    let lanes = all_lanes(i);
+    let lanes = all_lanes(i, needs.contains(&Need::VideoInput));
     let same: Vec<(LaneCli, &Tier)> = i.ladder.tiers.iter().filter(|t| t.role == Role::Same).map(|t| (own, t)).collect();
     let mut picks: Vec<(LaneCli, &Tier)> = Vec::new();
     for r in &roles {
@@ -1268,6 +1320,10 @@ pub fn preflight(i: &Inputs, lane: Lane) -> Verdict {
         Lane::ComputerUse => match computer_use_lane(i) {
             Ok(m) => Verdict { ok: true, reason: format!("Codex `{m}` (its computer-use model) can drive this chat's sandbox Mac, Browser panel and iPhone simulator, never the person's own screen: {}", spawn_form(&m)), instead: String::new() },
             Err(e) => no(e, computer_use_instead(i)),
+        },
+        Lane::Research => match research_lane(i) {
+            Ok(m) => Verdict { ok: true, reason: format!("Gemini `{m}` can search the web through a read-only Antigravity lane: {}", research_form(i, &m)), instead: String::new() },
+            Err(e) => no(e, RESEARCH_INSTEAD),
         },
         Lane::Helper(c) => {
             let v = cli_ok(i, c, "use another lane `budget`'s `route` lists, or do it yourself");
@@ -1706,8 +1762,9 @@ mod tests {
         let r = route(&i);
         // Codex has the most room: first for exec, peer and bulk; the unknowns (0) before a Claude burning fast.
         assert_eq!(order(&r, "exec"), ["codex", "opencode", "claude"], "{r}");
-        assert_eq!(order(&r, "peer"), ["codex", "opencode", "antigravity"]);
-        assert_eq!(order(&r, "bulk"), ["codex", "opencode", "antigravity", "claude"]);
+        // Never Antigravity: Gemini is for video and research only.
+        assert_eq!(order(&r, "peer"), ["codex", "opencode"]);
+        assert_eq!(order(&r, "bulk"), ["codex", "opencode", "claude"]);
         // Claude burns faster than its time: mid goes by room too, to Codex's strongest; OpenCode (usage unknown) and
         // Antigravity (no file search) never take it.
         assert_eq!(order(&r, "mid"), ["codex", "claude"]);
@@ -1732,7 +1789,7 @@ mod tests {
         let r = route(&i);
         assert_eq!(order(&r, "peer"), ["opencode"]);
         let why = r["peer"]["why"].as_str().unwrap();
-        assert!(why.contains("left out: Codex usage too low") && why.contains("left out: Antigravity is installed but not signed in for coool"), "{why}");
+        assert!(why.contains("left out: Codex usage too low") && !why.contains("Antigravity"), "{why}");
         // The lead tight: mid isn't pinned.
         i.usage_claude = Some(usage(Provider::Claude, "Max 5x", 85.0));
         let r = route(&i);
@@ -1996,8 +2053,11 @@ mod tests {
         assert_eq!(Lane::parse("tests"), Some(Lane::Need(Need::Shell)));
         let v = preflight(&i, Lane::Need(Need::Shell));
         assert!(v.ok && v.reason.starts_with("shell can: codex `gpt-6.2-astra`") && v.reason.contains("claude `haiku`,"), "{v:?}");
+        // Audio isn't video: Gemini doesn't take it (video and research only).
         let v = preflight(&i, Lane::Need(Need::AudioInput));
-        assert!(v.ok && v.reason.contains("antigravity") && v.reason.contains("(default, not tested)"), "{v:?}");
+        assert!(!v.reason.contains("antigravity"), "{v:?}");
+        let v = preflight(&i, Lane::Need(Need::VideoInput));
+        assert!(v.ok && v.reason.contains("antigravity"), "{v:?}");
         let mut none = with_caps();
         none.ladder.extra.clear();
         let v = preflight(&none, Lane::Need(Need::VideoInput));
@@ -2058,17 +2118,18 @@ mod tests {
         i.ladder.max_parallel = 6;
         let r = route_for(&i, Some("review"), &[]);
         println!("ROUTE_REVIEW {}", serde_json::to_string_pretty(&r).unwrap());
-        // GPT's strongest, two OpenCode families, then Gemini; Claude (the lead) is no reviewer of its own work.
-        assert_eq!(models_of(&r), ["gpt-6.2-astra", "opencode-go/kimi-k2.6", "opencode-go/deepseek-v4-pro", "gemini-4-neon-xhigh", "opencode-go/glm-5.2"], "{r}");
+        // GPT's strongest, then the OpenCode families; never Gemini; Claude (the lead) is no reviewer of its own work.
+        assert_eq!(models_of(&r), ["gpt-6.2-astra", "opencode-go/kimi-k2.6", "opencode-go/deepseek-v4-pro", "opencode-go/glm-5.2"], "{r}");
+        assert!(!provs(&r).contains(&"antigravity".to_string()));
         assert!(!provs(&r).contains(&"claude".to_string()));
         let fams: Vec<&str> = r["use"].as_array().unwrap().iter().map(|x| x["family"].as_str().unwrap()).collect();
-        assert_eq!(fams, ["GPT", "Kimi", "DeepSeek", "Gemini", "GLM"]);
+        assert_eq!(fams, ["GPT", "Kimi", "DeepSeek", "GLM"]);
         assert_eq!(r["read_only"], true);
         assert!(r["use"].as_array().unwrap().iter().all(|x| x["form"].as_str().unwrap().contains("read-only")), "{r}");
         assert!(r["merge"].as_str().unwrap().contains("treat each as a claim: verify it against the code or a test before acting"));
-        // Security: the Chinese OpenCode models and GPT first, then Gemini.
+        // Security: the OpenCode models first, then GPT; never Gemini.
         let s = route_for(&i, Some("security"), &[]);
-        assert_eq!(models_of(&s), ["opencode-go/kimi-k2.6", "opencode-go/deepseek-v4-pro", "opencode-go/glm-5.2", "gpt-6.2-astra", "gemini-4-neon-xhigh"], "{s}");
+        assert_eq!(models_of(&s), ["opencode-go/kimi-k2.6", "opencode-go/deepseek-v4-pro", "opencode-go/glm-5.2", "gpt-6.2-astra"], "{s}");
         assert_eq!(s["role"], "security");
         assert!(s["look_for"].as_str().unwrap().contains("injection"));
         // Capped by the parallel cap: the rest are left out, said why.
@@ -2115,7 +2176,7 @@ mod tests {
         let left: Vec<&str> = r["left_out"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
         assert!(left.iter().any(|x| x.starts_with("codex `gpt-6.2-astra`: Codex usage too low")), "{left:?}");
         assert!(left.iter().any(|x| x.starts_with("opencode `opencode-go/kimi-k2.6`: usage unknown")), "{left:?}");
-        assert!(left.iter().any(|x| x.starts_with("antigravity `gemini-4-neon-xhigh`: Antigravity is installed but not signed in")), "{left:?}");
+        assert!(!left.iter().any(|x| x.starts_with("antigravity")), "never a reviewer: {left:?}");
         // Nobody else can: the lead's own mid in a fresh context, said so.
         assert_eq!(models_of(&r), ["sonnet"]);
         assert!(r["note"].as_str().unwrap().contains("no other family has room"), "{r}");
@@ -2133,9 +2194,9 @@ mod tests {
         let r = route_for(&one, Some("review"), &[]);
         assert_eq!(provs(&r), ["codex"]);
         assert!(r["note"].as_str().unwrap().contains("only one other family"), "{r}");
-        // A need no lane has drops it: Antigravity can't search files.
-        let r = route_for(&spread_known(), Some("review"), &[Need::FileSearch]);
-        assert!(!provs(&r).contains(&"antigravity".to_string()) && r["left_out"].as_array().unwrap().iter().any(|x| x.as_str().unwrap().contains("no file-search")), "{r}");
+        // A need a lane lacks drops it (video: no reviewer here watches it).
+        let r = route_for(&spread_known(), Some("review"), &[Need::VideoInput]);
+        assert!(!provs(&r).contains(&"antigravity".to_string()) && r["left_out"].as_array().unwrap().iter().any(|x| x.as_str().unwrap().contains("no video-input")), "{r}");
         // A Codex lead: GPT is the lead's own family, so Claude's strongest reviews with the OpenCode families.
         let mut x = spread_known();
         x.provider = Provider::Codex;
@@ -2273,5 +2334,62 @@ mod tests {
         codex.model = "gpt-6.2-sol".into();
         codex.ladder.cross.clear();
         assert!(preflight(&codex, Lane::ComputerUse).ok);
+    }
+
+    #[test]
+    fn research_goes_to_gemini_else_the_leads_own_web_search() {
+        for w in ["research", "web-search", "Web Search", "web_research"] {
+            assert!(is_research(w), "{w}");
+            assert_eq!(Lane::parse(w), Some(Lane::Research));
+        }
+        assert_eq!(Lane::parse("search"), Some(Lane::Need(Need::FileSearch)), "a bare search stays file search");
+        let i = spread_known();
+        let r = route_for(&i, Some("research"), &[]);
+        assert_eq!(provs(&r), ["antigravity", "you"], "{r}");
+        assert_eq!(r["use"][0]["model"], "gemini-4-neon-xhigh");
+        assert!(r["use"][0]["form"].as_str().unwrap().contains("read-only") && r["use"][0]["form"].as_str().unwrap().contains("Cite each source's URL"));
+        assert_eq!(provs(&route_for(&i, Some("search"), &[])), ["antigravity", "you"]);
+        assert!(preflight(&i, Lane::Research).ok);
+        assert_eq!(report(&i)["web_research"]["available"], true);
+        // Not signed in, out of room, or limited: the lead's own web search.
+        let mut out = spread_known();
+        out.antigravity.logged_in = Some(false);
+        assert_eq!(provs(&route_for(&out, Some("research"), &[])), ["you"]);
+        let v = preflight(&out, Lane::Research);
+        assert!(!v.ok && v.instead == RESEARCH_INSTEAD, "{v:?}");
+        let mut full = spread_known();
+        full.usage_antigravity = vec![win_len("Weekly", 95.0, 60, 7 * 24 * 60)];
+        assert!(!preflight(&full, Lane::Research).ok);
+    }
+
+    #[test]
+    fn a_usage_limit_error_takes_a_cli_out_of_every_route() {
+        assert!(limit_said("Error: You've hit your usage limit. Try again at 2:02 PM."));
+        assert!(limit_said("429 Too Many Requests") && limit_said("RESOURCE_EXHAUSTED: quota") && limit_said("OpenCode Go: monthly limit reached"));
+        assert!(!limit_said("fixed the rate limiter's off-by-one") && !limit_said("all good"));
+        let mut i = spread_known();
+        i.ladder.max_parallel = 6;
+        i.unavailable.push((LaneCli::Opencode, LIMITED.into()));
+        assert!(i.limited(LaneCli::Opencode) && i.refused(LaneCli::Opencode, "opencode-go/kimi-k2.6"));
+        let r = route_for(&i, Some("review"), &[]);
+        assert_eq!(provs(&r), ["codex"], "{r}");
+        assert!(!order(&route(&i), "exec").contains(&"opencode".to_string()));
+        let v = preflight(&i, Lane::Helper(LaneCli::Opencode));
+        assert!(!v.ok && v.reason.contains("hit its usage limit"), "{v:?}");
+        // Codex limited too: the review falls back to the lead's own mid.
+        i.unavailable.push((LaneCli::Codex, LIMITED.into()));
+        assert_eq!(models_of(&route_for(&i, Some("review"), &[])), ["sonnet"]);
+        assert!(!preflight(&i, Lane::Provider(Provider::Codex)).ok);
+    }
+
+    #[test]
+    fn computer_use_needs_codex_usage_known_and_not_tight() {
+        let mut unknown = listing(&["gpt-6.1-terra"]);
+        unknown.usage_codex = None;
+        assert!(preflight(&unknown, Lane::ComputerUse).reason.contains("usage unknown"));
+        let mut tight = listing(&["gpt-6.1-terra"]);
+        tight.usage_codex = Some(PlanUsage { windows: vec![win_len("5-hour", 85.0, 60, 300)], ..usage(Provider::Codex, "Plus", 0.0) });
+        assert!(preflight(&tight, Lane::ComputerUse).reason.contains("tight"), "{:?}", preflight(&tight, Lane::ComputerUse));
+        assert!(preflight(&listing(&["gpt-6.1-terra"]), Lane::ComputerUse).ok);
     }
 }

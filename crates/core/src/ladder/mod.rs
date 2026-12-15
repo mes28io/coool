@@ -495,10 +495,16 @@ fn cross_lines(cli: Cli, l: &Ladder) -> String {
     for e in l.offered() {
         let what = match e.cli {
             LaneCli::Opencode => " (inside coool's wall; `plan` with read-only, `build` with workspace-write)",
-            LaneCli::Antigravity => " (inside coool's wall; `--mode accept-edits` only with workspace-write; no shell or file listing: name the files in the brief)",
+            LaneCli::Antigravity => " (inside coool's wall, read-only; no shell or file listing: name the files in the brief)",
             _ => "",
         };
-        s.push_str(&format!("\n{} lanes{what}, run as {}:\n{}", e.cli.short(), extra_command(e.cli, &l.wall), tier_lines(&e.tiers)));
+        // Antigravity (Gemini) is for video and web research only, never code or reviews (the owner's rule, APP_SPEC
+        // "Ladder 3.17"): its strongest model, without the code roles.
+        let lines = match (e.cli, l.video_model()) {
+            (LaneCli::Antigravity, Some(m)) => format!("  `{m}`: only video and web research (`route` role `research`), never code or reviews"),
+            _ => tier_lines(&e.tiers),
+        };
+        s.push_str(&format!("\n{} lanes{what}, run as {}:\n{lines}", e.cli.short(), extra_command(e.cli, &l.wall)));
     }
     s
 }
@@ -520,7 +526,7 @@ fn route_line(l: &Ladder) -> String {
         (f, true) => format!(" Now: {f}. This changes: re-check `budget` before a multi-part job."),
         (f, false) => format!(" At launch: {f}."),
     };
-    let review = if l.tools { "`route` role `review` (`security`) lists them" } else { "GPT, two OpenCode families, Gemini" };
+    let review = if l.tools { "`route` role `review` (`security`) lists them" } else { "GPT, two OpenCode families" };
     format!("\n- Routing is a rule: role by difficulty, then {rank}. Every piece goes there unless it can't be put in a self-contained brief; `mid` stays on yours only while its window is clearly ahead of its time, `same` always. Review finished work with several other families at once ({review}), read-only; merge, then verify each finding.{now} Lanes run read-only unless the piece edits files and this chat may edit without asking. Usage unknown: small pieces only; stop on its first limit error.")
 }
 
@@ -1001,8 +1007,9 @@ mod tests {
         let p = policy(Cli::Claude, &with_extra(), Path::new("/nope"), Playbook::Skill);
         assert!(p.contains("OpenCode lanes (inside coool's wall; `plan` with read-only, `build` with workspace-write), run as `'/Applications/coool.app/Contents/MacOS/coool' --coool-lane-wall <read-only|workspace-write> \"<dir>\" -- opencode run -m <model> --dir \"<dir>\" --agent <plan|build> --format default \"<brief>\" < /dev/null`:"), "{p}");
         assert!(p.contains("  peer Kimi K2.6 (`opencode-go/kimi-k2.6`)"));
-        assert!(p.contains("Antigravity lanes (inside coool's wall; `--mode accept-edits` only with workspace-write; no shell or file listing: name the files in the brief), run as `'/Applications/coool.app/Contents/MacOS/coool' --coool-lane-wall <read-only|workspace-write> \"<dir>\" -- agy -p \"<brief>\" --model <model> [--mode accept-edits] --output-format text < /dev/null`:"), "{p}");
-        assert!(p.contains("  bulk Gemini 4 Hydrogen (`gemini-4-hydrogen-medium`)"));
+        assert!(p.contains("Antigravity lanes (inside coool's wall, read-only; no shell or file listing: name the files in the brief), run as `'/Applications/coool.app/Contents/MacOS/coool' --coool-lane-wall <read-only|workspace-write> \"<dir>\" -- agy -p \"<brief>\" --model <model> [--mode accept-edits] --output-format text < /dev/null`:"), "{p}");
+        assert!(p.contains("  `gemini-4-neon-xhigh`: only video and web research (`route` role `research`), never code or reviews"), "{p}");
+        assert!(!p.contains("bulk Gemini") && !p.contains("peer Gemini"), "Gemini takes no code roles");
         assert!(!p.contains("Gemini CLI") && !p.contains("gemini -"), "no Gemini CLI lane any more");
         assert!(p.contains("Routing is a rule: role by difficulty, then the first lane in `budget`'s `route`."), "{p}");
         assert!(p.contains("Usage unknown: small pieces only"));
@@ -1038,7 +1045,7 @@ mod tests {
         assert!(pb.contains("the shell form above stays valid"));
         assert!(!pb.contains("--auto ") && !pb.contains("--dangerously") && !pb.contains("gemini -m") && !pb.contains("Gemini CLI"));
         // Reviews fan out to several families and are merged and verified (APP_SPEC "Ladder 3.16").
-        for want in ["## 5b. Reviews: several families at once", "role `review` (or `security`)", "the other lead provider's strongest (GPT from a Claude lead), two OpenCode families", "`security` puts the OpenCode models and GPT first", "every finding is a claim", "Verify each against the code", "A lane refused for its region (\"hosted outside Europe and the United States\") is unavailable: use the next family and tell the person once."] {
+        for want in ["## 5b. Reviews: several families at once", "role `review` (or `security`)", "the other lead provider's strongest (GPT from a Claude lead), two OpenCode families", "`security` puts the OpenCode models first. Never Gemini.", "every finding is a claim", "Verify each against the code", "A lane refused for its region (\"hosted outside Europe and the United States\") or stopped by a usage limit is unavailable: use the next family and tell the person once.", "## 6d. Web search and research", "Only for video (6b) and web research (6d), never code or reviews"] {
             assert!(pb.contains(want), "{want}");
         }
         // `mid` leaves the lead's provider unless its window is clearly ahead; OpenCode chat helpers for multi-file edits.
@@ -1113,7 +1120,7 @@ mod tests {
         let off = Ladder { tools: false, ..full() };
         let o = policy(Cli::Claude, &off, Path::new("/nope"), Playbook::Skill);
         assert!(o.contains("At launch: exec and small to Codex"));
-        assert!(o.contains("several other families at once (GPT, two OpenCode families, Gemini)") && !o.contains("`route`"), "{o}");
+        assert!(o.contains("several other families at once (GPT, two OpenCode families)") && !o.contains("`route`"), "{o}");
         // Not known: the rule without picks.
         let unknown = Ladder { first: String::new(), ..full() };
         let u = policy(Cli::Claude, &unknown, Path::new("/nope"), Playbook::Skill);
