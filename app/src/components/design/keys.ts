@@ -2,7 +2,10 @@
 // is pure over its context: it calls the actions and says whether it took the key. DesignMode wires it to the root's
 // keydown, which only runs while focus is inside the canvas area and not in a field.
 
+import { BOOL_CODES } from "../../lib/design/canvasTools";
 import { childrenOf } from "../../lib/design/doc";
+import { nudgeStep } from "../../lib/design/gridSnap";
+import { toggleMinimap, toggleRulers } from "../../lib/design/viewPrefs";
 import { escapeSelection } from "../../lib/design/panelRules";
 import type { Doc } from "../../lib/design/types";
 import type { Tool } from "../../lib/design/store";
@@ -30,7 +33,7 @@ export interface KeyCtx {
   input: { current: CanvasInput };
 }
 
-/** Plain letters that pick a tool (APP_SPEC "Tools"). Pen, Scale, Slice, Comment and Hand only set the tool id until their helpers land. */
+/** Plain letters that pick a tool (APP_SPEC "Tools"). */
 export const TOOL_KEYS: Record<string, Tool> = { v: "move", k: "scale", f: "frame", s: "slice", r: "rect", o: "ellipse", l: "line", p: "pen", t: "text", c: "comment", i: "pin", h: "hand" };
 
 export function handleDesignKey(e: KeyLike, c: KeyCtx): boolean {
@@ -48,6 +51,14 @@ export function handleDesignKey(e: KeyLike, c: KeyCtx): boolean {
     c.input.current.space = true;
     return took();
   }
+  // While the pen is drawing or a vector's points are being edited, the canvas takes Enter, Escape, Backspace and arrows first.
+  if (c.input.current.key?.(e)) return took();
+  // Option works by key code (it changes the typed letter): ⌥⇧U / S / I / X combine, ⌥M is the minimap.
+  if (e.altKey && !mod) {
+    if (e.shiftKey && BOOL_CODES[e.code]) return actions.combine(BOOL_CODES[e.code]), took();
+    if (!e.shiftKey && e.code === "KeyM") return toggleMinimap(), took();
+    return false;
+  }
   if (mod) {
     if (e.altKey && e.code === "KeyK") return actions.makeComponent(), took();
     const lk = k.toLowerCase();
@@ -57,6 +68,7 @@ export function handleDesignKey(e: KeyLike, c: KeyCtx): boolean {
     if (lk === "v") return actions.paste(), took();
     if (lk === "d" && !e.shiftKey) return actions.duplicate(), took();
     if (lk === "g") return (e.shiftKey ? actions.ungroup() : actions.group()), took();
+    if (lk === "e" && !e.shiftKey && !e.altKey) return actions.flatten(), took();
     if (lk === "a") return actions.select(childrenOf(doc, page)), took();
     if (k === "]") return actions.stack(1), took();
     if (k === "[") return actions.stack(-1), took();
@@ -68,12 +80,14 @@ export function handleDesignKey(e: KeyLike, c: KeyCtx): boolean {
   }
   if (e.altKey) return false;
   if (e.shiftKey && (k === "1" || k === "!")) return actions.fit(), took();
+  if (e.shiftKey && (e.code === "Digit2" || k === "@")) return actions.zoomSelection(), took();
+  if (e.shiftKey && e.code === "KeyR") return toggleRulers(), took();
   if (e.shiftKey && k.toLowerCase() === "a") return actions.addAutoLayout(), took();
   // Pencil is ⇧P (the other tool letters take no Shift).
   if (e.shiftKey && k.toLowerCase() === "p") return actions.setTool("pencil"), took();
   if (k === "Backspace" || k === "Delete") return selection.length ? (actions.del(), took()) : false;
   if (k.startsWith("Arrow") && selection.length) {
-    const step = e.shiftKey ? 10 : 1;
+    const step = nudgeStep(e.shiftKey);
     actions.nudge(k === "ArrowLeft" ? -step : k === "ArrowRight" ? step : 0, k === "ArrowUp" ? -step : k === "ArrowDown" ? step : 0);
     return took();
   }

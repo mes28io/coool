@@ -41,7 +41,8 @@ export function wirePresence() {
   });
 }
 
-const col = (tint: number) => `var(--presence-${tint % 3})`;
+const AGENT_VARS = ["--design-agent-claude", "--design-agent-codex", "--design-agent-opencode"];
+const col = (tint: number) => `var(${AGENT_VARS[tint % 3]})`;
 
 export function AgentCursors({ entry, camKey, page }: { entry: DocEntry; camKey: string; page: string }) {
   const cursors = useAgents((s) => s.cursors[entry.path]);

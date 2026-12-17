@@ -5,27 +5,28 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { nameOf, relOf } from "../../lib/design/doc";
 import { zoomLabel } from "../../lib/design/panelRules";
 import { setUi, useCams } from "../../lib/design/store";
+import { toggleMinimap, toggleRulers, useView } from "../../lib/design/viewPrefs";
 import type { DocEntry, PanelUi, Tool } from "../../lib/design/store";
 import { PRESETS } from "../../lib/design/types";
 import type { DesignFile } from "../../lib/design/types";
-import { IArrowDown, ICaret, ICheck, IComment, IEllipse, IExport, IFile, IFit, IFrame, IHand, IImage, ILine, IPen, IPin, IPlus, IPointer, IPresent, IRect, IRedo, IScale, ISidebar, ISliders, ISlice, IText, IUndo, IZoomIn, IZoomOut } from "../icons";
+import { IArrowDown, ICaret, ICheck, IComment, IEllipse, IExport, IFile, IFit, IFrame, IHand, IImage, ILayers, ILine, IPen, IPencil, IPin, IPlus, IPointer, IPresent, IRect, IRedo, IScale, ISidebar, ISliders, ISlice, IText, IUndo, IZoomIn, IZoomOut } from "../icons";
 import { cx, IconButton, Kbd, Popover } from "../primitives";
 import type { Actions } from "./actions";
 import { pageOf } from "./actions";
 import { fieldBox } from "./ui";
 
-/** `ready: false` tools have their id and key (lib in keys.ts) but no canvas behaviour yet: hidden until their helper sets it. */
+/** `ready: false` tools have their id and key (in keys.ts) but no canvas behaviour yet: hidden until they have one (Comment is the Comments helper's). */
 const TOOLS: { tool: Tool; title: string; key: string; icon: typeof IRect; ready: boolean; gap?: boolean }[] = [
   { tool: "move", title: "Move", key: "V", icon: IPointer, ready: true },
-  { tool: "scale", title: "Scale", key: "K", icon: IScale, ready: false },
-  { tool: "hand", title: "Hand", key: "H", icon: IHand, ready: false },
+  { tool: "scale", title: "Scale", key: "K", icon: IScale, ready: true },
+  { tool: "hand", title: "Hand", key: "H", icon: IHand, ready: true },
   { tool: "frame", title: "Frame", key: "F", icon: IFrame, ready: true, gap: true },
-  { tool: "slice", title: "Slice", key: "S", icon: ISlice, ready: false },
+  { tool: "slice", title: "Slice", key: "S", icon: ISlice, ready: true },
   { tool: "rect", title: "Rectangle", key: "R", icon: IRect, ready: true, gap: true },
   { tool: "ellipse", title: "Ellipse", key: "O", icon: IEllipse, ready: true },
   { tool: "line", title: "Line", key: "L", icon: ILine, ready: true },
-  { tool: "pen", title: "Pen", key: "P", icon: IPen, ready: false },
-  { tool: "pencil", title: "Pencil", key: "⇧P", icon: IPen, ready: false },
+  { tool: "pen", title: "Pen", key: "P", icon: IPen, ready: true },
+  { tool: "pencil", title: "Pencil", key: "⇧P", icon: IPencil, ready: true },
   { tool: "text", title: "Text", key: "T", icon: IText, ready: true, gap: true },
   { tool: "image", title: "Picture", key: "⇧⌘K", icon: IImage, ready: true },
   { tool: "comment", title: "Comment", key: "C", icon: IComment, ready: true },
@@ -66,7 +67,7 @@ export function TopBar({
   onPickFile: (rel: string) => void;
   exportName: string | null;
 }) {
-  const [menu, setMenu] = useState<null | "file" | "page" | "preset" | "zoom" | "export">(null);
+  const [menu, setMenu] = useState<null | "file" | "page" | "preset" | "zoom" | "export" | "combine">(null);
   const close = () => setMenu(null);
   const toggle = (m: NonNullable<typeof menu>) => setMenu((c) => (c === m ? null : m));
   const doc = entry?.doc;
@@ -74,6 +75,10 @@ export function TopBar({
   const pageName = doc?.pages.find((p) => p.id === page)?.name ?? "";
   const camKey = entry ? `${panelKey}|${entry.rel}#${page}` : "";
   const zoom = useCams((s) => s.cams[camKey]?.zoom ?? 1);
+  const view = useView();
+
+  // Two or more shapes selected: Combine (union, subtract, intersect, exclude) and Flatten.
+  const combinable = doc ? ui.selection.filter((i) => doc.nodes[i] && !doc.nodes[i].master).length : 0;
 
   const tools = (
     <div className="flex items-center gap-0.5" role="toolbar" aria-label="Design tools">
@@ -122,6 +127,32 @@ export function TopBar({
           )}
         </span>
       ))}
+      {combinable >= 2 && (
+        <span className="relative ml-1.5 inline-flex items-center border-l border-hairline pl-1.5" data-design-combine>
+          <button
+            type="button"
+            data-pop-anchor
+            data-design-combine-menu
+            title="Combine the selected shapes (⌥⇧U union, ⌥⇧S subtract, ⌥⇧I intersect, ⌥⇧X exclude)"
+            onClick={() => toggle("combine")}
+            className="inline-flex h-7 items-center gap-1 rounded-[8px] px-2 text-small font-medium text-dim outline-none transition-colors duration-150 hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_60%,transparent)] active:bg-press"
+          >
+            <ILayers size={14} />
+            <span>Combine</span>
+            <ICaret size={11} className="text-faint" />
+          </button>
+          <Popover open={menu === "combine"} onClose={close} width={220}>
+            <div className="p-1">
+              <MenuItem hint="⌥⇧U" data={{ "data-design-combine-op": "union" }} onClick={() => { close(); actions.combine("union"); }}>Union selection</MenuItem>
+              <MenuItem hint="⌥⇧S" data={{ "data-design-combine-op": "subtract" }} onClick={() => { close(); actions.combine("subtract"); }}>Subtract selection</MenuItem>
+              <MenuItem hint="⌥⇧I" data={{ "data-design-combine-op": "intersect" }} onClick={() => { close(); actions.combine("intersect"); }}>Intersect selection</MenuItem>
+              <MenuItem hint="⌥⇧X" data={{ "data-design-combine-op": "exclude" }} onClick={() => { close(); actions.combine("exclude"); }}>Exclude selection</MenuItem>
+              <div className="my-1 h-px bg-hairline" />
+              <MenuItem hint="⌘E" data={{ "data-design-combine-op": "flatten" }} onClick={() => { close(); actions.flatten(); }}>Flatten</MenuItem>
+            </div>
+          </Popover>
+        </span>
+      )}
     </div>
   );
 
@@ -178,9 +209,10 @@ export function TopBar({
           </button>
           <Popover open={menu === "zoom"} onClose={close} width={210} align="end">
             <div className="p-1">
-              <MenuItem hint="⌘0" onClick={() => { actions.fit(); close(); }}>
+              <MenuItem hint="⌘0 / ⇧1" onClick={() => { actions.fit(); close(); }}>
                 <span className="inline-flex items-center gap-2"><IFit size={13} /> Fit everything</span>
               </MenuItem>
+              <MenuItem hint="⇧2" onClick={() => { actions.zoomSelection(); close(); }}>Zoom to selection</MenuItem>
               <MenuItem hint="⌘1" onClick={() => { actions.zoom100(); close(); }}>Zoom to 100%</MenuItem>
               <MenuItem hint="⌘=" onClick={() => actions.zoomBy(1)}>
                 <span className="inline-flex items-center gap-2"><IZoomIn size={13} /> Zoom in</span>
@@ -188,6 +220,9 @@ export function TopBar({
               <MenuItem hint="⌘-" onClick={() => actions.zoomBy(-1)}>
                 <span className="inline-flex items-center gap-2"><IZoomOut size={13} /> Zoom out</span>
               </MenuItem>
+              <div className="my-1 h-px bg-hairline" />
+              <MenuItem hint="⇧R" checked={view.rulers} data={{ "data-design-toggle-rulers": "" }} onClick={() => { toggleRulers(); close(); }}>Rulers and guides</MenuItem>
+              <MenuItem hint="⌥M" checked={view.minimap} data={{ "data-design-toggle-minimap": "" }} onClick={() => { toggleMinimap(); close(); }}>Minimap</MenuItem>
             </div>
           </Popover>
         </div>

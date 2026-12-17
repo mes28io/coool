@@ -4,6 +4,8 @@
 
 import { api } from "../../lib/backend";
 import { absOf, childrenOf, isFramelike, relOf } from "../../lib/design/doc";
+import { BOOL_LABEL, easeOut, lerpCamera, regionDoc, selectionCamera } from "../../lib/design/canvasTools";
+import type { BoolOp } from "../../lib/design/canvasTools";
 import { align as alignBoxes, distribute as distributeBoxes, union } from "../../lib/design/geometry";
 import type { Box } from "../../lib/design/geometry";
 import {
@@ -24,6 +26,7 @@ const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export const canvasSizes = new Map<string, { w: number; h: number }>();
 
 let clipboard: Clip | null = null;
+const anims = new Map<string, number>();
 /** Cameras the person moved (the others follow the content until they do). */
 export const userMoved = new Set<string>();
 
@@ -70,11 +73,37 @@ export function makeActions(panelKey: string, cwd: string) {
     const c = ctx();
     return (c && useCams.getState().cams[camStoreKey(panelKey, c.e.rel, c.page)]) || { x: -200, y: -150, zoom: 1 };
   };
-  const setCamera = (cam: Camera) => {
+  const applyCamera = (cam: Camera) => {
     const c = ctx();
     if (!c) return;
     userMoved.add(camStoreKey(panelKey, c.e.rel, c.page));
     useCams.setState((s) => ({ cams: { ...s.cams, [camStoreKey(panelKey, c.e.rel, c.page)]: cam } }));
+  };
+  const stopAnim = () => {
+    const a = anims.get(panelKey);
+    if (a !== undefined) cancelAnimationFrame(a);
+    anims.delete(panelKey);
+  };
+  /** The camera the person set (panning, pinching): ends any glide in progress. */
+  const setCamera = (cam: Camera) => {
+    stopAnim();
+    applyCamera(cam);
+  };
+  /** Glides to `target` over ~200 ms with an ease-out (at once when the person prefers reduced motion). */
+  const cameraTo = (target: Camera, ms = 200) => {
+    stopAnim();
+    const size = canvasSizes.get(panelKey);
+    const from = camera();
+    const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!size || reduced || from.zoom === target.zoom && from.x === target.x && from.y === target.y) return applyCamera(target);
+    const t0 = performance.now();
+    const step = (now: number) => {
+      const t = Math.min(1, (now - t0) / ms);
+      applyCamera(t >= 1 ? target : lerpCamera(from, target, easeOut(t), size));
+      if (t < 1) anims.set(panelKey, requestAnimationFrame(step));
+      else anims.delete(panelKey);
+    };
+    anims.set(panelKey, requestAnimationFrame(step));
   };
 
   /** The box of everything on the page (or of the ids). */
@@ -88,17 +117,43 @@ export function makeActions(panelKey: string, cwd: string) {
   const fit = (ids?: string[]) => {
     const size = canvasSizes.get(panelKey);
     if (!size) return;
-    setCamera(fitCamera(contentBox(ids), size));
+    cameraTo(fitCamera(contentBox(ids), size));
+  };
+  /** ⇧2: frame the selection (a nudge to select something when nothing is). */
+  const zoomSelection = () => {
+    const c = ctx();
+    const size = canvasSizes.get(panelKey);
+    if (!c || !size) return;
+    if (!c.selection.length) return toast("Select something to zoom to it", "info");
+    cameraTo(selectionCamera(contentBox(c.selection), size));
   };
   const zoomBy = (dir: 1 | -1) => {
     const size = canvasSizes.get(panelKey);
     if (!size) return;
     const cam = camera();
-    setCamera(zoomTo(cam, size.w / 2, size.h / 2, stepZoom(cam.zoom, dir)));
+    cameraTo(zoomTo(cam, size.w / 2, size.h / 2, stepZoom(cam.zoom, dir)), 140);
   };
   const zoom100 = () => {
     const size = canvasSizes.get(panelKey);
-    if (size) setCamera(actualSize(camera(), size));
+    if (size) cameraTo(actualSize(camera(), size));
+  };
+
+  /** ⌥⇧U / S / I / X: combine the selected shapes into a boolean (Rust keeps the operands inside it). */
+  const combine = (boolOp: BoolOp) => {
+    const c = ctx();
+    if (!c) return;
+    const ids = outermost(c.doc, c.selection).filter((i) => !c.doc.nodes[i].master);
+    if (ids.length < 2) return toast("Select two or more shapes to combine them", "info");
+    void send([{ op: "boolean", ids, boolOp }], stepLabel(BOOL_LABEL[boolOp], namesOf(c.doc, ids)));
+  };
+
+  /** ⌘E: turn the selected shapes, groups or booleans into plain vectors. */
+  const flatten = () => {
+    const c = ctx();
+    if (!c) return;
+    const ids = outermost(c.doc, c.selection).filter((i) => !c.doc.nodes[i].master);
+    if (!ids.length) return toast("Select a shape, group or boolean to flatten it", "info");
+    void send([{ op: "flatten", ids }], stepLabel("Flatten", namesOf(c.doc, ids)));
   };
 
   const undo = async () => {
@@ -273,7 +328,12 @@ export function makeActions(panelKey: string, cwd: string) {
     const name = c.doc.nodes[id].name || id;
     try {
       let png: string | undefined;
-      if (format === "png") png = await renderNodePng(c.doc, id, 2, 4096, (src) => assetsFor(cwd).load(src));
+      if (format === "png") {
+        // A slice draws nothing itself: its region of the page is rendered through a clipping frame.
+        const sliced = c.doc.nodes[id].type === "slice" ? regionDoc(c.doc, c.page, id) : null;
+        const scale = c.doc.nodes[id].exports?.find((x) => x.format === "png")?.scale ?? 2;
+        png = await renderNodePng(sliced ?? c.doc, sliced ? "__slice" : id, scale, 4096, (src) => assetsFor(cwd).load(src));
+      }
       const files = await api().designExport(cwd, c.e.rel, id, format, png);
       const first = files[0] ?? "";
       const text = files.length > 1 ? `Exported ${name} to ${files.join(" and ")}` : `Exported ${name} to ${first}`;
@@ -339,7 +399,7 @@ export function makeActions(panelKey: string, cwd: string) {
     }
   };
 
-  return { addFrame, ctx, select, setTool, send, update, camera, setCamera, fit, zoomBy, zoom100, undo, redo, del, group, ungroup, makeComponent, stack, addAutoLayout, nudge, copy, paste, duplicate, rename, align, distribute, exportAs, addImage, createFile, contentBox };
+  return { addFrame, ctx, select, setTool, send, update, camera, setCamera, cameraTo, zoomSelection, combine, flatten, fit, zoomBy, zoom100, undo, redo, del, group, ungroup, makeComponent, stack, addAutoLayout, nudge, copy, paste, duplicate, rename, align, distribute, exportAs, addImage, createFile, contentBox };
 }
 
 export type Actions = ReturnType<typeof makeActions>;

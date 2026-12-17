@@ -37,8 +37,8 @@ export function themeColors(): Colors {
   const dark = root.dataset.theme !== "light";
   const cs = getComputedStyle(root);
   const v = (name: string, fallback: string) => cs.getPropertyValue(name).trim() || fallback;
-  const accent = v("--status-running", "#0a84ff");
-  const key = `${dark}|${accent}|${v("--presence-1", "")}`;
+  const accent = v("--design-select", v("--status-running", "#0a84ff"));
+  const key = `${dark}|${accent}|${v("--design-agent-claude", "")}|${v("--design-agent-codex", "")}|${v("--design-agent-opencode", "")}`;
   if (cached?.key === key) return cached.colors;
   const colors: Colors = {
     dark,
@@ -51,7 +51,7 @@ export function themeColors(): Colors {
     pill: accent,
     pillText: "#FFFFFF",
     handle: "#FFFFFF",
-    presence: [v("--presence-0", accent), v("--presence-1", "#5e5ce6"), v("--presence-2", "#2a9fbc")],
+    presence: [v("--design-agent-claude", "#F0884F"), v("--design-agent-codex", "#2BB5A0"), v("--design-agent-opencode", "#9B7BF5")],
   };
   cached = { key, colors };
   return colors;

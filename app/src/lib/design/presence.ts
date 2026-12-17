@@ -16,7 +16,7 @@ export const FADE_MS = 600;
 export const RISE_MS = 180;
 export const ARRIVE_MS = 900;
 
-/** The presence tint index (0..2: `--presence-N`), the same lookup as store.ts `tintOf`. */
+/** The presence tint index (0..2: claude, codex, opencode: `--design-agent-*`), the same lookup as store.ts `tintOf`. */
 const TINTS: Record<string, number> = { claude: 0, codex: 1, opencode: 2 };
 export const tintFor = (provider: string | null | undefined, name: string): number => TINTS[(provider ?? name).toLowerCase()] ?? 2;
 

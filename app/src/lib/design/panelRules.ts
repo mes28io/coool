@@ -284,6 +284,8 @@ export function copyNodes(doc: Doc, ids: string[]): Clip {
 const SPEC_KEYS = [
   "name", "x", "y", "w", "h", "visible", "locked", "opacity", "fill", "stroke", "radius", "shadow", "clip", "constraints", "sizing", "absolute",
   "layout", "text", "font", "textStyle", "textSize", "src", "fit", "flip", "preset",
+  // v2 fields (a duplicated vector keeps its paths, a copied shape its paints and effects)
+  "fills", "strokes", "effects", "effectStyle", "blend", "smoothing", "paths", "winding", "grids", "gridStyle", "exports", "runs", "list", "minW", "maxW", "minH", "maxH",
 ] as const;
 
 /** One node (and its subtree) as a `create` spec (no ids: Rust generates them), or an `instance` op for an instance. */
