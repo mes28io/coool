@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildPreamble, stripPreamble, layerChip, pinChip, pinText, selectionText, withDesignContext } from "./chatContext.ts";
+import { attachmentCount, buildPreamble, fileChip, nodeLine, selectionDetails, sendList, snapshotName, snapshotTarget, SNAPSHOT_MAX, stripPreamble, layerChip, pinChip, pinText, selectionText, withDesignContext } from "./chatContext.ts";
 
 const REL = "design/main.coool-design.json";
 
@@ -56,4 +56,48 @@ test("the preamble is hidden when the turn is shown back", () => {
   const c = { rel: REL, selection: [{ id: "a", name: "A" }], pins: [] };
   assert.equal(stripPreamble(withDesignContext("make it blue", c)), "make it blue");
   assert.equal(stripPreamble("[Design mode is fun]\n\nhi"), "[Design mode is fun]\n\nhi");
+});
+
+const card = { id: "card", name: "Card", type: "frame", x: 40, y: 12.34, w: 320, h: 200, children: 3 };
+
+test("a layer reads as one line with type, box and children", () => {
+  assert.equal(nodeLine(card), '- [card] "Card" frame 320×200 at 40,12.3, 3 layers inside');
+  assert.equal(nodeLine({ id: "t", name: "", type: "text", text: "Hello  world", w: 10, h: 5, x: 0, y: 0 }), '- [t] text 10×5 at 0,0, text "Hello world"');
+  assert.equal(nodeLine({ id: "x", name: "X" }), '- [x] "X"');
+});
+
+test("details only when layers carry a type; capped at eight", () => {
+  assert.equal(selectionDetails([{ id: "a", name: "A" }]), "");
+  assert.equal(selectionDetails([card]), `Selection:\n${nodeLine(card)}`);
+  const many = Array.from({ length: 10 }, (_, i) => ({ ...card, id: `n${i}` }));
+  assert.match(selectionDetails(many), /- \+2 more$/);
+});
+
+test("the message carries the details block and the snapshot note, and the turn reads as typed", () => {
+  const out = withDesignContext("make it bigger", { rel: REL, selection: [card], pins: [], snapshot: true });
+  assert.match(out, /snapshot of the selection attached\]/);
+  assert.match(out, /\n\nSelection:\n- \[card\]/);
+  assert.equal(stripPreamble(out), "make it bigger");
+  assert.equal(stripPreamble(withDesignContext("hi", { rel: REL, selection: [], pins: [] })), "hi");
+});
+
+test("a snapshot needs exactly one sized layer within the limit", () => {
+  assert.equal(snapshotTarget([card])?.id, "card");
+  assert.equal(snapshotTarget([card, card]), null);
+  assert.equal(snapshotTarget([]), null);
+  assert.equal(snapshotTarget([{ ...card, w: SNAPSHOT_MAX }])?.id, "card");
+  assert.equal(snapshotTarget([{ ...card, w: SNAPSHOT_MAX + 1 }]), null);
+  assert.equal(snapshotTarget([{ ...card, h: 0 }]), null);
+  assert.equal(snapshotTarget([{ id: "a", name: "A" }]), null);
+  assert.equal(snapshotName(card), "Snapshot - Card.png");
+  assert.equal(snapshotName({ id: "a/b", name: "" }), "Snapshot - a-b.png");
+});
+
+test("chip labels and counts", () => {
+  assert.equal(fileChip("a.png"), "a.png");
+  assert.equal(fileChip("a-very-long-screenshot-name.png"), "a-very-long-s….png");
+  assert.equal(attachmentCount([{ state: "ready" }, { state: "reading" }, { state: "error" }], false), 2);
+  assert.equal(attachmentCount([], true), 1);
+  assert.deepEqual(sendList([1, 2], 3), [1, 2, 3]);
+  assert.deepEqual(sendList([1], null), [1]);
 });
