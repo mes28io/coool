@@ -45,7 +45,7 @@ import { ChatPrChip, PrNotices } from "./PrShip";
 import { WallBackdrop } from "./WallBackdrop";
 import { ChatTimeline } from "./Chat";
 import { Composer } from "./Composer";
-import { IActivity, IArrowUp, IClose, IContext, ICube, IDesign, IDiff, IMac, IPhone, IRefresh, ITerminal } from "./icons";
+import { IActivity, IArrowUp, IClose, IContext, ICube, IDiff, IMac, IPhone, IRefresh, ITerminal } from "./icons";
 import { MediaContext } from "./Media";
 import { collectMedia } from "../lib/mediaRules";
 import { useChats } from "../lib/chat";
@@ -311,8 +311,6 @@ export function SessionView({
   // The chat's agent called a design tool: Design mode is a place of its own now, so a toast offers it (nothing when the
   // person is already designing).
   const designAsked = useDesign((s) => (chatId !== null ? s.asks[chatId] !== undefined : false));
-  const designUnseen = useDesign((s) => (chatId !== null ? !!s.unseen[chatId] : false));
-  const inDesign = useStore((s) => s.appMode === "design");
   const openDesign = () => {
     const st = useStore.getState();
     const tab = st.tabs.find((t) => leaves(t.root).some((l) => l.id === leaf));
@@ -666,14 +664,6 @@ export function SessionView({
           <span className="contents" data-view3d-button={view3dOpen ? "open" : "closed"}>
             <IconButton title={view3dOpen ? "Hide the 3D view" : "Show the 3D view: this project in Blender, live (Davids View)"} active={view3dOpen} onClick={on3d}>
               <ICube size={18} />
-            </IconButton>
-          </span>
-        )}
-        {panelKey && cwd && r.chat !== null && (
-          <span className="contents" data-design-button={inDesign ? "open" : "closed"}>
-            <IconButton title={designUnseen ? "Open Design mode on this chat (the agent changed a design)" : "Open Design mode on this chat (⌘⇧D)"} onClick={openDesign} className="relative">
-              <IDesign size={18} />
-              {designUnseen && <span className="breathe absolute right-[4px] top-[4px] size-[6px] rounded-full bg-[var(--status-running)] ring-2 ring-[var(--bg)]" data-design-busy aria-hidden />}
             </IconButton>
           </span>
         )}

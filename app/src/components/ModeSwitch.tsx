@@ -3,6 +3,7 @@
 
 import { motion } from "motion/react";
 import { useId } from "react";
+import { useDesign } from "../lib/design/store";
 import { useStore, type AppMode } from "../store";
 import { ICode, IDesign } from "./icons";
 import { cx, spring } from "./primitives";
@@ -16,6 +17,8 @@ export function ModeSwitch({ className }: { className?: string }) {
   const mode = useStore((s) => s.appMode);
   const setMode = useStore((s) => s.setAppMode);
   const uid = useId();
+  // An agent changed a design the person hasn't looked at yet: a dot on Design (it was on the header button before).
+  const unseen = useDesign((s) => Object.keys(s.unseen).length > 0);
   return (
     <div role="radiogroup" aria-label="Mode" data-mode-switch={mode} className={cx("relative inline-flex h-[28px] shrink-0 rounded-[9px] bg-[color-mix(in_oklab,var(--dim)_12%,transparent)] p-[2px]", className)}>
       {OPTS.map((o) => {
@@ -27,7 +30,7 @@ export function ModeSwitch({ className }: { className?: string }) {
             role="radio"
             aria-checked={on}
             data-mode={o.v}
-            title={o.title}
+            title={o.v === "design" && unseen && mode !== "design" ? "Design mode: the agent changed a design (⌘⇧D)" : o.title}
             onClick={() => setMode(o.v)}
             className={cx(
               "relative z-0 flex items-center gap-1.5 rounded-[7px] px-2.5 text-small font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_60%,transparent)]",
@@ -44,6 +47,7 @@ export function ModeSwitch({ className }: { className?: string }) {
             )}
             <o.icon size={14} />
             {o.label}
+            {o.v === "design" && unseen && mode !== "design" && <span className="breathe absolute right-[3px] top-[3px] size-[6px] rounded-full bg-[var(--status-running)] ring-2 ring-[var(--bg)]" data-design-busy aria-hidden />}
           </button>
         );
       })}
