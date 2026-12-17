@@ -4,7 +4,7 @@ import {
   addStop, applyRunStyle, arrowDelta, bindableProps, colorAtStop, convertPaint, cpIndex, dashKind, dashPreset, evalNumber, filterFamilies, instanceProps, layoutToMatrix, matrixToLayout, moveStop,
   normalizeRuns, rangeFont, removeStop, reorder, rotateHandles, scrubValue, shiftRuns, sortFamilies, styleOptions, variantOptions, uniqueId,
 } from "./inspectorRules.ts";
-import type { Doc, FontFamily, Run } from "./types.ts";
+import type { DNode, Doc, FontFamily, Run } from "./types.ts";
 
 test("number expressions", () => {
   assert.equal(evalNumber("12"), 12);
@@ -193,4 +193,46 @@ test("component properties", () => {
   assert.deepEqual(bindableProps(doc, "t", "text"), ["Label"]);
   assert.deepEqual(bindableProps(doc, "t", "visible"), ["Icon"]);
   assert.deepEqual(bindableProps(doc, "t", "component"), []);
+});
+
+import { addVariantProp, duplicateMember, freeVariantName, renameVariantProp, setVariantValue, variantSetOf } from "./inspectorRules.ts";
+
+const vdoc = (): Doc => {
+  const m = (id: string, v: Record<string, string>): [string, DNode] => [id, { type: "component", parent: "set", x: 0, y: 0, w: 10, h: 10, name: id, variant: v } as DNode];
+  return {
+    format: "coool-design", version: 2, pages: [{ id: "p", name: "P", children: ["set"] }], styles: {},
+    nodes: { set: { type: "variants", parent: "p", x: 0, y: 0, w: 100, h: 100, children: ["a", "b", "c"] } as DNode, ...Object.fromEntries([m("a", { Size: "sm", State: "idle" }), m("b", { Size: "lg", State: "idle" }), m("c", { Size: "sm", State: "hover" })]) },
+  } as Doc;
+};
+
+test("variant edit: a value change is one update op; same value is a no-op", () => {
+  const d = vdoc();
+  assert.equal(variantSetOf(d, "a"), "set");
+  assert.deepEqual(setVariantValue(d, "a", "Size", "md"), { ok: true, ops: [{ op: "update", id: "a", variant: { Size: "md" } }] });
+  assert.deepEqual(setVariantValue(d, "a", "Size", "sm"), { ok: true, ops: [] });
+});
+
+test("variant edit: refuses empty values and combos another member has", () => {
+  const d = vdoc();
+  assert.equal(setVariantValue(d, "a", "Size", "  ").ok, false);
+  const r = setVariantValue(d, "a", "Size", "lg");
+  assert.equal(r.ok, false);
+  assert.match(!r.ok ? r.error : "", /b already has/);
+  assert.equal(duplicateMember(d, "set", { Size: "sm", State: "hover" }, "a"), "c");
+  assert.equal(duplicateMember(d, "set", { State: "hover", Size: "sm" }, "c"), null);
+});
+
+test("variant edit: rename and add a property across the set", () => {
+  const d = vdoc();
+  const r = renameVariantProp(d, "set", "State", "Mode");
+  assert.ok(r.ok && r.ops.length === 3);
+  assert.deepEqual(r.ok && r.ops[0], { op: "update", id: "a", variant: { State: null, Mode: "idle" } });
+  assert.equal(renameVariantProp(d, "set", "State", "Size").ok, false);
+  assert.equal(renameVariantProp(d, "set", "State", "").ok, false);
+  const a = addVariantProp(d, "set", "Theme", "Light");
+  assert.ok(a.ok && a.ops.length === 3 && (a.ops[1] as { variant: object }).variant["Theme" as never] === "Light");
+  assert.equal(addVariantProp(d, "set", "Size", "x").ok, false);
+  assert.equal(addVariantProp(d, "set", "Theme", "").ok, false);
+  assert.equal(freeVariantName(d, "set"), "Property");
+  assert.equal(freeVariantName(d, "set", "Size"), "Size 2");
 });

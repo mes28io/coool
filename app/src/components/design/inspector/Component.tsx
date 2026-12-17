@@ -2,8 +2,9 @@
 // component picker), Go to main, Swap, Reset overrides, Detach; a component's or variant set's property definitions and
 // members; and "Bind to property" for a layer inside a component.
 
+import { useState } from "react";
 import { pageOf as pageOfNode } from "../../../lib/design/doc";
-import { bindableProps, componentOf, instanceProps, propDefs, variantOptions } from "../../../lib/design/inspectorRules";
+import { addVariantProp, bindableProps, componentOf, freeVariantName, instanceProps, propDefs, renameVariantProp, setVariantValue, variantOptions } from "../../../lib/design/inspectorRules";
 import type { DNode, PropDef } from "../../../lib/design/types";
 import { setUi } from "../../../lib/design/store";
 import { IComponent } from "../../icons";
@@ -160,23 +161,15 @@ function DefinitionBlock({ c, id, n }: { c: Ctx; id: string; n: DNode }) {
   return (
     <Section title={n.type === "variants" ? "Variant set" : "Component"} data="component" count={defs.length} action={<AddButton title="Add a property" onClick={add} data="prop-add" />}>
       <Help>{n.type === "variants" ? "A set of variants: instances pick one by its property values." : "The main component: every instance follows it."}</Help>
-      {Object.keys(opts).length > 0 && (
-        <div className="flex flex-col gap-1" data-design-variants>
-          <div className="text-[11px] text-faint">Variants</div>
-          {Object.entries(opts).map(([k, v]) => (
-            <div key={k} className="flex items-baseline gap-2 px-1 text-[11.5px]">
-              <span className="w-[68px] shrink-0 truncate text-dim">{k}</span>
-              <span className="min-w-0 flex-1 truncate text-fg">{v.join(", ")}</span>
-            </div>
+      {setId && <VariantEditor c={c} setId={setId} memberId={n.type === "component" ? id : null} opts={opts} />}
+      {members.length > 0 && (
+        <div className="flex flex-col gap-0.5" data-design-variants>
+          {members.map((m) => (
+            <button key={m.id} type="button" onClick={() => c.actions.select([m.id])} className="flex h-6 items-center gap-2 rounded-[6px] px-1 text-left text-[11.5px] text-dim hover:bg-hover hover:text-fg" title={`Select ${m.n.name || m.id}`}>
+              <IComponent size={12} className="shrink-0 text-[var(--presence-1)]" />
+              <span className="min-w-0 flex-1 truncate">{Object.entries(m.n.variant ?? {}).map(([k, v]) => `${k}=${v}`).join(", ") || m.n.name || m.id}</span>
+            </button>
           ))}
-          <div className="flex flex-col gap-0.5">
-            {members.map((m) => (
-              <button key={m.id} type="button" onClick={() => c.actions.select([m.id])} className="flex h-6 items-center gap-2 rounded-[6px] px-1 text-left text-[11.5px] text-dim hover:bg-hover hover:text-fg" title={`Select ${m.n.name || m.id}`}>
-                <IComponent size={12} className="shrink-0 text-[var(--presence-1)]" />
-                <span className="min-w-0 flex-1 truncate">{Object.entries(m.n.variant ?? {}).map(([k, v]) => `${k}=${v}`).join(", ") || m.n.name || m.id}</span>
-              </button>
-            ))}
-          </div>
         </div>
       )}
       {defs.map(([name, d]) => (
@@ -210,6 +203,53 @@ function DefinitionBlock({ c, id, n }: { c: Ctx; id: string; n: DNode }) {
         </Button>
       )}
     </Section>
+  );
+}
+
+const NEW_VALUE = "__new-value__";
+
+/** The variant properties of a set: rename or add a property across the set, and (with a member selected) edit its values. */
+function VariantEditor({ c, setId, memberId, opts }: { c: Ctx; setId: string; memberId: string | null; opts: Record<string, string[]> }) {
+  const [err, setErr] = useState<string | null>(null);
+  const [fresh, setFresh] = useState<string | null>(null);
+  const member = memberId ? c.doc.nodes[memberId] : null;
+  const run = (r: ReturnType<typeof setVariantValue>, label: string) => {
+    if (!r.ok) return setErr(r.error);
+    setErr(null);
+    setFresh(null);
+    if (r.ops.length) void c.send(r.ops as never, label);
+  };
+  const add = () => run(addVariantProp(c.doc, setId, freeVariantName(c.doc, setId), "Default"), "Add a variant property");
+  return (
+    <div className="flex flex-col gap-1.5" data-variant-edit={memberId ?? setId}>
+      <div className="flex items-center justify-between">
+        <div className="text-[11px] text-faint">Variant properties</div>
+        <AddButton title="Add a variant property to every member" onClick={add} data="variant-add" />
+      </div>
+      {Object.entries(opts).map(([k, values]) => {
+        const cur = member?.variant?.[k] ?? "";
+        const adding = fresh === k;
+        return (
+          <div key={k} className="flex items-center gap-1.5" data-variant-prop={k}>
+            <TextField className="w-[84px] shrink-0" value={k} data={`variant-name-${k}`} title="Rename this property on every member" onCommit={(t) => t.trim() !== k && run(renameVariantProp(c.doc, setId, k, t), `Rename variant property ${k}`)} />
+            {member &&
+              (adding ? (
+                <TextField className="min-w-0 flex-1" value="" placeholder="New value" data={`variant-new-${k}`} onCommit={(t) => (t.trim() ? run(setVariantValue(c.doc, memberId!, k, t), `Variant ${k} of ${member.name || "component"}`) : setFresh(null))} />
+              ) : (
+                <Select
+                  className="min-w-0 flex-1"
+                  value={cur}
+                  options={[...values.map((v) => ({ value: v, label: v })), { value: NEW_VALUE, label: "New value…" }]}
+                  data={`variant-value-${k}`}
+                  onChange={(v) => (v === NEW_VALUE ? (setErr(null), setFresh(k)) : run(setVariantValue(c.doc, memberId!, k, v), `Variant ${k} of ${member.name || "component"}`))}
+                />
+              ))}
+            {!member && <span className="min-w-0 flex-1 truncate px-1 text-[11.5px] text-fg">{values.join(", ")}</span>}
+          </div>
+        );
+      })}
+      {err && <div className="text-[11px] text-[var(--status-error,#ff453a)]" role="alert" data-variant-error>{err}</div>}
+    </div>
   );
 }
 

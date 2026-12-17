@@ -2,7 +2,7 @@
 // even-odd clip), with dashes, caps and joins. A boolean's strokes follow the outline of its result: each operand's
 // outline is kept only where it is also the result's edge, then cut to the raster for inside and outside.
 
-import { blendOp, strokePaint, styleOf } from "./paint.ts";
+import { blendOp, imageStyle, strokePaint, styleOf } from "./paint.ts";
 import type { PaintEnv, Rect, Style } from "./paint.ts";
 import { acquire, release } from "./layers.ts";
 import type { Env } from "./layers.ts";
@@ -25,7 +25,8 @@ function setLine(c: Ctx, n: DNode, s: Stroke, lw: number, style: Style) {
 export function strokeShape(env: Env, pe: PaintEnv, n: DNode, sh: Shape, s: Stroke, box: Rect, alpha: number) {
   if (!(s.width > 0)) return;
   const c = env.ctx;
-  const style = styleOf(c, pe, strokePaint(s), box);
+  const paint = strokePaint(s);
+  const style = paint.type === "image" ? imageStyle(c, pe, paint, box, env.k) : styleOf(c, pe, paint, box);
   if (!style) return;
   const align = sh.open ? "center" : (s.align ?? "inside");
   const lw = align === "center" ? s.width : s.width * 2;

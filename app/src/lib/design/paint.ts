@@ -149,3 +149,43 @@ export function drawPicture(c: CanvasRenderingContext2D, pe: PaintEnv, p: PaintO
   c.drawImage(img as CanvasImageSource, r.sx, r.sy, r.sw, r.sh, r.dx, r.dy, r.dw, r.dh);
   return true;
 }
+
+// ---------- pictures as strokes ----------
+
+export interface PatternSpec {
+  /** The offscreen canvas size in device px. */
+  pw: number;
+  ph: number;
+  /** Pattern transform: offscreen px → canvas units (the box's corner and size). */
+  matrix: [number, number, number, number, number, number];
+}
+
+/** The offscreen raster a picture stroke is painted from: the box at `k` px per unit (capped), mapped back onto the box. */
+export function patternSpec(b: Rect, k: number, cap = 4096): PatternSpec {
+  const f = Math.min(Math.max(k, 0.01), cap / Math.max(b.w, b.h, 1));
+  const pw = Math.max(1, Math.ceil(b.w * f));
+  const ph = Math.max(1, Math.ceil(b.h * f));
+  return { pw, ph, matrix: [b.w / pw, 0, 0, b.h / ph, b.x, b.y] };
+}
+
+/**
+ * A stroke style from a picture paint: tiled pictures are patterns already; the rest is drawn once into an offscreen
+ * the size of the box (same fit and crop as a fill) and used as a pattern over it. Null while the picture loads.
+ */
+export function imageStyle(c: CanvasRenderingContext2D, pe: PaintEnv, p: PaintObj, b: Rect, k: number): Style | null {
+  if (p.type !== "image") return null;
+  if (p.fit === "tile") return styleOf(c, pe, p, b);
+  if (!p.src || !(b.w > 0) || !(b.h > 0)) return null;
+  const spec = patternSpec(b, k);
+  const off = document.createElement("canvas");
+  off.width = spec.pw;
+  off.height = spec.ph;
+  const oc = off.getContext("2d");
+  if (!oc) return null;
+  oc.scale(spec.pw / b.w, spec.ph / b.h);
+  oc.translate(-b.x, -b.y);
+  if (!drawPicture(oc, pe, p, b)) return null;
+  const pat = c.createPattern(off, "no-repeat");
+  pat?.setTransform(new DOMMatrix(spec.matrix));
+  return pat;
+}

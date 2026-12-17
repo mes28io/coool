@@ -465,3 +465,70 @@ export function layoutToMatrix(dir: "row" | "column", align: string, justify: st
 }
 
 export const CSS_SIZE_LABEL = { fixed: "Fixed", hug: "Hug", fill: "Fill" } as const;
+
+// ---------- editing variant members ----------
+
+export type VariantEdit = { ok: true; ops: Record<string, unknown>[] } | { ok: false; error: string };
+
+/** The set a component belongs to (its parent when that is a `variants` node), else null. */
+export const variantSetOf = (doc: Doc, id: string): string | null => {
+  const n = doc.nodes[id];
+  return n?.type === "component" && doc.nodes[n.parent]?.type === "variants" ? n.parent : null;
+};
+
+const combo = (v: Record<string, string> | undefined) =>
+  JSON.stringify(Object.entries(v ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+
+/** The member that already has exactly this combination of values (ignoring `exceptId`), or null. */
+export function duplicateMember(doc: Doc, setId: string, next: Record<string, string>, exceptId: string): string | null {
+  const want = combo(next);
+  for (const m of doc.nodes[setId]?.children ?? []) if (m !== exceptId && doc.nodes[m] && combo(doc.nodes[m].variant) === want) return m;
+  return null;
+}
+
+const named = (doc: Doc, id: string) => doc.nodes[id]?.name || id;
+
+/** Changes one value of one member: refuses an empty value and a combination another member already has. */
+export function setVariantValue(doc: Doc, memberId: string, prop: string, value: string): VariantEdit {
+  const setId = variantSetOf(doc, memberId);
+  if (!setId) return { ok: false, error: "This isn't a member of a variant set." };
+  const v = value.trim();
+  if (!v) return { ok: false, error: "A value can't be empty." };
+  const cur = doc.nodes[memberId].variant ?? {};
+  if (cur[prop] === v) return { ok: true, ops: [] };
+  const next = { ...cur, [prop]: v };
+  const dup = duplicateMember(doc, setId, next, memberId);
+  if (dup) return { ok: false, error: `${named(doc, dup)} already has ${Object.entries(next).map(([k, x]) => `${k}=${x}`).join(", ")}.` };
+  return { ok: true, ops: [{ op: "update", id: memberId, variant: { [prop]: v } }] };
+}
+
+/** Renames a property on every member of the set. */
+export function renameVariantProp(doc: Doc, setId: string, from: string, to: string): VariantEdit {
+  const t = to.trim();
+  if (!t) return { ok: false, error: "A property needs a name." };
+  if (t === from) return { ok: true, ops: [] };
+  const members = (doc.nodes[setId]?.children ?? []).filter((m) => doc.nodes[m]);
+  if (members.some((m) => t in (doc.nodes[m].variant ?? {}))) return { ok: false, error: `${t} is already a property of this set.` };
+  const ops = members.filter((m) => from in (doc.nodes[m].variant ?? {})).map((m) => ({ op: "update", id: m, variant: { [from]: null, [t]: doc.nodes[m].variant![from] } }));
+  return { ok: true, ops };
+}
+
+/** Adds a property to every member, all with `value` (so no two members start out equal). */
+export function addVariantProp(doc: Doc, setId: string, name: string, value: string): VariantEdit {
+  const k = name.trim();
+  const v = value.trim();
+  if (!k) return { ok: false, error: "A property needs a name." };
+  if (!v) return { ok: false, error: "Give the first value, e.g. Default." };
+  const members = (doc.nodes[setId]?.children ?? []).filter((m) => doc.nodes[m]);
+  if (members.some((m) => k in (doc.nodes[m].variant ?? {}))) return { ok: false, error: `${k} is already a property of this set.` };
+  return { ok: true, ops: members.map((m) => ({ op: "update", id: m, variant: { [k]: v } })) };
+}
+
+/** The first free name "Property", "Property 2", … for a new variant property. */
+export function freeVariantName(doc: Doc, setId: string, base = "Property"): string {
+  const taken = new Set(Object.keys(variantOptions(doc, setId)));
+  if (!taken.has(base)) return base;
+  let i = 2;
+  while (taken.has(`${base} ${i}`)) i++;
+  return `${base} ${i}`;
+}

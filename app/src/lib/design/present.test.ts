@@ -70,3 +70,42 @@ test("easings have fixed endpoints and the spring overshoots then settles", () =
   assert.ok(ease("spring", 0.25) > 1);
   assert.ok(Math.abs(ease("spring", 0.99) - 1) < 0.001);
 });
+
+import { morphStage, sizeLabel, stageRect } from "./present.ts";
+
+test("stage: a big frame fits the window, a small one stays 1x and centred", () => {
+  const win = { w: 1000, h: 800 };
+  const big = stageRect(2000, 1000, win, 28, 72);
+  assert.equal(big.s, (1000 - 56) / 2000);
+  assert.ok(Math.abs(big.x - 28) < 1e-9);
+  const small = stageRect(200, 100, win, 28, 72);
+  assert.equal(small.s, 1);
+  assert.equal(small.x, 400);
+  assert.equal(small.y, 28 + (700 - 100) / 2);
+});
+
+test("stage: 1:1 scrolls a tall frame and clamps the scroll", () => {
+  const win = { w: 1000, h: 800 };
+  const r = stageRect(400, 3000, win, 28, 72, true, { x: 50, y: 500 });
+  assert.equal(r.s, 1);
+  assert.equal(r.maxY, 3000 - 700);
+  assert.equal(r.y, 28 - 500);
+  assert.equal(r.x, 300);
+  assert.equal(stageRect(400, 3000, win, 28, 72, true, { x: 0, y: 99999 }).y, 28 - 2300);
+  assert.equal(stageRect(400, 3000, win, 28, 72, true, { x: 0, y: -5 }).y, 28);
+});
+
+test("stage: morphing between two sizes keeps each frame's shape", () => {
+  const win = { w: 1000, h: 800 };
+  const a = stageRect(400, 800, win, 28, 72);
+  const b = stageRect(1600, 400, win, 28, 72);
+  const start = morphStage(a, b, 0, 400, 800);
+  assert.equal(start.w, a.w);
+  assert.equal(start.x, a.x);
+  const end = morphStage(a, b, 1, 1600, 400);
+  assert.ok(Math.abs(end.x - b.x) < 1e-9 && Math.abs(end.w - b.w) < 1e-9);
+  const mid = morphStage(a, b, 0.5, 400, 800);
+  assert.equal(mid.w / mid.h, 0.5);
+});
+
+test("size label", () => assert.equal(sizeLabel(390.4, 844.6), "390x845"));

@@ -6,8 +6,8 @@
 import { motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ease, follow, linksAt, startFrame, transitionFrames } from "../../lib/design/present";
-import { byAreaDesc, fitScale, frameOf, isDrag, stepFrame, topFrames } from "../../lib/design/protoRules";
+import { ease, follow, linksAt, morphStage, sizeLabel, stageRect, startFrame, transitionFrames } from "../../lib/design/present";
+import { byAreaDesc, frameOf, isDrag, stepFrame, topFrames } from "../../lib/design/protoRules";
 import { assetsFor, renderNodePng } from "../../lib/design/render";
 import type { DocEntry } from "../../lib/design/store";
 import type { Link } from "../../lib/design/types";
@@ -53,23 +53,21 @@ export function PresentView({ entry, cwd, page, selection, onClose }: { entry: D
   const [flash, setFlash] = useState(0);
   const [note, setNote] = useState<string | null>(null);
   const [moving, setMoving] = useState(false);
+  const [oneToOne, setOneToOne] = useState(false);
+  const [scroll, setScroll] = useState({ x: 0, y: 0 });
   const canvas = useRef<HTMLCanvasElement>(null);
   const S = useRef({ imgs: new Map<string, { key: string; img: HTMLImageElement }>(), pending: new Map<string, Promise<HTMLImageElement>>(), anim: null as Anim | null, raf: 0, armedAt: 0 });
-  const L = useRef({ doc, version: entry.version, size, cwd });
-  L.current = { doc, version: entry.version, size, cwd };
+  const L = useRef({ doc, version: entry.version, size, cwd, oneToOne, scroll });
+  L.current = { doc, version: entry.version, size, cwd, oneToOne, scroll };
 
   const cur = hist.current[hist.current.length - 1] ?? null;
   const curOk = cur && doc.nodes[cur]?.type === "frame" ? cur : (pg ? startFrame(doc, pg) : null);
 
-  /** Where a frame sits in the window (css px). */
+  /** Where a frame sits in the window (css px): its own size, fitted (or 1:1 and scrolled). */
   const rectOf = (id: string) => {
-    const { doc: d, size: z } = L.current;
+    const { doc: d, size: z, oneToOne: one, scroll: sc } = L.current;
     const n = d.nodes[id];
-    const area = { w: z.w - PAD * 2, h: z.h - PAD - BAR };
-    const s = fitScale(n?.w ?? 0, n?.h ?? 0, area, 3);
-    const w = (n?.w ?? 0) * s;
-    const h = (n?.h ?? 0) * s;
-    return { x: (z.w - w) / 2, y: PAD + (area.h - h) / 2, w, h, s };
+    return stageRect(n?.w ?? 0, n?.h ?? 0, z, PAD, BAR, one, sc);
   };
 
   /** The picture of a frame at the current size, drawn once and cached. */
@@ -117,10 +115,10 @@ export function PresentView({ entry, cwd, page, selection, onClose }: { entry: D
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, z.w, z.h);
     ctx.imageSmoothingQuality = "high";
-    const draw = (id: string, dx: number, dy: number, alpha: number) => {
+    const draw = (id: string, dx: number, dy: number, alpha: number, at?: { x: number; y: number; w: number; h: number }) => {
       const im = S.current.imgs.get(id)?.img;
       if (!im || !d.nodes[id] || alpha <= 0) return;
-      const r = rectOf(id);
+      const r = at ?? rectOf(id);
       ctx.save();
       ctx.globalAlpha = alpha;
       ctx.shadowColor = "rgba(0,0,0,0.5)";
@@ -138,15 +136,19 @@ export function PresentView({ entry, cwd, page, selection, onClose }: { entry: D
     const t = a.dur > 0 ? (performance.now() - a.t0) / a.dur : 1;
     const vertical = a.transition.endsWith("up") || a.transition.endsWith("down");
     const r = rectOf(a.to);
-    const f = transitionFrames(a.transition, ease(a.easing, t), vertical ? r.h : r.w);
+    const e = ease(a.easing, t);
+    const f = transitionFrames(a.transition, e, vertical ? r.h : r.w);
+    // The stage changes size with the frames: each frame keeps its own shape while scale and centre blend.
+    const rf = rectOf(a.from);
+    const at = (id: string) => morphStage(rf, r, e, d.nodes[id]?.w ?? 0, d.nodes[id]?.h ?? 0);
     ctx.save();
     if (a.transition.startsWith("slide") || a.transition.startsWith("push")) {
       ctx.beginPath();
       ctx.rect(r.x - 40, r.y - 40, r.w + 80, r.h + 80);
       ctx.clip();
     }
-    draw(a.from, vertical ? 0 : f.from.x, vertical ? f.from.x : 0, f.from.opacity);
-    draw(a.to, vertical ? 0 : f.to.x, vertical ? f.to.x : 0, f.to.opacity);
+    draw(a.from, vertical ? 0 : f.from.x, vertical ? f.from.x : 0, f.from.opacity, at(a.from));
+    draw(a.to, vertical ? 0 : f.to.x, vertical ? f.to.x : 0, f.to.opacity, at(a.to));
     ctx.restore();
   };
 
@@ -192,6 +194,21 @@ export function PresentView({ entry, cwd, page, selection, onClose }: { entry: D
     setMoving(true);
     run();
   };
+  const toggleZoom = () => {
+    setScroll({ x: 0, y: 0 });
+    setOneToOne((v) => !v);
+  };
+  const wheel = (e: { deltaX: number; deltaY: number }) => {
+    const f = hist.current[hist.current.length - 1];
+    if (!L.current.oneToOne || !f || S.current.anim) return;
+    const r = rectOf(f);
+    const cur = L.current.scroll;
+    const next = { x: Math.max(0, Math.min(r.maxX, cur.x + e.deltaX)), y: Math.max(0, Math.min(r.maxY, cur.y + e.deltaY)) };
+    if (next.x !== cur.x || next.y !== cur.y) {
+      L.current.scroll = next;
+      setScroll(next);
+    }
+  };
   const goLatest = useRef(go);
   goLatest.current = go;
 
@@ -214,11 +231,11 @@ export function PresentView({ entry, cwd, page, selection, onClose }: { entry: D
     ensure(curOk).catch((e) => setErr(e instanceof Error ? e.message : String(e)));
     for (const t of dests) ensure(t).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [curOk, entry.version, size.w, size.h, dests.join(",")]);
+  }, [curOk, entry.version, size.w, size.h, oneToOne, dests.join(",")]);
   useEffect(() => {
     if (!S.current.anim) paint();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loaded, size, curOk, entry.version]);
+  }, [loaded, size, curOk, entry.version, oneToOne, scroll]);
   useEffect(() => () => cancelAnimationFrame(S.current.raf), []);
   useEffect(() => {
     if (!note) return;
@@ -243,6 +260,7 @@ export function PresentView({ entry, cwd, page, selection, onClose }: { entry: D
       if (e.key === "Escape") onClose();
       else if (e.key === "ArrowRight" || e.key === "PageDown") jump(stepFrame(list, f, 1));
       else if (e.key === "ArrowLeft" || e.key === "PageUp") jump(stepFrame(list, f, -1));
+      else if (e.key === "z" || e.key === "Z") toggleZoom();
       else if (e.key === "Backspace") void goLatest.current({ trigger: "click", to: "back", transition: "dissolve", duration: 160, easing: "ease-out" });
       else took = false;
       e.stopPropagation();
@@ -281,7 +299,9 @@ export function PresentView({ entry, cwd, page, selection, onClose }: { entry: D
       transition={{ duration: 0.18, ease: "easeOut" }}
       className="fixed inset-0 z-[200] select-none overflow-hidden bg-[#0b0b0c] text-[rgb(235_235_240)] outline-none"
       data-present
+      onWheel={wheel}
       data-present-frame={curOk ?? ""}
+      data-present-zoom={oneToOne ? "1:1" : "fit"}
       data-present-index={index + 1}
       data-present-count={frames.length}
     >
@@ -313,7 +333,7 @@ export function PresentView({ entry, cwd, page, selection, onClose }: { entry: D
       )}
 
       {curOk && r && n && (
-        <div className="absolute" style={{ left: r.x, top: r.y, width: r.w, height: r.h, pointerEvents: moving ? "none" : "auto" }} data-present-surface>
+        <div className="absolute" style={{ left: r.x, top: r.y, width: r.w, height: r.h, pointerEvents: moving ? "none" : "auto" }} data-present-surface data-present-stage data-present-size={sizeLabel(n.w, n.h)}>
           {/* Presses outside any hotspot show where the hotspots are. */}
           <div className="absolute inset-0" onPointerDown={() => (setFlash((f) => f + 1), hot.length === 0 && setNote("No links on this frame. Add one in the Prototype tab."))} />
           {hot.map((h) => {
@@ -389,6 +409,9 @@ export function PresentView({ entry, cwd, page, selection, onClose }: { entry: D
           </div>
           <button type="button" className={barBtn} disabled={index < 0 || index >= frames.length - 1 || moving} onClick={() => jump(stepFrame(frames, curOk, 1))} title="Next frame (Right)" aria-label="Next frame">
             <IChevron size={14} />
+          </button>
+          <button type="button" className={cx(barBtn, "w-auto px-2 text-[11.5px] font-medium", oneToOne && "bg-[rgb(255_255_255/0.16)]")} onClick={toggleZoom} title="Show at 1:1 and scroll (Z)" aria-pressed={oneToOne} aria-label="Show at actual size" data-present-actual>
+            1:1
           </button>
         </div>
       </div>

@@ -64,3 +64,20 @@ test("blend modes map to composite operations", () => {
   assert.equal(blendOp("multiply"), "multiply");
   assert.equal(blendOp("color-dodge"), "color-dodge");
 });
+
+import { patternSpec } from "./paint.ts";
+
+test("patternSpec: the offscreen matches the box at k and maps back onto it", () => {
+  const s = patternSpec({ x: 10, y: 20, w: 100, h: 50 }, 2);
+  assert.deepEqual([s.pw, s.ph], [200, 100]);
+  assert.deepEqual(s.matrix, [0.5, 0, 0, 0.5, 10, 20]);
+});
+
+test("patternSpec: huge boxes are capped, odd sizes round up and still cover the box", () => {
+  const s = patternSpec({ x: 0, y: 0, w: 10000, h: 100 }, 4, 4096);
+  assert.ok(s.pw <= 4096 && s.ph >= 1);
+  assert.ok(Math.abs(s.matrix[0] * s.pw - 10000) < 1e-6);
+  const t = patternSpec({ x: 0, y: 0, w: 10.3, h: 0.2 }, 1);
+  assert.equal(t.pw, 11);
+  assert.equal(t.ph, 1);
+});
