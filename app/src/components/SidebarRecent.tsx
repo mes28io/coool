@@ -1,4 +1,5 @@
 // The sidebar's Recent view (APP_SPEC "Sidebar"): one flat list of sessions, newest activity first, no folders. The
+import { stripPreamble } from "../lib/design/chatContext";
 import { splitCompareTitle } from "../lib/flowRules";
 // store's sessions come first-hand (live state, child runs under their parent); the list then continues into History
 // (lib/history.ts `historyQuery`) in the same rows, so a session that leaves the store (older than a day) stays at
@@ -658,7 +659,7 @@ const HistoryLine = memo(function HistoryLine({ r, place = "recent", until }: { 
         onClick={() => go(false)}
         onAux={() => go(true)}
         project={r.project || r.cwd}
-        title={r.title || r.prompt || folderName(r.cwd)}
+        title={r.title || stripPreamble(r.prompt) || folderName(r.cwd)}
         status={opening ? "starting" : "ended"}
         provider={r.provider}
         age={age}

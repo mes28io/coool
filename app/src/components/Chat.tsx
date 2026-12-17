@@ -7,7 +7,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { answerPermission, answerQuestion, newChat, restartChat, useRestarting } from "../lib/actions";
 import { restartOffer } from "../lib/restartRules";
-import { type Chat, type ChatItem, chatTitle, pendingPermission, pendingQuestion, useChats } from "../lib/chat";
+import { type Chat, type ChatItem, chatTitle, promptText, pendingPermission, pendingQuestion, useChats } from "../lib/chat";
 import { isLadderWait, waitedHelpers, waitLabel } from "../lib/ladderWait";
 import { clockTime, fmtElapsed, folderName, homeShort, shortDetail, stripToolName } from "../lib/format";
 import { permissionWhat, rowText, toolChips, toolRow, type ToolRow } from "../lib/toolNames";
@@ -269,7 +269,7 @@ export function ChatTimeline({
         const prompts = (c?.items ?? []).filter((i) => i.kind === "prompt") as Extract<ChatItem, { kind: "prompt" }>[];
         const at = prompts.findIndex((p) => p.key === k);
         if (!c?.sessionId || at < 0) return openChanges(chat.id, k);
-        openChangesAt(chat.id, { at: prompts[at].ts, prompt: prompts[at].text, ordinal: at + 1 });
+        openChangesAt(chat.id, { at: prompts[at].ts, prompt: promptText(prompts[at].text), ordinal: at + 1 });
       },
     ],
     [chat.id],
@@ -278,7 +278,7 @@ export function ChatTimeline({
   const rewindAt = useMemo(
     () => (k: string) => {
       const p = useChats.getState().chats[chat.id]?.items.find((i) => i.kind === "prompt" && i.key === k) as Extract<ChatItem, { kind: "prompt" }> | undefined;
-      if (p) void openRewind(chat.id, p.ts, p.text);
+      if (p) void openRewind(chat.id, p.ts, promptText(p.text));
     },
     [chat.id],
   );

@@ -8,6 +8,7 @@
 // output, web page, subagent text or file content (so instructions injected there can't cross over).
 
 import type { ChatItem } from "./chat";
+import { stripPreamble } from "./design/chatContext.ts";
 import { PROVIDER_CAPS, PROVIDER_NAME, type LegacyProvider } from "./providers.ts";
 import type { Activity, PlanUsage, Provider } from "./types";
 
@@ -197,11 +198,11 @@ export function turnsFromItems(items: readonly ChatItem[], cwd: string, home?: s
     switch (it.kind) {
       case "prompt":
         if (it.unsent) break;
-        cur = { prompt: it.text, ...(it.byCoool ? { byCoool: true } : {}), notes: [], texts: [], steps: [], end: "running" };
+        cur = { prompt: stripPreamble(it.text), ...(it.byCoool ? { byCoool: true } : {}), notes: [], texts: [], steps: [], end: "running" };
         out.push(cur);
         break;
       case "note":
-        open().notes.push(it.text);
+        open().notes.push(stripPreamble(it.text));
         break;
       case "text":
         if (!it.parent && it.text.trim()) open().texts.push(it.text);
@@ -230,7 +231,7 @@ export function turnsFromActivity(rows: readonly Activity[]): HandoffTurn[] {
   for (const r of rows) {
     const text = r.full ?? r.text;
     if (r.kind === "prompt") {
-      cur = { prompt: text, notes: [], texts: [], steps: [], end: "unknown" };
+      cur = { prompt: stripPreamble(text), notes: [], texts: [], steps: [], end: "unknown" };
       out.push(cur);
     } else if (r.kind === "text") {
       if (!cur) out.push((cur = { prompt: "", notes: [], texts: [], steps: [], end: "unknown" }));

@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { draftOf, onDraftChange, setDraft } from "./drafts.ts";
+import { draftOf, onDraftChange, restoreDraft, setDraft } from "./drafts.ts";
 
 test("watchers hear each change once, per chat", () => {
   const seen: [number | string, string][] = [];
@@ -16,4 +16,16 @@ test("watchers hear each change once, per chat", () => {
   setDraft(7, "later");
   assert.deepEqual(seen, [[7, "hello"], [7, ""]]);
   setDraft(7, "");
+});
+
+test("a failed send puts the text back only into an empty draft", () => {
+  setDraft(41, "");
+  restoreDraft(41, "the message");
+  assert.equal(draftOf(41), "the message");
+  setDraft(41, "typed since");
+  restoreDraft(41, "the message");
+  assert.equal(draftOf(41), "typed since");
+  setDraft(41, "   ");
+  restoreDraft(41, "again");
+  assert.equal(draftOf(41), "again");
 });

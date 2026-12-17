@@ -18,7 +18,7 @@ import { IArrowUp, ICaret, ICheck, ITerminal } from "./icons";
 import { InfoPanel, type InfoTab } from "./InfoPanel";
 import { useInfoRequest } from "../lib/infoRequest";
 import { flushLocal, steer } from "../lib/steer";
-import { draftOf, onFillDraft } from "../lib/drafts";
+import { draftOf, onFillDraft, restoreDraft } from "../lib/drafts";
 import { useDraftSync } from "../lib/useDraftSync";
 import { fitTextarea } from "../lib/fitTextarea";
 import { SteerStrip } from "./SteerStrip";
@@ -275,7 +275,8 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
       const sent = working ? steer(chat, out, now, atts) : chatCall(chat.id, () => api().chatSend(chat.id, out, atts));
       void sent.then((ok) => {
         if (ok) return sentOk();
-        // Not sent: the attachments come back to the composer.
+        // Not sent: the text (if nothing else was typed meanwhile) and the attachments come back to the composer.
+        restoreDraft(chat.id, t);
         for (const d of kept) useAttach.getState().put(chat.id, d);
       });
       return;
@@ -286,12 +287,12 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
       if (chat.pendingPermission || chat.pendingQuestion) return;
       noteSent(voiceId, t);
       setText("");
-      void steer(chat, out, now).then((ok) => ok && sentOk());
+      void steer(chat, out, now).then((ok) => (ok ? sentOk() : restoreDraft(chat.id, t)));
       return;
     }
     noteSent(voiceId, t);
     setText("");
-    void chatCall(chat.id, () => api().chatSend(chat.id, out)).then((ok) => ok && sentOk());
+    void chatCall(chat.id, () => api().chatSend(chat.id, out)).then((ok) => (ok ? sentOk() : restoreDraft(chat.id, t)));
   };
   sendRef.current = () => send();
   // ⌘↵ in a review note's field sends from here: what is typed, and every note.
