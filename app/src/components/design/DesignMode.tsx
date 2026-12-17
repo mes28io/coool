@@ -3,12 +3,13 @@
 // the full-bleed canvas with the floating chat over it, and the inspector. It also opens the chat's design file,
 // tells the backend what the person sees (`design_sync`) and owns the keyboard (keys.ts). Rust owns the document.
 
-import { motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { api } from "../../lib/backend";
 import { useChats } from "../../lib/chat";
 import { childrenOf } from "../../lib/design/doc";
+import { topFrames } from "../../lib/design/protoRules";
 import { designLeaf, RAIL_DEFAULT } from "../../lib/design/modeRules";
 import { toPage, visibleRect } from "../../lib/design/panelRules";
 import { camStoreKey, clearUnseen, DEFAULT_UI, loadDoc, panelCwds, setUi, useCams, useDesign } from "../../lib/design/store";
@@ -23,6 +24,11 @@ import { Spinner } from "../DevicePanel";
 import { IDesign, IFolder, IPlus } from "../icons";
 import { Button, cx, Segmented } from "../primitives";
 import { Assets, COMPONENT_MIME, insertAsset } from "./Assets";
+import { AgentCursors, wirePresence } from "./AgentCursors";
+import { CommentsLayer } from "./CommentsLayer";
+import { LinkHandles } from "./LinkHandles";
+import { PresentView } from "./PresentView";
+import { PrototypePanel } from "./PrototypePanel";
 import { canvasSizes, makeActions, pageOf } from "./actions";
 import { DesignCanvas, type CanvasInput } from "./Canvas";
 import { FloatingChat } from "./FloatingChat";
@@ -75,6 +81,7 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
   const [openErr, setOpenErr] = useState<string | null>(null);
   const [tab, setTab] = useState<"design" | "prototype">("design");
   const [dropping, setDropping] = useState(false);
+  const [presenting, setPresenting] = useState(false);
   const [sizing, setSizing] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const input = useRef<CanvasInput>({ space: false, edit: null });
@@ -118,6 +125,7 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
     if (active && (!document.activeElement || document.activeElement === document.body)) root.current?.focus({ preventScroll: true });
   }, [active]);
 
+  useEffect(() => wirePresence(), []);
   const doc = entry?.doc ?? null;
   const page = doc ? pageOf(doc, ui.page) : "";
   const selection = useMemo(() => (doc ? ui.selection.filter((i) => doc.nodes[i]) : []), [doc, ui.selection]);
@@ -157,8 +165,20 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
   }, [active, chat]);
 
   // ---- keyboard: only while focus is inside the mode and not in a field (keys.ts) ----
+  const present = () => {
+    if (!doc || !entry) return;
+    const pg = doc.pages.find((p) => p.id === page);
+    if (!pg || !topFrames(doc, pg).length) return useStore.getState().toast("Add a frame to present. Prototypes play top-level frames.", "info");
+    setPresenting(true);
+  };
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (!entry || !doc) return;
+    // ⌘↩ presents (not from a text field, where it sends).
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !(e.target as HTMLElement).closest?.("input, textarea, select, [contenteditable='true']")) {
+      e.preventDefault();
+      e.stopPropagation();
+      return present();
+    }
     handleDesignKey(e, { actions, doc, page, selection, tool: ui.tool, input });
   };
 
@@ -229,7 +249,7 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
         railShown={railShown}
         inspectorShown={inspectorShown}
         onRail={() => shell.setRailOpen(!shell.railOpen)}
-        onPresent={() => useStore.getState().toast("Presenting comes with prototype links", "info")}
+        onPresent={present}
         onCreateFile={createFile}
         onPickFile={(rel) => setUi(panelKey, { rel, page: null, selection: [] })}
         exportName={exportName}
@@ -270,6 +290,7 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
         </aside>
 
         <div
+          data-design-stage
           className={cx("relative flex min-w-0 flex-1 flex-col transition-shadow duration-150", dropping && "shadow-[inset_0_0_0_2px_color-mix(in_oklab,var(--status-running)_55%,transparent)]")}
           onDragOver={(e) => {
             if (!entry || !e.dataTransfer.types.includes(COMPONENT_MIME)) return;
@@ -317,6 +338,13 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
               </div>
             </div>
           )}
+          {entry && doc && (
+            <div className="pointer-events-none absolute inset-0 z-[5] overflow-hidden" data-design-overlays>
+              {tab === "prototype" && <LinkHandles actions={actions} entry={entry} selection={selection} camKey={camStoreKey(panelKey, entry.rel, page)} page={page} />}
+              <AgentCursors entry={entry} camKey={camStoreKey(panelKey, entry.rel, page)} page={page} />
+              <CommentsLayer cwd={cwd} entry={entry} ui={ui} panelKey={panelKey} camKey={camStoreKey(panelKey, entry.rel, page)} page={page} />
+            </div>
+          )}
           <FloatingChat chatId={chat} rel={entry?.rel ?? null} doc={doc} page={page} selection={selection} pins={ui.pins} onOpenCode={() => useStore.getState().setAppMode("code")} />
         </div>
 
@@ -327,15 +355,13 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
               {tab === "design" ? (
                 <Inspector panelKey={panelKey} actions={actions} doc={doc} selection={selection} />
               ) : (
-                <div className="px-3 pb-3 pt-3" data-design-prototype>
-                  <h3 className="mb-2 text-[11px] font-medium text-dim">Links and flows</h3>
-                  <p className="text-small leading-snug text-faint">Connect frames to each other to make a clickable flow, then present it. Links appear here once prototyping is on.</p>
-                </div>
+                <PrototypePanel actions={actions} doc={doc} page={page} selection={selection} onPresent={present} />
               )}
             </div>
           </aside>
         )}
       </div>
+      <AnimatePresence>{presenting && entry && doc && <PresentView key="present" entry={entry} cwd={cwd} page={page} selection={selection} onClose={() => setPresenting(false)} />}</AnimatePresence>
     </div>
   );
 }

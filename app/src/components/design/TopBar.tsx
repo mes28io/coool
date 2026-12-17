@@ -28,7 +28,7 @@ const TOOLS: { tool: Tool; title: string; key: string; icon: typeof IRect; ready
   { tool: "pencil", title: "Pencil", key: "⇧P", icon: IPen, ready: false },
   { tool: "text", title: "Text", key: "T", icon: IText, ready: true, gap: true },
   { tool: "image", title: "Picture", key: "⇧⌘K", icon: IImage, ready: true },
-  { tool: "comment", title: "Comment", key: "C", icon: IComment, ready: false },
+  { tool: "comment", title: "Comment", key: "C", icon: IComment, ready: true },
   { tool: "pin", title: "Pin a note for your agent", key: "I", icon: IPin, ready: true },
 ];
 
@@ -192,7 +192,7 @@ export function TopBar({
           </Popover>
         </div>
 
-        <button type="button" disabled={!entry} onClick={onPresent} title="Present this design" data-design-present className={cx(btn, "font-medium text-dim")}>
+        <button type="button" disabled={!entry} onClick={onPresent} title="Present this design (⌘↩)" data-design-present className={cx(btn, "font-medium text-dim")}>
           <IPresent size={14} />
           <span>Present</span>
         </button>
