@@ -42,6 +42,7 @@ import { newChat } from "./lib/actions";
 import { useChats } from "./lib/chat";
 import { camStoreKey, addPin, getUi, openFile, setUi, useCams, useDesign } from "./lib/design/store";
 import { renderNodePng } from "./lib/design/scene";
+import { reducedMotion, setMotionPref } from "./lib/motion";
 import { useStore } from "./store";
 
 export interface DesignKit {
@@ -516,12 +517,16 @@ export function designScenarios(k: DesignKit): Record<string, () => Promise<void
       });
 
       await k.step("design: rotation: the person turns a layer in the inspector; the read, the SVG and the picture follow; the agent's change animates in", async () => {
+        // Motion on for this step (the sandbox Mac's Auto reduces it), so the agent's new layer animates in.
+        setMotionPref("off");
+        await k.waitFor("motion on", () => !reducedMotion(), 2_000);
         const anim0 = window.__designAnim?.started ?? 0;
         const made = await tool("design_apply", { file: "v2", label: "A tilted tag", ops: [{ op: "create", type: "rect", id: "tilt", name: "Tag", x: 1060, y: 220, w: 120, h: 60, fill: "#7A5CFF", radius: 10 }] });
         if (!made.startsWith("Applied 1 op")) throw new Error(made);
         await k.waitFor("the tag in the panel", () => node("tilt"), 5_000);
-        const reduce = document.documentElement.classList.contains("reduce-motion") || !!$(".reduce-motion");
-        if (!reduce) await k.waitFor("the agent's new layer animating in", () => (window.__designAnim?.started ?? 0) > anim0, 3_000);
+        await k.waitFor("the agent's new layer animating in", () => (window.__designAnim?.started ?? 0) > anim0, 3_000);
+        const animated = (window.__designAnim?.started ?? 0) - anim0;
+        setMotionPref("auto");
         setUi(panelKey(), { selection: ["tilt"] });
         $('[data-design-inspector-tab="design"]')?.click();
         const input = await k.waitFor("the rotation field", () => $('[data-design-field="rotation"] input') as HTMLInputElement | null, 5_000);
@@ -546,7 +551,7 @@ export function designScenarios(k: DesignKit): Record<string, () => Promise<void
         r90.click();
         await k.waitFor("the tag at 120°", () => node("tilt")?.rotation === 120, 5_000);
         await k.shot("design-rotation", 600);
-        return `rot=30 in the read, SVG ${svg.split(" (")[0].replace("Wrote ", "")}, picture ${pw}x${ph}; Rotate 90° -> ${node("tilt")?.rotation}; anim started ${(window.__designAnim?.started ?? 0) - anim0}${reduce ? " (reduced motion)" : ""}`;
+        return `rot=30 in the read, SVG ${svg.split(" (")[0].replace("Wrote ", "")}, picture ${pw}x${ph}; Rotate 90° -> ${node("tilt")?.rotation}; ${animated} layer(s) animated in`;
       });
 
       await k.step("design: prototype: Present plays Home, the hotspot slides to Detail, Escape closes", async () => {
