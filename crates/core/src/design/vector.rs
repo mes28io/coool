@@ -490,7 +490,7 @@ pub fn bounds(paths: &[SubPath]) -> Option<(f64, f64, f64, f64)> {
             }
         }
     }
-    (x0 <= x1).then(|| (x0, y0, x1 - x0, y1 - y0))
+    (x0 <= x1).then_some((x0, y0, x1 - x0, y1 - y0))
 }
 
 /// Points along the cubic from `a` to `b` (not including `a`).

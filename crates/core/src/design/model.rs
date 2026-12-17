@@ -185,6 +185,7 @@ impl From<Paint> for PaintBody {
 
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
+#[allow(clippy::large_enum_variant)] // only while (de)serializing
 enum PaintRepr {
     Color(String),
     Body(PaintBody),
@@ -250,6 +251,7 @@ struct StrokeBody {
 
 #[derive(Deserialize)]
 #[serde(untagged)]
+#[allow(clippy::large_enum_variant)] // only while deserializing
 enum StrokeRepr {
     Color(String),
     Body(StrokeBody),
@@ -1362,24 +1364,24 @@ pub fn migrate(v: &mut Value) {
 
 /// v1 node fields to v2 in place (also used for ops' shorthands).
 pub fn migrate_node(o: &mut serde_json::Map<String, Value>) {
-    if let Some(f) = o.remove("fill") {
-        if !f.is_null() && !o.contains_key("fills") {
-            o.insert("fills".into(), Value::Array(vec![f]));
-        }
+    if let Some(f) = o.remove("fill")
+        && !f.is_null()
+        && !o.contains_key("fills")
+    {
+        o.insert("fills".into(), Value::Array(vec![f]));
     }
-    if let Some(s) = o.remove("stroke") {
-        if !s.is_null() && !o.contains_key("strokes") {
-            o.insert("strokes".into(), Value::Array(vec![s]));
-        }
+    if let Some(s) = o.remove("stroke")
+        && !s.is_null()
+        && !o.contains_key("strokes")
+    {
+        o.insert("strokes".into(), Value::Array(vec![s]));
     }
-    if let Some(sh) = o.remove("shadow") {
-        if let Value::Object(mut sh) = sh {
-            if !o.contains_key("effects") {
-                sh.insert("type".into(), Value::from("drop-shadow"));
-                sh.entry("color").or_insert(Value::from("#00000033"));
-                o.insert("effects".into(), Value::Array(vec![Value::Object(sh)]));
-            }
-        }
+    if let Some(Value::Object(mut sh)) = o.remove("shadow")
+        && !o.contains_key("effects")
+    {
+        sh.insert("type".into(), Value::from("drop-shadow"));
+        sh.entry("color").or_insert(Value::from("#00000033"));
+        o.insert("effects".into(), Value::Array(vec![Value::Object(sh)]));
     }
 }
 fn start() -> String {

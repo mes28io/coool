@@ -433,11 +433,13 @@ impl Work {
             }
         }
         // A vector given paths and no size takes their bounds.
-        if kind == Kind::Vector && spec.get("w").is_none() && spec.get("h").is_none() {
-            if let Some(b) = props.get("paths").and_then(|p| serde_json::from_value::<Vec<model::SubPath>>(p.clone()).ok()).and_then(|p| vector::bounds(&p)) {
-                props.insert("w".into(), json!(b.0 + b.2));
-                props.insert("h".into(), json!(b.1 + b.3));
-            }
+        if kind == Kind::Vector
+            && spec.get("w").is_none()
+            && spec.get("h").is_none()
+            && let Some(b) = props.get("paths").and_then(|p| serde_json::from_value::<Vec<model::SubPath>>(p.clone()).ok()).and_then(|p| vector::bounds(&p))
+        {
+            props.insert("w".into(), json!(b.0 + b.2));
+            props.insert("h".into(), json!(b.1 + b.3));
         }
         if let Some(p) = s(spec, "preset") {
             let (pw, ph) = model::preset(p).ok_or_else(|| format!("unknown preset {p:?}; one of {}", model::PRESETS.iter().map(|p| p.0).collect::<Vec<_>>().join(", ")))?;
@@ -1901,10 +1903,13 @@ pub fn sync(doc: &mut Doc, id: &str) {
         if let Some(v) = n.bind.get("visible").and_then(|p| value(p)).filter(|_| !n.overrides.iter().any(|o| o == "visible")) {
             n.visible = v.as_bool().unwrap_or(v.as_str() != Some("false"));
         }
-        if let Some(c) = n.bind.get("component").and_then(|p| value(p)).and_then(|v| v.as_str().map(String::from)) {
-            if n.kind == Kind::Instance && n.component.as_deref() != Some(&c) && doc.nodes.get(&c).is_some_and(|k| k.kind == Kind::Component) && !doc.within(&c, &comp_id) {
-                swaps.push((mid.clone(), c));
-            }
+        if let Some(c) = n.bind.get("component").and_then(|p| value(p)).and_then(|v| v.as_str().map(String::from))
+            && n.kind == Kind::Instance
+            && n.component.as_deref() != Some(&c)
+            && doc.nodes.get(&c).is_some_and(|k| k.kind == Kind::Component)
+            && !doc.within(&c, &comp_id)
+        {
+            swaps.push((mid.clone(), c));
         }
     }
     // An instance-swap property: the nested instance mirrors the chosen component instead.
