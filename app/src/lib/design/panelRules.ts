@@ -220,6 +220,10 @@ export const TOOL_NOUN: Record<Kind | "image", string> = {
   image: "Image",
   component: "Component",
   instance: "Instance",
+  vector: "Vector",
+  boolean: "Boolean",
+  slice: "Slice",
+  variants: "Variants",
 };
 
 const round = (n: number) => Math.round(n * 100) / 100;

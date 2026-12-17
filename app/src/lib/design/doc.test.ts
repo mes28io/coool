@@ -9,8 +9,8 @@ const doc: Doc = {
   pages: [{ id: "page-1", name: "Page 1", children: ["home", "loose"] }],
   styles: { colors: [{ id: "primary", name: "Primary", value: "#2F6BFF80" }], text: [{ id: "title", name: "Title", font: { size: 28, weight: 700 } }] },
   nodes: {
-    home: { type: "frame", parent: "page-1", x: 100, y: 50, w: 402, h: 874, fill: "#FFFFFF", children: ["card"] },
-    card: { type: "frame", parent: "home", x: 24, y: 24, w: 200, h: 100, fill: "@primary", children: ["t"], visible: false },
+    home: { type: "frame", parent: "page-1", x: 100, y: 50, w: 402, h: 874, fills: ["#FFFFFF"], children: ["card"] },
+    card: { type: "frame", parent: "home", x: 24, y: 24, w: 200, h: 100, fills: ["@primary"], children: ["t"], visible: false },
     t: { type: "text", parent: "card", x: 8, y: 8, w: 50, h: 20, text: "Hi", textStyle: "title", font: { weight: 500 } },
     loose: { type: "rect", parent: "page-1", x: 0, y: 0, w: 10, h: 10 },
   },

@@ -5,7 +5,7 @@
 // what the agent sees is what the person sees. `measureTexts` measures auto-sized texts with the same font code.
 
 import { api } from "../backend";
-import { clips, corners, css, cssFont, drawList, fontOf, isFramelike, wrapText } from "./doc.ts";
+import { clips, corners, css, cssFont, drawList, dropShadow, fillColor, firstStroke, fontOf, isFramelike, wrapText } from "./doc.ts";
 import type { Item } from "./doc.ts";
 import type { Box, Guide } from "./geometry.ts";
 import { visibleRect } from "./panelRules.ts";
@@ -260,7 +260,7 @@ export function drawScene(ctx: CanvasRenderingContext2D, doc: Doc, items: Item[]
     if (opts.skip && it.id === opts.skip) continue;
     const x = it.x + dx;
     const y = it.y + dy;
-    const sh = n.shadow;
+    const sh = dropShadow(n);
     const m = 2 + (sh ? sh.blur + Math.abs(sh.x) + Math.abs(sh.y) : 0) + (chrome && it.depth === 0 ? 24 : 0);
     if (x + it.w + m < view.x || y + it.h + m < view.y || x - m > view.x + view.w || y - m > view.y + view.h) continue;
     if (it.clip) {
@@ -296,9 +296,10 @@ export function drawScene(ctx: CanvasRenderingContext2D, doc: Doc, items: Item[]
 
 function drawNode(ctx: CanvasRenderingContext2D, doc: Doc, n: DNode, it: Item, x: number, y: number, z: number, dpr: number, assets: (src: string) => Img | null | undefined, colors: Colors, chrome: boolean) {
   const { w, h } = it;
-  const fill = css(doc, n.fill);
-  const stroke = n.stroke ? css(doc, n.stroke.color) : null;
-  const sw = n.stroke?.width ?? 0;
+  const fill = css(doc, fillColor(n));
+  const st0 = firstStroke(n);
+  const stroke = st0 ? css(doc, st0.color) : null;
+  const sw = st0?.width ?? 0;
   const k = z * dpr;
   if (n.type === "line") {
     if (!stroke || sw <= 0) return;
@@ -322,7 +323,7 @@ function drawNode(ctx: CanvasRenderingContext2D, doc: Doc, n: DNode, it: Item, x
   const top = chrome && it.depth === 0 && (n.type === "frame" || n.type === "component");
   if (fill) {
     ctx.fillStyle = fill;
-    if (n.shadow) withShadow(ctx, n, doc, k, () => ctx.fill());
+    if (dropShadow(n)) withShadow(ctx, n, doc, k, () => ctx.fill());
     else if (top && fill.length === 7) {
       ctx.shadowColor = colors.dark ? "rgba(0,0,0,0.55)" : "rgba(0,0,0,0.16)";
       ctx.shadowBlur = 14 * k;
@@ -345,14 +346,14 @@ function drawNode(ctx: CanvasRenderingContext2D, doc: Doc, n: DNode, it: Item, x
     shapePath(ctx, n, x, y, w, h);
     ctx.strokeStyle = stroke;
     ctx.lineWidth = sw * 2;
-    if (!fill && n.shadow) withShadow(ctx, n, doc, k, () => ctx.stroke());
+    if (!fill && dropShadow(n)) withShadow(ctx, n, doc, k, () => ctx.stroke());
     else ctx.stroke();
     ctx.restore();
   }
 }
 
 function withShadow(ctx: CanvasRenderingContext2D, n: DNode, doc: Doc, k: number, draw: () => void) {
-  const s = n.shadow;
+  const s = dropShadow(n);
   const c = s ? css(doc, s.color) : null;
   if (s && c) {
     ctx.shadowColor = c;
@@ -407,7 +408,7 @@ function drawImage(ctx: CanvasRenderingContext2D, n: DNode, x: number, y: number
 function drawText(ctx: CanvasRenderingContext2D, doc: Doc, n: DNode, x: number, y: number, w: number, _h: number, z: number, k: number) {
   const f = fontOf(doc, n);
   if (f.size * z < 1.5) return;
-  const color = css(doc, n.fill) ?? "#111111";
+  const color = css(doc, fillColor(n)) ?? "#111111";
   ctx.font = cssFont(f);
   setSpacing(ctx, f.letterSpacing);
   ctx.fillStyle = color;

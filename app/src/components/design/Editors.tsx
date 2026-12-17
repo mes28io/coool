@@ -2,7 +2,7 @@
 // font), and a pin's note (a small field next to the pin).
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { absOf, css, cssFont, fontOf } from "../../lib/design/doc";
+import { absOf, css, cssFont, fillColor, fontOf } from "../../lib/design/doc";
 import { toScreen } from "../../lib/design/panelRules";
 import type { Camera } from "../../lib/design/panelRules";
 import type { Doc, Pin } from "../../lib/design/types";
@@ -69,7 +69,7 @@ export function TextEditor({ doc, id, cam, onDone }: { doc: Doc; id: string; cam
         lineHeight: `${f.lineHeight * z}px`,
         letterSpacing: `${f.letterSpacing * z}px`,
         textAlign: f.align === "justify" ? "left" : (f.align as "left" | "center" | "right"),
-        color: css(doc, n.fill) ?? "#111",
+        color: css(doc, fillColor(n)) ?? "#111",
         background: "transparent",
         outline: "1.5px solid var(--status-running)",
         outlineOffset: 1,

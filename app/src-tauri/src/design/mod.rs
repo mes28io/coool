@@ -535,7 +535,7 @@ impl Designs {
         let root = project_root(cwd)?;
         let s = self.state(app, &root, rel, create)?;
         let mut st = s.lock().unwrap();
-        let applied = ops::apply(&st.doc, ops_, page)?;
+        let applied = ops::apply_by(&st.doc, ops_, page, &author.name)?;
         let path = root.join(rel);
         if applied.after.is_empty() {
             return Ok(Stepped { version: st.version, applied, notes: vec!["Nothing changed (the document already looked like that).".into()], rel: rel.to_string() });

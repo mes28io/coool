@@ -9,6 +9,7 @@ pub mod model;
 pub mod ops;
 pub mod read;
 pub mod svg;
+pub mod vector;
 
 pub use model::{Doc, Kind, Node};
 pub use ops::{Applied, Change, apply};

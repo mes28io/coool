@@ -23,6 +23,11 @@ export const KIND_ICON: Record<Kind, typeof IFrame> = {
   image: IImage,
   component: IComponent,
   instance: IInstance,
+  // Placeholders until the Design mode icons land.
+  vector: ILine,
+  boolean: IGroup,
+  slice: IFrame,
+  variants: IComponent,
 };
 
 type Drop = { over: string; where: "above" | "inside" | "below" } | null;

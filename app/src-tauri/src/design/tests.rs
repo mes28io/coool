@@ -54,14 +54,14 @@ fn steps_write_the_file_and_undo_redo_whoever_made_them() {
     // The person's ⌘Z undoes the last step, then the agent's.
     let (_, l) = d.undo(None, cwd, "design/main.coool-design.json", false).unwrap().unwrap();
     assert_eq!(l, "Fill");
-    assert_eq!(d.read(None, cwd, "design/main.coool-design.json").unwrap().0.nodes["home"].fill.as_deref(), Some("#FFFFFF"));
+    assert_eq!(d.read(None, cwd, "design/main.coool-design.json").unwrap().0.nodes["home"].fill_color(), Some("#FFFFFF"));
     d.undo(None, cwd, "design/main.coool-design.json", false).unwrap();
     assert!(d.read(None, cwd, "design/main.coool-design.json").unwrap().0.nodes.is_empty());
     assert!(Doc::parse(&std::fs::read_to_string(&path).unwrap()).unwrap().nodes.is_empty(), "the file follows");
     assert!(d.undo(None, cwd, "design/main.coool-design.json", false).unwrap().is_none());
     d.undo(None, cwd, "design/main.coool-design.json", true).unwrap();
     d.undo(None, cwd, "design/main.coool-design.json", true).unwrap();
-    assert_eq!(d.read(None, cwd, "design/main.coool-design.json").unwrap().0.nodes["home"].fill.as_deref(), Some("#000000"));
+    assert_eq!(d.read(None, cwd, "design/main.coool-design.json").unwrap().0.nodes["home"].fill_color(), Some("#000000"));
     // A failing batch changes nothing, also on disk.
     let before = std::fs::read_to_string(&path).unwrap();
     assert!(d.apply(None, cwd, "design/main.coool-design.json", &[json!({ "op": "create", "type": "rect" }), json!({ "op": "delete", "id": "nope" })], "x", &agent(), None, false).is_err());
@@ -102,8 +102,8 @@ fn the_last_write_wins_and_both_sides_hear_it() {
     d.apply(None, cwd, rel, &[json!({ "op": "update", "id": "card", "fill": "#FF0000" })], "Fill", &Author::person(), None, false).unwrap();
     let s = d.apply(None, cwd, rel, &[json!({ "op": "update", "id": "card", "fill": "#00FF00" })], "Fill", &agent(), None, false).unwrap();
     assert_eq!(s.notes.len(), 1, "{:?}", s.notes);
-    assert!(s.notes[0].starts_with("You changed fill on “Card”") && s.notes[0].contains("your value replaced theirs"), "{}", s.notes[0]);
-    assert_eq!(d.read(None, cwd, rel).unwrap().0.nodes["card"].fill.as_deref(), Some("#00FF00"));
+    assert!(s.notes[0].starts_with("You changed fills on “Card”") && s.notes[0].contains("your value replaced theirs"), "{}", s.notes[0]);
+    assert_eq!(d.read(None, cwd, rel).unwrap().0.nodes["card"].fill_color(), Some("#00FF00"));
     // The same author again: no note.
     let s = d.apply(None, cwd, rel, &[json!({ "op": "update", "id": "card", "fill": "#0000FF" })], "Fill", &agent(), None, false).unwrap();
     assert!(s.notes.is_empty());
@@ -238,7 +238,7 @@ fn same_length_outside_edits_reload_and_a_racing_save_is_refused() {
     d.apply(None, cwd, rel, &[json!({ "op": "create", "type": "rect", "id": "r", "fill": "#111111" })], "Add", &agent(), None, true).unwrap();
     let text = std::fs::read_to_string(root.join(rel)).unwrap();
     std::fs::write(root.join(rel), text.replace("#111111", "#222222")).unwrap();
-    assert_eq!(d.read(None, cwd, rel).unwrap().0.nodes["r"].fill.as_deref(), Some("#222222"), "a same-length rewrite is seen");
+    assert_eq!(d.read(None, cwd, rel).unwrap().0.nodes["r"].fill_color(), Some("#222222"), "a same-length rewrite is seen");
     // Touching the file without changing it keeps the history.
     d.apply(None, cwd, rel, &[json!({ "op": "update", "id": "r", "x": 5 })], "Move", &agent(), None, false).unwrap();
     let same = std::fs::read(root.join(rel)).unwrap();

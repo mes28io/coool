@@ -1,17 +1,104 @@
 // The design document as the panel sees it (APP_SPEC "Design panel"). Mirrors crates/core/src/design/model.rs: Rust
 // owns the document (ops, layout, instances, undo); the panel renders it and sends ops.
 
-export type Kind = "frame" | "group" | "rect" | "ellipse" | "line" | "text" | "image" | "component" | "instance";
+export type Kind = "frame" | "group" | "rect" | "ellipse" | "line" | "text" | "image" | "component" | "instance" | "vector" | "boolean" | "slice" | "variants";
 
-export interface Stroke {
+/** A gradient stop. */
+export interface Stop {
+  at: number;
   color: string;
-  width: number;
 }
-export interface Shadow {
+export type PaintType = "solid" | "linear" | "radial" | "angular" | "image";
+export type ImageFit = "fill" | "fit" | "crop" | "tile";
+export type BlendMode =
+  | "normal" | "pass-through" | "multiply" | "screen" | "overlay" | "darken" | "lighten" | "color-dodge" | "color-burn" | "hard-light" | "soft-light" | "difference"
+  | "exclusion" | "hue" | "saturation" | "color" | "luminosity";
+/** A paint object (Rust `model::Paint`). */
+export interface PaintObj {
+  type: PaintType;
+  /** `#RRGGBB`, `#RRGGBBAA`, `@colourStyle` or `$variable` (solid) */
+  color?: string;
+  stops?: Stop[];
+  /** Gradient handles, fractions of the box: linear start/end; radial and angular centre/edge. */
+  from?: [number, number];
+  to?: [number, number];
+  src?: string;
+  fit?: ImageFit;
+  /** x, y, w, h as fractions of the picture */
+  crop?: [number, number, number, number];
+  scale?: number;
+  opacity?: number;
+  visible?: boolean;
+  blend?: BlendMode;
+}
+/** A paint: a plain colour string, or an object. */
+export type Paint = string | PaintObj;
+export type StrokeAlign = "inside" | "center" | "outside";
+/** A stroke: a paint (its fields, or `color`) with a width and its placement. */
+export type Stroke = Omit<PaintObj, "type"> & {
+  type?: PaintType;
+  width: number;
+  align?: StrokeAlign;
+  dash?: number[];
+  cap?: "butt" | "round" | "square";
+  join?: "miter" | "round" | "bevel";
+};
+export type EffectType = "drop-shadow" | "inner-shadow" | "layer-blur" | "background-blur";
+export interface Effect {
+  type: EffectType;
+  x?: number;
+  y?: number;
+  blur?: number;
+  spread?: number;
+  color?: string;
+  visible?: boolean;
+}
+/** A point of a vector path, its bézier handles relative to it. */
+export interface PathPt {
   x: number;
   y: number;
-  blur: number;
-  color: string;
+  in?: [number, number];
+  out?: [number, number];
+}
+export interface SubPath {
+  points: PathPt[];
+  closed?: boolean;
+}
+export interface Grid {
+  type: "columns" | "rows" | "grid";
+  count?: number;
+  size?: number;
+  gutter?: number;
+  margin?: number;
+  align?: "stretch" | "start" | "center" | "end";
+  color?: string;
+  visible?: boolean;
+}
+export type Transition = "instant" | "dissolve" | "slide-left" | "slide-right" | "slide-up" | "slide-down" | "push-left" | "push-right";
+export interface Link {
+  trigger: "click" | "hover" | "drag";
+  /** A top-level frame's id, or "back". */
+  to: string;
+  transition: Transition;
+  duration: number;
+  easing?: "ease-out" | "ease-in" | "ease-in-out" | "linear" | "spring";
+}
+export interface ExportSet {
+  format: "png" | "jpg" | "svg" | "pdf";
+  scale: number;
+  suffix?: string;
+}
+/** A range of a text in code points with its own style. */
+export interface Run {
+  start: number;
+  end: number;
+  font?: Font;
+  fills?: Paint[];
+}
+export interface PropDef {
+  type: "boolean" | "text" | "instance" | "variant";
+  default?: unknown;
+  options?: string[];
 }
 export interface Font {
   family?: string;
@@ -21,6 +108,9 @@ export interface Font {
   lineHeight?: number;
   letterSpacing?: number;
   align?: "left" | "center" | "right" | "justify";
+  decoration?: "none" | "underline" | "strikethrough";
+  case?: "none" | "upper" | "lower" | "title";
+  paragraphSpacing?: number;
 }
 export interface FontR {
   family: string;
@@ -30,6 +120,9 @@ export interface FontR {
   lineHeight: number;
   letterSpacing: number;
   align: string;
+  decoration: string;
+  case: string;
+  paragraphSpacing: number;
 }
 export interface Layout {
   dir: "row" | "column";
@@ -38,6 +131,9 @@ export interface Layout {
   padding: [number, number, number, number];
   align: "start" | "center" | "end" | "stretch";
   justify: "start" | "center" | "end" | "between";
+  wrap?: boolean;
+  /** Between wrapped lines (default: gap). */
+  crossGap?: number;
 }
 export type SizeMode = "fixed" | "hug" | "fill";
 export interface Sizing {
@@ -60,34 +156,109 @@ export interface DNode {
   visible?: boolean;
   locked?: boolean;
   opacity?: number;
-  /** `#RRGGBB`, `#RRGGBBAA` or `@<colour style id>` */
-  fill?: string;
-  stroke?: Stroke;
+  blend?: BlendMode;
+  /** Bottom to top. For text, the text colour. */
+  fills?: Paint[];
+  strokes?: Stroke[];
   radius?: number | [number, number, number, number];
-  shadow?: Shadow;
+  /** Corner smoothing 0..1. */
+  smoothing?: number;
+  effects?: Effect[];
+  effectStyle?: string;
   clip?: boolean;
   constraints?: Constraints;
   sizing?: Sizing;
+  minW?: number;
+  maxW?: number;
+  minH?: number;
+  maxH?: number;
   absolute?: boolean;
   layout?: Layout;
+  grids?: Grid[];
+  gridStyle?: string;
   text?: string;
   font?: Font;
   textStyle?: string;
   textSize?: "auto-width" | "auto-height" | "fixed";
+  list?: "none" | "bullet" | "number";
+  runs?: Run[];
   src?: string;
   fit?: "cover" | "contain" | "stretch";
   flip?: boolean;
+  /** A vector's paths in its own coordinates. */
+  paths?: SubPath[];
+  winding?: "nonzero" | "evenodd";
+  boolOp?: "union" | "subtract" | "intersect" | "exclude";
   preset?: string;
   component?: string;
   master?: string;
   overrides?: string[];
+  /** A component in a variant set: its values. */
+  variant?: Record<string, string>;
+  /** On a component / variant set: definitions; on an instance: values. */
+  props?: Record<string, PropDef | unknown>;
+  /** Inside a component: `{text|visible|component: propName}`. */
+  bind?: Partial<Record<"text" | "visible" | "component", string>>;
+  /** Variable modes chosen here: `{collection: mode}`. */
+  modes?: Record<string, string>;
+  links?: Link[];
+  exports?: ExportSet[];
   children?: string[];
 }
 
+export interface Guide {
+  axis: "x" | "y";
+  at: number;
+}
 export interface Page {
   id: string;
   name: string;
   children: string[];
+  /** The prototype's first frame. */
+  start?: string;
+  guides?: Guide[];
+}
+export interface EffectStyle {
+  id: string;
+  name: string;
+  effects: Effect[];
+}
+export interface GridStyle {
+  id: string;
+  name: string;
+  grids: Grid[];
+}
+export interface Mode {
+  id: string;
+  name: string;
+}
+export interface Var {
+  id: string;
+  name: string;
+  type: "color" | "number" | "string" | "boolean";
+  values: Record<string, unknown>;
+}
+export interface Collection {
+  id: string;
+  name: string;
+  modes: Mode[];
+  vars: Var[];
+}
+export interface Message {
+  by: string;
+  text: string;
+  /** Unix seconds. */
+  at: number;
+}
+/** A comment thread: on a node (x, y inside it) or on a page (x, y on it). */
+export interface Comment {
+  id: string;
+  page: string;
+  node?: string;
+  x: number;
+  y: number;
+  resolved?: boolean;
+  thread: Message[];
 }
 export interface ColorStyle {
   id: string;
@@ -102,6 +273,8 @@ export interface TextStyle {
 export interface Styles {
   colors?: ColorStyle[];
   text?: TextStyle[];
+  effects?: EffectStyle[];
+  grids?: GridStyle[];
 }
 
 export interface Doc {
@@ -109,7 +282,9 @@ export interface Doc {
   version: number;
   pages: Page[];
   styles: Styles;
+  variables?: Collection[];
   nodes: Record<string, DNode>;
+  comments?: Comment[];
 }
 
 /** What a step changed (Rust `ops::Change`): a node, or null when it is gone. */
@@ -117,6 +292,8 @@ export interface Change {
   nodes: Record<string, DNode | null>;
   pages?: Page[];
   styles?: Styles;
+  variables?: Collection[];
+  comments?: Comment[];
 }
 
 /** Who made a step. */

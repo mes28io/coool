@@ -1,13 +1,13 @@
 // Reading a design document in the panel: absolute boxes, the draw list, paints and fonts. Pure (no DOM), tested in
 // doc.test.ts. Mirrors the read side of crates/core/src/design/model.rs.
 
-import type { Change, Doc, DNode, Font, FontR } from "./types.ts";
+import type { Change, Doc, DNode, Effect, Font, FontR, Grid, Paint, PaintObj, Stroke } from "./types.ts";
 
 export const DEFAULT_FAMILY = "system-ui";
 
-export const isContainer = (n: DNode) => n.type === "frame" || n.type === "group" || n.type === "component" || n.type === "instance";
-export const isFramelike = (n: DNode) => n.type === "frame" || n.type === "component" || n.type === "instance";
-export const clips = (n: DNode) => n.clip ?? isFramelike(n);
+export const isContainer = (n: DNode) => n.type === "frame" || n.type === "group" || n.type === "component" || n.type === "instance" || n.type === "boolean" || n.type === "variants";
+export const isFramelike = (n: DNode) => n.type === "frame" || n.type === "component" || n.type === "instance" || n.type === "variants";
+export const clips = (n: DNode) => n.clip ?? (isFramelike(n) && n.type !== "variants");
 export const visible = (n: DNode) => n.visible !== false;
 
 /** The node's top-left on its page. */
@@ -77,11 +77,71 @@ export function ancestors(doc: Doc, id: string): string[] {
   return out;
 }
 
-/** A paint as a CSS colour (`@style` resolved), or null. */
+/** A colour string as `#…` (`@style` resolved, `$variable` in its collection's first mode), or null. */
 export function paint(doc: Doc, p: string | undefined | null): string | null {
-  if (!p) return null;
+  return colorAt(doc, null, p);
+}
+
+/** A colour string resolved for node `at`: its nearest ancestor's `modes` pick a variable's value. */
+export function colorAt(doc: Doc, at: string | null, p: string | undefined | null, depth = 0): string | null {
+  if (!p || depth > 8) return null;
   if (p.startsWith("@")) return doc.styles.colors?.find((c) => c.id === p.slice(1))?.value ?? null;
+  if (p.startsWith("$")) {
+    const id = p.slice(1);
+    for (const col of doc.variables ?? []) {
+      const v = col.vars.find((x) => x.id === id);
+      if (!v) continue;
+      const mode = (at && modeAt(doc, at, col.id)) || col.modes[0]?.id;
+      const val = (mode !== undefined ? v.values[mode] : undefined) ?? Object.values(v.values)[0];
+      return typeof val === "string" ? (val.startsWith("$") || val.startsWith("@") ? colorAt(doc, at, val, depth + 1) : val) : null;
+    }
+    return null;
+  }
   return p;
+}
+
+/** The mode the node or its nearest ancestor picks for a variable collection. */
+export function modeAt(doc: Doc, id: string, collection: string): string | null {
+  let at: string | undefined = id;
+  for (let i = 0; at && i < 4096; i++) {
+    const n: DNode | undefined = doc.nodes[at];
+    if (!n) return null;
+    const m = n.modes?.[collection];
+    if (m) return m;
+    at = n.parent;
+  }
+  return null;
+}
+
+/** A paint as an object. */
+export function paintObj(p: Paint): PaintObj {
+  return typeof p === "string" ? { type: "solid", color: p } : p;
+}
+
+/** The first visible solid fill's colour string (the v1 "fill"). */
+export function fillColor(n: DNode): string | undefined {
+  for (const f of n.fills ?? []) {
+    const o = paintObj(f);
+    if (o.visible !== false && o.type === "solid" && o.color) return o.color;
+  }
+  return undefined;
+}
+
+/** The first visible stroke, or null. */
+export function firstStroke(n: DNode): Stroke | null {
+  return (n.strokes ?? []).find((s) => s.visible !== false) ?? null;
+}
+
+/** The node's effects: its own, else its effect style's. */
+export function effectsOf(doc: Doc, n: DNode): Effect[] {
+  if (n.effects?.length) return n.effects;
+  return (n.effectStyle && doc.styles.effects?.find((s) => s.id === n.effectStyle)?.effects) || [];
+}
+
+/** The node's layout grids: its own, else its grid style's. */
+export function gridsOf(doc: Doc, n: DNode): Grid[] {
+  if (n.grids?.length) return n.grids;
+  return (n.gridStyle && doc.styles.grids?.find((s) => s.id === n.gridStyle)?.grids) || [];
 }
 
 /** `#RGB`, `#RRGGBB`, `#RRGGBBAA` → [r, g, b, a 0..1]. */
@@ -115,6 +175,9 @@ export function fontOf(doc: Doc, n: DNode): FontR {
     lineHeight: f.lineHeight ?? Math.round(size * 1.25),
     letterSpacing: f.letterSpacing ?? 0,
     align: f.align ?? "left",
+    decoration: f.decoration ?? "none",
+    case: f.case ?? "none",
+    paragraphSpacing: f.paragraphSpacing ?? 0,
   };
 }
 
@@ -189,7 +252,7 @@ export function applyChange(doc: Doc, c: Change): Doc {
     if (n) nodes[id] = n;
     else delete nodes[id];
   }
-  return { ...doc, nodes, pages: c.pages ?? doc.pages, styles: c.styles ?? doc.styles };
+  return { ...doc, nodes, pages: c.pages ?? doc.pages, styles: c.styles ?? doc.styles, variables: c.variables ?? doc.variables, comments: c.comments ?? doc.comments };
 }
 
 /** Lines of a text wrapped at `width` with `measure` (the canvas's measureText in the panel). */
@@ -224,4 +287,10 @@ export function relOf(name: string): string {
 /** "design/home.coool-design.json" → "home". */
 export function nameOf(rel: string): string {
   return rel.replace(/^.*\//, "").replace(/\.coool-design\.json$/, "");
+}
+
+/** The first visible drop shadow as v1 read it ({x, y, blur, color}), or undefined. */
+export function dropShadow(n: DNode): { x: number; y: number; blur: number; color: string } | undefined {
+  const e = (n.effects ?? []).find((e) => e.type === "drop-shadow" && e.visible !== false);
+  return e ? { x: e.x ?? 0, y: e.y ?? 0, blur: e.blur ?? 0, color: e.color ?? "#00000033" } : undefined;
 }

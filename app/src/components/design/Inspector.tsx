@@ -3,7 +3,7 @@
 // "Mixed" and set every selected layer when edited.
 
 import type { ReactNode } from "react";
-import { fontOf as fontOfNode, isFramelike, pageOf as pageOfNode } from "../../lib/design/doc";
+import { dropShadow, fillColor, firstStroke, fontOf as fontOfNode, isFramelike, pageOf as pageOfNode } from "../../lib/design/doc";
 import { namesOf, shared, stepLabel } from "../../lib/design/panelRules";
 import { setUi } from "../../lib/design/store";
 import type { ColorStyle, DNode, Doc, Layout, TextStyle } from "../../lib/design/types";
@@ -126,7 +126,7 @@ function NodeInspector({ actions, doc, ids }: { panelKey: string; actions: Actio
 
       {!allGroup && !allLine && (
         <Section title={allText ? "Text colour" : "Fill"} data="fill">
-          <ColorField doc={doc} value={sh((n) => n.fill ?? null).mixed ? undefined : (nodes[0].fill ?? null)} onCommit={(v) => set({ fill: v }, allText ? "text colour" : "fill")} allowNone={!allText} data="fill" />
+          <ColorField doc={doc} value={sh((n) => fillColor(n) ?? null).mixed ? undefined : (fillColor(nodes[0]) ?? null)} onCommit={(v) => set({ fill: v }, allText ? "text colour" : "fill")} allowNone={!allText} data="fill" />
         </Section>
       )}
 
@@ -224,8 +224,8 @@ function AutoLayout({ nodes, set }: { nodes: DNode[]; set: (p: Record<string, un
 }
 
 function StrokeSection({ doc, nodes, set, line }: { doc: Doc; nodes: DNode[]; set: (p: Record<string, unknown>, what: string) => void; line: boolean }) {
-  const has = nodes.every((n) => !!n.stroke);
-  const first = nodes[0].stroke;
+  const has = nodes.every((n) => !!firstStroke(n));
+  const first = firstStroke(nodes[0]);
   return (
     <Section
       title={line ? "Line" : "Stroke"}
@@ -242,9 +242,9 @@ function StrokeSection({ doc, nodes, set, line }: { doc: Doc; nodes: DNode[]; se
     >
       {has && first && (
         <>
-          <ColorField doc={doc} value={shared(nodes.map((n) => n.stroke!.color)).mixed ? undefined : first.color} allowNone={false} onCommit={(v) => v && set({ stroke: { color: v } }, "stroke colour")} data="stroke" />
+          <ColorField doc={doc} value={shared(nodes.map((n) => firstStroke(n)!.color)).mixed ? undefined : first.color ?? "#000000"} allowNone={false} onCommit={(v) => v && set({ stroke: { ...first, color: v } }, "stroke colour")} data="stroke" />
           <div className="grid grid-cols-2 gap-1.5">
-            <NumField label="W" title="Stroke width (drawn inside)" value={num(shared(nodes.map((n) => n.stroke!.width)))} min={0} step={0.5} onCommit={(v) => set({ stroke: { width: v } }, "stroke width")} data="stroke-w" />
+            <NumField label="W" title="Stroke width (drawn inside)" value={num(shared(nodes.map((n) => firstStroke(n)!.width)))} min={0} step={0.5} onCommit={(v) => set({ stroke: { ...first, width: v } }, "stroke width")} data="stroke-w" />
           </div>
         </>
       )}
@@ -292,8 +292,8 @@ function Radius({ nodes, set }: { nodes: DNode[]; set: (p: Record<string, unknow
 }
 
 function ShadowSection({ doc, nodes, set }: { doc: Doc; nodes: DNode[]; set: (p: Record<string, unknown>, what: string) => void }) {
-  const has = nodes.every((n) => !!n.shadow);
-  const s = nodes[0].shadow;
+  const has = nodes.every((n) => !!dropShadow(n));
+  const s = dropShadow(nodes[0]);
   return (
     <Section
       title="Shadow"
@@ -311,11 +311,11 @@ function ShadowSection({ doc, nodes, set }: { doc: Doc; nodes: DNode[]; set: (p:
       {has && s && (
         <>
           <div className="grid grid-cols-3 gap-1.5">
-            <NumField label="X" value={num(shared(nodes.map((n) => n.shadow!.x)))} onCommit={(v) => set({ shadow: { x: v } }, "shadow")} data="shadow-x" />
-            <NumField label="Y" value={num(shared(nodes.map((n) => n.shadow!.y)))} onCommit={(v) => set({ shadow: { y: v } }, "shadow")} data="shadow-y" />
-            <NumField label="B" title="Blur" value={num(shared(nodes.map((n) => n.shadow!.blur)))} min={0} onCommit={(v) => set({ shadow: { blur: v } }, "shadow")} data="shadow-blur" />
+            <NumField label="X" value={num(shared(nodes.map((n) => dropShadow(n)!.x)))} onCommit={(v) => set({ shadow: { ...s, x: v } }, "shadow")} data="shadow-x" />
+            <NumField label="Y" value={num(shared(nodes.map((n) => dropShadow(n)!.y)))} onCommit={(v) => set({ shadow: { ...s, y: v } }, "shadow")} data="shadow-y" />
+            <NumField label="B" title="Blur" value={num(shared(nodes.map((n) => dropShadow(n)!.blur)))} min={0} onCommit={(v) => set({ shadow: { ...s, blur: v } }, "shadow")} data="shadow-blur" />
           </div>
-          <ColorField doc={doc} value={shared(nodes.map((n) => n.shadow!.color)).mixed ? undefined : s.color} allowNone={false} onCommit={(v) => v && set({ shadow: { color: v } }, "shadow colour")} data="shadow" />
+          <ColorField doc={doc} value={shared(nodes.map((n) => dropShadow(n)!.color)).mixed ? undefined : s.color} allowNone={false} onCommit={(v) => v && set({ shadow: { ...s, color: v } }, "shadow colour")} data="shadow" />
         </>
       )}
     </Section>

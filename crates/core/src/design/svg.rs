@@ -139,8 +139,8 @@ impl Ctx<'_> {
         if nd.opacity < 1.0 {
             let _ = write!(g_attrs, r#" opacity="{}""#, n(nd.opacity));
         }
-        if let Some(s) = &nd.shadow
-            && let Some((c, a)) = color(self.doc, &s.color)
+        if let Some(s) = nd.effects.iter().find(|e| e.kind == "drop-shadow" && e.visible)
+            && let Some((c, a)) = color(self.doc, s.color())
         {
             let fid = self.id("shadow");
             let _ = writeln!(self.defs, r#"<filter id="{fid}" x="-50%" y="-50%" width="200%" height="200%"><feDropShadow dx="{}" dy="{}" stdDeviation="{}" flood-color="{c}" flood-opacity="{}"/></filter>"#, n(s.x), n(s.y), n(s.blur / 2.0), n(a));
@@ -156,21 +156,26 @@ impl Ctx<'_> {
                 format!(r#"<path d="{}"{extra}/>"#, rrect(x, y, nd.w, nd.h, radius))
             }
         };
-        let stroke = nd.stroke.as_ref().filter(|s| s.width > 0.0);
+        let stroke = nd.stroke().filter(|s| s.width > 0.0);
         match nd.kind {
-            Kind::Rect | Kind::Frame | Kind::Component | Kind::Instance => {
-                if nd.fill.is_some() || root && nd.kind != Kind::Rect {
-                    out.push_str(&shape(&paint_attr(self.doc, "fill", nd.fill.as_deref())));
+            Kind::Vector | Kind::Boolean => {
+                let d = super::vector::svg_d(&super::vector::translate(&super::vector::outline(self.doc, id), x, y));
+                let _ = writeln!(out, r#"<path d="{d}"{}{}/>"#, paint_attr(self.doc, "fill", nd.fill_color().or(Some("none"))), if nd.winding.as_deref() == Some("evenodd") { r#" fill-rule="evenodd""# } else { "" });
+            }
+            Kind::Slice => {}
+            Kind::Rect | Kind::Frame | Kind::Component | Kind::Instance | Kind::Variants => {
+                if nd.fill_color().is_some() || root && nd.kind != Kind::Rect {
+                    out.push_str(&shape(&paint_attr(self.doc, "fill", nd.fill_color())));
                     out.push('\n');
                 }
             }
             Kind::Ellipse => {
-                let _ = writeln!(out, r#"<ellipse cx="{}" cy="{}" rx="{}" ry="{}"{}/>"#, n(x + nd.w / 2.0), n(y + nd.h / 2.0), n(nd.w / 2.0), n(nd.h / 2.0), paint_attr(self.doc, "fill", nd.fill.as_deref()));
+                let _ = writeln!(out, r#"<ellipse cx="{}" cy="{}" rx="{}" ry="{}"{}/>"#, n(x + nd.w / 2.0), n(y + nd.h / 2.0), n(nd.w / 2.0), n(nd.h / 2.0), paint_attr(self.doc, "fill", nd.fill_color()));
             }
             Kind::Line => {
                 let s = stroke.cloned().unwrap_or_default();
                 let (y1, y2) = if nd.flip { (y + nd.h, y) } else { (y, y + nd.h) };
-                let _ = writeln!(out, r#"<line x1="{}" y1="{}" x2="{}" y2="{}"{} stroke-width="{}" stroke-linecap="round"/>"#, n(x), n(y1), n(x + nd.w), n(y2), paint_attr(self.doc, "stroke", Some(&s.color)), n(s.width.max(1.0)));
+                let _ = writeln!(out, r#"<line x1="{}" y1="{}" x2="{}" y2="{}"{} stroke-width="{}" stroke-linecap="round"/>"#, n(x), n(y1), n(x + nd.w), n(y2), paint_attr(self.doc, "stroke", s.paint.color.as_deref()), n(s.width.max(1.0)));
             }
             Kind::Text => {
                 let f = self.doc.font(nd);
@@ -189,7 +194,7 @@ impl Ctx<'_> {
                     n(f.weight),
                     if f.italic { r#" font-style="italic""# } else { "" },
                     if f.letter_spacing != 0.0 { format!(r#" letter-spacing="{}""#, n(f.letter_spacing)) } else { String::new() },
-                    paint_attr(self.doc, "fill", nd.fill.as_deref().or(Some("#111111")))
+                    paint_attr(self.doc, "fill", nd.fill_color().or(Some("#111111")))
                 );
                 // The first baseline sits where the canvas puts it: half the leading plus ~0.8 em.
                 let base = y + (f.line_height - f.size) / 2.0 + f.size * 0.8;
@@ -244,7 +249,7 @@ impl Ctx<'_> {
             } else {
                 format!(r#"<path d="{}" fill="none""#, rrect(x + h, y + h, (nd.w - s.width).max(0.0), (nd.h - s.width).max(0.0), r))
             };
-            let _ = writeln!(out, r#"{p}{} stroke-width="{}"/>"#, paint_attr(self.doc, "stroke", Some(&s.color)), n(s.width));
+            let _ = writeln!(out, r#"{p}{} stroke-width="{}"/>"#, paint_attr(self.doc, "stroke", s.paint.color.as_deref()), n(s.width));
         }
         out.push_str("</g>\n");
     }

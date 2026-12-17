@@ -72,7 +72,7 @@ pub fn constrain(doc: &mut Doc, id: &str, old: (f64, f64)) {
     if n.layout.is_some() && n.kind.framelike() {
         return; // auto-layout places them
     }
-    if n.kind == Kind::Group {
+    if matches!(n.kind, Kind::Group | Kind::Boolean) {
         return; // a group's box follows its children, never the other way
     }
     let (nw, nh) = (n.w, n.h);
@@ -129,7 +129,7 @@ pub fn layout_node(doc: &mut Doc, id: &str, depth: usize) {
         }
     }
     let n = doc.nodes.get(id).unwrap();
-    if n.kind == Kind::Group {
+    if matches!(n.kind, Kind::Group | Kind::Boolean) {
         fit_group(doc, id);
         return;
     }

@@ -193,7 +193,7 @@ impl React<'_> {
             property("align-items", flex_alignment(&layout.align));
             property("justify-content", flex_alignment(&layout.justify));
         }
-        if let Some(fill) = node.fill.as_deref().and_then(|p| self.export.css_paint(p)) {
+        if let Some(fill) = node.fill_color().and_then(|p| self.export.css_paint(p)) {
             property(if node.kind == Kind::Text { "color" } else { "background-color" }, &fill);
         } else if node.kind == Kind::Text {
             property("color", "#111111");
@@ -208,15 +208,15 @@ impl React<'_> {
             property("border-radius", &value);
         }
         let mut shadows = Vec::new();
-        if let Some(stroke) = &node.stroke {
+        if let Some(stroke) = node.stroke() {
             if node.kind != Kind::Line && stroke.width > 0.0 {
-                if let Some(color) = self.export.css_paint(&stroke.color) {
+                if let Some(color) = self.export.css_paint(stroke.paint.color.as_deref().unwrap_or("#000000")) {
                     shadows.push(format!("inset 0 0 0 {}px {color}", n(stroke.width)));
                 }
             }
         }
-        if let Some(shadow) = &node.shadow {
-            if let Some(color) = self.export.css_paint(&shadow.color) {
+        if let Some(shadow) = node.effects.iter().find(|e| e.kind == "drop-shadow" && e.visible) {
+            if let Some(color) = self.export.css_paint(shadow.color()) {
                 shadows.push(format!("{}px {}px {}px {color}", n(shadow.x), n(shadow.y), n(shadow.blur)));
             }
         }
@@ -335,7 +335,7 @@ fn css_string(value: &str) -> String {
 }
 
 fn line_stroke(node: &Node) -> (&str, f64) {
-    node.stroke.as_ref().map_or(("#000000", 1.0), |s| (s.color.as_str(), s.width.max(1.0)))
+    node.stroke().map_or(("#000000", 1.0), |s| (s.paint.color.as_deref().unwrap_or("#000000"), s.width.max(1.0)))
 }
 
 fn swift_color(value: &str) -> Option<String> {
@@ -464,7 +464,7 @@ struct Swift<'a> {
 impl Swift<'_> {
     fn node(&mut self, node: &Node, flow: bool, offset: bool, indent: usize) {
         let doc = self.export.doc;
-        let fill = node.fill.as_deref().and_then(|p| self.export.swift_paint(p));
+        let fill = node.fill_color().and_then(|p| self.export.swift_paint(p));
         let shape = swift_shape(node);
         match node.kind {
             Kind::Rect | Kind::Ellipse => {
@@ -544,15 +544,15 @@ impl Swift<'_> {
         if node.kind == Kind::Image || node.kind.framelike() && node.clips() {
             line(&mut self.code, depth, format_args!(".clipShape({shape})"));
         }
-        if let Some(stroke) = &node.stroke {
+        if let Some(stroke) = node.stroke() {
             if node.kind != Kind::Line && stroke.width > 0.0 {
-                if let Some(color) = self.export.swift_paint(&stroke.color) {
+                if let Some(color) = self.export.swift_paint(stroke.paint.color.as_deref().unwrap_or("#000000")) {
                     line(&mut self.code, depth, format_args!(".overlay({shape}.strokeBorder({color}, lineWidth: {}))", n(stroke.width)));
                 }
             }
         }
-        if let Some(shadow) = &node.shadow {
-            if let Some(color) = self.export.swift_paint(&shadow.color) {
+        if let Some(shadow) = node.effects.iter().find(|e| e.kind == "drop-shadow" && e.visible) {
+            if let Some(color) = self.export.swift_paint(shadow.color()) {
                 line(&mut self.code, depth, format_args!(".shadow(color: {color}, radius: {}, x: {}, y: {})", n(shadow.blur), n(shadow.x), n(shadow.y)));
             }
         }

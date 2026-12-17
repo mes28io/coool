@@ -56,11 +56,11 @@ fn attrs(doc: &Doc, n: &Node, p: &mut Vec<String>) {
             p.push(format!("size={}", n.text_size()));
         }
     }
-    if let Some(fl) = &n.fill {
+    if let Some(fl) = n.fill_color() {
         p.push(format!("fill={fl}"));
     }
-    if let Some(s) = &n.stroke {
-        p.push(format!("stroke={}/{}", s.color, num(s.width)));
+    if let Some(s) = n.stroke() {
+        p.push(format!("stroke={}/{}", s.paint.color.as_deref().unwrap_or("gradient"), num(s.width)));
     }
     if let Some(r) = &n.radius {
         let c = r.corners();
@@ -69,8 +69,8 @@ fn attrs(doc: &Doc, n: &Node, p: &mut Vec<String>) {
     if n.opacity < 1.0 {
         p.push(format!("opacity={}", num(n.opacity)));
     }
-    if let Some(s) = &n.shadow {
-        p.push(format!("shadow={},{},{} {}", num(s.x), num(s.y), num(s.blur), s.color));
+    if let Some(s) = n.effects.iter().find(|e| e.kind == "drop-shadow") {
+        p.push(format!("shadow={},{},{} {}", num(s.x), num(s.y), num(s.blur), s.color()));
     }
     if let Some(l) = &n.layout {
         p.push(format!("layout={}", if l.dir == super::model::Dir::Row { "row" } else { "column" }));

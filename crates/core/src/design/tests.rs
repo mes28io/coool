@@ -95,7 +95,7 @@ fn instances_follow_their_component_and_keep_overrides() {
     let d2 = run(&d, json!([{ "op": "update", "id": "label", "fill": "#FFEE00", "text": "Log in" }, { "op": "update", "id": "btn", "radius": 22 }])).doc;
     assert_eq!(d2.nodes["b1.label"].text.as_deref(), Some("Log in"));
     assert_eq!(d2.nodes["b2.label"].text.as_deref(), Some("Create account"));
-    assert_eq!(d2.nodes["b2.label"].fill.as_deref(), Some("#FFEE00"));
+    assert_eq!(d2.nodes["b2.label"].fill_color(), Some("#FFEE00"));
     assert!(matches!(d2.nodes["b1"].radius, Some(Radius::All(r)) if r == 22.0));
     // A child added to the component appears in instances; removed, it goes.
     let d3 = run(&d2, json!([{ "op": "create", "type": "ellipse", "id": "dot", "parent": "btn", "w": 8, "h": 8 }])).doc;
@@ -193,7 +193,7 @@ fn every_op_kind() {
     let s = run(&d, json!([{ "op": "style", "id": "primary", "value": "#FF0000" }]));
     assert_eq!(s.doc.paint("@primary").as_deref(), Some("#FF0000"));
     let s2 = run(&s.doc, json!([{ "op": "style", "kind": "color", "id": "primary", "delete": true }, { "op": "style", "kind": "text", "id": "title", "delete": true }]));
-    assert_eq!(s2.doc.nodes["btn"].fill.as_deref(), Some("#FF0000"));
+    assert_eq!(s2.doc.nodes["btn"].fill_color(), Some("#FF0000"));
     assert_eq!(s2.doc.nodes["hello"].font.as_ref().unwrap().size, Some(28.0));
     // pages
     let p = run(&d, json!([{ "op": "page", "id": "p2", "name": "Settings" }, { "op": "create", "type": "rect", "parent": "p2" }]));
@@ -289,11 +289,11 @@ fn a_captured_page_becomes_a_frame() {
     assert_eq!(kids.len(), 4, "the transparent box is skipped");
     assert_eq!(a.doc.nodes["imp"].name, "Imported · Pricing");
     let k = |i: usize| &a.doc.nodes[&kids[i]];
-    assert_eq!(k(0).fill.as_deref(), Some("#111827"));
-    assert_eq!((k(1).text.as_deref(), k(1).fill.as_deref()), (Some("Acme"), Some("#FFFFFF")));
+    assert_eq!(k(0).fill_color(), Some("#111827"));
+    assert_eq!((k(1).text.as_deref(), k(1).fill_color()), (Some("Acme"), Some("#FFFFFF")));
     assert_eq!(k(1).font.as_ref().unwrap().family.as_deref(), Some("system-ui"), "a web font falls back");
     assert_eq!(k(2).name, "Image · hero.jpg");
-    assert_eq!(k(3).stroke.as_ref().unwrap().color, "#E5E7EB");
+    assert_eq!(k(3).stroke().unwrap().paint.color.as_deref(), Some("#E5E7EB"));
     assert_eq!(import::css_color("rgba(255, 0, 0, 0.5)").as_deref(), Some("#FF000080"));
 }
 
@@ -341,4 +341,252 @@ fn huge_spacing_is_refused_and_every_file_reads_back() {
     let text = d.to_text().replacen("\"gap\": 16", "\"gap\": 1e300", 1);
     assert!(text.contains("1e300"));
     assert!(Doc::parse(&text).unwrap_err().contains("layout.gap"));
+}
+
+// ---- version 2 (APP_SPEC "Design mode") ----
+
+fn try_run(doc: &Doc, ops: serde_json::Value) -> Result<Applied, String> {
+    apply(doc, ops.as_array().unwrap(), None)
+}
+
+#[test]
+fn v1_files_migrate_to_v2_and_read_back_stable() {
+    let v1 = r##"{
+  "format": "coool-design", "version": 1,
+  "pages": [{ "id": "page-1", "name": "Page 1", "children": ["card"] }],
+  "nodes": {
+    "card": { "type": "frame", "name": "Card", "parent": "page-1", "x": 0, "y": 0, "w": 100, "h": 50,
+              "fill": "#FFFFFF", "stroke": { "color": "#E5E5E5", "width": 2 }, "shadow": { "x": 0, "y": 4, "blur": 12, "color": "#0000001A" } }
+  }
+}"##;
+    let d = Doc::parse(v1).unwrap();
+    assert_eq!(d.version, 2);
+    let n = &d.nodes["card"];
+    assert_eq!(n.fills, vec![Paint::solid("#FFFFFF")]);
+    assert_eq!(n.strokes[0].width, 2.0);
+    assert_eq!(n.strokes[0].align, "inside");
+    assert_eq!(n.effects[0].kind, "drop-shadow");
+    assert_eq!(n.effects[0].blur, 12.0);
+    let text = d.to_text();
+    assert!(text.contains("\"fills\": [\"#FFFFFF\"]"), "{text}");
+    assert!(!text.contains("\"fill\""));
+    assert_eq!(Doc::parse(&text).unwrap(), d);
+    assert_eq!(Doc::parse(&text).unwrap().to_text(), text);
+    // Newer than this build reads: refused.
+    assert!(Doc::parse(&v1.replace("\"version\": 1", "\"version\": 9")).unwrap_err().contains("newer"));
+}
+
+#[test]
+fn paints_strokes_effects_and_shorthands() {
+    let d = Doc::default();
+    let a = run(
+        &d,
+        json!([{ "op": "create", "type": "rect", "id": "r", "fill": "#FF0000", "stroke": "#000000", "shadow": { "y": 2, "blur": 4 },
+                 "blend": "multiply", "smoothing": 0.6, "radius": [4, 8, 12, 16] }]),
+    );
+    let r = &a.doc.nodes["r"];
+    assert_eq!(r.fill_color(), Some("#FF0000"));
+    assert_eq!(r.strokes.len(), 1);
+    assert_eq!(r.effects[0].color(), "#00000033");
+    let a = run(
+        &a.doc,
+        json!([{ "op": "update", "id": "r", "fills": [
+            { "type": "linear", "stops": [{ "at": 0, "color": "#FFFFFF" }, { "at": 1, "color": "#000000" }], "from": [0, 0], "to": [1, 1] },
+            { "type": "image", "src": "design/assets/p.png", "fit": "tile", "scale": 0.5, "opacity": 0.5 }
+        ], "strokes": [{ "color": "#00FF00", "width": 3, "align": "outside", "dash": [4, 2], "cap": "round", "join": "bevel" }],
+        "effects": [{ "type": "inner-shadow", "x": 1, "y": 1, "blur": 2, "color": "#00000080" }, { "type": "background-blur", "blur": 20 }] }]),
+    );
+    let r = &a.doc.nodes["r"];
+    assert_eq!(r.fills.len(), 2);
+    assert_eq!(r.fills[0].kind, "linear");
+    assert_eq!(r.strokes[0].align, "outside");
+    assert_eq!(r.effects.len(), 2);
+    let text = a.doc.to_text();
+    assert_eq!(Doc::parse(&text).unwrap().nodes["r"], *r);
+    for bad in [
+        json!({ "fills": [{ "type": "linear", "stops": [] }] }),
+        json!({ "fills": [{ "type": "image", "src": "/etc/passwd" }] }),
+        json!({ "strokes": [{ "color": "#000", "align": "middle" }] }),
+        json!({ "effects": [{ "type": "glow" }] }),
+        json!({ "blend": "dodgy" }),
+        json!({ "smoothing": 2 }),
+        json!({ "fill": "red" }),
+    ] {
+        let mut op = bad.clone();
+        op["op"] = json!("update");
+        op["id"] = json!("r");
+        assert!(try_run(&a.doc, json!([op])).is_err(), "{bad}");
+    }
+    // null removes the list.
+    let a = run(&a.doc, json!([{ "op": "update", "id": "r", "fill": null }]));
+    assert!(a.doc.nodes["r"].fills.is_empty());
+}
+
+#[test]
+fn vectors_booleans_flatten_and_scale() {
+    let d = Doc::default();
+    let a = run(
+        &d,
+        json!([
+            { "op": "create", "type": "vector", "id": "v", "x": 10, "y": 10, "paths": [{ "points": [{ "x": 0, "y": 0 }, { "x": 40, "y": 0, "in": [-10, 10] }, { "x": 40, "y": 20 }], "closed": true }] },
+            { "op": "create", "type": "rect", "id": "a", "x": 0, "y": 0, "w": 50, "h": 50 },
+            { "op": "create", "type": "ellipse", "id": "b", "x": 25, "y": 25, "w": 50, "h": 50, "fill": "#00FF00" }
+        ]),
+    );
+    let v = &a.doc.nodes["v"];
+    assert_eq!((v.w, v.h), (40.0, 20.0), "a vector without a size takes its points' bounds");
+    // Resizing scales the points.
+    let a = run(&a.doc, json!([{ "op": "update", "id": "v", "w": 80 }]));
+    assert_eq!(a.doc.nodes["v"].paths[0].points[1].x, 80.0);
+    assert_eq!(a.doc.nodes["v"].paths[0].points[1].hin, Some([-20.0, 10.0]));
+    // Boolean: a container of its operands with the bottom one's look.
+    let a = run(&a.doc, json!([{ "op": "boolean", "ids": ["a", "b"], "boolOp": "subtract", "id": "bo" }]));
+    let bo = &a.doc.nodes["bo"];
+    assert_eq!(bo.kind, Kind::Boolean);
+    assert_eq!(bo.children, vec!["a".to_string(), "b".to_string()]);
+    assert_eq!((bo.x, bo.y, bo.w, bo.h), (0.0, 0.0, 75.0, 75.0));
+    assert_eq!(bo.fill_color(), Some("#D9D9D9"));
+    assert!(try_run(&a.doc, json!([{ "op": "boolean", "ids": ["v"], "boolOp": "union" }])).is_err());
+    // Flatten: one vector, operands gone.
+    let f = run(&a.doc, json!([{ "op": "flatten", "id": "bo" }]));
+    let bo = &f.doc.nodes["bo"];
+    assert_eq!(bo.kind, Kind::Vector);
+    assert!(bo.children.is_empty() && !f.doc.nodes.contains_key("a"));
+    assert!(!bo.paths.is_empty());
+    // Scale: sizes, strokes, fonts and children together.
+    let s = run(
+        &d,
+        json!([
+            { "op": "create", "type": "frame", "id": "f", "w": 100, "h": 100, "stroke": { "color": "#000", "width": 2 }, "radius": 8,
+              "children": [{ "type": "text", "id": "t", "x": 10, "y": 10, "text": "Hi", "font": { "size": 10 } }] },
+        ]),
+    );
+    let s = run(&s.doc, json!([{ "op": "scale", "id": "f", "factor": 2 }]));
+    let f = &s.doc.nodes["f"];
+    assert_eq!((f.w, f.h, f.strokes[0].width), (200.0, 200.0, 4.0));
+    assert_eq!(f.radius.as_ref().unwrap().corners()[0], 16.0);
+    let t = &s.doc.nodes["t"];
+    assert_eq!((t.x, t.y, t.font.as_ref().unwrap().size), (20.0, 20.0, Some(20.0)));
+}
+
+#[test]
+fn variants_props_and_instance_swap() {
+    let d = Doc::default();
+    let a = run(
+        &d,
+        json!([
+            { "op": "create", "type": "frame", "id": "star", "w": 16, "h": 16, "children": [{ "type": "ellipse", "id": "star-dot" }] },
+            { "op": "create", "type": "frame", "id": "heart", "w": 16, "h": 16, "children": [{ "type": "rect", "id": "heart-box" }] },
+            { "op": "component", "ids": ["star", "heart"] },
+            { "op": "create", "type": "frame", "id": "sm", "name": "Size=sm", "w": 80, "h": 32, "children": [
+                { "type": "text", "id": "sm-label", "name": "Label", "text": "Button", "bind": { "text": "Label" } },
+                { "type": "instance", "id": "sm-icon", "component": "star", "name": "Icon", "bind": { "component": "Icon", "visible": "ShowIcon" } }
+            ] },
+            { "op": "create", "type": "frame", "id": "lg", "name": "Size=lg", "x": 100, "w": 120, "h": 48, "children": [
+                { "type": "text", "id": "lg-label", "name": "Label", "text": "Button", "bind": { "text": "Label" } }
+            ] },
+            { "op": "component", "ids": ["sm", "lg"] },
+            { "op": "variants", "ids": ["sm", "lg"], "id": "button", "name": "Button" },
+            { "op": "update", "id": "button", "props": { "Label": { "type": "text", "default": "Button" }, "ShowIcon": { "type": "boolean", "default": true }, "Icon": { "type": "instance", "default": "star" } } },
+            { "op": "instance", "component": "sm", "id": "b", "x": 0, "y": 200 }
+        ]),
+    );
+    assert_eq!(a.doc.nodes["sm"].variant.get("Size").map(String::as_str), Some("sm"));
+    assert_eq!(a.doc.nodes["button"].kind, Kind::Variants);
+    // A text prop drives the bound text.
+    let a = run(&a.doc, json!([{ "op": "update", "id": "b", "props": { "Label": "Buy now" } }]));
+    assert_eq!(a.doc.nodes["b.sm-label"].text.as_deref(), Some("Buy now"));
+    // A boolean prop hides the icon; an instance-swap prop changes it.
+    let a = run(&a.doc, json!([{ "op": "update", "id": "b", "props": { "Icon": "heart" } }]));
+    let icon = &a.doc.nodes["b.sm-icon"];
+    assert_eq!(icon.component.as_deref(), Some("heart"));
+    assert!(a.doc.nodes.contains_key("b.sm-icon.heart-box"), "{:?}", a.doc.nodes.keys().collect::<Vec<_>>());
+    assert!(!a.doc.nodes.contains_key("b.sm-icon.star.star-dot") && !a.doc.nodes.keys().any(|k| k.starts_with("b.sm-icon.") && k.contains("star-dot")));
+    let a = run(&a.doc, json!([{ "op": "update", "id": "b", "props": { "ShowIcon": false } }]));
+    assert!(!a.doc.nodes["b.sm-icon"].visible);
+    // A variant prop switches the member, keeping the text override by name.
+    let a = run(&a.doc, json!([{ "op": "update", "id": "b.sm-label", "text": "Mine" }, { "op": "update", "id": "b", "props": { "Size": "lg" } }]));
+    let b = &a.doc.nodes["b"];
+    assert_eq!(b.component.as_deref(), Some("lg"));
+    assert_eq!((b.w, b.h), (120.0, 48.0));
+    assert_eq!(a.doc.nodes["b.lg-label"].text.as_deref(), Some("Mine"));
+    assert!(try_run(&a.doc, json!([{ "op": "update", "id": "b", "props": { "Size": "xl" } }])).unwrap_err().contains("no member"));
+    // Swap to a plain component, and back.
+    let a = run(&a.doc, json!([{ "op": "swap", "id": "b", "component": "star" }]));
+    assert_eq!(a.doc.nodes["b"].component.as_deref(), Some("star"));
+    assert!(a.doc.nodes.contains_key("b.star-dot"));
+}
+
+#[test]
+fn variables_follow_the_frames_mode() {
+    let d = Doc::default();
+    let a = run(
+        &d,
+        json!([
+            { "op": "variable", "collection": "theme", "name": "Theme", "modes": ["Light", "Dark"] },
+            { "op": "variable", "collection": "theme", "var": { "id": "bg", "name": "Background", "type": "color", "values": { "light": "#FFFFFF", "Dark": "#000000" } } },
+            { "op": "create", "type": "frame", "id": "f", "fill": "$bg", "children": [{ "type": "rect", "id": "r", "fill": "$bg" }] }
+        ]),
+    );
+    assert_eq!(a.doc.color_at(Some("r"), "$bg").as_deref(), Some("#FFFFFF"));
+    let a = run(&a.doc, json!([{ "op": "update", "id": "f", "modes": { "theme": "dark" } }]));
+    assert_eq!(a.doc.color_at(Some("r"), "$bg").as_deref(), Some("#000000"));
+    assert!(try_run(&a.doc, json!([{ "op": "variable", "collection": "theme", "var": { "id": "bg", "values": { "sepia": "#FFF" } } }])).is_err());
+    // Deleting the collection bakes the first mode's value in.
+    let a = run(&a.doc, json!([{ "op": "variable", "collection": "theme", "delete": true }]));
+    assert_eq!(a.doc.nodes["r"].fill_color(), Some("#FFFFFF"));
+    assert!(a.doc.nodes["f"].modes.is_empty());
+}
+
+#[test]
+fn comments_threads_and_links() {
+    let d = Doc::default();
+    let a = run(
+        &d,
+        json!([
+            { "op": "create", "type": "frame", "id": "home", "w": 400, "h": 800, "children": [{ "type": "rect", "id": "cta", "x": 10, "y": 10 }] },
+            { "op": "create", "type": "frame", "id": "detail", "x": 500, "w": 400, "h": 800 },
+            { "op": "update", "id": "cta", "links": [{ "to": "detail", "transition": "slide-left" }] },
+            { "op": "page", "id": "page-1", "start": "home", "guides": [{ "axis": "x", "at": 200 }] }
+        ]),
+    );
+    assert_eq!(a.doc.nodes["cta"].links[0].duration, 300.0);
+    assert_eq!(a.doc.pages[0].start.as_deref(), Some("home"));
+    assert!(try_run(&a.doc, json!([{ "op": "update", "id": "cta", "links": [{ "to": "cta" }] }])).unwrap_err().contains("top-level"));
+    let c = apply_by(&a.doc, &[json!({ "op": "comment", "node": "cta", "x": 4, "y": 4, "text": "Bigger?" })], None, "You").unwrap();
+    assert_eq!(c.doc.comments[0].id, "c1");
+    let c = apply_by(&c.doc, &[json!({ "op": "comment", "reply": "c1", "text": "Done", "resolve": true })], None, "Claude").unwrap();
+    assert_eq!(c.doc.comments[0].thread[1].by, "Claude");
+    assert!(c.doc.comments[0].resolved);
+    // Deleting the target: the link and the start go, the comment stays where it was on the page.
+    let g = run(&c.doc, json!([{ "op": "delete", "id": "detail" }, { "op": "delete", "id": "cta" }]));
+    assert!(g.doc.nodes["home"].links.is_empty());
+    let cm = &g.doc.comments[0];
+    assert_eq!((cm.node.as_deref(), cm.x, cm.y), (None, 14.0, 14.0));
+    let text = g.doc.to_text();
+    assert_eq!(Doc::parse(&text).unwrap(), g.doc);
+}
+
+#[test]
+fn effect_and_grid_styles_text_runs_and_layout_fields() {
+    let d = Doc::default();
+    let a = run(
+        &d,
+        json!([
+            { "op": "style", "kind": "effect", "id": "elev", "name": "Elevation", "effects": [{ "type": "drop-shadow", "y": 8, "blur": 24, "color": "#0000001F" }] },
+            { "op": "style", "kind": "grid", "id": "cols", "name": "12 columns", "grids": { "type": "columns", "count": 12, "gutter": 16, "margin": 24 } },
+            { "op": "create", "type": "frame", "id": "f", "effectStyle": "elev", "gridStyle": "cols", "minW": 100, "maxW": 600, "layout": { "dir": "row", "wrap": true, "crossGap": 8 } },
+            { "op": "create", "type": "text", "id": "t", "text": "Hello world", "list": "bullet", "font": { "decoration": "underline", "case": "upper" },
+              "runs": [{ "start": 0, "end": 5, "font": { "weight": 700 }, "fills": ["#FF0000"] }] }
+        ]),
+    );
+    let f = &a.doc.nodes["f"];
+    assert_eq!(a.doc.effects_of(f)[0].blur, 24.0);
+    assert_eq!(a.doc.grids_of(f)[0].count, Some(12));
+    assert!(f.layout.as_ref().unwrap().wrap);
+    assert!(try_run(&a.doc, json!([{ "op": "update", "id": "t", "runs": [{ "start": 3, "end": 50 }] }])).is_err());
+    assert!(try_run(&a.doc, json!([{ "op": "update", "id": "f", "minW": 700 }])).is_err());
+    let a = run(&a.doc, json!([{ "op": "style", "kind": "effect", "id": "elev", "delete": true }]));
+    assert_eq!(a.doc.nodes["f"].effects.len(), 1, "deleting a style bakes it in");
+    assert_eq!(Doc::parse(&a.doc.to_text()).unwrap(), a.doc);
 }

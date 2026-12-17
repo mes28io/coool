@@ -13,7 +13,7 @@ const doc: Doc = {
   pages: [{ id: "page-1", name: "Page 1", children: ["home", "loose", "grp"] }],
   styles: {},
   nodes: {
-    home: { type: "frame", name: "Home", parent: "page-1", x: 0, y: 0, w: 400, h: 800, fill: "#FFFFFF", children: ["card", "title"] },
+    home: { type: "frame", name: "Home", parent: "page-1", x: 0, y: 0, w: 400, h: 800, fills: ["#FFFFFF"], children: ["card", "title"] },
     card: { type: "frame", name: "Card", parent: "home", x: 20, y: 100, w: 300, h: 200, children: ["badge", "grp2"] },
     badge: { type: "rect", name: "Badge", parent: "card", x: 10, y: 10, w: 40, h: 20 },
     grp2: { type: "group", name: "Group", parent: "card", x: 100, y: 100, w: 50, h: 50, children: ["dot"] },
