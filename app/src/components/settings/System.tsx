@@ -186,7 +186,7 @@ function Mac() {
   );
 }
 
-const DEVICE_NAME: Record<DeviceKind, string> = { browser: "Browser", iphone: "iPhone", mac: "Mac" };
+const DEVICE_NAME: Record<DeviceKind, string> = { browser: "Browser", iphone: "iPhone", mac: "Mac", design: "Design panel" };
 
 /** What projects allowed the agents' device tools to do without asking ("Always in this project"), revocable. */
 function Permissions() {

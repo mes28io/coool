@@ -41,6 +41,8 @@ pub enum Dev {
     Browser,
     Iphone,
     Mac,
+    /// The Design panel (APP_SPEC "Design panel"): edits and exports in the chat's project.
+    Design,
 }
 
 impl Dev {
@@ -49,6 +51,7 @@ impl Dev {
             Dev::Browser => "Browser",
             Dev::Iphone => "iPhone",
             Dev::Mac => "Mac",
+            Dev::Design => "Design",
         }
     }
     fn the(self) -> &'static str {
@@ -56,6 +59,7 @@ impl Dev {
             Dev::Browser => "the Browser",
             Dev::Iphone => "the iPhone",
             Dev::Mac => "the sandbox Mac",
+            Dev::Design => "the Design panel",
         }
     }
 }
@@ -146,6 +150,11 @@ thread_local! {
 pub fn acting_as(caller: Option<usize>) -> ActingGuard {
     let before = ACTING.with(|a| a.replace(caller));
     ActingGuard(before)
+}
+
+/// The computer-use helper this thread's call serves for another chat, if any ([`acting_as`]).
+pub fn acting() -> Option<usize> {
+    ACTING.with(|a| a.get())
 }
 
 pub struct ActingGuard(Option<usize>);

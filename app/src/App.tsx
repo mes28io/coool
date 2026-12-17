@@ -4,6 +4,7 @@ import { MediaViewer } from "./components/Media";
 import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { onSheets, sheetOpen } from "./lib/overlays";
 import { api } from "./lib/backend";
+import { wireDesign } from "./lib/design/store";
 import { useNativeRects } from "./lib/browser";
 import { openAgentsDemo } from "./lib/agentsDemo";
 import { chatQueue, rememberLive, useChats } from "./lib/chat";
@@ -154,6 +155,7 @@ function useBackendEvents() {
   useEffect(() => {
     const b = api();
     const st = useStore.getState();
+    wireDesign();
     // The first `list_sessions` can come back empty simply because the backend
     // hasn't scanned yet. Only trust it if it says so (`loading` present) or has
     // content; otherwise keep the skeletons and wait for the `sessions` event,

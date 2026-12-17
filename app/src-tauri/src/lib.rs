@@ -17,6 +17,7 @@ mod artifact;
 mod browser;
 mod chatctx;
 mod chathost;
+mod design;
 mod device;
 mod env;
 mod folders;
@@ -2880,6 +2881,19 @@ pub fn run() {
             artifact::artifact_window,
             artifact::selftest_artifact,
             browser::browser_open,
+            design::design_list,
+            design::design_open,
+            design::design_apply,
+            design::design_undo,
+            design::design_redo,
+            design::design_measure,
+            design::design_sync,
+            design::design_unsync,
+            design::design_asset,
+            design::design_import_image,
+            design::design_export,
+            design::design_render_done,
+            design::design_reveal,
             view3d::view3d_open,
             view3d::view3d_close,
             view3d::view3d_state,

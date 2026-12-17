@@ -537,6 +537,31 @@ function inputOf(input: unknown): Record<string, unknown> {
   return {};
 }
 
+/** The Design panel's tools (APP_SPEC "Design panel"): "Designed Sign-in screen", "Rendered [home]". */
+function designRow(t: ToolCallLike, tool: string, i: Record<string, unknown>): ToolRow {
+  const base = { family: "mcp" as const, group: "Design", raw: t.name };
+  const done = !t.running;
+  const node = str(i.node) ? `[${str(i.node)}]` : "";
+  switch (tool) {
+    case "apply": {
+      const ops = Array.isArray(i.ops) ? i.ops.length : 0;
+      return { ...base, label: done ? "Designed" : "Designing", detail: clip(str(i.label) || (ops ? `${ops} change${ops === 1 ? "" : "s"}` : "")) };
+    }
+    case "read":
+      return { ...base, label: done ? "Read the design" : "Reading the design", detail: i.selection ? "selection" : node };
+    case "render":
+      return { ...base, label: done ? "Looked at the design" : "Looking at the design", detail: node };
+    case "context":
+      return { ...base, label: done ? "Checked what you picked" : "Checking what you picked", detail: "" };
+    case "export":
+      return { ...base, label: done ? "Exported" : "Exporting", detail: [node, str(i.format)].filter(Boolean).join(" as ") };
+    case "import_html":
+      return { ...base, label: done ? "Imported a page" : "Importing a page", detail: clip(str(i.url) || str(i.path)) };
+    default:
+      return { ...base, label: `Design · ${words(tool)}`, detail: "" };
+  }
+}
+
 /** "Bash · pnpm build" -> "pnpm build". */
 const stripName = (name: string, summary: string) => (summary.startsWith(name + " · ") ? summary.slice(name.length + 3) : summary === name ? "" : summary);
 
@@ -561,6 +586,7 @@ export function toolRow(t: ToolCallLike): ToolRow {
     }
     if (tool.startsWith("browser_")) return browserRow(t, tool.slice(8), i);
     if (tool.startsWith("mac_")) return screenRow(t, tool.slice(4), i, true);
+    if (tool.startsWith("design_")) return designRow(t, tool.slice(7), i);
     return screenRow(t, tool, i, false);
   }
   if (isDavids(server)) return view3dRow(t, tool, i);
@@ -581,7 +607,7 @@ export function readableToolNames(text: string): string {
     if (!m) return name;
     if (isDevice(m.server)) {
       const g = groupOf(name);
-      const rest = m.tool.replace(/^(browser|mac)_/, "");
+      const rest = m.tool.replace(/^(browser|mac|design)_/, "");
       return g === "Pilot" ? "Pilot" : `${g} ${words(rest).toLowerCase()}`;
     }
     if (isDavids(m.server)) return m.tool ? `3D ${words(m.tool).toLowerCase()}` : "3D";
@@ -692,7 +718,7 @@ export function groupOf(name: string): string {
   const mcp = parseMcp(name);
   if (!mcp) return /^(task|agent)$/i.test(name) ? "Agent" : name;
   if (isDavids(mcp.server)) return "3D";
-  if (isDevice(mcp.server)) return mcp.tool === "pilot_run" ? "Pilot" : mcp.tool.startsWith("browser_") ? "Browser" : mcp.tool.startsWith("mac_") ? "Mac" : "iPhone";
+  if (isDevice(mcp.server)) return mcp.tool === "pilot_run" ? "Pilot" : mcp.tool.startsWith("browser_") ? "Browser" : mcp.tool.startsWith("mac_") ? "Mac" : mcp.tool.startsWith("design_") ? "Design" : "iPhone";
   return serverLabel(mcp.server);
 }
 

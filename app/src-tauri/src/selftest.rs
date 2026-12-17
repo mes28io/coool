@@ -1632,6 +1632,8 @@ pub fn selftest_vm_helper(core: State<'_, Arc<Core>>, devices: State<'_, Arc<cra
 pub fn selftest_device_tool(core: State<'_, Arc<Core>>, devices: State<'_, Arc<crate::device::Devices>>, chat: usize, name: String, args: serde_json::Value) -> Result<String, String> {
     active(&core)?;
     let out = crate::device::mcp::call_tool(devices.inner(), chat, &name, &args)?;
+    // Pictures are kept as they are for the CLI (`Screenshot saved: …`), so the test can look at them.
+    let out = crate::device::mcp::keep_screenshots(out);
     Ok(out.iter().filter_map(|v| v["text"].as_str()).collect::<Vec<_>>().join("\n"))
 }
 

@@ -52,7 +52,7 @@ export interface BrowserTabs {
   tabs: BrowserTab[];
   active: number;
 }
-export type RightPanelKind = "agents" | "models" | "browser" | "device" | "mac" | "view3d" | "context" | "changes";
+export type RightPanelKind = "agents" | "models" | "browser" | "device" | "mac" | "view3d" | "design" | "context" | "changes";
 
 /** The full-screen Settings page's categories, in order (components/SettingsPage.tsx). */
 export const SETTINGS_SECTIONS = ["general", "ladder", "notifications", "voice", "appearance", "shortcuts", "providers", "platform", "devices", "remote", "git", "connections", "storage", "usage", "insights", "about"] as const;
@@ -137,6 +137,10 @@ const VIEW3D_DEFAULT = 560;
 /** The 3D panel's narrowest (the chat keeps `BROWSER_CHAT_MIN` beside it too). */
 export const VIEW3D_MIN = 360;
 const clampView3d = (w: number) => Math.round(Math.min(1600, Math.max(VIEW3D_MIN, w)));
+const DESIGN_DEFAULT = 760;
+/** The Design panel's narrowest (the chat keeps `BROWSER_CHAT_MIN` beside it too). */
+export const DESIGN_MIN = 420;
+const clampDesign = (w: number) => Math.round(Math.min(1800, Math.max(DESIGN_MIN, w)));
 const CHANGES_DEFAULT = 620;
 /** The Changes panel's narrowest (the chat keeps `BROWSER_CHAT_MIN` beside it). */
 export const CHANGES_MIN = 400;
@@ -313,6 +317,9 @@ interface State {
   /** Width of the 3D panel (persisted). The pane may clamp it. */
   view3dWidth: number;
   setView3dWidth(w: number): void;
+  /** Width of the Design panel (persisted). The pane may clamp it. */
+  designWidth: number;
+  setDesignWidth(w: number): void;
   /** Width of the Changes panel beside the chat (persisted); a diff wants room, split view from ~760. */
   changesWidth: number;
   setChangesWidth(w: number): void;
@@ -725,6 +732,14 @@ export const useStore = create<State>((set, get) => ({
       localStorage.setItem("coool.view3dWidth", String(v));
     } catch {}
     set({ view3dWidth: v });
+  },
+  designWidth: clampDesign(readNum("coool.designWidth", DESIGN_DEFAULT)),
+  setDesignWidth(w) {
+    const v = clampDesign(w);
+    try {
+      localStorage.setItem("coool.designWidth", String(v));
+    } catch {}
+    set({ designWidth: v });
   },
   changesWidth: clampChanges(readNum("coool.changesWidth", CHANGES_DEFAULT)),
   setChangesWidth(w) {
