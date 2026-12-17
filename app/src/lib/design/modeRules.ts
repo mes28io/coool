@@ -32,9 +32,17 @@ export function clampFloat(p: Pos, card: Size, canvas: Size, margin = FLOAT_MARG
   return { x: Math.round(Math.min(maxX, Math.max(margin, p.x))), y: Math.round(Math.min(maxY, Math.max(margin, p.y))) };
 }
 
-/** Where the card sits until the person drags it: bottom centre. */
-export function defaultFloat(card: Size, canvas: Size, margin = FLOAT_MARGIN): Pos {
-  return clampFloat({ x: (canvas.w - card.w) / 2, y: canvas.h - card.h - margin * 1.5 }, card, canvas, margin);
+/**
+ * Where the card sits until the person drags it: bottom centre, unless that covers `avoid` (the selection on screen);
+ * then the first of bottom left, bottom right, top centre that doesn't, else bottom centre after all.
+ */
+export function defaultFloat(card: Size, canvas: Size, margin = FLOAT_MARGIN, avoid?: { x: number; y: number; w: number; h: number } | null): Pos {
+  const bottom = canvas.h - card.h - margin * 1.5;
+  const centre = clampFloat({ x: (canvas.w - card.w) / 2, y: bottom }, card, canvas, margin);
+  if (!avoid || !(avoid.w > 0) || !(avoid.h > 0)) return centre;
+  const hits = (p: Pos) => p.x < avoid.x + avoid.w + 8 && p.x + card.w > avoid.x - 8 && p.y < avoid.y + avoid.h + 8 && p.y + card.h > avoid.y - 8;
+  const spots = [centre, { x: margin, y: bottom }, { x: canvas.w - card.w - margin, y: bottom }, { x: (canvas.w - card.w) / 2, y: margin * 1.5 }].map((p) => clampFloat(p, card, canvas, margin));
+  return spots.find((p) => !hits(p)) ?? centre;
 }
 
 /** The left rail's width, within 200..360. */

@@ -42,3 +42,16 @@ test("a new page takes the next free id", () => {
   assert.deepEqual(nextPage([{ id: "page-1", name: "Page 1" }]), { id: "page-2", name: "Page 2" });
   assert.deepEqual(nextPage([{ id: "page-1", name: "A" }, { id: "page-3", name: "B" }]), { id: "page-4", name: "Page 4" });
 });
+
+test("the floating chat's default spot keeps clear of the selection when it can", () => {
+  const card = { w: 320, h: 160 }, canvas = { w: 900, h: 600 };
+  const centre = defaultFloat(card, canvas);
+  assert.deepEqual(defaultFloat(card, canvas, undefined, null), centre);
+  // A selection far above: bottom centre still.
+  assert.deepEqual(defaultFloat(card, canvas, undefined, { x: 300, y: 40, w: 200, h: 100 }), centre);
+  // A selection right where the card would sit: it moves to the bottom left.
+  const moved = defaultFloat(card, canvas, undefined, { x: 350, y: 380, w: 200, h: 120 });
+  assert.ok(moved.x < centre.x && moved.y === centre.y);
+  // Covering the whole canvas: nothing is clear, so bottom centre.
+  assert.deepEqual(defaultFloat(card, canvas, undefined, { x: 0, y: 0, w: 900, h: 600 }), centre);
+});

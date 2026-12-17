@@ -8,7 +8,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { api } from "../../lib/backend";
 import { useChats } from "../../lib/chat";
-import { childrenOf } from "../../lib/design/doc";
+import { absOf, childrenOf } from "../../lib/design/doc";
 import { topFrames } from "../../lib/design/protoRules";
 import { designLeaf, RAIL_DEFAULT } from "../../lib/design/modeRules";
 import { toPage, visibleRect } from "../../lib/design/panelRules";
@@ -129,6 +129,21 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
   const doc = entry?.doc ?? null;
   const page = doc ? pageOf(doc, ui.page) : "";
   const selection = useMemo(() => (doc ? ui.selection.filter((i) => doc.nodes[i]) : []), [doc, ui.selection]);
+  // The selection on screen (canvas px), which the floating chat's default spot keeps clear of.
+  const cam = useCams((s) => (entry ? s.cams[camStoreKey(panelKey, entry.rel, page)] : undefined));
+  const chatAvoid = useMemo(() => {
+    if (!doc || !cam || selection.length === 0) return null;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const id of selection) {
+      const n = doc.nodes[id];
+      const a = absOf(doc, id);
+      x0 = Math.min(x0, a.x);
+      y0 = Math.min(y0, a.y);
+      x1 = Math.max(x1, a.x + n.w);
+      y1 = Math.max(y1, a.y + n.h);
+    }
+    return { x: (x0 - cam.x) * cam.zoom, y: (y0 - cam.y) * cam.zoom, w: (x1 - x0) * cam.zoom, h: (y1 - y0) * cam.zoom };
+  }, [doc, cam, selection]);
 
   // ---- tell the backend what the person sees (the agent's design_context) ----
   const sync = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -345,7 +360,7 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
               <CommentsLayer cwd={cwd} entry={entry} ui={ui} panelKey={panelKey} camKey={camStoreKey(panelKey, entry.rel, page)} page={page} />
             </div>
           )}
-          <FloatingChat chatId={chat} rel={entry?.rel ?? null} doc={doc} page={page} selection={selection} pins={ui.pins} onOpenCode={() => useStore.getState().setAppMode("code")} />
+          <FloatingChat chatId={chat} rel={entry?.rel ?? null} doc={doc} page={page} selection={selection} pins={ui.pins} onOpenCode={() => useStore.getState().setAppMode("code")} avoid={chatAvoid} />
         </div>
 
         {inspectorShown && entry && doc && (

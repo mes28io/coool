@@ -134,7 +134,13 @@ export function NumField({
         }}
         className={cx(fieldBox, "w-full tnum disabled:opacity-40", label !== undefined && "pl-[22px]", suffix && "pr-5")}
       />
-      {suffix && <span className="pointer-events-none absolute right-2 text-[10.5px] text-faint">{suffix}</span>}
+      {suffix && (
+        // Right after the number (an invisible copy of it sets where), not floating at the field's edge.
+        <span className="pointer-events-none absolute inset-y-0 left-0 flex items-center text-[12px] text-faint" style={{ paddingLeft: label !== undefined ? 22 : 8 }} aria-hidden>
+          <span className="invisible whitespace-pre tnum">{shown}</span>
+          {suffix}
+        </span>
+      )}
     </label>
   );
 }
@@ -398,7 +404,7 @@ export function Section({ title, action, children, data, count, hint }: { title:
     });
   };
   return (
-    <section className="border-t border-hairline first:border-t-0" data-design-section={key} data-open={hasBody && !shut ? "true" : "false"}>
+    <section className="shrink-0 border-t border-hairline first:border-t-0" data-design-section={key} data-open={hasBody && !shut ? "true" : "false"}>
       <div className="sticky top-0 z-10 flex h-[34px] items-center justify-between bg-panel px-3">
         <button
           type="button"

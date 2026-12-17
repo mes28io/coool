@@ -483,8 +483,8 @@ export function designScenarios(k: DesignKit): Record<string, () => Promise<void
           file: "v2",
           label: "Button variants",
           ops: [
-            { op: "create", type: "frame", id: "sm", name: "Size=sm", x: 0, y: 580, w: 80, h: 32, fill: "#2F6BFF", children: [{ type: "text", id: "sm-label", name: "Label", text: "Button", fill: "#FFFFFF", bind: { text: "Label" } }] },
-            { op: "create", type: "frame", id: "lg", name: "Size=lg", x: 160, y: 580, w: 120, h: 48, fill: "#2F6BFF", children: [{ type: "text", id: "lg-label", name: "Label", text: "Button", fill: "#FFFFFF", bind: { text: "Label" } }] },
+            { op: "create", type: "frame", id: "sm", name: "Size=sm", x: 0, y: 580, w: 80, h: 32, fill: "#2F6BFF", radius: 8, layout: { dir: "row", align: "center", justify: "center" }, children: [{ type: "text", id: "sm-label", name: "Label", text: "Button", fill: "#FFFFFF", font: { size: 13, weight: 600 }, bind: { text: "Label" } }] },
+            { op: "create", type: "frame", id: "lg", name: "Size=lg", x: 160, y: 580, w: 120, h: 48, fill: "#2F6BFF", radius: 12, layout: { dir: "row", align: "center", justify: "center" }, children: [{ type: "text", id: "lg-label", name: "Label", text: "Button", fill: "#FFFFFF", font: { size: 16, weight: 600 }, bind: { text: "Label" } }] },
             { op: "component", ids: ["sm", "lg"] },
             { op: "variants", ids: ["sm", "lg"], id: "button", name: "Button" },
             { op: "update", id: "button", props: { Label: { type: "text", default: "Button" } } },

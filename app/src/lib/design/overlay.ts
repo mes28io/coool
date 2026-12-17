@@ -74,20 +74,27 @@ export const emptyOverlay = (): OverlayModel => ({
 const UI_FONT = `500 11px system-ui, -apple-system, "Helvetica Neue", sans-serif`;
 const MEASURE = "#F5424D";
 
-function pill(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, bg: string, fg: string, anchor: "center" | "left" | "right" = "center") {
-  ctx.font = `500 10.5px system-ui, -apple-system, "Helvetica Neue", sans-serif`;
-  const tw = ctx.measureText(text).width;
-  const w = tw + 10;
+function pill(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, bg: string, fg: string, anchor: "center" | "left" | "right" = "center", maxW = Infinity, weight = 500) {
+  ctx.font = `${weight} 10.5px system-ui, -apple-system, "Helvetica Neue", sans-serif`;
+  // Too wide: cut at a character with an ellipsis.
+  let t = text;
+  if (ctx.measureText(t).width + 10 > maxW) {
+    while (t.length > 1 && ctx.measureText(t + "…").width + 10 > maxW) t = t.slice(0, -1);
+    t = t.trimEnd() + "…";
+  }
+  const tw = ctx.measureText(t).width;
+  const w = Math.round(tw + 10);
   const h = 16;
-  const px = anchor === "center" ? x - w / 2 : anchor === "right" ? x - w : x;
+  const px = Math.round(anchor === "center" ? x - w / 2 : anchor === "right" ? x - w : x);
+  const py = Math.round(y - h / 2);
   ctx.fillStyle = bg;
   ctx.beginPath();
-  ctx.roundRect(px, y - h / 2, w, h, 5);
+  ctx.roundRect(px, py, w, h, 5);
   ctx.fill();
   ctx.fillStyle = fg;
   ctx.textBaseline = "middle";
   ctx.textAlign = "left";
-  ctx.fillText(text, px + 5, y + 0.5);
+  ctx.fillText(t, px + 5, py + h / 2 + 0.5);
 }
 
 const fmt = (n: number) => String(Math.round(n * 10) / 10);
@@ -180,7 +187,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, m: OverlayModel, cam:
     const col = colors.presence[t.tint % 3];
     ctx.globalAlpha = t.alpha;
     // The label sits on the top-right corner: frame names already own the top-left.
-    let top: { x: number; y: number } | null = null;
+    let top: { x: number; y: number; w: number } | null = null;
     for (const b of t.boxes) {
       const s = sbox(b);
       ctx.fillStyle = col;
@@ -190,9 +197,11 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, m: OverlayModel, cam:
       ctx.strokeStyle = col;
       ctx.lineWidth = 1.5;
       ctx.strokeRect(s.x + 0.75, s.y + 0.75, Math.max(0, s.w - 1.5), Math.max(0, s.h - 1.5));
-      if (!top || s.y < top.y || (s.y === top.y && s.x + s.w > top.x)) top = { x: s.x + s.w, y: s.y };
+      if (!top || s.y < top.y || (s.y === top.y && s.x + s.w > top.x)) top = { x: s.x + s.w, y: s.y, w: s.w };
     }
-    if (top) pill(ctx, t.label, Math.min(w - 2, top.x), Math.max(10, top.y - 11), col, "#FFFFFF", "right");
+    // A solid chip in the agent's colour (it fades only in the outline's last half), never wider than its box.
+    ctx.globalAlpha = Math.min(1, t.alpha * 2);
+    if (top) pill(ctx, t.label, Math.min(w - 2, top.x), Math.max(10, top.y - 11), col, "#FFFFFF", "right", Math.max(48, Math.min(240, top.w)), 600);
     ctx.globalAlpha = 1;
   }
 

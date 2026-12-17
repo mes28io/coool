@@ -158,7 +158,7 @@ function CursorView({ cursor: c, camKey, say }: { cursor: Cursor; camKey: string
             exit={{ opacity: 0, y: 2, transition: { duration: 0.14 } }}
             transition={{ type: "spring", stiffness: 520, damping: 38 }}
             style={{ transformOrigin: "top left", borderColor: `color-mix(in oklab, ${col(c.tint)} 45%, transparent)` }}
-            className="absolute left-[11px] top-[42px] w-max max-w-[220px] rounded-[12px] rounded-tl-[4px] border bg-raised px-2.5 py-1.5 text-[12px] leading-snug text-fg shadow-pop"
+            className="absolute left-[11px] top-[42px] w-max max-w-[220px] rounded-[12px] rounded-tl-[4px] border bg-raised px-2.5 py-1.5 text-[12px] leading-snug text-fg shadow-[0_1px_2px_rgb(0_0_0/0.12),0_2px_6px_-2px_rgb(0_0_0/0.14)]"
             data-agent-say={c.name}
           >
             {c.say}

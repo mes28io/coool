@@ -40,15 +40,15 @@ export function PositionSection({ c }: { c: Ctx }) {
   };
   return (
     <Section title="Position" data="position">
-      <div className="flex flex-wrap items-center gap-0.5" data-design-align>
+      <div className="-mx-1 flex items-center justify-between" data-design-align>
         <MiniButton title={single ? "Align left in its frame" : "Align left"} onClick={() => actions.align("left")}><IAlignLeft size={14} /></MiniButton>
         <MiniButton title={single ? "Align centre horizontally in its frame" : "Align centre horizontally"} onClick={() => actions.align("hcenter")}><IAlignHCenter size={14} /></MiniButton>
         <MiniButton title={single ? "Align right in its frame" : "Align right"} onClick={() => actions.align("right")}><IAlignRight size={14} /></MiniButton>
-        <span className="mx-1 h-4 w-px bg-hairline" />
+        <span className="h-4 w-px shrink-0 bg-hairline" />
         <MiniButton title={single ? "Align top in its frame" : "Align top"} onClick={() => actions.align("top")}><IAlignTop size={14} /></MiniButton>
         <MiniButton title={single ? "Align centre vertically in its frame" : "Align centre vertically"} onClick={() => actions.align("vcenter")}><IAlignVCenter size={14} /></MiniButton>
         <MiniButton title={single ? "Align bottom in its frame" : "Align bottom"} onClick={() => actions.align("bottom")}><IAlignBottom size={14} /></MiniButton>
-        <span className="mx-1 h-4 w-px bg-hairline" />
+        <span className="h-4 w-px shrink-0 bg-hairline" />
         <MiniButton title={nodes.length < 3 ? "Space evenly across: select three or more layers" : "Space evenly across"} disabled={nodes.length < 3} onClick={() => actions.distribute("h")}><IDistH size={14} /></MiniButton>
         <MiniButton title={nodes.length < 3 ? "Space evenly down: select three or more layers" : "Space evenly down"} disabled={nodes.length < 3} onClick={() => actions.distribute("v")}><IDistV size={14} /></MiniButton>
       </div>
@@ -57,7 +57,7 @@ export function PositionSection({ c }: { c: Ctx }) {
         <NumField label="Y" value={val(c, (n) => n.y)} disabled={!placed} onCommit={(v) => set({ y: v }, "position")} data="y" title={placed ? "Position in its parent" : "Auto-layout places this layer: turn on Ignore auto-layout to place it by hand"} />
       </div>
       <div className="grid grid-cols-2 items-center gap-1.5" data-design-rotation>
-        <NumField label="∠" suffix="°" value={val(c, (n) => n.rotation ?? 0)} step={1} onCommit={(v) => set({ rotation: normaliseAngle(v) }, "rotation")} data="rotation" title="Rotation in degrees, clockwise, about the layer's centre" />
+        <NumField label={<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-label="Rotation"><path d="M10 6.2A4 4 0 1 1 8.3 2.8" /><path d="M8.6 1v2.1H6.5" /></svg>} suffix="°" value={val(c, (n) => n.rotation ?? 0)} step={1} onCommit={(v) => set({ rotation: normaliseAngle(v) }, "rotation")} data="rotation" title="Rotation in degrees, clockwise, about the layer's centre" />
         <button
           type="button"
           title="Rotate 90° clockwise"

@@ -15,6 +15,7 @@ import { assetsFor, renderNodePng } from "../../lib/design/render";
 import { clampFloat, defaultFloat, type Size } from "../../lib/design/modeRules";
 import { useDesignShell } from "../../lib/design/shell";
 import type { Doc, Pin } from "../../lib/design/types";
+type Box = { x: number; y: number; w: number; h: number };
 import { PROVIDER_SHORT } from "../../lib/providers";
 import { steer } from "../../lib/steer";
 import { toolRow } from "../../lib/toolNames";
@@ -60,7 +61,7 @@ function turnsOf(items: ChatItem[], max = 6): Turn[] {
   return out.slice(-max);
 }
 
-export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCode }: { chatId: number; rel: string | null; doc: Doc | null; page: string; selection: string[]; pins: Pin[]; onOpenCode: () => void }) {
+export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCode, avoid }: { chatId: number; rel: string | null; doc: Doc | null; page: string; selection: string[]; pins: Pin[]; onOpenCode: () => void; avoid?: Box | null }) {
   const chat = useChatShell(chatId);
   const shell = useDesignShell();
   const wrap = useRef<HTMLDivElement>(null);
@@ -99,7 +100,7 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
   }, [shell.chatCollapsed]);
 
   const collapsed = shell.chatCollapsed;
-  const pos = drag ?? clampFloat(shell.chatPos ?? defaultFloat(cardSize, canvas), cardSize, canvas);
+  const pos = drag ?? clampFloat(shell.chatPos ?? defaultFloat(cardSize, canvas, undefined, avoid), cardSize, canvas);
 
   // ---- state ----
   const name = chat ? PROVIDER_SHORT[chat.provider] : "the agent";
@@ -113,7 +114,7 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
   const turns = useMemo(() => (chat ? turnsOf(chat.items) : []), [chat?.items]); // eslint-disable-line react-hooks/exhaustive-deps
   const reply = [...turns].reverse().find((t) => t.who === "agent");
 
-  // The reply's clamp: "More" only when it overflows four lines.
+  // The reply's clamp: one line, "More" opens the turns.
   const body = useRef<HTMLDivElement>(null);
   const [overflows, setOverflows] = useState(false);
   useLayoutEffect(() => {
@@ -273,12 +274,12 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
                     ))}
                   </div>
                 ) : (
-                  <div ref={body} className="selectable max-h-[5.6rem] overflow-hidden px-3 py-2.5 text-small leading-[1.45] text-fg/90" style={overflows ? { maskImage: "linear-gradient(to bottom, #000 70%, transparent)", WebkitMaskImage: "linear-gradient(to bottom, #000 70%, transparent)" } : undefined} data-design-chat-reply>
+                  <div ref={body} className={cx("selectable max-h-[2rem] overflow-hidden px-3 py-1.5 text-small leading-[1.45] text-fg/90", overflows && "pr-14")} style={overflows ? { maskImage: "linear-gradient(to right, #000 70%, transparent 88%)", WebkitMaskImage: "linear-gradient(to right, #000 70%, transparent 88%)" } : undefined} data-design-chat-reply>
                     {reply && <Markdown text={reply.text} streaming={reply.streaming} className="text-small" />}
                   </div>
                 )}
                 {(overflows || more) && (
-                  <button type="button" onClick={() => setMore((v) => !v)} aria-expanded={more} className={cx("absolute bottom-1 right-2 rounded-[6px] bg-raised px-1.5 py-px text-[11px] font-medium text-dim transition-colors duration-150 hover:bg-hover hover:text-fg", ring)} data-design-chat-more>
+                  <button type="button" onClick={() => setMore((v) => !v)} aria-expanded={more} className={cx("absolute right-2 top-1.5 rounded-[6px] bg-raised px-1.5 py-px text-[11px] font-medium text-dim transition-colors duration-150 hover:bg-hover hover:text-fg", ring)} data-design-chat-more>
                     {more ? "Less" : "More"}
                   </button>
                 )}
@@ -330,7 +331,7 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
                 rows={1}
                 value={text}
                 disabled={ended}
-                placeholder={ended ? "This chat has ended: open it in Code mode" : needs ? "Answer above first" : working ? `Steer ${name}…` : `Ask ${name}${nSel ? " about the selection" : ""}…`}
+                placeholder={ended ? "This chat has ended: open it in Code mode" : needs ? "Answer above first" : working ? `Steer ${name}…` : `Ask ${name}…`}
                 aria-label={`Message ${name}`}
                 onChange={(e) => setText(e.target.value)}
                 onPaste={(e) => {
