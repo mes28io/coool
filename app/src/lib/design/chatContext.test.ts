@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { attachmentCount, buildPreamble, fileChip, nodeLine, selectionDetails, sendList, snapshotName, snapshotTarget, SNAPSHOT_MAX, stripPreamble, layerChip, pinChip, pinText, selectionText, withDesignContext } from "./chatContext.ts";
+import { attachmentCount, buildPreamble, fileChip, nodeLine, selectionDetails, sendList, snapshotName, snapshotTarget, SNAPSHOT_MAX, stripPreamble, codeHeader, withCodeHeader, layerChip, pinChip, pinText, selectionText, withDesignContext } from "./chatContext.ts";
 
 const REL = "design/main.coool-design.json";
 
@@ -100,4 +100,30 @@ test("chip labels and counts", () => {
   assert.equal(attachmentCount([], true), 1);
   assert.deepEqual(sendList([1, 2], 3), [1, 2, 3]);
   assert.deepEqual(sendList([1], null), [1]);
+});
+
+test("Code mode: a tiny header, with the open panel named when there is one", () => {
+  assert.equal(codeHeader(), "[Code mode]");
+  assert.equal(codeHeader("closed"), "[Code mode]");
+  assert.equal(codeHeader("changes"), "[Code mode]");
+  assert.equal(codeHeader("browser"), "[Code mode · Browser panel open]");
+  assert.equal(codeHeader("device"), "[Code mode · iPhone panel open]");
+  assert.equal(codeHeader("mac"), "[Code mode · Mac panel open]");
+  assert.equal(codeHeader("view3d"), "[Code mode · 3D panel open]");
+  assert.equal(withCodeHeader("fix it"), "[Code mode]\n\nfix it");
+  assert.equal(withCodeHeader("/compact", "mac"), "/compact");
+  assert.equal(withCodeHeader("", "mac"), "");
+});
+
+test("the person's bubble hides both headers", () => {
+  assert.equal(stripPreamble(withCodeHeader("fix it", "browser")), "fix it");
+  assert.equal(stripPreamble(withDesignContext("bigger", { rel: REL, selection: [], pins: [] })), "bigger");
+  assert.equal(stripPreamble("fix [Code mode]\n\nit"), "fix [Code mode]\n\nit");
+});
+
+test("switching modes between messages: each message carries the mode it was sent in", () => {
+  const ctx = { rel: REL, selection: [], pins: [] };
+  const sent = [withCodeHeader("one"), withDesignContext("two", ctx), withCodeHeader("three", "device"), withDesignContext("four", ctx)];
+  assert.deepEqual(sent.map((m) => m.split("\n")[0]), ["[Code mode]", `[Design mode · ${REL}]`, "[Code mode · iPhone panel open]", `[Design mode · ${REL}]`]);
+  assert.deepEqual(sent.map(stripPreamble), ["one", "two", "three", "four"]);
 });

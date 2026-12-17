@@ -130,5 +130,20 @@ export function sendList<T>(ready: T[], snapshot: T | null): T[] {
 export const layerChip = (n: number) => `${n} ${n === 1 ? "layer" : "layers"}`;
 export const pinChip = (n: number) => `${n} ${n === 1 ? "pin" : "pins"}`;
 
-/** A prompt as the person sees it: without the preamble coool added (the floating chat's own turns read as typed). */
-export const stripPreamble = (t: string) => t.replace(/^\[Design mode · [^\n]*\]\n\n(?:Selection:\n(?:- [^\n]*\n)+\n)?/, "");
+/** The side panels worth naming to the agent, by the store's panel kind. */
+const PANEL_NAMES: Record<string, string> = { browser: "Browser", device: "iPhone", mac: "Mac", view3d: "3D" };
+
+/** The Code-mode header: "[Code mode]", plus the open side panel when it is Browser, iPhone, Mac or 3D. */
+export function codeHeader(panel?: string): string {
+  const name = panel ? PANEL_NAMES[panel] : undefined;
+  return name ? `[Code mode · ${name} panel open]` : "[Code mode]";
+}
+
+/** A Code-mode message as sent: the header, a blank line, the text. Slash commands and empty text go as they are. */
+export function withCodeHeader(text: string, panel?: string): string {
+  if (!text.trim() || text.startsWith("/")) return text;
+  return `${codeHeader(panel)}\n\n${text}`;
+}
+
+/** A prompt as the person sees it: without the header coool added (Code or Design mode; the floating chat's turns read as typed). */
+export const stripPreamble = (t: string) => t.replace(/^\[Code mode(?: · [^\n]*)?\]\n\n/, "").replace(/^\[Design mode · [^\n]*\]\n\n(?:Selection:\n(?:- [^\n]*\n)+\n)?/, "");

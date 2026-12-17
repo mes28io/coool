@@ -19,6 +19,7 @@ import { turnTotals } from "../lib/turn";
 import { liveJobs } from "../lib/live";
 import { IAlert, IChevron, ICheck, ICube, toolIcon } from "./icons";
 import { splitContext } from "../lib/view3dRules";
+import { stripPreamble } from "../lib/design/chatContext";
 import { groupOf, toolRowFromText } from "../lib/toolNames";
 import { agentFill, handoffLine } from "../lib/agentFill";
 import { FillBar, Handoff } from "./AgentFill";
@@ -494,7 +495,7 @@ function PromptBlock({ a }: { a: Activity }) {
 /** `unsent`: shown as sent but it never reached the agent (the chat couldn't be opened): drawn dashed and dimmed. */
 export function PromptBubble({ text: sent, stamp, shortened, unsent, reaction, attachments, scope, onRewind }: { text: string; stamp?: string; shortened?: boolean; unsent?: boolean; /** The agent's one-emoji reply, shown as a badge on the bubble (lib/reaction.ts). */ reaction?: string; attachments?: Attachment[]; scope?: string; onRewind?: () => void }) {
   // What the person picked in the 3D panel rode along as a `<view3d …/>` line: shown as its chips, not as text.
-  const { text, chips } = useMemo(() => splitContext(sent), [sent]);
+  const { text, chips } = useMemo(() => splitContext(stripPreamble(sent)), [sent]);
   return (
     <div className="group/prompt flex flex-col items-end gap-1 pt-1" data-prompt-unsent={unsent || undefined}>
       {!!attachments?.length && <MessageAttachments atts={attachments} scope={scope ?? stamp ?? ""} />}

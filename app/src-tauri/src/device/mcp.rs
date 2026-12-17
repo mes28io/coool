@@ -432,7 +432,8 @@ For routine multi-step navigation or form filling (on the iPhone or the Browser 
 and checkable `success` conditions: coool's fast pilot does the steps and verifies them, much faster than step-by-step \
 calls. Use the single-step tools below for judgement calls, or to take over when the pilot is stuck. Start with `observe`: it lists the screen's elements as `[id] role \"label\" value=… (x,y wxh)` in points. Act by id \
 (tap / type / swipe) — every action returns the screen after it settles, so you rarely need a separate observe. Use \
-`batch` for several steps in one call, and `wait_for` instead of sleeping. Ask for a screenshot only when visuals matter.";
+`batch` for several steps in one call, and `wait_for` instead of sleeping. Ask for a screenshot only when visuals matter. \
+Each message says where the person is (Code or Design mode); when a request is unclear about what or where, ask one short question instead of guessing.";
 
 impl Session {
     fn handle(&mut self, m: &Value) -> Option<Value> {
