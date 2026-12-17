@@ -1,0 +1,415 @@
+// Design mode (APP_SPEC "Design mode"): the whole work area as a design canvas on the focused pane's chat. This file
+// resolves which chat that is, then DesignSpace lays out the toolbar, the left rail (Layers with its pages, Assets),
+// the full-bleed canvas with the floating chat over it, and the inspector. It also opens the chat's design file,
+// tells the backend what the person sees (`design_sync`) and owns the keyboard (keys.ts). Rust owns the document.
+
+import { motion } from "motion/react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
+import { api } from "../../lib/backend";
+import { useChats } from "../../lib/chat";
+import { childrenOf } from "../../lib/design/doc";
+import { designLeaf, RAIL_DEFAULT } from "../../lib/design/modeRules";
+import { toPage, visibleRect } from "../../lib/design/panelRules";
+import { camStoreKey, clearUnseen, DEFAULT_UI, loadDoc, panelCwds, setUi, useCams, useDesign } from "../../lib/design/store";
+import { useDesignShell } from "../../lib/design/shell";
+import type { DesignFile } from "../../lib/design/types";
+import { recentProjects } from "../../lib/folderRules";
+import { baseName } from "../../lib/folderRules";
+import { homeShort } from "../../lib/format";
+import { sessionKey } from "../../lib/types";
+import { leaves, resolveTarget, useStore } from "../../store";
+import { Spinner } from "../DevicePanel";
+import { IDesign, IFolder, IPlus } from "../icons";
+import { Button, cx, Segmented } from "../primitives";
+import { Assets, COMPONENT_MIME, insertAsset } from "./Assets";
+import { canvasSizes, makeActions, pageOf } from "./actions";
+import { DesignCanvas, type CanvasInput } from "./Canvas";
+import { FloatingChat } from "./FloatingChat";
+import { Inspector } from "./Inspector";
+import { handleDesignKey, handleDesignKeyUp } from "./keys";
+import { Layers } from "./Layers";
+import { Pages } from "./Pages";
+import { TopBar } from "./TopBar";
+
+const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const INSPECTOR_W = 264;
+
+interface Target {
+  leaf: string;
+  chat: number;
+  cwd: string;
+  panelKey: string;
+}
+
+/** The chat Design mode works on (modeRules.designLeaf) with its project folder and the key its view is stored under. */
+function useTarget(): Target | null {
+  return useStore(
+    useShallow((st) => {
+      const tab = st.tabs.find((t) => t.id === st.activeTab);
+      if (!tab) return null;
+      const ls = leaves(tab.root);
+      const rs = new Map(ls.map((l) => [l.id, resolveTarget(l.target, st)]));
+      const pick = designLeaf(ls.map((l) => ({ id: l.id, chat: rs.get(l.id)?.chat ?? null })), tab.focus);
+      if (!pick) return null;
+      const r = rs.get(pick.leaf)!;
+      const cwd = r.session?.cwd ?? useChats.getState().chats[pick.chat]?.cwd ?? st.chatInfos[pick.chat]?.cwd ?? r.startingChat?.cwd ?? r.starting?.cwd ?? "";
+      // The same key the session's other panels use (SessionView's panelKey), so a view survives switching modes.
+      return { leaf: pick.leaf, chat: pick.chat, cwd, panelKey: r.session ? sessionKey(r.session) : `chat:${pick.chat}` };
+    }),
+  );
+}
+
+export function DesignMode({ active }: { active: boolean }) {
+  const target = useTarget();
+  if (!target || !target.cwd) return <NoChat />;
+  return <DesignSpace key={target.panelKey} target={target} active={active} />;
+}
+
+function DesignSpace({ target, active }: { target: Target; active: boolean }) {
+  const { panelKey, chat, cwd } = target;
+  const ui = useDesign((s) => s.ui[panelKey] ?? DEFAULT_UI);
+  const entry = useDesign((s) => (ui.rel ? (s.docs[s.byRel[`${cwd}\n${ui.rel}`]] ?? null) : null));
+  const shell = useDesignShell();
+  const [files, setFiles] = useState<DesignFile[] | null>(null);
+  const [openErr, setOpenErr] = useState<string | null>(null);
+  const [tab, setTab] = useState<"design" | "prototype">("design");
+  const [dropping, setDropping] = useState(false);
+  const [sizing, setSizing] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const input = useRef<CanvasInput>({ space: false, edit: null });
+  const actions = useMemo(() => makeActions(panelKey, cwd), [panelKey, cwd]);
+  panelCwds.set(panelKey, cwd);
+
+  // The project's design files; the newest opens when the view has none yet.
+  const refresh = () =>
+    api()
+      .designList(cwd)
+      .then(setFiles)
+      .catch((e) => {
+        setFiles([]);
+        setOpenErr(msg(e));
+      });
+  useEffect(() => {
+    if (!active) return;
+    void refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cwd, active, entry?.rel]);
+  useEffect(() => {
+    if (ui.rel || !files?.length) return;
+    setUi(panelKey, { rel: files[0].rel });
+  }, [files, ui.rel, panelKey]);
+  useEffect(() => {
+    if (!ui.rel || entry) return;
+    let live = true;
+    setOpenErr(null);
+    loadDoc(cwd, ui.rel).catch((e) => live && setOpenErr(msg(e)));
+    return () => {
+      live = false;
+    };
+  }, [ui.rel, entry, cwd]);
+
+  // The agent's changes are in front of the person now: the header button's dot has done its job.
+  useEffect(() => {
+    if (active) clearUnseen(chat);
+  }, [active, chat, entry?.version]);
+  // The keyboard works as soon as the mode opens.
+  useEffect(() => {
+    if (active && (!document.activeElement || document.activeElement === document.body)) root.current?.focus({ preventScroll: true });
+  }, [active]);
+
+  const doc = entry?.doc ?? null;
+  const page = doc ? pageOf(doc, ui.page) : "";
+  const selection = useMemo(() => (doc ? ui.selection.filter((i) => doc.nodes[i]) : []), [doc, ui.selection]);
+
+  // ---- tell the backend what the person sees (the agent's design_context) ----
+  const sync = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const latest = useRef({ chat, cwd, rel: entry?.rel ?? null, page, selection, pins: ui.pins });
+  latest.current = { chat, cwd, rel: entry?.rel ?? null, page, selection, pins: ui.pins };
+  const schedule = useRef(() => {});
+  schedule.current = () => {
+    clearTimeout(sync.current);
+    sync.current = setTimeout(() => {
+      const l = latest.current;
+      if (!l.rel) return;
+      const cam = useCams.getState().cams[camStoreKey(panelKey, l.rel, l.page)] ?? { x: 0, y: 0, zoom: 1 };
+      const size = canvasSizes.get(panelKey) ?? { w: 0, h: 0 };
+      const v = visibleRect(cam, size);
+      void api().designSync({ chat: l.chat, cwd: l.cwd, rel: l.rel, page: l.page, selection: l.selection, pins: l.pins, viewport: { ...v, zoom: cam.zoom } }).catch(() => {});
+    }, 150);
+  };
+  useEffect(() => {
+    if (active) schedule.current();
+  }, [active, entry?.rel, page, selection, ui.pins]);
+  useEffect(() => {
+    if (!active) return;
+    return useCams.subscribe((s, p) => {
+      const k = camStoreKey(panelKey, latest.current.rel ?? "", latest.current.page);
+      if (s.cams[k] !== p.cams[k]) schedule.current();
+    });
+  }, [active, panelKey]);
+  useEffect(() => {
+    if (!active) return;
+    return () => {
+      clearTimeout(sync.current);
+      void api().designUnsync(chat).catch(() => {});
+    };
+  }, [active, chat]);
+
+  // ---- keyboard: only while focus is inside the mode and not in a field (keys.ts) ----
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (!entry || !doc) return;
+    handleDesignKey(e, { actions, doc, page, selection, tool: ui.tool, input });
+  };
+
+  const createFile = async (name: string) => {
+    const ok = await actions.createFile(name);
+    if (ok) void refresh();
+    return ok;
+  };
+  const exportName = doc ? (() => {
+    const id = selection[0] ?? childrenOf(doc, page).find((i) => doc.nodes[i]?.type === "frame" || doc.nodes[i]?.type === "component");
+    return id ? (doc.nodes[id]?.name || id) : null;
+  })() : null;
+  const addFrame = () => actions.addFrame(ui.preset === "custom" ? "iphone" : ui.preset);
+
+  // ---- the rail's edge: drag to resize (200-360), double-click for the default ----
+  const resize = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const x0 = e.clientX;
+    const w0 = shell.railWidth;
+    setSizing(true);
+    const move = (m: PointerEvent) => shell.setRailWidth(w0 + m.clientX - x0, false);
+    const up = (m: PointerEvent) => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      shell.setRailWidth(w0 + m.clientX - x0);
+      setSizing(false);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+
+  // ---- a component dragged from Assets lands where it is let go ----
+  const onDrop = (e: React.DragEvent) => {
+    setDropping(false);
+    const id = e.dataTransfer.getData(COMPONENT_MIME);
+    if (!id || !entry) return;
+    e.preventDefault();
+    const r = e.currentTarget.getBoundingClientRect();
+    const cam = useCams.getState().cams[camStoreKey(panelKey, entry.rel, page)] ?? { x: 0, y: 0, zoom: 1 };
+    const [x, y] = toPage(cam, e.clientX - r.left, e.clientY - r.top);
+    void insertAsset(actions, panelKey, id, { x, y });
+  };
+
+  const railShown = shell.railOpen && !!entry;
+  const inspectorShown = ui.inspectorOpen !== false && !!entry;
+
+  return (
+    <div
+      ref={root}
+      tabIndex={-1}
+      onKeyDown={onKeyDown}
+      onKeyUp={(e) => handleDesignKeyUp(e, { input })}
+      onBlur={() => (input.current.space = false)}
+      className="flex h-full min-w-0 flex-col bg-bg outline-none"
+      data-design-panel
+      data-design-key={panelKey}
+      data-design-rel={entry?.rel ?? ""}
+      data-design-version={entry?.version ?? ""}
+      data-design-selection={selection.join(",")}
+      data-design-tool-now={ui.tool}
+    >
+      <TopBar
+        panelKey={panelKey}
+        actions={actions}
+        entry={entry}
+        ui={ui}
+        files={files ?? []}
+        railShown={railShown}
+        inspectorShown={inspectorShown}
+        onRail={() => shell.setRailOpen(!shell.railOpen)}
+        onPresent={() => useStore.getState().toast("Presenting comes with prototype links", "info")}
+        onCreateFile={createFile}
+        onPickFile={(rel) => setUi(panelKey, { rel, page: null, selection: [] })}
+        exportName={exportName}
+      />
+      <div className="flex min-h-0 flex-1">
+        {/* The rail keeps its inner width while the outer one animates, so nothing reflows mid-slide. */}
+        <aside
+          className={cx("relative shrink-0 overflow-hidden border-hairline bg-panel", railShown && "border-r", !sizing && "transition-[width] duration-[180ms] ease-out")}
+          style={{ width: railShown ? shell.railWidth : 0 }}
+          inert={!railShown}
+          aria-hidden={!railShown}
+          data-design-rail
+        >
+          {entry && doc && (
+            <div className="flex h-full flex-col" style={{ width: shell.railWidth }}>
+              <div className="flex shrink-0 items-center px-2 pb-1.5 pt-2">
+                <Segmented<"layers" | "assets"> size="sm" value={shell.railTab} onChange={shell.setRailTab} options={[{ value: "layers", label: "Layers" }, { value: "assets", label: "Assets" }]} />
+              </div>
+              <div className="min-h-0 flex-1">
+                {shell.railTab === "layers" ? (
+                  <div className="flex h-full min-h-0 flex-col">
+                    <Pages panelKey={panelKey} actions={actions} doc={doc} page={page} />
+                    <div className="min-h-0 flex-1">
+                      <Layers panelKey={panelKey} actions={actions} doc={doc} page={page} selection={selection} collapsed={ui.collapsed} onAddFrame={addFrame} />
+                    </div>
+                  </div>
+                ) : (
+                  <Assets panelKey={panelKey} actions={actions} doc={doc} cwd={cwd} version={entry.version} selection={selection} />
+                )}
+              </div>
+            </div>
+          )}
+          {railShown && (
+            <div onPointerDown={resize} onDoubleClick={() => shell.setRailWidth(RAIL_DEFAULT)} title="Drag to resize, double-click to reset" className="group absolute inset-y-0 right-0 z-10 w-[7px] cursor-col-resize" data-design-rail-edge>
+              <span className={cx("absolute inset-y-0 right-0 w-[2px] bg-[var(--status-running)] opacity-0 transition-opacity duration-150 group-hover:opacity-60", sizing && "opacity-90")} />
+            </div>
+          )}
+        </aside>
+
+        <div
+          className={cx("relative flex min-w-0 flex-1 flex-col transition-shadow duration-150", dropping && "shadow-[inset_0_0_0_2px_color-mix(in_oklab,var(--status-running)_55%,transparent)]")}
+          onDragOver={(e) => {
+            if (!entry || !e.dataTransfer.types.includes(COMPONENT_MIME)) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "copy";
+            setDropping(true);
+          }}
+          onDragLeave={(e) => e.currentTarget.contains(e.relatedTarget as Node | null) || setDropping(false)}
+          onDrop={onDrop}
+        >
+          {entry && doc ? (
+            <DesignCanvas panelKey={panelKey} cwd={cwd} actions={actions} entry={entry} ui={ui} input={input} onAddFrame={addFrame} />
+          ) : openErr ? (
+            <Message
+              title="This design file didn't open"
+              text={openErr}
+              action={
+                <div className="flex gap-2">
+                  <Button variant="primary" onClick={() => { setOpenErr(null); if (ui.rel) void loadDoc(cwd, ui.rel).catch((e) => setOpenErr(msg(e))); else void refresh(); }}>
+                    Try again
+                  </Button>
+                  {ui.rel && files && files.length > 1 && (
+                    <Button variant="outline" onClick={() => setUi(panelKey, { rel: files.find((f) => f.rel !== ui.rel)?.rel ?? null })}>
+                      Open another file
+                    </Button>
+                  )}
+                </div>
+              }
+            />
+          ) : files === null || ui.rel ? (
+            <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 text-center" data-design-loading>
+              <Spinner />
+              <div className="text-small text-dim">{ui.rel ? `Opening ${ui.rel}…` : "Looking for design files…"}</div>
+            </div>
+          ) : (
+            <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-8 text-center" data-design-empty>
+              <IDesign size={30} className="mb-1 text-faint" />
+              <div className="text-base font-semibold text-fg">Design with your agent</div>
+              <div className="max-w-[340px] text-small text-dim">Draw screens on an open canvas, or ask your agent below to design one and watch it appear.</div>
+              <div className="max-w-[340px] text-[11.5px] leading-snug text-faint">Saved in this project as design/&lt;name&gt;.coool-design.json, so it diffs in git.</div>
+              <div className="mt-2">
+                <Button variant="primary" onClick={() => void createFile("main")} data-design-create>
+                  Create a design file
+                </Button>
+              </div>
+            </div>
+          )}
+          <FloatingChat chatId={chat} rel={entry?.rel ?? null} doc={doc} page={page} selection={selection} pins={ui.pins} onOpenCode={() => useStore.getState().setAppMode("code")} />
+        </div>
+
+        {inspectorShown && entry && doc && (
+          <aside className="flex shrink-0 flex-col border-l border-hairline bg-panel" style={{ width: INSPECTOR_W }} data-design-inspector>
+            <InspectorTabs tab={tab} onTab={setTab} />
+            <div className="min-h-0 flex-1">
+              {tab === "design" ? (
+                <Inspector panelKey={panelKey} actions={actions} doc={doc} selection={selection} />
+              ) : (
+                <div className="px-3 pb-3 pt-3" data-design-prototype>
+                  <h3 className="mb-2 text-[11px] font-medium text-dim">Links and flows</h3>
+                  <p className="text-small leading-snug text-faint">Connect frames to each other to make a clickable flow, then present it. Links appear here once prototyping is on.</p>
+                </div>
+              )}
+            </div>
+          </aside>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function InspectorTabs({ tab, onTab }: { tab: "design" | "prototype"; onTab: (t: "design" | "prototype") => void }) {
+  return (
+    <div role="tablist" className="relative flex h-9 shrink-0 items-end gap-4 border-b border-hairline px-3" data-design-inspector-tabs>
+      {(["design", "prototype"] as const).map((t) => (
+        <button
+          key={t}
+          type="button"
+          role="tab"
+          aria-selected={tab === t}
+          data-design-inspector-tab={t}
+          onClick={() => onTab(t)}
+          className={cx("relative h-full text-small font-medium capitalize outline-none transition-colors duration-150 focus-visible:text-fg", tab === t ? "text-fg" : "text-dim hover:text-fg")}
+        >
+          {t}
+          {tab === t && <motion.span layoutId="design-inspector-tab" className="absolute inset-x-0 -bottom-px h-[2px] rounded-full bg-fg" transition={{ type: "spring", stiffness: 520, damping: 40 }} />}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Message({ title, text, action }: { title: string; text: string; action?: React.ReactNode }) {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-8 text-center" data-design-error>
+      <IDesign size={28} className="mb-1 text-faint" />
+      <div className="text-base font-semibold text-fg">{title}</div>
+      <div className="selectable max-w-[360px] text-small text-dim">{text}</div>
+      {action && <div className="mt-2">{action}</div>}
+    </div>
+  );
+}
+
+/** No chat in the focused pane: Design mode offers the project folders it knows and starts a chat in one. */
+function NoChat() {
+  const sessions = useStore((s) => s.sessions);
+  const setSheet = useStore((s) => s.setSheet);
+  const setMode = useStore((s) => s.setAppMode);
+  const recents = useMemo(() => recentProjects(sessions, 6), [sessions]);
+  return (
+    <div className="flex h-full min-h-0 flex-col items-center justify-center gap-2 overflow-y-auto bg-bg px-8 py-10 text-center" data-design-panel data-design-nochat>
+      <IDesign size={30} className="mb-1 text-faint" />
+      <div className="text-base font-semibold text-fg">Design with your agent</div>
+      <div className="max-w-[380px] text-small text-dim">Design mode works on a chat: its project folder holds the design files and its agent draws on the canvas with you. Pick a project to start one.</div>
+      <div className="mt-3 flex w-full max-w-[420px] flex-col gap-1" data-design-recents>
+        {recents.length === 0 && <div className="text-small text-faint">No recent projects yet.</div>}
+        {recents.map((r) => (
+          <button
+            key={r.path}
+            type="button"
+            data-design-start={r.path}
+            onClick={() => setSheet({ kind: "new", cwd: r.path })}
+            className="group flex h-11 items-center gap-3 rounded-[10px] border border-hairline px-3 text-left outline-none transition-colors duration-150 hover:bg-hover focus-visible:ring-2 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_60%,transparent)] active:bg-press"
+          >
+            <IFolder size={16} className="shrink-0 text-dim" />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-base text-fg">{baseName(r.path)}</span>
+              <span className="block truncate text-[11.5px] text-faint">{homeShort(r.path)}</span>
+            </span>
+            <span className="shrink-0 text-small text-dim opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100">Start a chat here</span>
+          </button>
+        ))}
+      </div>
+      <div className="mt-3 flex gap-2">
+        <Button variant="primary" onClick={() => setSheet({ kind: "new" })} data-design-new-chat>
+          <IPlus size={13} /> New chat…
+        </Button>
+        <Button variant="outline" onClick={() => setMode("code")}>
+          Back to Code mode
+        </Button>
+      </div>
+    </div>
+  );
+}

@@ -36,6 +36,9 @@ import { HistoryPage } from "./components/HistoryPage";
 import { cx } from "./components/primitives";
 import { Sidebar } from "./components/Sidebar";
 import { TabBar, Workspace } from "./components/Workspace";
+import { ModeSwitch } from "./components/ModeSwitch";
+import { DesignMode } from "./components/design/DesignMode";
+import { useDesignShell } from "./lib/design/shell";
 import { VoiceHost } from "./components/voice/VoiceHost";
 import { APP_SEEN, leaves, seenAt, useStore } from "./store";
 import { sessionKey } from "./lib/types";
@@ -73,7 +76,11 @@ function runShortcut(id: string, e: KeyboardEvent) {
       return st.activateIndex(Number(e.key) - 1);
     case "close":
       return st.closeFocused();
+    case "design-mode":
+      return st.setAppMode(st.appMode === "design" ? "code" : "design");
     case "split-right":
+      // In Design mode ⌘\ folds the left rail (the panes it would split are out of sight).
+      if (st.appMode === "design") return useDesignShell.getState().setRailOpen(!useDesignShell.getState().railOpen);
       return st.split("row");
     case "split-down":
       return st.split("col");
@@ -90,11 +97,15 @@ function useShortcuts() {
       if (coverOf(useUpdates.getState())) return;
       const sc = matchShortcut(e);
       if (!sc) return;
+      // ⇧⌘K is the canvas's "Picture" in Design mode (not the palette): let it through.
+      if (sc.id === "palette" && e.shiftKey && useStore.getState().appMode === "design") return;
       e.preventDefault();
       e.stopPropagation();
       const st = useStore.getState();
       // While the Settings page is up, pane and sidebar shortcuts would act on things out of sight: they wait.
       if (sc.hiddenBySettings && (st.settings !== null || st.needsPage)) return;
+      // Pane and sidebar shortcuts would act on things out of sight in Design mode (⌘\ is the rail's there).
+      if (sc.hiddenBySettings && st.appMode === "design" && sc.id !== "split-right") return;
       runShortcut(sc.id, e);
     };
     window.addEventListener("keydown", onKey, true);
@@ -242,6 +253,7 @@ export default function App() {
   const needsOpen = useStore((s) => s.needsPage);
   const historyOpen = useStore((s) => s.history !== null);
   const covered = settingsOpen || needsOpen || historyOpen;
+  const design = useStore((s) => s.appMode === "design");
   useShortcuts();
   useFlowKeys();
   useBackendEvents();
@@ -292,6 +304,10 @@ export default function App() {
             </button>
             <TabBar />
           </div>
+          {/* The mode switch sits right of the tabs; it steps aside with the other controls. */}
+          <div className={cx("ml-2 shrink-0", barHidden && "invisible")} inert={barHidden} aria-hidden={barHidden || undefined}>
+            <ModeSwitch />
+          </div>
         </div>
         <div className="flex min-h-0 flex-1">
           <Rail />
@@ -299,10 +315,16 @@ export default function App() {
               (the app stays mounted underneath, hidden and inert, so going back finds every tab, pane and scroll as it was). */}
           <div className="relative mb-2.5 mr-2.5 flex min-w-0 flex-1 overflow-hidden rounded-[16px] border border-hairline">
             <div ref={setSheetBg} className="pointer-events-none absolute inset-0 bg-bg" aria-hidden data-sheet-bg />
-            <div className={cx("relative flex min-w-0 flex-1", covered && "invisible")} inert={covered} aria-hidden={covered || undefined}>
+            {/* Code mode's sidebar and workspace stay mounted (hidden, inert) under Design mode, so chats, terminals and scroll survive. */}
+            <div className={cx("relative flex min-w-0 flex-1", (covered || design) && "invisible")} inert={covered || design} aria-hidden={covered || design || undefined}>
               <Sidebar />
               <Workspace />
             </div>
+            {design && (
+              <div className={cx("absolute inset-0 flex min-w-0 flex-col", covered && "invisible")} inert={covered} aria-hidden={covered || undefined} data-design-mode>
+                <DesignMode active={!covered} />
+              </div>
+            )}
             <AnimatePresence>{settingsOpen && <SettingsPage key="settings" />}</AnimatePresence>
             {/* The Needs you page (the rail's bell) lies over the sheet the same way; the title bar's tabs stay. */}
             <AnimatePresence>{needsOpen && !settingsOpen && <NeedsPage key="needs" />}</AnimatePresence>

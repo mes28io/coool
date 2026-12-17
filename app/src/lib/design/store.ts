@@ -12,7 +12,8 @@ import type { Camera } from "./panelRules.ts";
 import { assetsFor, measureTexts, renderNodePng } from "./render.ts";
 import type { DesignChanged, Doc, Op, Pin } from "./types.ts";
 
-export type Tool = "move" | "frame" | "rect" | "ellipse" | "line" | "text" | "image" | "pin";
+/** The tools with a canvas implementation, then the ones whose helpers are still to land (the id is set, the canvas treats them as Move). */
+export type Tool = "move" | "frame" | "rect" | "ellipse" | "line" | "text" | "image" | "pin" | "pen" | "pencil" | "scale" | "slice" | "comment" | "hand";
 
 export interface DocEntry {
   /** The real path (the key of `docs`). */

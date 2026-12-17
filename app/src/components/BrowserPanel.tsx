@@ -371,7 +371,7 @@ function StartView({ recent, onOpen, onGo }: { recent: RecentPage[]; onOpen: (p:
  */
 function NativeHost({ tabKey: viewKey, page, active, loading }: { tabKey: string; page: Extract<BrowserPage, { kind: "web" }>; active: boolean; loading: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
-  const covered = useStore((s) => s.palette || s.sheet !== null || s.settings !== null);
+  const covered = useStore((s) => s.palette || s.sheet !== null || s.settings !== null || s.appMode === "design");
   useEffect(() => {
     const el = ref.current;
     if (!el) return;

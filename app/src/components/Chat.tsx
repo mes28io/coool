@@ -574,7 +574,7 @@ function RestartOffer({ chat }: { chat: Chat }) {
 
 /** Whether the panes can't be seen: Settings or the Needs you page over them, or the window hidden. */
 function useCovered(): boolean {
-  const over = useStore((s) => s.settings !== null || s.needsPage);
+  const over = useStore((s) => s.settings !== null || s.needsPage || s.appMode === "design");
   const hidden = useSyncExternalStore(
     (cb) => {
       document.addEventListener("visibilitychange", cb);
@@ -1338,7 +1338,7 @@ export function RememberRow({ option, quick, onPick }: { option: RememberOption;
   );
 }
 
-function Approval({ item, chat }: { item: Perm; chat: Chat }) {
+export function Approval({ item, chat }: { item: Perm; chat: Chat }) {
   if (item.tool === "ExitPlanMode") return <PlanApproval item={item} chat={chat} />;
   const d = permDetail(item, chat.cwd);
   const dev = deviceAsk(item);

@@ -106,7 +106,10 @@ export function designScenarios(k: DesignKit): Record<string, () => Promise<void
         if (!/Design/.test(asked)) throw new Error(`the request: ${asked}`);
         const text = await call;
         if (!text.startsWith("Applied 7 ops to design/main.coool-design.json as one step “Sign-in screen”")) throw new Error(text);
-        await k.waitFor("the Design panel open by itself", () => panel(), 15_000);
+        // The agent's first design call offers Design mode in a toast; the person takes it.
+        await k.waitFor("the Design mode toast", () => $("[data-toast-action='Open Design mode']"), 15_000);
+        useStore.getState().setAppMode("design");
+        await k.waitFor("Design mode open", () => panel(), 15_000);
         await k.waitFor("the step in the panel", () => panel()?.dataset.designRel === "design/main.coool-design.json" && version() >= 2, 15_000);
         await k.shot("design-agent-step", 900);
         // A second change in this chat doesn't ask again.

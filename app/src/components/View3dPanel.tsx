@@ -148,7 +148,7 @@ function Message({ title, text, detail, action, code }: { title: string; text: s
  */
 function Surface({ panelKey, chat, url, active, project }: { panelKey: string; chat: number | null; url: string; active: boolean; project: string }) {
   const ref = useRef<HTMLDivElement>(null);
-  const covered = useStore((s) => s.palette || s.sheet !== null || s.settings !== null);
+  const covered = useStore((s) => s.palette || s.sheet !== null || s.settings !== null || s.appMode === "design");
   const theme = useStore((s) => s.theme);
   const native = api().nativeView3d;
   useEffect(() => {
