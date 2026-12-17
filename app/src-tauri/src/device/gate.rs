@@ -41,6 +41,8 @@ pub enum Dev {
     Browser,
     Iphone,
     Mac,
+    /// The Design panel (APP_SPEC "Design panel"): edits and exports in the chat's project.
+    Design,
 }
 
 impl Dev {
@@ -49,6 +51,7 @@ impl Dev {
             Dev::Browser => "Browser",
             Dev::Iphone => "iPhone",
             Dev::Mac => "Mac",
+            Dev::Design => "Design",
         }
     }
     fn the(self) -> &'static str {
@@ -56,6 +59,7 @@ impl Dev {
             Dev::Browser => "the Browser",
             Dev::Iphone => "the iPhone",
             Dev::Mac => "the sandbox Mac",
+            Dev::Design => "the Design panel",
         }
     }
 }

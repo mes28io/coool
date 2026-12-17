@@ -1428,9 +1428,102 @@
       return { found: true, url: String(location.href) };
     }
 
+    // `design_import_html` (APP_SPEC "Design panel"): the page's visible boxes in paint order, for an editable frame.
+    // Read-only: computed styles and geometry, never storage; images are named by their source, never fetched.
+    function capture() {
+      var de = document.documentElement;
+      var sx = g.scrollX || 0;
+      var sy = g.scrollY || 0;
+      var W = Math.max(de.scrollWidth, de.clientWidth);
+      var H = Math.min(20000, Math.max(de.scrollHeight, de.clientHeight));
+      var boxes = [];
+      var MAX = 1500;
+      var clear = function (c) {
+        return !c || c === "transparent" || /rgba\([^)]*,\s*0\)$/.test(c) || /\/\s*0\)$/.test(c);
+      };
+      var px = function (v) {
+        var n = parseFloat(v);
+        return isFinite(n) ? n : 0;
+      };
+      var nameOf = function (el) {
+        var n = el.tagName.toLowerCase();
+        if (el.id) n += "#" + el.id;
+        else if (typeof el.className === "string" && el.className.trim()) n += "." + el.className.trim().split(/\s+/)[0];
+        return n.slice(0, 40);
+      };
+      var walk = function (el, opacity) {
+        if (boxes.length >= MAX || !el || el.nodeType !== 1 || ours.has(el)) return;
+        var tag = el.tagName.toLowerCase();
+        if (tag === "script" || tag === "style" || tag === "noscript" || tag === "template" || tag === "head") return;
+        var cs = g.getComputedStyle(el);
+        if (cs.display === "none" || cs.visibility === "hidden") return;
+        var op = opacity * px(cs.opacity === "" ? "1" : cs.opacity);
+        if (op <= 0.01) return;
+        var r = el.getBoundingClientRect();
+        var box = { x: r.left + sx, y: r.top + sy, w: r.width, h: r.height };
+        if (r.width >= 1 && r.height >= 1) {
+          var radius = px(cs.borderTopLeftRadius);
+          if (tag === "img" || tag === "picture" || tag === "video" || tag === "canvas" || tag === "svg" || (cs.backgroundImage && cs.backgroundImage.indexOf("url(") >= 0)) {
+            var src = el.currentSrc || el.src || "";
+            if (!src && cs.backgroundImage) {
+              var m = /url\(["']?([^"')]+)/.exec(cs.backgroundImage);
+              src = m ? m[1] : "";
+            }
+            boxes.push({ kind: "image", x: box.x, y: box.y, w: box.w, h: box.h, src: String(src).slice(0, 300), radius: radius, opacity: op < 1 ? op : undefined, name: nameOf(el) });
+            if (tag !== "div" && tag !== "section" && tag !== "a") return;
+          } else {
+            var bw = px(cs.borderTopWidth);
+            var bg = clear(cs.backgroundColor) ? null : cs.backgroundColor;
+            var border = bw > 0 && cs.borderTopStyle !== "none" && !clear(cs.borderTopColor) ? { width: bw, color: cs.borderTopColor } : null;
+            var shadow = cs.boxShadow && cs.boxShadow !== "none";
+            if (bg || border || shadow) boxes.push({ kind: "box", x: box.x, y: box.y, w: box.w, h: box.h, bg: bg, border: border, radius: radius, shadow: shadow || undefined, opacity: op < 1 ? op : undefined, name: nameOf(el) });
+          }
+        }
+        if (tag === "svg" || tag === "img") return;
+        // Text directly in this element: one run per element, its box from a range over its own text nodes.
+        var text = "";
+        var range = document.createRange();
+        var first = null;
+        var last = null;
+        for (var c = el.firstChild; c; c = c.nextSibling) {
+          if (c.nodeType === 3 && c.nodeValue.trim()) {
+            text += c.nodeValue;
+            if (!first) first = c;
+            last = c;
+          }
+        }
+        if (first && (tag === "input" || tag === "textarea") === false) {
+          range.setStartBefore(first);
+          range.setEndAfter(last);
+          var tr = range.getBoundingClientRect();
+          if (tr.width >= 1 && tr.height >= 1) {
+            boxes.push({
+              kind: "text", x: tr.left + sx, y: tr.top + sy, w: tr.width + 2, h: tr.height,
+              text: text.replace(/\s+/g, " ").trim().slice(0, 2000), color: cs.color, opacity: op < 1 ? op : undefined,
+              font: { family: cs.fontFamily, size: px(cs.fontSize), weight: px(cs.fontWeight) || 400, lineHeight: cs.lineHeight === "normal" ? 0 : px(cs.lineHeight), align: cs.textAlign, italic: cs.fontStyle === "italic" },
+            });
+          }
+        }
+        if ((tag === "input" || tag === "textarea" || tag === "button") && !first) {
+          var v = tag === "button" ? "" : el.type === "password" ? "" : el.placeholder || "";
+          if (v && r.width >= 1) boxes.push({ kind: "text", x: box.x + px(cs.paddingLeft) + px(cs.borderLeftWidth), y: box.y + (box.h - px(cs.fontSize) * 1.25) / 2, w: Math.max(1, box.w - px(cs.paddingLeft) - px(cs.paddingRight)), h: px(cs.fontSize) * 1.25, text: v, color: cs.color, font: { family: cs.fontFamily, size: px(cs.fontSize), weight: px(cs.fontWeight) || 400 } });
+        }
+        for (var k = el.firstElementChild; k; k = k.nextElementSibling) walk(k, op);
+      };
+      var body = document.body;
+      var bodyBg = body ? g.getComputedStyle(body).backgroundColor : "";
+      var rootBg = g.getComputedStyle(de).backgroundColor;
+      var pageBg = !clear(bodyBg) ? bodyBg : !clear(rootBg) ? rootBg : null;
+      if (pageBg) boxes.push({ kind: "box", x: 0, y: 0, w: W, h: H, bg: pageBg, name: "page" });
+      if (body) for (var e = body.firstElementChild; e; e = e.nextElementSibling) walk(e, 1);
+      return { title: String(document.title || ""), url: String(location.href), width: W, height: H, boxes: boxes, truncated: boxes.length >= MAX };
+    }
+
     return {
       run: function (c) {
         switch (c.op) {
+          case "capture":
+            return capture();
           case "observe":
             if (c.presence && c.say) safeGlide(c.presence, null, null, c.say);
             return observe(c);

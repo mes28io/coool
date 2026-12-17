@@ -100,6 +100,11 @@ impl Mcp {
         }
     }
 
+    /// A chat's project folder without a CLI (tests and the self-test's scripted client).
+    pub fn set_cwd(&self, chat: usize, cwd: &str) {
+        self.cwds.lock().unwrap().insert(chat, cwd.to_string());
+    }
+
     /// Registers a token for a chat without a CLI (the self-test's scripted client).
     pub fn token_for(&self, chat: usize) -> String {
         let t = random_token();
@@ -438,7 +443,7 @@ impl Session {
                 "protocolVersion": m["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
-                "instructions": format!("{INSTRUCTIONS}\n\n{}\n\n{}", super::web::INSTRUCTIONS, super::vm::INSTRUCTIONS),
+                "instructions": format!("{INSTRUCTIONS}\n\n{}\n\n{}\n\n{}", super::web::INSTRUCTIONS, super::vm::INSTRUCTIONS, crate::design::tools::INSTRUCTIONS),
             })),
             "ping" => ok(json!({})),
             "tools/list" => ok(json!({ "tools": tools() })),
@@ -471,6 +476,10 @@ impl Session {
         // The sandboxed Mac: its own VM, no simulator involved.
         if name.starts_with("mac_") {
             return super::vm::MacTools { d: &self.devices, chat: self.chat }.call(name, a);
+        }
+        // The chat's Design panel (APP_SPEC "Design panel"): the project's design files, no device involved.
+        if name.starts_with("design_") {
+            return crate::design::tools::call(&self.devices, self.chat, name, a);
         }
         // The chat's Browser panel: no simulator involved.
         if name.starts_with("browser_") {
@@ -1064,6 +1073,7 @@ fn tools() -> Value {
     all.extend(super::web::tools());
     all.extend(super::vm::tools());
     all.push(show_tool());
+    all.extend(crate::design::tools::tools());
     Value::Array(all)
 }
 
@@ -1182,7 +1192,9 @@ mod tests {
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
         assert_eq!(&names[..10], ["pilot_run", "observe", "tap", "type", "swipe", "press", "batch", "wait_for", "app", "device"]);
         assert!(init["result"]["instructions"].as_str().unwrap().contains("pilot_run"));
-        assert!(names[24..37].iter().all(|n| n.starts_with("mac_")) && names.len() == 38 && names[37] == "show", "{names:?}");
+        assert!(names[24..37].iter().all(|n| n.starts_with("mac_")) && names.len() == 44 && names[37] == "show", "{names:?}");
+        assert_eq!(&names[38..], ["design_read", "design_apply", "design_render", "design_context", "design_export", "design_import_html"]);
+        assert!(init["result"]["instructions"].as_str().unwrap().contains("design_apply"));
         assert!(init["result"]["instructions"].as_str().unwrap().contains("mac_observe"));
         assert_eq!(
             &names[10..24],

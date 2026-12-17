@@ -463,6 +463,20 @@ impl<'a> Browser<'a> {
         let _ = self.eval(&p.label, &json!({ "op": "presence", "end": true, "presence": { "actor": actor, "reduce": self.devices.reduce_motion() } }));
     }
 
+    /// `design_import_html` (APP_SPEC "Design panel"): opens `url` (a page, or a file of the chat's project) in the
+    /// chat's Browser panel under the Browser's own rules and gate, waits for it to settle, then reads its visible
+    /// boxes (`capture` in web_agent.js). Without `url`: the page the panel shows.
+    pub fn capture(&self, url: Option<&str>) -> Result<Value, String> {
+        if let Some(raw) = url {
+            let u = self.url(raw)?;
+            let (p, _) = self.navigate(u)?;
+            let _ = self.settle_by(&p.label, 1500, Mode::Act);
+        }
+        let p = self.page()?;
+        self.activity(Some(p.tab), "observe", Some("design import".into()));
+        self.eval(&p.label, &json!({ "op": "capture" }))
+    }
+
     fn live(&self, label: &str) -> bool {
         self.app().is_ok_and(|a| a.get_webview(label).is_some())
     }

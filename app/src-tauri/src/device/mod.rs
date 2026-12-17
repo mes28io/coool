@@ -63,6 +63,8 @@ pub struct Devices {
     pub vm: vm::Vm,
     /// The permission gate every action of an agent passes (device/gate.rs).
     pub gate: gate::Gate,
+    /// The chats' design files and the person's view of them (APP_SPEC "Design panel"; src/design).
+    pub design: crate::design::Designs,
     /// coool's "Reduce motion" (the frontend reports it): the page cursors in the Browser panel don't glide.
     reduce_motion: std::sync::atomic::AtomicBool,
 }
@@ -139,6 +141,11 @@ impl Devices {
         mcp::cleanup(&devices);
         devices.shutdown_all();
         0
+    }
+
+    /// The app, once set up (None in the headless server and unit tests).
+    pub fn app_handle(&self) -> Option<&AppHandle> {
+        self.app.get()
     }
 
     fn emit<S: Serialize + Clone>(&self, event: &str, payload: S) {
