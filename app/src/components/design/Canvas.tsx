@@ -13,7 +13,7 @@ import {
   marqueeScope, marqueeTargets, namesOf, newId, outermost, resolveTarget, stepLabel, toPage, toScreen, touchLabel, zoomTo, visibleRect,
 } from "../../lib/design/panelRules";
 import type { Camera, DrawTool } from "../../lib/design/panelRules";
-import { Assets, assetsFor, drawOverlay, drawScene, emptyOverlay, HANDLE_SIZE, labelRect, themeColors, type OverlayModel, type Preview } from "../../lib/design/render";
+import { Assets, assetsFor, drawOverlay, emptyOverlay, SceneRenderer, HANDLE_SIZE, labelRect, themeColors, type OverlayModel, type Preview } from "../../lib/design/render";
 import { camStoreKey, tintOf, useCams, useDesign, setUi } from "../../lib/design/store";
 import type { DocEntry, PanelUi } from "../../lib/design/store";
 import { PRESETS } from "../../lib/design/types";
@@ -107,7 +107,12 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
     const camOf = () => useCams.getState().cams[P.current.camKey] ?? DEF_CAM;
     const rootEl = () => overC.closest<HTMLElement>("[data-design-panel]");
     const assets: Assets = assetsFor(P.current.cwd);
-    const offAssets = assets.onLoad(() => request.current(true));
+    // Tiles keep the scene while the camera moves; a finished load or a settled camera asks for another paint.
+    const scene = new SceneRenderer(() => request.current(true));
+    const offAssets = assets.onLoad(() => {
+      scene.invalidateAll();
+      request.current(true);
+    });
 
     const paint = () => {
       S.current.raf = 0;
@@ -118,7 +123,7 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
       const size = { w, h, dpr };
       if (S.current.scene) {
         S.current.scene = false;
-        drawScene(sctx, p.doc, p.items, cam, size, (src) => assets.get(src), { preview: S.current.preview, skip: p.editing });
+        scene.draw(sctx, p.doc, p.items, cam, size, (src) => assets.get(src), { preview: S.current.preview, skip: p.editing });
       }
       const touchAnim = drawOverlayFrame(octx, cam, size);
       overC.dataset.designCam = `${cam.x.toFixed(2)},${cam.y.toFixed(2)},${cam.zoom.toFixed(4)}`;
@@ -717,6 +722,7 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
       unsubCam();
       unsubTouch();
       offAssets();
+      scene.dispose();
       overC.removeEventListener("pointerdown", down);
       overC.removeEventListener("pointermove", move);
       overC.removeEventListener("pointerup", up);
