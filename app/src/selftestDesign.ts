@@ -322,13 +322,13 @@ export function designScenarios(k: DesignKit): Record<string, () => Promise<void
         await tool("design_apply", { label: "Dark background", ops: [{ op: "update", id: "home", fill: "#101114" }] });
         await k.waitFor("the change in the panel", () => version() > v0, 5_000);
         const before = await tool("design_read", { node: "home", depth: 0 });
-        if (!before.includes("fill=#101114")) throw new Error(before);
+        if (!before.includes("fills=#101114")) throw new Error(before);
         const undo = await k.waitFor("the Undo button", () => $("[data-design-undo]"), 3_000);
         undo.click();
         const after = await (async () => {
           for (let i = 0; i < 30; i++) {
             const t = await tool("design_read", { node: "home", depth: 0 });
-            if (t.includes("fill=#F6F7F9")) return t;
+            if (t.includes("fills=#F6F7F9")) return t;
             await k.sleep(150);
           }
           throw new Error("the fill didn't come back");

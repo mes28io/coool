@@ -117,6 +117,8 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
   const cam = useCams((s) => s.cams[camKey]);
   const [editing, setEditing] = useState<string | null>(null);
   const [pinEdit, setPinEdit] = useState<number | null>(null);
+  // The pin list folds to a small pill so it doesn't sit over the work; the floating chat already shows the count.
+  const [pinsOpen, setPinsOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<HTMLCanvasElement>(null);
   const overRef = useRef<HTMLCanvasElement>(null);
@@ -1497,10 +1499,18 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
           </div>
         </div>
       )}
-      {pins.length > 0 && (
+      {pins.length > 0 && !pinsOpen && (
+        <button type="button" onClick={() => setPinsOpen(true)} title="Show pins for your agent" className="absolute right-2 top-2 z-[5] inline-flex h-7 items-center gap-1.5 rounded-full border border-line bg-raised px-2.5 text-[11px] font-medium text-dim shadow-card hover:text-fg" data-design-pins={pins.length}>
+          <IPin size={12} /> {pins.length === 1 ? "1 pin" : `${pins.length} pins`}
+        </button>
+      )}
+      {pins.length > 0 && pinsOpen && (
         <div className="absolute right-2 top-2 z-[5] flex max-h-[40%] w-[220px] flex-col gap-0.5 overflow-auto rounded-[10px] border border-line bg-raised p-1 shadow-card" data-design-pins={pins.length}>
           <div className="flex items-center gap-1.5 px-2 pb-0.5 pt-1 text-[11px] font-medium text-dim">
-            <IPin size={12} /> Pins for your agent
+            <IPin size={12} /> <span className="flex-1">Pins for your agent</span>
+            <button type="button" title="Fold pins" aria-label="Fold pins" onClick={() => setPinsOpen(false)} className="inline-flex size-5 items-center justify-center rounded-[5px] text-faint hover:bg-press hover:text-fg">
+              <IClose size={11} />
+            </button>
           </div>
           {pins.map((p) => (
             <div key={p.n} className="group flex items-center gap-2 rounded-[7px] px-2 py-1 text-[12px] hover:bg-hover" data-design-pin={p.n}>
