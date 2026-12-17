@@ -33,6 +33,9 @@ import { AttachButton, AttachTray } from "./Attachments";
 import { View3dChips } from "./View3dChips";
 import { clearPick, useView3dPicks } from "../lib/view3d";
 import { EMPTY_PICK, withContext } from "../lib/view3dRules";
+import { useStore } from "../store";
+import { withCodeHeader } from "../lib/design/chatContext";
+import { chatPanelKey } from "../lib/browserAgent";
 import { addFiles, listenDrops, readyAttachments, useAttach, useDrafts } from "../lib/attach";
 import { clearNotes, reviewNotesOf, useReviewNotes, useReviewSend } from "../lib/reviewNotes";
 import { withReviewNotes } from "../lib/reviewRules";
@@ -254,7 +257,7 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
     // What the person picked in the 3D panel goes with this message (not with a slash command), then the chips clear.
     const pick = t.startsWith("/") ? undefined : useView3dPicks.getState().byChat[chat.id];
     const said = withReviewNotes(t, notes);
-    const out = withContext(said, pick ?? EMPTY_PICK);
+    const out = withCodeHeader(withContext(said, pick ?? EMPTY_PICK), useStore.getState().rightPanel[chatPanelKey(chat.id)]);
     // The chips clear once the message went (a refused or failed send keeps them), unless the pick changed meanwhile.
     const sentOk = () => {
       if (pick && out !== said && useView3dPicks.getState().byChat[chat.id] === pick) clearPick(chat.id);

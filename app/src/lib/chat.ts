@@ -11,10 +11,11 @@ import { isStopReason } from "./stopped";
 import { permissionWhat } from "./toolNames";
 import { nextFrame } from "./frame";
 import { splitContext } from "./view3dRules";
+import { stripPreamble } from "./design/chatContext";
 import { CONTINUE_TEXT, promptPhase, resumePhase, type LimitItem } from "./limitRules";
 
 /** A prompt for the composer's history: without the 3D panel's context line (it goes again with the next pick). */
-const promptText = (t: string) => splitContext(t).text;
+const promptText = (t: string) => splitContext(stripPreamble(t)).text;
 
 /** "always": allowed and one of the request's remember options applied (`remembered`). */
 export type PermissionAnswer = "allow" | "always" | "deny" | "answered";
