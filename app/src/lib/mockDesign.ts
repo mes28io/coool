@@ -6,7 +6,7 @@ import type { Backend } from "./backend";
 type DesignApi = Pick<
   Backend,
   | "designList" | "designOpen" | "designApply" | "designUndo" | "designRedo" | "designMeasure" | "designSync" | "designUnsync" | "designAsset"
-  | "designImportImage" | "designExport" | "designRenderDone" | "designReveal" | "onDesignChanged" | "onDesignNote" | "onDesignRender" | "onDesignOpenAsk"
+  | "designImportImage" | "designExport" | "designRenderDone" | "designReveal" | "onDesignChanged" | "onDesignNote" | "onDesignRender" | "onDesignOpenAsk" | "designFonts" | "onDesignPresence"
 >;
 
 export function mockDesign(): DesignApi {
@@ -32,5 +32,7 @@ export function mockDesign(): DesignApi {
     onDesignNote: off,
     onDesignRender: off,
     onDesignOpenAsk: off,
+    designFonts: async () => [],
+    onDesignPresence: off,
   };
 }

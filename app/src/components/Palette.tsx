@@ -9,7 +9,7 @@ import { useChats } from "../lib/chat";
 import { PROVIDER_CAPS } from "../lib/providers";
 import { useOpenWithName } from "../lib/prefs";
 import { openOnboarding } from "../lib/onboarding";
-import { IFolder, IGauge, IGear, IGrid, IMoon, IRefresh, ISpark, IPlus, ISearch, ISplitDown, ISplitRight, IStop, ISun, ITerminal } from "./icons";
+import { ICode, IDesign, IFolder, IGauge, IGear, IGrid, IMoon, IRefresh, ISpark, IPlus, ISearch, ISplitDown, ISplitRight, IStop, ISun, ITerminal } from "./icons";
 import { cx, ease, Kbd, ProviderMark, StatusDot } from "./primitives";
 import { askStop } from "./SessionView";
 import { score } from "../lib/fuzzy";
@@ -128,6 +128,8 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
     out.push(
       { id: "a:new", group: "Actions", label: "New session", icon: <IPlus size={16} />, keys: ["⌘", "T"], run: done(() => st.setSheet({ kind: "new" })) },
       { id: "a:history", group: "Actions", label: "History", hint: "Every past session, wherever it ran", icon: <IClock size={16} />, keys: ["⌘", "Y"], run: done(() => st.openHistory()) },
+      { id: "a:design", group: "Actions", label: "Design mode", hint: st.appMode === "design" ? "You are here" : "The canvas for the focused chat", icon: <IDesign size={16} />, keys: ["⌘", "⇧", "D"], run: done(() => st.setAppMode("design")) },
+      { id: "a:code", group: "Actions", label: "Code mode", hint: st.appMode === "code" ? "You are here" : "Chats, terminals and panels", icon: <ICode size={16} />, keys: ["⌘", "⇧", "D"], run: done(() => st.setAppMode("code")) },
       { id: "a:usage", group: "Actions", label: "Show usage", icon: <IGauge size={16} />, run: done(() => st.openSettings("usage")) },
       { id: "a:home", group: "Actions", label: "Home", icon: <IGrid size={16} />, run: done(() => st.activate(null)) },
       { id: "a:onboarding", group: "Actions", label: "Show onboarding again", hint: "Project folder, notifications, open at login", icon: <ISpark size={16} />, run: done(openOnboarding) },

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { align, distribute, handleAt, hitsAt, inside, marquee, nudge, resizeBox, snapMove, snapResize, touches, union } from "./geometry.ts";
+import { align, distribute, handleAt, hitsAt, inside, marquee, nudge, renderScale, resizeBox, snapMove, snapResize, touches, union } from "./geometry.ts";
 import type { Box, Guide, Handle } from "./geometry.ts";
 import type { Item } from "./doc.ts";
 
@@ -136,4 +136,17 @@ test("arrow nudges use one or ten pixels", () => {
   assert.deepEqual(nudge("ArrowRight", true), { dx: 10, dy: 0 });
   assert.deepEqual(nudge("ArrowUp", true), { dx: 0, dy: -10 });
   assert.deepEqual(nudge("ArrowDown", false), { dx: 0, dy: 1 });
+});
+
+test("render scale: max wins over the scale and the floor, and the pixel total is capped", () => {
+  assert.equal(renderScale(100, 50, 2, 4096), 2);
+  assert.equal(renderScale(100, 50, 0, 4096), 1, "a bad scale means 1");
+  assert.equal(renderScale(100, 50, NaN, 4096), 1);
+  const huge = renderScale(1e7, 1e7, 1, 4096);
+  assert.ok(Math.ceil(1e7 * huge) <= 4096, "no floor overrides the max");
+  assert.ok(huge < 0.01);
+  const wide = renderScale(40000, 100, 1, 1e9);
+  assert.ok(40000 * wide * 100 * wide <= 4096 * 4096 + 1);
+  const sq = renderScale(8000, 8000, 1, 1e9);
+  assert.ok(8000 * sq * 8000 * sq <= 4096 * 4096 + 1e-6);
 });

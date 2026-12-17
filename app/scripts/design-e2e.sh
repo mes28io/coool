@@ -1,5 +1,5 @@
 #!/bin/sh
-# The Design panel (APP_SPEC "Design panel"; self-test scenario `design`, app/src/selftestDesign.ts) in the real app
+# Design mode (APP_SPEC "Design mode" and "Design panel"; self-test scenario `design`, app/src/selftestDesign.ts) in the real app
 # with the stand-in Claude CLI of app/scripts/readme-shots: no model, no network, no account. The agent's side is
 # played by the self-test calling the chat's own `coool-device` design tools (as its CLI would); the person's side
 # by clicks in the panel.
@@ -51,7 +51,7 @@ env -i HOME="$H" USER="${USER:-demo}" LOGNAME="${LOGNAME:-demo}" TMPDIR="${TMPDI
   "$ROOT/app/$NAME" >> "$ROOT/logs/app.out" 2>&1 &
 APP=$!
 i=0
-while [ $i -lt 400 ] && ! grep -q ' END$' "$LOG" 2>/dev/null; do
+while [ $i -lt 600 ] && ! grep -q ' END$' "$LOG" 2>/dev/null; do
   if ! kill -0 $APP 2>/dev/null; then echo "the app exited early (see $ROOT/logs/app.out)"; break; fi
   sleep 1
   i=$((i + 1))
@@ -64,7 +64,9 @@ echo "--- the project after the run"
 ls -la "$W/design" "$W/design/exports" 2>/dev/null || true
 for f in "$W"/design/exports/*; do
   [ -f "$f" ] || continue
-  case "$f" in *.png) echo "$f: $(wc -c < "$f") bytes, $(file -b "$f")" ;; *) echo "--- $f"; head -c 1400 "$f"; echo ;; esac
+  case "$f" in *.png|*.jpg|*.pdf) echo "$f: $(wc -c < "$f") bytes, $(file -b "$f")" ;; *) echo "--- $f"; head -c 1400 "$f"; echo ;; esac
+  # A PDF that macOS can draw is a real one: its page as a PNG next to the screenshots.
+  case "$f" in *.pdf) sips -s format png "$f" --out "$ROOT/shots/export-pdf-page.png" >/dev/null 2>&1 && echo "PDF page drawn: $(sips -g pixelWidth -g pixelHeight "$ROOT/shots/export-pdf-page.png" | tail -2 | tr -s ' \n' ' ')" || echo "FAIL the PDF didn't draw" ;; esac
 done
 echo "--- git diff stat of the design file (it diffs as text)"
 (cd "$W" && git add -N design 2>/dev/null; git diff --stat -- design | tail -3) || true

@@ -13,7 +13,7 @@ const doc: Doc = {
   pages: [{ id: "page-1", name: "Page 1", children: ["home", "loose", "grp"] }],
   styles: {},
   nodes: {
-    home: { type: "frame", name: "Home", parent: "page-1", x: 0, y: 0, w: 400, h: 800, fill: "#FFFFFF", children: ["card", "title"] },
+    home: { type: "frame", name: "Home", parent: "page-1", x: 0, y: 0, w: 400, h: 800, fills: ["#FFFFFF"], children: ["card", "title"] },
     card: { type: "frame", name: "Card", parent: "home", x: 20, y: 100, w: 300, h: 200, children: ["badge", "grp2"] },
     badge: { type: "rect", name: "Badge", parent: "card", x: 10, y: 10, w: 40, h: 20 },
     grp2: { type: "group", name: "Group", parent: "card", x: 100, y: 100, w: 50, h: 50, children: ["dot"] },
@@ -205,4 +205,49 @@ test("new ids are valid and unused", () => {
   const b = newId(doc, "rect", taken, () => 0.1);
   assert.match(a, /^rect-[0-9a-z]{5}$/);
   assert.notEqual(a, b);
+});
+
+test("paste keeps all node state: boolean op, rotation, variants, props, bind, modes, links", () => {
+  const link = { trigger: "click", to: "b", transition: "dissolve", duration: 200 };
+  const d: Doc = {
+    ...doc,
+    nodes: {
+      ...doc.nodes,
+      a: { type: "frame", name: "A", parent: "page-1", x: 0, y: 900, w: 100, h: 100, rotation: 30, modes: { theme: "dark" }, links: [link as any, { ...link, to: "elsewhere" } as any], exports: [{ format: "png", scale: 2 }], children: ["bo", "t"] },
+      b: { type: "frame", name: "B", parent: "page-1", x: 200, y: 900, w: 100, h: 100, links: [{ ...link, to: "a" } as any] },
+      bo: { type: "boolean", parent: "a", x: 0, y: 0, w: 50, h: 50, boolOp: "subtract", winding: "evenodd", rotation: 45, children: [] },
+      t: { type: "text", parent: "a", x: 0, y: 60, w: 40, h: 20, text: "x", bind: { text: "label" }, variant: { size: "L" }, props: { label: "Go" } },
+    },
+  };
+  const { ops, ids } = pasteOps(d, copyNodes(d, ["a", "b"]), "page-1", true, 16, (() => { let i = 0; return () => (i += 0.13) % 1; })());
+  const a = ops[0] as Record<string, any>;
+  assert.equal(a.rotation, 30);
+  assert.deepEqual(a.modes, { theme: "dark" });
+  assert.deepEqual(a.exports, [{ format: "png", scale: 2 }]);
+  assert.equal(a.links[0].to, ids[1], "a link to a copied frame points at its copy");
+  assert.equal(a.links[1].to, "elsewhere", "other targets stay");
+  assert.equal((ops[1] as any).links[0].to, ids[0]);
+  assert.equal(d.nodes.a.links![0].to, "b", "the original is untouched");
+  const [bo, t] = a.children;
+  assert.deepEqual([bo.type, bo.boolOp, bo.winding, bo.rotation], ["boolean", "subtract", "evenodd", 45]);
+  assert.deepEqual([t.bind, t.variant, t.props], [{ text: "label" }, { size: "L" }, { label: "Go" }]);
+  assert.notEqual(a.modes, d.nodes.a.modes, "deep copy");
+});
+
+test("a pasted instance keeps its own fields and overrides", () => {
+  const d: Doc = {
+    ...doc,
+    nodes: {
+      ...doc.nodes,
+      comp: { type: "component", name: "Btn", parent: "page-1", x: 0, y: 700, w: 80, h: 30, children: ["cl"] },
+      cl: { type: "text", parent: "comp", x: 0, y: 0, w: 40, h: 20, text: "Go" },
+      inst: { type: "instance", name: "Btn", parent: "home", x: 10, y: 10, w: 80, h: 30, component: "comp", rotation: 15, props: { label: "Stop" }, modes: { theme: "dark" }, children: ["inst.cl"] },
+      "inst.cl": { type: "text", parent: "inst", x: 0, y: 0, w: 40, h: 20, text: "Stop", master: "cl", overrides: ["text"] },
+    },
+  };
+  const a = pasteOps(d, copyNodes(d, ["inst"]), "home", true, 16, () => 0.1).ops[0] as Record<string, any>;
+  assert.equal(a.rotation, 15);
+  assert.deepEqual(a.props, { label: "Stop" });
+  assert.deepEqual(a.modes, { theme: "dark" });
+  assert.deepEqual(a.overrides, { cl: { text: "Stop" } });
 });

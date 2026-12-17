@@ -4,7 +4,7 @@
 
 import { ancestors, childrenOf, isFramelike, subtree, within } from "./doc.ts";
 import type { Box } from "./geometry.ts";
-import type { Doc, DNode, Kind, Op } from "./types.ts";
+import type { Doc, DNode, Kind, Link, Op } from "./types.ts";
 
 // ---------- camera ----------
 
@@ -220,6 +220,10 @@ export const TOOL_NOUN: Record<Kind | "image", string> = {
   image: "Image",
   component: "Component",
   instance: "Instance",
+  vector: "Vector",
+  boolean: "Boolean",
+  slice: "Slice",
+  variants: "Variants",
 };
 
 const round = (n: number) => Math.round(n * 100) / 100;
@@ -280,10 +284,25 @@ export function copyNodes(doc: Doc, ids: string[]): Clip {
 const SPEC_KEYS = [
   "name", "x", "y", "w", "h", "visible", "locked", "opacity", "fill", "stroke", "radius", "shadow", "clip", "constraints", "sizing", "absolute",
   "layout", "text", "font", "textStyle", "textSize", "src", "fit", "flip", "preset",
+  // v2 fields (a duplicated vector keeps its paths, a copied shape its paints and effects)
+  "fills", "strokes", "effects", "effectStyle", "blend", "smoothing", "paths", "winding", "grids", "gridStyle", "exports", "runs", "list", "minW", "maxW", "minH", "maxH",
+  // v3 fields: a turned node stays turned, a boolean keeps its operation, variants/props/bindings/modes/links/exports ride along
+  "rotation", "boolOp", "variant", "props", "bind", "modes", "links", "exports",
 ] as const;
 
+/** An instance's own fields (never overrides, never taken from its component): they copy with it. */
+const INSTANCE_OWN = ["rotation", "constraints", "absolute", "sizing", "minW", "maxW", "minH", "maxH", "props", "modes", "links", "exports"] as const;
+
+const clone = <T,>(v: T): T => (v === undefined ? v : (JSON.parse(JSON.stringify(v)) as T));
+
+/** Prototype links, with a target that is one of the copied frames pointed at its copy; other targets stay. */
+function remapLinks(links: unknown, idMap?: Map<string, string>): unknown {
+  if (!Array.isArray(links) || !idMap) return clone(links);
+  return links.map((l) => (l && typeof l === "object" && typeof (l as Link).to === "string" && idMap.has((l as Link).to) ? { ...clone(l), to: idMap.get((l as Link).to) } : clone(l)));
+}
+
 /** One node (and its subtree) as a `create` spec (no ids: Rust generates them), or an `instance` op for an instance. */
-export function specOf(nodes: Record<string, DNode>, id: string, parent: string, over?: { id?: string; x?: number; y?: number }): Op | null {
+export function specOf(nodes: Record<string, DNode>, id: string, parent: string, over?: { id?: string; x?: number; y?: number }, idMap?: Map<string, string>): Op | null {
   const n = nodes[id];
   if (!n || n.master) return null;
   if (n.type === "instance" && n.component) {
@@ -306,6 +325,11 @@ export function specOf(nodes: Record<string, DNode>, id: string, parent: string,
     walk(id);
     if (Object.keys(ov).length) op.overrides = ov;
     for (const k of ["w", "h", "opacity", "visible", "locked"] as const) if (n.overrides?.includes(k)) op[k] = n[k];
+    for (const k of INSTANCE_OWN) {
+      const v = n[k];
+      if (v !== undefined) op[k] = k === "links" ? remapLinks(v, idMap) : clone(v);
+    }
+    if (op.overrides) op.overrides = clone(op.overrides);
     return op;
   }
   if (n.type === "component") {
@@ -318,11 +342,11 @@ export function specOf(nodes: Record<string, DNode>, id: string, parent: string,
   if (over?.id) op.id = over.id;
   for (const k of SPEC_KEYS) {
     const v = n[k as keyof DNode];
-    if (v !== undefined) op[k] = v;
+    if (v !== undefined) op[k] = k === "links" ? remapLinks(v, idMap) : clone(v);
   }
   if (over?.x !== undefined) op.x = over.x;
   if (over?.y !== undefined) op.y = over.y;
-  const kids = (n.children ?? []).map((c) => specOf(nodes, c, id)).filter((s): s is Op => !!s);
+  const kids = (n.children ?? []).map((c) => specOf(nodes, c, id, undefined, idMap)).filter((s): s is Op => !!s);
   if (kids.length) {
     // Children are nested specs (no `parent`: the parent just made).
     op.children = kids.map((k) => {
@@ -349,11 +373,17 @@ export function pasteOps(doc: Doc, clip: Clip, parent: string, over: boolean, of
   const ops: Op[] = [];
   const ids: string[] = [];
   const taken = new Set<string>();
+  // Every copy's id first, so links between copied frames can point at the copies.
+  const idMap = new Map<string, string>();
   for (const r of clip.roots) {
     const n = clip.nodes[r];
-    if (!n) continue;
-    const id = newId(doc, n.type === "component" ? "instance" : n.type, taken, rand);
-    const op = specOf(clip.nodes, r, parent, { id, x: n.x + (over ? offset : 0), y: n.y + (over ? offset : 0) });
+    if (n) idMap.set(r, newId(doc, n.type === "component" ? "instance" : n.type, taken, rand));
+  }
+  for (const r of clip.roots) {
+    const n = clip.nodes[r];
+    const id = idMap.get(r);
+    if (!n || !id) continue;
+    const op = specOf(clip.nodes, r, parent, { id, x: n.x + (over ? offset : 0), y: n.y + (over ? offset : 0) }, idMap);
     if (!op) continue;
     ops.push(op);
     ids.push(id);

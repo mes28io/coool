@@ -53,6 +53,10 @@
   --presence-0: var(--status-running);
   --presence-1: #5e5ce6;
   --presence-2: #2a9fbc;
+  --design-agent-claude: #F0884F;
+  --design-agent-codex: #2BB5A0;
+  --design-agent-opencode: #9B7BF5;
+  --design-select: #3B82F6;
   --shadow-card: none;
   --shadow-pop: 0 24px 64px -12px rgb(0 0 0 / 0.6), 0 0 0 1px rgb(255 255 255 / 0.04);
   --backdrop: rgb(0 0 0 / 0.5);
@@ -108,6 +112,10 @@
   --presence-0: var(--status-running);
   --presence-1: #5856d6;
   --presence-2: #2a9fbc;
+  --design-agent-claude: #E0703A;
+  --design-agent-codex: #149E8A;
+  --design-agent-opencode: #7C5CE6;
+  --design-select: #2563EB;
   --shadow-card: 0 1px 2px rgb(0 0 0 / 0.04);
   --shadow-pop: 0 24px 60px -16px rgb(0 0 0 / 0.22), 0 2px 8px rgb(0 0 0 / 0.06);
   --backdrop: rgb(255 255 255 / 0.55);

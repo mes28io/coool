@@ -25,6 +25,8 @@ test("each global combo runs the right row", () => {
     [ev("!", { shiftKey: true }), null],
     [ev("k", { metaKey: false, ctrlKey: true }), "palette"],
     [ev("k", { metaKey: false }), null],
+    [ev("D", { shiftKey: true }), "design-mode"],
+    [ev("d"), null],
     [ev("Enter"), null],
   ];
   for (const [e, id] of cases) assert.equal(matchShortcut(e)?.id ?? null, id, `${e.shiftKey ? "⇧" : ""}${e.key}`);

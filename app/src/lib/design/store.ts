@@ -12,7 +12,8 @@ import type { Camera } from "./panelRules.ts";
 import { assetsFor, measureTexts, renderNodePng } from "./render.ts";
 import type { DesignChanged, Doc, Op, Pin } from "./types.ts";
 
-export type Tool = "move" | "frame" | "rect" | "ellipse" | "line" | "text" | "image" | "pin";
+/** The tools with a canvas implementation, then the ones whose helpers are still to land (the id is set, the canvas treats them as Move). */
+export type Tool = "move" | "frame" | "rect" | "ellipse" | "line" | "text" | "image" | "pin" | "pen" | "pencil" | "scale" | "slice" | "comment" | "hand";
 
 export interface DocEntry {
   /** The real path (the key of `docs`). */
@@ -53,6 +54,8 @@ export interface Touch {
   ids: string[];
   author: string;
   provider: string | null;
+  /** The chat whose agent made the step. */
+  chat?: number | null;
   label: string;
   at: number;
 }
@@ -160,7 +163,7 @@ function onChanged(e: DesignChanged) {
   if (e.author?.kind === "agent" && e.kind !== "measure") {
     const ids = (e.touched ?? []).filter((id) => !!doc.nodes[id]);
     const now = Date.now();
-    patch.touches = { ...s.touches, [e.path]: [...(s.touches[e.path] ?? []).filter((t) => now - t.at < 2000), { ids, author: e.author.name, provider: e.author.provider ?? null, label: e.label ?? "", at: now }] };
+    patch.touches = { ...s.touches, [e.path]: [...(s.touches[e.path] ?? []).filter((t) => now - t.at < 2000), { ids, author: e.author.name, provider: e.author.provider ?? null, chat: typeof e.author.chat === "number" ? e.author.chat : null, label: e.label ?? "", at: now }] };
     if (typeof e.author.chat === "number") patch.unseen = { ...s.unseen, [e.author.chat]: true };
   }
   useDesign.setState(patch);
@@ -180,7 +183,7 @@ export function wireDesign() {
     try {
       const e = findDoc(a.cwd, a.rel) ?? (await loadDoc(a.cwd, a.rel));
       const assets = assetsFor(a.cwd);
-      const png = await renderNodePng(e.doc, a.node, a.scale, a.max, (src) => assets.load(src));
+      const png = await renderNodePng(e.doc, a.node, a.scale, a.max, (src) => assets.load(src), a.format === "jpeg" ? "jpeg" : "png");
       await b.designRenderDone(a.req, png, null);
     } catch (err) {
       await b.designRenderDone(a.req, null, msg(err)).catch(() => {});

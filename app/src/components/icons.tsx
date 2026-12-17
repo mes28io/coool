@@ -427,3 +427,40 @@ export const IDistV = mk(<path d="M1.75 2.25h12.5M1.75 13.75h12.5M4.5 6.75h7v2.5
 export const ILayers = mk(<path d="M8 2l6 3.25-6 3.25-6-3.25zM2 8.25l6 3.25 6-3.25M2 11.25L8 14.5l6-3.25" />);
 /** Sliders: the inspector's toggle. */
 export const ISliders = mk(<path d="M2.25 4.5h6.5M11.75 4.5h2M2.25 11.5h2M7.25 11.5h6.5M10.25 2.75v3.5M5.75 9.75v3.5" />);
+
+// ---- Design mode (APP_SPEC "Design mode"): the mode switch and the tools whose canvas work comes later ----
+/** Code (the mode switch): angle brackets around a slash. */
+export const ICode = mk(<path d="M5.25 4.5L1.75 8l3.5 3.5M10.75 4.5L14.25 8l-3.5 3.5M9.25 2.75l-2.5 10.5" />);
+/** Pen (vector paths): a nib with its point and slit. */
+export const IPen = mk(
+  <>
+    <path d="M8 14.25L3.25 6 8 1.75 12.75 6z" />
+    <path d="M8 14.25V9" />
+    <circle cx="8" cy="7.25" r="1" />
+  </>,
+);
+/** Scale (resizing scales what is inside): a square with an arrow growing out of its corner. */
+export const IScale = mk(
+  <>
+    <rect x="2.25" y="6.75" width="7" height="7" rx="1.25" />
+    <path d="M9.25 6.75l4.5-4.5M10 2.25h3.75V6" />
+  </>,
+);
+/** Slice (an export region): a box cut by a diagonal. */
+export const ISlice = mk(
+  <>
+    <rect x="2.25" y="3.25" width="11.5" height="9.5" rx="1.5" />
+    <path d="M1.5 13.5l13-11" />
+  </>,
+);
+/** Comment: a round bubble with a tail at the lower left. */
+export const IComment = mk(<path d="M2.25 13.75l.85-2.9A5.9 5.9 0 118 13.9a5.9 5.9 0 01-2.9-.75z" />);
+/** Hand (pan): four fingers and a thumb. */
+export const IHand = mk(<path d="M5.5 8.25V3.5a1 1 0 012 0V7M7.5 7V2.75a1 1 0 012 0V7M9.5 7V3.5a1 1 0 012 0v6c0 3-1.5 4.75-4 4.75-2 0-3-1-4.25-3L2.5 9.25a1 1 0 011.6-1.1L5.5 9.75" />);
+/** Present: a screen with a play triangle. */
+export const IPresent = mk(
+  <>
+    <rect x="1.75" y="2.75" width="12.5" height="8.5" rx="1.5" />
+    <path d="M7 5.25v3.5l3-1.75zM5.5 14h5" />
+  </>,
+);

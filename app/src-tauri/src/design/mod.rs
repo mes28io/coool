@@ -6,6 +6,7 @@
 //! Paths: a document lives in the project's `design/` folder; names and paths given by the panel or an agent are
 //! resolved there and refused when they would leave it (`..`, absolute paths, symlinks out of the project).
 
+pub mod fonts;
 pub mod tools;
 
 use coool_core::design::{self, Change, Doc, model::SUFFIX, ops};
@@ -415,7 +416,7 @@ fn read_doc(root: &Path, rel: &str) -> Result<Option<(Doc, Stamp, [u8; 32])>, St
 }
 
 impl Designs {
-    fn emit(app: Option<&AppHandle>, event: &str, payload: Value) {
+    pub(crate) fn emit(app: Option<&AppHandle>, event: &str, payload: Value) {
         if let Some(a) = app {
             let _ = a.emit_to("main", event, payload);
         }
@@ -535,7 +536,7 @@ impl Designs {
         let root = project_root(cwd)?;
         let s = self.state(app, &root, rel, create)?;
         let mut st = s.lock().unwrap();
-        let applied = ops::apply(&st.doc, ops_, page)?;
+        let applied = ops::apply_by(&st.doc, ops_, page, &author.name)?;
         let path = root.join(rel);
         if applied.after.is_empty() {
             return Ok(Stepped { version: st.version, applied, notes: vec!["Nothing changed (the document already looked like that).".into()], rel: rel.to_string() });
@@ -667,11 +668,17 @@ impl Designs {
 
     /// A PNG (base64) of `node` drawn by the panel's renderer (the same one the person sees).
     pub fn render(&self, app: Option<&AppHandle>, cwd: &str, rel: &str, node: &str, scale: f64, max: f64) -> Result<String, String> {
+        self.render_as(app, cwd, rel, node, scale, max, "png")
+    }
+
+    /// `render` as `format` (png or jpeg), base64.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_as(&self, app: Option<&AppHandle>, cwd: &str, rel: &str, node: &str, scale: f64, max: f64, format: &str) -> Result<String, String> {
         let app = app.ok_or("rendering needs the coool app's window")?;
         let req = self.next.fetch_add(1, Ordering::SeqCst) + 1;
         let (tx, rx) = mpsc::channel();
         self.renders.lock().unwrap().insert(req, tx);
-        let _ = app.emit_to("main", "design-render", json!({ "req": req, "cwd": cwd, "rel": rel, "node": node, "scale": scale, "max": max }));
+        let _ = app.emit_to("main", "design-render", json!({ "req": req, "cwd": cwd, "rel": rel, "node": node, "scale": scale, "max": max, "format": format }));
         let r = rx.recv_timeout(Duration::from_secs(20));
         self.renders.lock().unwrap().remove(&req);
         match r {
@@ -700,12 +707,86 @@ fn file_stem(doc: &Doc, node: &str) -> String {
 }
 
 /// Writes `node` as `format` into `out` (project-relative folder, default `design/exports`). `png`: the renderer's
-/// base64 picture for the png format. Answers the files written (project-relative).
-pub fn export(root: &Path, rel: &str, doc: &Doc, node: &str, format: &str, out: Option<&str>, png: Option<&str>) -> Result<Vec<String>, String> {
+/// base64 picture for the png (PNG), jpg and pdf (JPEG) formats. Answers the files written (project-relative).
+/// The project-relative files an export of `node` as `format` into `out` would write, without writing anything.
+pub fn export_names(doc: &Doc, node: &str, format: &str, out: Option<&str>) -> Result<Vec<String>, String> {
+    if !doc.nodes.contains_key(node) {
+        return Err(format!("no node [{node}]"));
+    }
+    let folder = export_folder(out);
+    let stem = file_stem(doc, node);
+    let names = match format {
+        "svg" | "png" | "jpg" | "pdf" => vec![format!("{stem}.{format}")],
+        "react" => {
+            let (name, _, _) = design::code::react(doc, node)?;
+            vec![format!("{name}.tsx"), format!("{name}.css")]
+        }
+        "swiftui" => vec![format!("{}.swift", design::code::swiftui(doc, node)?.0)],
+        f => return Err(format!("format is png, jpg, pdf, svg, react or swiftui, not {f:?}")),
+    };
+    Ok(names.into_iter().map(|n| format!("{folder}/{n}")).collect())
+}
+
+fn export_folder(out: Option<&str>) -> String {
+    out.unwrap_or("design/exports").trim().trim_start_matches("./").trim_end_matches('/').to_string()
+}
+
+/// Where coool lists the files its design exports wrote (project-relative), so it can tell them from the person's.
+const EXPORTS_MANIFEST: &str = "design/.exports.json";
+
+fn export_manifest(root: &Path) -> Vec<String> {
+    let Ok(dir) = open_dir(root, "design", false) else { return vec![] };
+    let Ok(Some(mut f)) = open_in(&dir, ".exports.json") else { return vec![] };
+    let mut s = String::new();
+    let _ = std::io::Read::read_to_string(&mut f, &mut s);
+    serde_json::from_str(&s).unwrap_or_default()
+}
+
+/// The files among `names` that exist and weren't written by a design export (design/exports is design's own).
+pub fn export_conflicts(root: &Path, names: &[String]) -> Vec<String> {
+    let made = export_manifest(root);
+    names
+        .iter()
+        .filter(|rel| !rel.starts_with("design/exports/") && !made.contains(rel))
+        .filter(|rel| {
+            let (d, name) = split_rel(rel);
+            open_dir(root, d, false).ok().is_some_and(|dir| !matches!(open_in(&dir, name), Ok(None)))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Writes `node` as `format` (see `export_names`). A file there that a design export didn't make is only replaced
+/// with `overwrite`.
+#[allow(clippy::too_many_arguments)]
+pub fn export_to(root: &Path, rel: &str, doc: &Doc, node: &str, format: &str, out: Option<&str>, png: Option<&str>, overwrite: bool) -> Result<Vec<String>, String> {
+    if !overwrite {
+        let names = export_names(doc, node, format, out)?;
+        let taken = export_conflicts(root, &names);
+        if !taken.is_empty() {
+            return Err(format!("{} already exists and wasn't made by a design export; export somewhere else (default design/exports), or pass overwrite: true to replace it", taken.join(" and ")));
+        }
+    }
+    let written = export(root, rel, doc, node, format, out, png)?;
+    let mut made = export_manifest(root);
+    let before = made.len();
+    for w in &written {
+        if !w.starts_with("design/exports/") && !made.contains(w) {
+            made.push(w.clone());
+        }
+    }
+    if made.len() > before {
+        let text = serde_json::to_string_pretty(&made).unwrap_or_default() + "\n";
+        write_in(root, EXPORTS_MANIFEST, text.as_bytes(), Expect::Any)?;
+    }
+    Ok(written)
+}
+
+fn export(root: &Path, rel: &str, doc: &Doc, node: &str, format: &str, out: Option<&str>, png: Option<&str>) -> Result<Vec<String>, String> {
     if !doc.nodes.contains_key(node) {
         return Err(format!("no node [{node}] in {rel}"));
     }
-    let folder = out.unwrap_or("design/exports").trim().trim_start_matches("./").trim_end_matches('/').to_string();
+    let folder = export_folder(out);
     export_folder_ok(&folder)?;
     let stem = file_stem(doc, node);
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
@@ -733,7 +814,22 @@ pub fn export(root: &Path, rel: &str, doc: &Doc, node: &str, format: &str, out: 
             }
             files.push((format!("{stem}.png"), b));
         }
-        f => return Err(format!("format is png, svg, react or swiftui, not {f:?}")),
+        "jpg" | "pdf" => {
+            use base64::Engine;
+            let b = base64::engine::general_purpose::STANDARD.decode(png.ok_or("no picture to write")?.trim()).map_err(|e| format!("bad JPEG data: {e}"))?;
+            let (pw, ph) = jpeg_size(&b).ok_or("bad JPEG data")?;
+            if format == "jpg" {
+                files.push((format!("{stem}.jpg"), b));
+            } else {
+                // The page is the layer's size in points (its turned box when turned), the picture filling it.
+                let n = &doc.nodes[node];
+                let (x0, _, x1, _) = design::model::turned_box(n.x, n.y, n.w, n.h, n.rotation);
+                let w = (x1 - x0).max(1.0);
+                let h = w * ph as f64 / pw as f64;
+                files.push((format!("{stem}.pdf"), pdf_of_jpeg(&b, pw, ph, w, h)));
+            }
+        }
+        f => return Err(format!("format is png, jpg, pdf, svg, react or swiftui, not {f:?}")),
     }
     // Every file checked before any is written (a React export is two files: both or neither).
     let dir = open_dir(root, &folder, true)?;
@@ -750,6 +846,64 @@ pub fn export(root: &Path, rel: &str, doc: &Doc, node: &str, format: &str, out: 
         written.push(rel);
     }
     Ok(written)
+}
+
+/// A baseline or progressive JPEG's pixel size, from its frame header.
+pub(crate) fn jpeg_size(b: &[u8]) -> Option<(u32, u32)> {
+    if !b.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+    let mut i = 2;
+    while i + 9 < b.len() {
+        if b[i] != 0xFF {
+            return None;
+        }
+        let m = b[i + 1];
+        if m == 0xFF {
+            i += 1;
+            continue;
+        }
+        let len = u16::from_be_bytes([b[i + 2], b[i + 3]]) as usize;
+        // SOF0..SOF15 except DHT (C4), JPG (C8) and DAC (CC).
+        if (0xC0..=0xCF).contains(&m) && !matches!(m, 0xC4 | 0xC8 | 0xCC) {
+            let h = u16::from_be_bytes([b[i + 5], b[i + 6]]) as u32;
+            let w = u16::from_be_bytes([b[i + 7], b[i + 8]]) as u32;
+            return (w > 0 && h > 0).then_some((w, h));
+        }
+        i += 2 + len;
+    }
+    None
+}
+
+/// A one-page PDF (`w` × `h` points) whose page is the JPEG `jpg` (`pw` × `ph` pixels, RGB), stretched to fill it.
+pub(crate) fn pdf_of_jpeg(jpg: &[u8], pw: u32, ph: u32, w: f64, h: f64) -> Vec<u8> {
+    let f = |v: f64| format!("{:.3}", v).trim_end_matches('0').trim_end_matches('.').to_string();
+    let content = format!("q {} 0 0 {} 0 0 cm /Im0 Do Q\n", f(w), f(h));
+    let mut out: Vec<u8> = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
+    let mut offs = Vec::new();
+    let mut obj = |out: &mut Vec<u8>, head: String, stream: Option<&[u8]>| {
+        offs.push(out.len());
+        out.extend_from_slice(head.as_bytes());
+        if let Some(st) = stream {
+            out.extend_from_slice(b"stream\n");
+            out.extend_from_slice(st);
+            out.extend_from_slice(b"\nendstream\n");
+        }
+        out.extend_from_slice(b"endobj\n");
+    };
+    obj(&mut out, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\n".into(), None);
+    obj(&mut out, "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\n".into(), None);
+    obj(&mut out, format!("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>\n", f(w), f(h)), None);
+    obj(&mut out, format!("4 0 obj\n<< /Type /XObject /Subtype /Image /Width {pw} /Height {ph} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\n", jpg.len()), Some(jpg));
+    obj(&mut out, format!("5 0 obj\n<< /Length {} >>\n", content.len()), Some(content.as_bytes()));
+    let xref = out.len();
+    let mut tail = format!("xref\n0 {}\n0000000000 65535 f \n", offs.len() + 1);
+    for o in &offs {
+        tail.push_str(&format!("{o:010} 00000 n \n"));
+    }
+    tail.push_str(&format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offs.len() + 1));
+    out.extend_from_slice(tail.as_bytes());
+    out
 }
 
 /// Repository and tool metadata folders an export never writes into (any letter case: macOS folders ignore it).
@@ -880,11 +1034,17 @@ pub fn design_open(devices: State<'_, Arc<Devices>>, cwd: String, rel: Option<St
     devices.design.open(app_of(&devices), &cwd, rel.as_deref(), create.unwrap_or(false))
 }
 
+/// Off the main thread: a big boolean or flatten may take a moment, and the window keeps drawing meanwhile.
 #[tauri::command]
-pub fn design_apply(devices: State<'_, Arc<Devices>>, cwd: String, rel: String, ops: Vec<Value>, label: String) -> Result<Value, String> {
+pub async fn design_apply(devices: State<'_, Arc<Devices>>, cwd: String, rel: String, ops: Vec<Value>, label: String) -> Result<Value, String> {
     let rel = rel_of(&rel)?;
-    let s = devices.design.apply(app_of(&devices), &cwd, &rel, &ops, &label, &Author::person(), None, false)?;
-    Ok(json!({ "version": s.version }))
+    let d = devices.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let s = d.design.apply(app_of(&d), &cwd, &rel, &ops, &label, &Author::person(), None, false)?;
+        Ok(json!({ "version": s.version }))
+    })
+    .await
+    .map_err(|e| format!("the change didn't finish: {e}"))?
 }
 
 #[tauri::command]
@@ -931,7 +1091,7 @@ pub fn design_export(devices: State<'_, Arc<Devices>>, cwd: String, rel: String,
     let rel = rel_of(&rel)?;
     let root = project_root(&cwd)?;
     let (doc, _) = devices.design.read(app_of(&devices), &cwd, &rel)?;
-    export(&root, &rel, &doc, &node, &format, None, png.as_deref())
+    export_to(&root, &rel, &doc, &node, &format, None, png.as_deref(), false)
 }
 
 #[tauri::command]
@@ -942,6 +1102,12 @@ pub fn design_render_done(devices: State<'_, Arc<Devices>>, req: u64, png: Optio
         _ => Err("the renderer drew nothing".into()),
     };
     devices.design.render_done(req, r);
+}
+
+/// The system's font families (the text inspector's list).
+#[tauri::command]
+pub fn design_fonts(app: AppHandle) -> Result<Vec<fonts::Family>, String> {
+    fonts::fonts(Some(&app))
 }
 
 #[tauri::command]

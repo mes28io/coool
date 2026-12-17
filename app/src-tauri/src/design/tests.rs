@@ -54,14 +54,14 @@ fn steps_write_the_file_and_undo_redo_whoever_made_them() {
     // The person's ⌘Z undoes the last step, then the agent's.
     let (_, l) = d.undo(None, cwd, "design/main.coool-design.json", false).unwrap().unwrap();
     assert_eq!(l, "Fill");
-    assert_eq!(d.read(None, cwd, "design/main.coool-design.json").unwrap().0.nodes["home"].fill.as_deref(), Some("#FFFFFF"));
+    assert_eq!(d.read(None, cwd, "design/main.coool-design.json").unwrap().0.nodes["home"].fill_color(), Some("#FFFFFF"));
     d.undo(None, cwd, "design/main.coool-design.json", false).unwrap();
     assert!(d.read(None, cwd, "design/main.coool-design.json").unwrap().0.nodes.is_empty());
     assert!(Doc::parse(&std::fs::read_to_string(&path).unwrap()).unwrap().nodes.is_empty(), "the file follows");
     assert!(d.undo(None, cwd, "design/main.coool-design.json", false).unwrap().is_none());
     d.undo(None, cwd, "design/main.coool-design.json", true).unwrap();
     d.undo(None, cwd, "design/main.coool-design.json", true).unwrap();
-    assert_eq!(d.read(None, cwd, "design/main.coool-design.json").unwrap().0.nodes["home"].fill.as_deref(), Some("#000000"));
+    assert_eq!(d.read(None, cwd, "design/main.coool-design.json").unwrap().0.nodes["home"].fill_color(), Some("#000000"));
     // A failing batch changes nothing, also on disk.
     let before = std::fs::read_to_string(&path).unwrap();
     assert!(d.apply(None, cwd, "design/main.coool-design.json", &[json!({ "op": "create", "type": "rect" }), json!({ "op": "delete", "id": "nope" })], "x", &agent(), None, false).is_err());
@@ -102,8 +102,8 @@ fn the_last_write_wins_and_both_sides_hear_it() {
     d.apply(None, cwd, rel, &[json!({ "op": "update", "id": "card", "fill": "#FF0000" })], "Fill", &Author::person(), None, false).unwrap();
     let s = d.apply(None, cwd, rel, &[json!({ "op": "update", "id": "card", "fill": "#00FF00" })], "Fill", &agent(), None, false).unwrap();
     assert_eq!(s.notes.len(), 1, "{:?}", s.notes);
-    assert!(s.notes[0].starts_with("You changed fill on “Card”") && s.notes[0].contains("your value replaced theirs"), "{}", s.notes[0]);
-    assert_eq!(d.read(None, cwd, rel).unwrap().0.nodes["card"].fill.as_deref(), Some("#00FF00"));
+    assert!(s.notes[0].starts_with("You changed fills on “Card”") && s.notes[0].contains("your value replaced theirs"), "{}", s.notes[0]);
+    assert_eq!(d.read(None, cwd, rel).unwrap().0.nodes["card"].fill_color(), Some("#00FF00"));
     // The same author again: no note.
     let s = d.apply(None, cwd, rel, &[json!({ "op": "update", "id": "card", "fill": "#0000FF" })], "Fill", &agent(), None, false).unwrap();
     assert!(s.notes.is_empty());
@@ -188,6 +188,18 @@ fn the_tools_through_coool_device() {
     assert!(call("design_render", json!({})).unwrap_err().contains("window"));
     assert!(call("design_apply", json!({ "file": "../../etc/x", "ops": [{ "op": "create", "type": "rect" }] })).is_err());
     assert!(call("design_apply", json!({ "ops": [{ "op": "update", "id": "nope", "fill": "#000" }] })).unwrap_err().contains("Nothing was changed"));
+    // Comments: the agent's reply is signed with its name; design_comments reads the thread.
+    call("design_apply", json!({ "ops": [{ "op": "comment", "node": "b1", "x": 4, "y": 4, "text": "Bigger?" }] })).unwrap();
+    call("design_apply", json!({ "ops": [{ "op": "comment", "reply": "c1", "text": "Made it 52 tall" }] })).unwrap();
+    let cm = call("design_comments", json!({})).unwrap();
+    assert!(cm.contains("1 comment thread") && cm.contains("#c1 on [b1]") && cm.contains("Claude (just now): Made it 52 tall"), "{cm}");
+    call("design_apply", json!({ "ops": [{ "op": "comment", "id": "c1", "resolve": true }] })).unwrap();
+    assert!(call("design_comments", json!({})).unwrap().contains("0 comment threads (1 resolved hidden"));
+    // Pointing changes nothing and checks the node.
+    let p = call("design_point", json!({ "node": "b1", "say": "this one" })).unwrap();
+    assert!(p.contains("points at [b1]") && p.contains("\"this one\""), "{p}");
+    assert!(call("design_point", json!({ "node": "ghost" })).is_err());
+    assert!(call("design_point", json!({})).is_err());
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -238,7 +250,7 @@ fn same_length_outside_edits_reload_and_a_racing_save_is_refused() {
     d.apply(None, cwd, rel, &[json!({ "op": "create", "type": "rect", "id": "r", "fill": "#111111" })], "Add", &agent(), None, true).unwrap();
     let text = std::fs::read_to_string(root.join(rel)).unwrap();
     std::fs::write(root.join(rel), text.replace("#111111", "#222222")).unwrap();
-    assert_eq!(d.read(None, cwd, rel).unwrap().0.nodes["r"].fill.as_deref(), Some("#222222"), "a same-length rewrite is seen");
+    assert_eq!(d.read(None, cwd, rel).unwrap().0.nodes["r"].fill_color(), Some("#222222"), "a same-length rewrite is seen");
     // Touching the file without changing it keeps the history.
     d.apply(None, cwd, rel, &[json!({ "op": "update", "id": "r", "x": 5 })], "Move", &agent(), None, false).unwrap();
     let same = std::fs::read(root.join(rel)).unwrap();
@@ -327,5 +339,66 @@ fn helpers_acting_for_a_lead_get_no_design_tools() {
     let e = crate::device::mcp::call_tool(&devices, 5, "design_read", &json!({})).unwrap_err();
     assert!(e.contains("helper"), "{e}");
     drop(_g);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn jpg_and_pdf_exports_are_real_files() {
+    let root = tmp("export-jpg-pdf");
+    let cwd = root.to_str().unwrap();
+    let d = Designs::default();
+    let rel = "design/main.coool-design.json";
+    d.apply(None, cwd, rel, &[json!({ "op": "create", "type": "frame", "id": "home", "name": "Card", "w": 300, "h": 200 })], "Add", &agent(), None, true).unwrap();
+    let (doc, _) = d.read(None, cwd, rel).unwrap();
+    // A minimal JPEG head: SOI, an APP0 segment, then SOF0 with 600 × 400.
+    let mut jpg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xC0, 0x00, 0x11, 0x08];
+    jpg.extend(400u16.to_be_bytes());
+    jpg.extend(600u16.to_be_bytes());
+    jpg.extend([3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xFF, 0xD9]);
+    assert_eq!(jpeg_size(&jpg), Some((600, 400)));
+    assert_eq!(jpeg_size(b"\x89PNG"), None);
+    let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &jpg);
+    assert_eq!(export(&root, rel, &doc, "home", "jpg", None, Some(&b64)).unwrap(), ["design/exports/Card.jpg"]);
+    assert_eq!(std::fs::read(root.join("design/exports/Card.jpg")).unwrap(), jpg);
+    assert_eq!(export(&root, rel, &doc, "home", "pdf", None, Some(&b64)).unwrap(), ["design/exports/Card.pdf"]);
+    let pdf = std::fs::read(root.join("design/exports/Card.pdf")).unwrap();
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(pdf.starts_with(b"%PDF-1.4") && text.trim_end().ends_with("%%EOF"));
+    assert!(text.contains("/MediaBox [0 0 300 200]") && text.contains("/Width 600 /Height 400") && text.contains("/DCTDecode"), "{text}");
+    // The xref offsets (in bytes) point at their objects.
+    let find = |pat: &[u8]| pdf.windows(pat.len()).position(|w| w == pat).unwrap();
+    let xref = find(b"\nxref\n") + 1;
+    let tail = String::from_utf8(pdf[xref..].to_vec()).unwrap();
+    let start: usize = tail[tail.find("startxref\n").unwrap() + 10..].lines().next().unwrap().parse().unwrap();
+    assert_eq!(start, xref);
+    for (k, line) in tail.lines().skip(3).take(5).enumerate() {
+        let off: usize = line[..10].parse().unwrap();
+        assert!(pdf[off..].starts_with(format!("{} 0 obj", k + 1).as_bytes()), "object {}", k + 1);
+    }
+    let png = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"\x89PNG\r\n\x1a\nrest");
+    assert!(export(&root, rel, &doc, "home", "pdf", None, Some(&png)).is_err(), "a PDF needs a JPEG");
+}
+
+#[test]
+fn exports_never_replace_the_persons_own_files_unasked() {
+    let root = tmp("export-own");
+    let rel = "design/a.coool-design.json";
+    let doc = coool_core::design::apply(&Doc::default(), &[json!({ "op": "create", "type": "frame", "id": "f", "name": "App", "w": 100, "h": 50 })], None).unwrap().doc;
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/App.tsx"), "real app").unwrap();
+    assert_eq!(export_names(&doc, "f", "react", Some("src")).unwrap(), ["src/App.tsx", "src/App.css"]);
+    assert_eq!(export_conflicts(&root, &export_names(&doc, "f", "react", Some("src")).unwrap()), ["src/App.tsx"]);
+    let e = export_to(&root, rel, &doc, "f", "react", Some("src"), None, false).unwrap_err();
+    assert!(e.contains("src/App.tsx already exists") && e.contains("overwrite"), "{e}");
+    assert_eq!(std::fs::read_to_string(root.join("src/App.tsx")).unwrap(), "real app");
+    assert!(!root.join("src/App.css").exists(), "nothing written");
+    // With overwrite it goes, and from then on the files are design's own: a second export needs no flag.
+    assert_eq!(export_to(&root, rel, &doc, "f", "react", Some("src"), None, true).unwrap(), ["src/App.tsx", "src/App.css"]);
+    assert!(std::fs::read_to_string(root.join("design/.exports.json")).unwrap().contains("src/App.tsx"));
+    assert!(export_to(&root, rel, &doc, "f", "react", Some("src"), None, false).is_ok());
+    // design/exports is design's own folder: re-exporting there is always fine.
+    std::fs::create_dir_all(root.join("design/exports")).unwrap();
+    std::fs::write(root.join("design/exports/App.svg"), "old").unwrap();
+    assert!(export_to(&root, rel, &doc, "f", "svg", None, None, false).is_ok());
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -2,21 +2,24 @@
 //! chat's project's design files and reads what the person selected and pinned. Scoped to the chat's project folder;
 //! changes pass the device gate as the Design panel (the first change in a chat asks once in an asking mode).
 
-use super::{Author, Designs, export, list, project_root, rel_of};
+use super::{Author, Designs, export_conflicts, export_names, export_to, list, project_root, rel_of};
 use crate::device::Devices;
 use crate::device::gate::{Act, Dev};
 use coool_core::design::{import, read};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-pub const INSTRUCTIONS: &str = "Design tools (design_*) work on the Design panel beside this chat: a canvas the person \
-watches and edits with you, saved as readable JSON in the project (design/<name>.coool-design.json). Start with \
-design_context (what the person selected or pinned: \"this\", \"here\") or design_read (the tree with ids). Change it \
-with design_apply: a batch of ops (create with nested children, update, delete, move, reparent, group, component, \
-instance with overrides, style, page) applied atomically as one undo step the person sees live. Prefer auto-layout \
-(layout: {dir, gap, padding, align, justify}, sizing hug/fill) over absolute positions, colour and text styles over \
-repeated values, and components with instances for repeated parts. Check your work with design_render (a PNG). \
-design_export writes PNG, SVG, React+CSS or SwiftUI; design_import_html turns a page into editable frames.";
+pub const INSTRUCTIONS: &str = "Design tools (design_*) work on coool's Design mode: a canvas the person watches and \
+edits with you, saved as readable JSON in the project (design/<name>.coool-design.json). Start with design_context \
+(what the person selected or pinned: \"this\", \"here\") or design_read (the tree with ids); design_comments reads \
+their comment threads. Change it with design_apply: a batch of ops (create with nested children, update, delete, move, \
+reparent, group, boolean, flatten, scale, component, variants, instance, swap, style, variable, comment, page) applied \
+atomically as one undo step the person sees live, your cursor showing where you work. Prefer auto-layout (layout: \
+{dir, gap, padding, align, justify, wrap}, sizing hug/fill, minW/maxW) over absolute positions; colour, text, effect \
+and grid styles and variables (light/dark modes) over repeated values; components with variants and properties for \
+repeated parts. Point at something without changing it with design_point. Check your work with design_render (a PNG). \
+design_export writes PNG, JPG, PDF, SVG, React+CSS or SwiftUI; design_import_html turns a page into editable frames; \
+design_fonts lists the system's fonts.";
 
 fn author(d: &Devices, chat: usize) -> Author {
     let p = d.mcp.provider(chat);
@@ -90,8 +93,84 @@ pub fn call(d: &Arc<Devices>, chat: usize, name: &str, a: &Value) -> Result<Vec<
         "design_context" => context_tool(&c, a),
         "design_export" => export_tool(&c, a),
         "design_import_html" => import_tool(&c, a),
+        "design_comments" => comments_tool(&c, a),
+        "design_point" => point_tool(&c, a),
+        "design_fonts" => Ok(text(super::fonts::text(&super::fonts::fonts(c.app())?, a["query"].as_str(), 200))),
         _ => Err(format!("unknown tool {name}")),
     }
+}
+
+/// The comment threads of a file (the person's and agents'), oldest first.
+fn comments_tool(c: &Ctx, a: &Value) -> Result<Vec<Value>, String> {
+    let rel = c.file(a, false)?;
+    let (doc, version) = c.designs().read(c.app(), &c.cwd, &rel)?;
+    let with_resolved = a["resolved"].as_bool() == Some(true);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    Ok(text(comments_text(&doc, &rel, version, with_resolved, now)))
+}
+
+pub fn comments_text(doc: &coool_core::design::Doc, rel: &str, version: u64, with_resolved: bool, now: u64) -> String {
+    let shown: Vec<_> = doc.comments.iter().filter(|c| with_resolved || !c.resolved).collect();
+    let hidden = doc.comments.len() - shown.len();
+    let mut t = format!("{rel} v{version}: {} comment thread{}{}
+", shown.len(), if shown.len() == 1 { "" } else { "s" }, if hidden > 0 { format!(" ({hidden} resolved hidden; resolved: true shows them)") } else { String::new() });
+    let ago = |at: u64| {
+        let s = now.saturating_sub(at);
+        match s {
+            0..60 => "just now".to_string(),
+            60..3600 => format!("{} min ago", s / 60),
+            3600..86400 => format!("{} h ago", s / 3600),
+            _ => format!("{} d ago", s / 86400),
+        }
+    };
+    for cm in shown {
+        let on = match cm.node.as_ref().and_then(|n| doc.nodes.get(n).map(|k| (n, k))) {
+            Some((n, k)) => format!("on [{n}] {:?} at {},{} inside it", k.name, cm.x.round(), cm.y.round()),
+            None => format!("on page {} at {},{}", cm.page, cm.x.round(), cm.y.round()),
+        };
+        t.push_str(&format!("#{} {on}{}
+", cm.id, if cm.resolved { " · resolved" } else { "" }));
+        for m in &cm.thread {
+            t.push_str(&format!("  {} ({}): {}
+", m.by, ago(m.at), m.text.replace('\n', " ")));
+        }
+    }
+    t.push_str("Reply with design_apply {op:comment, reply:<id>, text} (resolve: true to close it); a new thread: {op:comment, node, x, y, text}.\n");
+    t
+}
+
+/// Moves the agent's cursor (and selection) in the person's canvas without changing the file.
+fn point_tool(c: &Ctx, a: &Value) -> Result<Vec<Value>, String> {
+    let rel = c.file(a, false)?;
+    let (doc, _) = c.designs().read(c.app(), &c.cwd, &rel)?;
+    let mut ids: Vec<String> = Vec::new();
+    for v in a["nodes"].as_array().into_iter().flatten().chain(a.get("node")) {
+        if let Some(n) = v.as_str() {
+            let n = n.trim_matches(['[', ']']).to_string();
+            if !doc.nodes.contains_key(&n) {
+                return Err(format!("no node [{n}] in {rel}"));
+            }
+            ids.push(n);
+        }
+    }
+    let (x, y) = match (a["x"].as_f64(), a["y"].as_f64(), ids.first()) {
+        (Some(x), Some(y), _) => (x, y),
+        (_, _, Some(n)) => {
+            let (ax, ay) = doc.abs(n);
+            let k = &doc.nodes[n];
+            (ax + k.w / 2.0, ay + k.h / 2.0)
+        }
+        _ => return Err("design_point needs node (or nodes), or x and y on the page".into()),
+    };
+    if !x.is_finite() || !y.is_finite() || x.abs() > 1e7 || y.abs() > 1e7 {
+        return Err("x, y are out of range".into());
+    }
+    let say: Option<String> = a["say"].as_str().map(|s| s.chars().take(140).collect());
+    let who = author(c.d, c.chat);
+    c.designs().ask_open(c.app(), c.chat, &rel);
+    super::Designs::emit(c.app(), "design-presence", json!({ "chat": c.chat, "cwd": c.cwd, "rel": rel, "author": who, "x": x, "y": y, "ids": ids, "say": say }));
+    let what = if ids.is_empty() { format!("{},{}", x.round(), y.round()) } else { ids.iter().map(|i| format!("[{i}]")).collect::<Vec<_>>().join(" ") };
+    Ok(text(format!("Your cursor points at {what} in the person's canvas{}.", say.map(|s| format!(", saying {s:?}")).unwrap_or_default())))
 }
 
 fn text(t: String) -> Vec<Value> {
@@ -274,17 +353,27 @@ fn export_tool(c: &Ctx, a: &Value) -> Result<Vec<Value>, String> {
     let rel = c.file(a, false)?;
     let (doc, _) = c.designs().read(c.app(), &c.cwd, &rel)?;
     let node = target(c, &rel, &doc, a)?;
-    let format = a["format"].as_str().ok_or("design_export needs `format`: png, svg, react or swiftui")?.to_string();
+    let format = a["format"].as_str().ok_or("design_export needs `format`: png, jpg, pdf, svg, react or swiftui")?.to_string();
     let out = a["out"].as_str();
-    c.gate(format!("Export [{node}] as {format} into {}", out.unwrap_or("design/exports")))?;
+    let overwrite = a["overwrite"].as_bool() == Some(true);
     let root = project_root(&c.cwd)?;
-    let png = if format == "png" {
+    // The exact files, and which of them would replace the person's own, before anything is asked or drawn.
+    let names = export_names(&doc, &node, &format, out)?;
+    let taken = export_conflicts(&root, &names);
+    if !taken.is_empty() && !overwrite {
+        return Err(format!("{} already exists and wasn't made by a design export. Export into design/exports (the default) or another folder, or pass overwrite: true to replace it (the person is asked first).", taken.join(" and ")));
+    }
+    let replacing = if taken.is_empty() { String::new() } else { format!(", replacing {}", taken.join(" and ")) };
+    c.gate(format!("Export [{node}] as {format}: writes {}{replacing}", names.join(", ")))?;
+    let png = if matches!(format.as_str(), "png" | "jpg" | "pdf") {
         let scale = a["scale"].as_f64().unwrap_or(2.0).clamp(0.1, 4.0);
-        Some(c.designs().render(c.app(), &c.cwd, &rel, &node, scale, 4096.0)?)
+        // JPG and PDF take a JPEG picture (a PDF page holds it at the layer's size).
+        let pic = if format == "png" { "png" } else { "jpeg" };
+        Some(c.designs().render_as(c.app(), &c.cwd, &rel, &node, scale, 4096.0, pic)?)
     } else {
         None
     };
-    let files = export(&root, &rel, &doc, &node, &format, out, png.as_deref())?;
+    let files = export_to(&root, &rel, &doc, &node, &format, out, png.as_deref(), overwrite)?;
     let what = match format.as_str() {
         "react" => " A starting point: flexbox from auto-layout, absolute positions elsewhere; adapt it to the project's components and styles.",
         "swiftui" => " A starting point: stacks from auto-layout, offsets elsewhere; adapt it to the project's views and assets.",
@@ -328,7 +417,7 @@ pub fn tools() -> Vec<Value> {
     vec![
         json!({
             "name": "design_read",
-            "description": "Read a design file as compact text with ids: `[id] type \"name\" x,y wxh` + fill, stroke, radius, layout (auto-layout), sizing, text and font, per node, indented by nesting (x,y relative to the parent), plus colour / text styles and components. Instances are summarised (only overrides listed).",
+            "description": "Read a design file as compact text with ids: `[id] type \"name\" x,y wxh` + fills, strokes, effects, radius, layout (auto-layout), sizing, text and font, links, props and modes per node, indented by nesting (x,y relative to the parent), plus styles, variables and components. Instances are summarised (only overrides listed).",
             "inputSchema": { "type": "object", "properties": {
                 "file": file,
                 "node": { "type": "string", "description": "Only this node's subtree." },
@@ -339,11 +428,21 @@ pub fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "design_apply",
-            "description": "Change a design file with a batch of ops, applied atomically (all or nothing) as ONE undo step the person sees live in the Design panel. Ops: \
-{op:create, type:frame|group|rect|ellipse|line|text|image|component|instance, id?, parent? (node or page id; default the page in view), index?, name, x, y, w, h, preset? (iphone, iphone-se, ipad, android, desktop, laptop, watch), fill (#RRGGBB, #RRGGBBAA or @colourStyle), stroke {color,width}, radius (n or [tl,tr,br,bl]), opacity, shadow {x,y,blur,color}, clip, layout {dir:row|column, gap, padding (n | [v,h] | [t,r,b,l]), align:start|center|end|stretch, justify:start|center|end|between}, sizing {w,h: fixed|hug|fill}, absolute, constraints {h:left|right|center|stretch|scale, v:top|bottom|center|stretch|scale}, text, font {family,size,weight,italic,lineHeight,letterSpacing,align}, textStyle, textSize auto-width|auto-height|fixed, src (project image path), fit, children:[nested create specs without op]} · \
-{op:update, id|ids, ...fields; nested objects merge; null removes} · {op:delete, id|ids} · {op:move, id|ids, dx,dy | x,y} · {op:reparent, id|ids, parent, index?} · {op:group, ids, name?} · {op:ungroup, id} · \
-{op:component, id (a frame or group becomes a component)} · {op:instance, component, parent?, x, y, id?, overrides?: {\"<component node id or name>\": {fields}}} · {op:detach, id} · {op:reset, id (drop overrides)} · \
-{op:style, kind:color|text, id, name, value|font, delete?} · {op:page, id, name, delete?}. Ids you give (letters, digits, -, _) can be used by later ops in the same batch. Auto-layout positions children itself. Returns what changed and the result as compact text.",
+            "description": "Change a design file with a batch of ops, applied atomically (all or nothing) as ONE undo step the person sees live (your cursor shows there). Ops: \
+{op:create, type:frame|group|rect|ellipse|line|text|image|vector|slice|component|instance, id?, parent? (node or page id; default the page in view), index?, name, x, y, w, h, preset? (iphone, iphone-se, ipad, android, desktop, laptop, watch), children:[nested create specs without op], and any node field} · \
+{op:update, id|ids, ...fields; layout/font/sizing/constraints/props/modes/bind/variant merge; lists replace; null removes} · {op:delete, id|ids} · {op:move, id|ids, dx,dy | x,y} · {op:reparent, id|ids, parent, index?} · {op:group, ids, name?} · {op:ungroup, id} · \
+{op:boolean, ids, boolOp:union|subtract|intersect|exclude} · {op:flatten, id|ids (shape, group or boolean → one vector)} · {op:scale, id|ids, factor, origin?:[x,y]} · \
+{op:component, id|ids} · {op:variants, ids (components → a variant set; names like \"Size=sm, State=hover\" become variant values)} · {op:instance, component, parent?, x, y, id?, props?, overrides?: {\"<component node id or name>\": {fields}}} · {op:swap, id, component} · {op:detach, id} · {op:reset, id} · \
+{op:style, kind:color|text|effect|grid, id, name, value|font|effects|grids, delete?} · {op:variable, collection, name?, modes?:[\"Light\",\"Dark\"], var?:{id, name, type:color|number|string|boolean, values:{<mode>: value}}, delete?} · \
+{op:comment, node?, x, y, text | reply:<thread id>, text | id, resolve:true | id, delete:true} · {op:page, id, name?, start?:<frame id>, guides?:[{axis:x|y, at}], delete?}. \
+Node fields: fills [paint] (a paint is \"#RRGGBB\" | \"#RRGGBBAA\" | \"@colourStyle\" | \"$variable\" | {type:solid|linear|radial|angular|image, color, stops:[{at,color}], from:[x,y], to:[x,y] (fractions of the box), src (project image), fit:fill|fit|crop|tile, opacity, blend}); fill: a shorthand for one; \
+strokes [{color or paint fields, width, align:inside|center|outside, dash:[on,off], cap, join}] (stroke: shorthand); effects [{type:drop-shadow|inner-shadow|layer-blur|background-blur, x, y, blur, spread, color}] or effectStyle; blend (multiply, screen, overlay, …); opacity; radius (n | [tl,tr,br,bl]); smoothing 0..1 (0.6 = iOS corners); rotation (degrees, clockwise, about the box centre; x/y/w/h stay the unturned box); clip; \
+layout {dir:row|column, gap, padding (n | [v,h] | [t,r,b,l]), align:start|center|end|stretch, justify:start|center|end|between, wrap, crossGap}; sizing {w,h: fixed|hug|fill}; minW, maxW, minH, maxH; absolute; constraints {h:left|right|center|stretch|scale, v:top|bottom|center|stretch|scale}; grids [{type:columns|rows|grid, count, gutter, margin, size}] or gridStyle; \
+text, font {family (design_fonts lists them), size, weight, italic, lineHeight, letterSpacing, paragraphSpacing, align, decoration:underline|strikethrough, case:upper|lower|title}, textStyle, textSize auto-width|auto-height|fixed, list bullet|number, runs [{start, end (characters), font, fills}]; \
+vector paths [{points:[{x,y,in:[dx,dy],out:[dx,dy]}], closed}] in its own coordinates, winding; src, fit (image); \
+variant {Prop: value} (components in a set); props (on a component or set: {name: {type:boolean|text|instance|variant, default}}; on an instance: {name: value}); bind {text|visible|component: prop} (inside a component); modes {collection: mode} (a frame's light/dark); \
+links [{trigger:click|hover|drag, to:<top-level frame id>|back, transition:instant|dissolve|slide-left|slide-right|slide-up|slide-down|push-left|push-right, duration ms}]; exports [{format:png|jpg|svg|pdf, scale, suffix}]. \
+Ids you give (letters, digits, -, _) can be used by later ops in the same batch. Auto-layout positions children itself. Returns what changed and the result as compact text.",
             "inputSchema": { "type": "object", "required": ["ops"], "properties": {
                 "file": file,
                 "ops": { "type": "array", "items": { "type": "object" } },
@@ -366,12 +465,13 @@ pub fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "design_export",
-            "description": "Export a frame or node to files in the project: png (rendered, 2x by default), svg, react (Name.tsx + Name.css, flexbox from auto-layout) or swiftui (Name.swift, stacks from auto-layout). Code is a good-faith starting point to adapt to the project. Default folder design/exports.",
+            "description": "Export a frame or node to files in the project: png (rendered, 2x by default), jpg (on white), pdf (one page the layer's size, holding its picture), svg, react (Name.tsx + Name.css, flexbox from auto-layout) or swiftui (Name.swift, stacks from auto-layout). Code is a good-faith starting point to adapt to the project. Default folder design/exports.",
             "inputSchema": { "type": "object", "required": ["format"], "properties": {
                 "file": file, "node": { "type": "string" },
-                "format": { "type": "string", "enum": ["png", "svg", "react", "swiftui"] },
+                "format": { "type": "string", "enum": ["png", "jpg", "pdf", "svg", "react", "swiftui"] },
                 "out": { "type": "string", "description": "A folder inside the project (default design/exports)." },
-                "scale": { "type": "number", "description": "PNG scale (default 2)." }
+                "scale": { "type": "number", "description": "PNG, JPG or PDF picture scale (default 2)." },
+                "overwrite": { "type": "boolean", "description": "Replace files that exist and weren't made by a design export (refused without it; the person sees the exact files)." }
             } }
         }),
         json!({
@@ -382,6 +482,31 @@ pub fn tools() -> Vec<Value> {
                 "url": { "type": "string" },
                 "path": { "type": "string", "description": "A page file of this project (instead of url)." }
             } }
+        }),
+        json!({
+            "name": "design_comments",
+            "description": "The comment threads on a design file (the person's and agents'): id, where (a node or a page point) and the messages. Reply or resolve with design_apply's comment op.",
+            "inputSchema": { "type": "object", "properties": {
+                "file": file,
+                "resolved": { "type": "boolean", "description": "Include resolved threads." }
+            } }
+        }),
+        json!({
+            "name": "design_point",
+            "description": "Point at something in the person's canvas without changing the file: your cursor moves there and the nodes get your outline; `say` shows a short bubble by the cursor (\"this spacing is off\"). Use it to show what you mean before or after a change.",
+            "inputSchema": { "type": "object", "properties": {
+                "file": file,
+                "node": { "type": "string" },
+                "nodes": { "type": "array", "items": { "type": "string" } },
+                "x": { "type": "number", "description": "Page coordinates (with y), instead of a node." },
+                "y": { "type": "number" },
+                "say": { "type": "string", "description": "Up to 140 characters." }
+            } }
+        }),
+        json!({
+            "name": "design_fonts",
+            "description": "The font families installed on the person's Mac with their styles and weights, for font.family. Pass a query to narrow it.",
+            "inputSchema": { "type": "object", "properties": { "query": { "type": "string" } } }
         }),
     ]
 }

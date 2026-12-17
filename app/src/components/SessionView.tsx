@@ -15,8 +15,7 @@ import { BrowserPanel } from "./BrowserPanel";
 import { DevicePanel } from "./DevicePanel";
 import { MAC_UDID, MacPanel } from "./MacPanel";
 import { View3dPanel } from "./View3dPanel";
-import { DesignPanel } from "./DesignPanel";
-import { setUi as setDesignUi, takeDesignAsk, useDesign } from "../lib/design/store";
+import { takeDesignAsk, useDesign } from "../lib/design/store";
 import { listenOpenAsks, takeOpenAsk, useView3dAsks } from "../lib/view3d";
 import { keysCaptured } from "../lib/macKeys";
 import { answerKeysCovered } from "../lib/answerKeys";
@@ -32,7 +31,7 @@ import type { Provider, Session } from "../lib/types";
 import { sessionKey } from "../lib/types";
 import { laneIdOf } from "../lib/laneHelpers";
 import { stopLaneHelper } from "../lib/laneHelpersLive";
-import { BROWSER_CHAT_MIN, BROWSER_MIN, CHANGES_MIN, CONTEXT_MIN, DESIGN_MIN, DEVICE_MIN, MAC_MIN, VIEW3D_MIN, resolveTarget, useStore, type Target, type ViewMode } from "../store";
+import { BROWSER_CHAT_MIN, BROWSER_MIN, CHANGES_MIN, CONTEXT_MIN, DEVICE_MIN, MAC_MIN, VIEW3D_MIN, leaves, resolveTarget, useStore, type Target, type ViewMode } from "../store";
 import { liveTime, Timeline, ThinkingRow } from "./Activity";
 import { AgentsButton } from "./AgentsButton";
 import { AgentsBody } from "./AgentsPanel";
@@ -142,7 +141,6 @@ export function SessionView({
   const deviceFits = paneW >= DEVICE_MIN + (axisOf("device") === "y" ? 0 : BROWSER_CHAT_MIN);
   const macFits = axisOf("mac") === "y" ? paneW >= BROWSER_MIN : paneW >= MAC_MIN + BROWSER_CHAT_MIN;
   const view3dFits = axisOf("view3d") === "y" ? paneW >= BROWSER_MIN : paneW >= VIEW3D_MIN + BROWSER_CHAT_MIN;
-  const designFits = axisOf("design") === "y" ? paneW >= BROWSER_MIN : paneW >= DESIGN_MIN + BROWSER_CHAT_MIN;
   const changesFits = axisOf("changes") === "y" ? paneW >= BROWSER_MIN : paneW >= CHANGES_MIN + BROWSER_CHAT_MIN;
   // The Context panel: beside a readable chat, or below it at any width.
   const contextFits = axisOf("context") === "y" || paneW >= CONTEXT_MIN + BROWSER_CHAT_MIN;
@@ -187,8 +185,6 @@ export function SessionView({
   const setMacWidth = useStore((st) => st.setMacWidth);
   const view3dWidth = useStore((st) => st.view3dWidth);
   const setView3dWidth = useStore((st) => st.setView3dWidth);
-  const designWidth = useStore((st) => st.designWidth);
-  const setDesignWidth = useStore((st) => st.setDesignWidth);
   const contextWidth = useStore((st) => st.contextWidth);
   const setContextWidth = useStore((st) => st.setContextWidth);
   const showing: RightKind | null =
@@ -200,8 +196,6 @@ export function SessionView({
           ? "mac"
           : panelState === "view3d" && view3dFits
           ? "view3d"
-          : panelState === "design" && designFits
-          ? "design"
           : panelState === "changes" && changesFits
           ? "changes"
           : panelState === "context" && contextFits
@@ -223,7 +217,6 @@ export function SessionView({
   const deviceOpen = showing === "device";
   const macOpen = showing === "mac";
   const view3dOpen = showing === "view3d";
-  const designOpen = showing === "design";
   const changesOpen = showing === "changes";
   const contextOpen = showing === "context";
   // The chat's agent driving its iPhone: the panel shows that device, and opens if no panel is showing (not again in the
@@ -315,26 +308,29 @@ export function SessionView({
           tas[tas.length - 1]?.focus({ preventScroll: true });
         }, ms);
   }, [view3dAsked, chatId, panelKey, view3dFits, layout, setRightPanel]);
-  // The chat's agent called a design tool with the Design panel closed: it opens by itself, as the cube does.
+  // The chat's agent called a design tool: Design mode is a place of its own now, so a toast offers it (nothing when the
+  // person is already designing).
   const designAsked = useDesign((s) => (chatId !== null ? s.asks[chatId] !== undefined : false));
   const designUnseen = useDesign((s) => (chatId !== null ? !!s.unseen[chatId] : false));
+  const inDesign = useStore((s) => s.appMode === "design");
+  const openDesign = () => {
+    const st = useStore.getState();
+    const tab = st.tabs.find((t) => leaves(t.root).some((l) => l.id === leaf));
+    if (tab) {
+      if (st.activeTab !== tab.id) st.activate(tab.id);
+      st.focusPane(tab.id, leaf);
+    }
+    st.setAppMode("design");
+  };
   useEffect(() => {
-    if (!designAsked || chatId === null || !panelKey) return;
-    if (live.current.showing === "design") return void takeDesignAsk(chatId);
-    const rel = takeDesignAsk(chatId);
-    if (!designFits) return useStore.getState().toast(layout === "stacked" ? "The agent is designing: make this pane bigger to show the Design panel" : "The agent is designing: make this pane wider to show the Design panel", "info");
-    if (rel) setDesignUi(panelKey, { rel });
-    const typing = (document.activeElement as HTMLElement | null)?.tagName === "TEXTAREA";
-    setRightPanel(panelKey, "design");
-    if (typing)
-      for (const ms of [0, 120, 400])
-        setTimeout(() => {
-          const now = document.activeElement;
-          if (now && now !== document.body) return;
-          const tas = [...document.querySelectorAll<HTMLTextAreaElement>(".composer-dock textarea")].filter((t) => t.offsetParent !== null);
-          tas[tas.length - 1]?.focus({ preventScroll: true });
-        }, ms);
-  }, [designAsked, chatId, panelKey, designFits, layout, setRightPanel]);
+    if (!designAsked || chatId === null) return;
+    takeDesignAsk(chatId);
+    const st = useStore.getState();
+    if (st.appMode === "design") return;
+    const who = chat ? PROVIDER_SHORT[chat.provider] : "The agent";
+    st.toast(`${who} is designing`, "info", { action: { label: "Open Design mode", run: openDesign }, ms: 8000 });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [designAsked, chatId]);
   const setPanel = (v: RightKind | "closed") => {
     if (!panelKey) return;
     // Closing the iPhone while its agent is at work: don't pop it open again for this stretch.
@@ -367,8 +363,6 @@ export function SessionView({
           ? Math.max(MAC_MIN, Math.min(macWidth, paneW - BROWSER_CHAT_MIN))
           : k === "view3d"
             ? Math.max(VIEW3D_MIN, Math.min(view3dWidth, paneW - BROWSER_CHAT_MIN))
-          : k === "design"
-            ? Math.max(DESIGN_MIN, Math.min(designWidth, paneW - BROWSER_CHAT_MIN))
           : k === "changes"
             ? Math.max(CHANGES_MIN, Math.min(changesWidth, paneW - BROWSER_CHAT_MIN))
           : k === "context"
@@ -383,8 +377,6 @@ export function SessionView({
           ? setMacWidth(Math.min(w, paneW - BROWSER_CHAT_MIN))
           : k === "view3d"
             ? setView3dWidth(Math.min(w, paneW - BROWSER_CHAT_MIN))
-          : k === "design"
-            ? setDesignWidth(Math.min(w, paneW - BROWSER_CHAT_MIN))
           : k === "changes"
             ? setChangesWidth(Math.min(w, paneW - BROWSER_CHAT_MIN))
           : k === "context"
@@ -433,12 +425,6 @@ export function SessionView({
     if (view3dOpen) return setPanel("closed");
     if (!view3dFits) return useStore.getState().toast(layout === "stacked" ? "Make this pane bigger to show the 3D view with the chat" : "Make this pane wider to show the 3D view beside the chat");
     setPanel("view3d");
-  };
-  const onDesign = () => {
-    if (!panelKey) return;
-    if (designOpen) return setPanel("closed");
-    if (!designFits) return useStore.getState().toast(layout === "stacked" ? "Make this pane bigger to show the Design panel with the chat" : "Make this pane wider to show the Design panel beside the chat");
-    setPanel("design");
   };
   const onContext = () => {
     if (!panelKey) return;
@@ -683,11 +669,11 @@ export function SessionView({
             </IconButton>
           </span>
         )}
-        {panelKey && cwd && (
-          <span className="contents" data-design-button={designOpen ? "open" : "closed"}>
-            <IconButton title={designOpen ? "Hide the Design panel" : designUnseen ? "Show the Design panel (the agent changed a design)" : "Show the Design panel"} active={designOpen} onClick={onDesign} className="relative">
+        {panelKey && cwd && r.chat !== null && (
+          <span className="contents" data-design-button={inDesign ? "open" : "closed"}>
+            <IconButton title={designUnseen ? "Open Design mode on this chat (the agent changed a design)" : "Open Design mode on this chat (⌘⇧D)"} onClick={openDesign} className="relative">
               <IDesign size={18} />
-              {designUnseen && !designOpen && <span className="breathe absolute right-[4px] top-[4px] size-[6px] rounded-full bg-[var(--status-running)] ring-2 ring-[var(--bg)]" data-design-busy aria-hidden />}
+              {designUnseen && <span className="breathe absolute right-[4px] top-[4px] size-[6px] rounded-full bg-[var(--status-running)] ring-2 ring-[var(--bg)]" data-design-busy aria-hidden />}
             </IconButton>
           </span>
         )}
@@ -796,7 +782,7 @@ export function SessionView({
           ) : null}
         </div>
         </AttachSource.Provider>
-        {(wide || browserFits || deviceFits || macFits || view3dFits || designFits || changesFits || contextFits) && panelKey && (
+        {(wide || browserFits || deviceFits || macFits || view3dFits || changesFits || contextFits) && panelKey && (
           <RightPanel
             which={showing}
             width={panelWidth}
@@ -817,8 +803,6 @@ export function SessionView({
                 <MacPanel chat={r.chat} active={active} onClose={() => setPanel("closed")} />
               ) : k === "view3d" ? (
                 <View3dPanel panelKey={panelKey} chat={r.chat} cwd={ctxCwd} active={active} onClose={() => setPanel("closed")} />
-              ) : k === "design" ? (
-                <DesignPanel panelKey={panelKey} chat={r.chat} cwd={ctxCwd} active={active} onClose={() => setPanel("closed")} />
               ) : k === "changes" ? (
                 <ChangesPanel data={changes.full ? changes.data : null} error={changes.error} reload={changes.reload} target={cTarget} scope={changesScope} onScope={setChangesScope} chat={chat ?? null} width={panelAxisNow === "y" ? paneW : panelWidth("changes")} onClose={() => setPanel("closed")} />
               ) : k === "context" ? (

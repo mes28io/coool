@@ -2894,6 +2894,7 @@ pub fn run() {
             design::design_export,
             design::design_render_done,
             design::design_reveal,
+            design::design_fonts,
             view3d::view3d_open,
             view3d::view3d_close,
             view3d::view3d_state,

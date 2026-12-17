@@ -7,7 +7,7 @@ import { layerRows, outermost, rowDrop, clickSelection, namesOf, stepLabel } fro
 import type { Row } from "../../lib/design/panelRules";
 import { setUi } from "../../lib/design/store";
 import type { DNode, Doc, Kind } from "../../lib/design/types";
-import { IChevron, IComponent, IEllipse, IEye, IEyeOff, IFrame, IGroup, IImage, IInstance, ILine, ILock, IRect, IText, IUnlock, IPlus } from "../icons";
+import { IChevron, IComponent, IEllipse, IEye, IEyeOff, IFrame, IGroup, IImage, IInstance, ILine, ILock, IOverlap, IPen, IRect, ISlice, IText, IUnlock, IPlus } from "../icons";
 import { cx } from "../primitives";
 import type { Actions } from "./actions";
 
@@ -23,6 +23,11 @@ export const KIND_ICON: Record<Kind, typeof IFrame> = {
   image: IImage,
   component: IComponent,
   instance: IInstance,
+  vector: IPen,
+  boolean: IOverlap,
+  slice: ISlice,
+  // A variant set is a component set, so it shares the component mark.
+  variants: IComponent,
 };
 
 type Drop = { over: string; where: "above" | "inside" | "below" } | null;

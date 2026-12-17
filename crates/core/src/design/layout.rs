@@ -7,16 +7,27 @@ use super::model::{Dir, Doc, Kind, Node};
 /// Rough text box in Rust: 0.55 em per character, the line height per line, wrapped at `width` when given.
 pub fn estimate_text(doc: &Doc, n: &Node, width: Option<f64>) -> (f64, f64) {
     let f = doc.font(n);
-    let cw = f.size * 0.55 + f.letter_spacing;
+
     let text = n.text.as_deref().unwrap_or("");
-    let mut lines = 0usize;
+    let mut height = 0.0;
+    let mut offset = 0;
     let mut widest: f64 = 0.0;
-    for para in text.split('\n') {
+    for (i, para) in text.split('\n').enumerate() {
+        let end = offset + para.chars().count();
+        let size = n.runs.iter().filter(|r| r.start < end && r.end > offset)
+            .filter_map(|r| r.font.as_ref()?.size).fold(f.size, f64::max);
+        offset = end + 1;
+        let cw = (size * if f.case == "upper" { 0.594 } else { 0.55 } + f.letter_spacing).max(0.01);
+        let indent = if matches!(n.list.as_deref(), Some("bullet" | "number")) { size * 1.2 } else { 0.0 };
+        let line_height = f.line_height * size / f.size.max(1.0);
+        if i > 0 {
+            height += f.paragraph_spacing;
+        }
         let chars = para.chars().count() as f64;
         match width {
-            Some(w) if w > cw => {
+            Some(w) => {
                 // Greedy word wrap on character counts.
-                let per = (w / cw).floor().max(1.0) as usize;
+                let per = ((w - indent) / cw).floor().max(1.0) as usize;
                 let mut line = 0usize;
                 let mut count = 1usize;
                 for word in para.split(' ') {
@@ -34,16 +45,16 @@ pub fn estimate_text(doc: &Doc, n: &Node, width: Option<f64>) -> (f64, f64) {
                         line -= per;
                     }
                 }
-                lines += count;
+                height += count as f64 * line_height;
                 widest = w;
             }
             _ => {
-                lines += 1;
-                widest = widest.max(chars * cw);
+                height += line_height;
+                widest = widest.max(chars * cw + indent);
             }
         }
     }
-    (widest.ceil().max(1.0), (lines.max(1) as f64 * f.line_height).ceil())
+    (widest.ceil().max(1.0), height.ceil())
 }
 
 /// Refits an auto-sized text node after its text or font changed.
@@ -59,20 +70,20 @@ pub fn fit_text(doc: &mut Doc, id: &str) {
     };
     let n = doc.nodes.get_mut(id).unwrap();
     if n.text_size() == "auto-height" {
-        n.h = h;
+        n.h = limit(h, n.min_h, n.max_h);
     } else {
-        n.w = w;
-        n.h = h;
+        n.w = limit(w, n.min_w, n.max_w);
+        n.h = limit(h, n.min_h, n.max_h);
     }
 }
 
 /// Moves and resizes `id`'s children by their constraints after `id` went from `old` (w, h) to its current size.
 pub fn constrain(doc: &mut Doc, id: &str, old: (f64, f64)) {
-    let Some(n) = doc.nodes.get(id) else { return };
-    if n.layout.is_some() && n.kind.framelike() {
-        return; // auto-layout places them
-    }
-    if n.kind == Kind::Group {
+    let Some(n) = doc.nodes.get_mut(id) else { return };
+    n.w = limit(n.w, n.min_w, n.max_w);
+    n.h = limit(n.h, n.min_h, n.max_h);
+    let auto = n.layout.is_some() && n.kind.framelike();
+    if matches!(n.kind, Kind::Group | Kind::Boolean) {
         return; // a group's box follows its children, never the other way
     }
     let (nw, nh) = (n.w, n.h);
@@ -83,6 +94,7 @@ pub fn constrain(doc: &mut Doc, id: &str, old: (f64, f64)) {
     let kids = n.children.clone();
     for c in kids {
         let Some(cn) = doc.nodes.get(&c) else { continue };
+        if auto && !cn.absolute { continue; }
         let (ch, cv) = cn.constraints.as_ref().map(|k| (k.h.clone(), k.v.clone())).unwrap_or(("left".into(), "top".into()));
         let before = (cn.w, cn.h);
         let (x, w) = axis(&ch, cn.x, cn.w, ow, nw);
@@ -90,8 +102,8 @@ pub fn constrain(doc: &mut Doc, id: &str, old: (f64, f64)) {
         let cn = doc.nodes.get_mut(&c).unwrap();
         cn.x = x;
         cn.y = y;
-        cn.w = w;
-        cn.h = h;
+        cn.w = limit(w, cn.min_w, cn.max_w);
+        cn.h = limit(h, cn.min_h, cn.max_h);
         if cn.kind.container() {
             constrain(doc, &c, before);
         }
@@ -123,13 +135,16 @@ pub fn layout_node(doc: &mut Doc, id: &str, depth: usize) {
     }
     let Some(n) = doc.nodes.get(id) else { return };
     let kids = n.children.clone();
+    let before = (n.w, n.h);
+    let n = doc.nodes.get_mut(id).unwrap();
+    n.w = limit(n.w, n.min_w, n.max_w);
+    n.h = limit(n.h, n.min_h, n.max_h);
+    constrain(doc, id, before);
     for c in &kids {
-        if doc.nodes.get(c).is_some_and(|k| k.kind.container() && !k.children.is_empty()) {
-            layout_node(doc, c, depth + 1);
-        }
+        layout_node(doc, c, depth + 1);
     }
     let n = doc.nodes.get(id).unwrap();
-    if n.kind == Kind::Group {
+    if matches!(n.kind, Kind::Group | Kind::Boolean) {
         fit_group(doc, id);
         return;
     }
@@ -152,10 +167,12 @@ pub fn fit_group(doc: &mut Doc, id: &str) {
     let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
     for c in &kids {
         if let Some(k) = doc.nodes.get(c) {
-            x0 = x0.min(k.x);
-            y0 = y0.min(k.y);
-            x1 = x1.max(k.x + k.w);
-            y1 = y1.max(k.y + k.h);
+            // A turned child counts with the box around its turned corners.
+            let (a0, b0, a1, b1) = crate::design::model::turned_box(k.x, k.y, k.w, k.h, k.rotation);
+            x0 = x0.min(a0);
+            y0 = y0.min(b0);
+            x1 = x1.max(a1);
+            y1 = y1.max(b1);
         }
     }
     if x0 == f64::MAX {
@@ -168,10 +185,13 @@ pub fn fit_group(doc: &mut Doc, id: &str) {
         }
     }
     let g = doc.nodes.get_mut(id).unwrap();
-    g.x += x0;
-    g.y += y0;
-    g.w = x1 - x0;
-    g.h = y1 - y0;
+    let (ow, oh) = (g.w, g.h);
+    let nw = limit(x1 - x0, g.min_w, g.max_w);
+    let nh = limit(y1 - y0, g.min_h, g.max_h);
+    // A turned group keeps its children where they show.
+    (g.x, g.y) = crate::design::model::reframe_turned(g.x, g.y, ow, oh, x0, y0, nw, nh, g.rotation);
+    g.w = nw;
+    g.h = nh;
 }
 
 /// Whether `id`'s width and height are set by its parent's auto-layout (fill, or stretch on the cross axis).
@@ -209,82 +229,141 @@ fn auto_layout(doc: &mut Doc, id: &str) -> Vec<String> {
     let cross_of = |k: &Node| if row { k.h } else { k.w };
     let fills_main = |k: &Node| if row { k.sizing_w() == "fill" } else { k.sizing_h() == "fill" };
     let fills_cross = |k: &Node| l.align == "stretch" || if row { k.sizing_h() == "fill" } else { k.sizing_w() == "fill" };
-    let gaps = l.gap * (flow.len().saturating_sub(1)) as f64;
-    let fixed_main: f64 = flow.iter().filter_map(|c| doc.nodes.get(c)).filter(|k| !fills_main(k)).map(main_of).sum();
-    let fill_count = flow.iter().filter_map(|c| doc.nodes.get(c)).filter(|k| fills_main(k)).count();
-    let max_cross = flow.iter().filter_map(|c| doc.nodes.get(c)).filter(|k| !fills_cross(k)).map(cross_of).fold(0.0, f64::max);
-    // The container's own size.
-    let (mut w, mut h) = (n.w, n.h);
-    if hug_main {
-        let m = fixed_main + gaps + main_pad;
-        if row { w = m } else { h = m }
-    }
-    if hug_cross {
-        let c = max_cross + cross_pad;
-        if row { h = c } else { w = c }
-    }
-    let (main_size, cross_size) = if row { (w, h) } else { (h, w) };
-    let inner_cross = (cross_size - cross_pad).max(0.0);
-    let fill_each = if fill_count > 0 { ((main_size - main_pad - gaps - fixed_main) / fill_count as f64).max(0.0) } else { 0.0 };
-    let used = fixed_main + fill_each * fill_count as f64 + gaps;
-    let free = (main_size - main_pad - used).max(0.0);
-    let (mut at, between) = match l.justify.as_str() {
-        "center" => (free / 2.0, 0.0),
-        "end" => (free, 0.0),
-        "between" | "space-between" if flow.len() > 1 => (0.0, free / (flow.len() - 1) as f64),
-        _ => (0.0, 0.0),
-    };
-    at += if row { pl } else { pt };
-    let cross_start = if row { pt } else { pl };
-    let mut resized = Vec::new();
-    let mut texts = Vec::new();
+    let main_limit = |k: &Node, v| if row { limit(v, k.min_w, k.max_w) } else { limit(v, k.min_h, k.max_h) };
+    let cross_limit = |k: &Node, v| if row { limit(v, k.min_h, k.max_h) } else { limit(v, k.min_w, k.max_w) };
+    let basis = |k: &Node| if fills_main(k) { main_limit(k, 0.0) } else { main_of(k) };
+    let gap_total = |count: usize| l.gap * count.saturating_sub(1) as f64;
+    let before = (n.w, n.h);
+    let wrap = l.wrap && !hug_main;
+    let cross_gap = sp(l.cross_gap.unwrap_or(l.gap));
+    let main_size = if hug_main {
+        main_limit(n, flow.iter().map(|c| basis(&doc.nodes[c])).sum::<f64>() + gap_total(flow.len()) + main_pad)
+    } else { main_of(n) };
+    let inner = (main_size - main_pad).max(0.0);
+    let mut lines = vec![Vec::new()];
+    let mut occupied = 0.0;
     for c in &flow {
-        let k = doc.nodes.get(c).unwrap();
-        let (fm, fc) = (fills_main(k), fills_cross(k));
-        let before = (k.w, k.h);
-        let m = if fm { fill_each } else { main_of(k) };
-        let cs = if fc { inner_cross } else { cross_of(k) };
-        let off = match l.align.as_str() {
-            "center" => (inner_cross - cs) / 2.0,
-            "end" => inner_cross - cs,
-            _ => 0.0,
-        };
-        let k = doc.nodes.get_mut(c).unwrap();
-        if row {
-            k.x = at;
-            k.y = cross_start + off;
-            k.w = m;
-            k.h = cs;
+        let m = basis(&doc.nodes[c]);
+        let line = lines.last_mut().unwrap();
+        if wrap && !line.is_empty() && occupied + l.gap + m > inner {
+            lines.push(vec![c]);
+            occupied = m;
         } else {
-            k.y = at;
-            k.x = cross_start + off;
-            k.h = m;
-            k.w = cs;
+            occupied += if line.is_empty() { m } else { l.gap + m };
+            line.push(c);
         }
-        // A text that now has a set width wraps to it.
-        if k.kind == Kind::Text && (fm || fc) && k.text_size() == "auto-width" {
-            k.text_size = Some("auto-height".into());
+    }
+
+    let mut rows = Vec::new();
+    let mut resized = Vec::new();
+    for line in lines {
+        let gaps = gap_total(line.len());
+        let budget = (inner - gaps - line.iter().map(|c| &doc.nodes[*c])
+            .filter(|k| !fills_main(k)).map(main_of).sum::<f64>()).max(0.0);
+        let fills: Vec<_> = line.iter().map(|c| &doc.nodes[*c]).filter(|k| fills_main(k)).collect();
+        let share = fill_share(&fills, budget, main_limit);
+        let inner_cross = (cross_of(&doc.nodes[id]) - cross_pad).max(0.0);
+        let mut sizes = Vec::new();
+        let mut cross: f64 = 0.0;
+        for c in line {
+            let k = &doc.nodes[c];
+            let old = (k.w, k.h);
+            let main = if fills_main(k) { main_limit(k, share) } else { main_of(k) };
+            let width = if row { main } else if fills_cross(k) && !wrap && !hug_cross {
+                cross_limit(k, inner_cross)
+            } else { k.w };
+            let measured = k.kind == Kind::Text && width != k.w && k.text_size() != "fixed";
+            let mut fitted_main = main;
+            let natural = if measured {
+                let (_, h) = estimate_text(doc, k, Some(width));
+                if row {
+                    cross_limit(k, h)
+                } else {
+                    if !fills_main(k) && k.sizing_h() != "fixed" { fitted_main = main_limit(k, h); }
+                    cross_of(k)
+                }
+            } else { cross_of(k) };
+            let k = doc.nodes.get_mut(c).unwrap();
+            if measured {
+                k.text_size = Some("auto-height".into());
+            }
+            if wrap || !fills_cross(k) {
+                cross = cross.max(natural);
+            } else {
+                cross = cross.max(cross_limit(k, 0.0));
+            }
+            sizes.push((c, old, fitted_main, natural));
         }
-        let after = (k.w, k.h);
-        if before != after && k.kind.container() {
-            resized.push((c.clone(), before));
+        rows.push((sizes, cross, gaps));
+    }
+    let n = &doc.nodes[id];
+    let total_cross = rows.iter().map(|(_, cross, _)| cross).sum::<f64>()
+        + cross_gap * rows.len().saturating_sub(1) as f64;
+    let cross_size = if hug_cross { cross_limit(n, total_cross + cross_pad) } else { cross_of(n) };
+    let mut cross_at = if row { pt } else { pl };
+    for (sizes, cross, gaps) in rows {
+        let cross = if wrap { cross } else { (cross_size - cross_pad).max(0.0) };
+        let free = (inner - gaps - sizes.iter().map(|(_, _, main, _)| main).sum::<f64>()).max(0.0);
+        let (offset, between) = match l.justify.as_str() {
+            "center" => (free / 2.0, 0.0),
+            "end" => (free, 0.0),
+            "between" | "space-between" if sizes.len() > 1 => (0.0, free / (sizes.len() - 1) as f64),
+            _ => (0.0, 0.0),
+        };
+        let mut at = offset + if row { pl } else { pt };
+        for (c, old, main, natural) in sizes {
+            let k = doc.nodes.get_mut(c).unwrap();
+            let cs = if fills_cross(k) { cross_limit(k, cross) } else { natural };
+            let off = match l.align.as_str() {
+                "center" => (cross - cs) / 2.0,
+                "end" => cross - cs,
+                _ => 0.0,
+            };
+            (k.x, k.y, k.w, k.h) = if row { (at, cross_at + off, main, cs) } else { (cross_at + off, at, cs, main) };
+            if old != (k.w, k.h) && k.kind.container() {
+                resized.push((c.clone(), old));
+            }
+            at += main + l.gap + between;
         }
-        if k.kind == Kind::Text && k.text_size() == "auto-height" && (before.0 - after.0).abs() > 0.5 {
-            texts.push(c.clone());
-        }
-        at += m + l.gap + between;
+        cross_at += cross + cross_gap;
     }
     let n = doc.nodes.get_mut(id).unwrap();
-    n.w = w;
-    n.h = h;
-    // A wrapped text's new height (its width came from the layout); the next pass places it.
-    for t in texts {
-        fit_text(doc, &t);
+    (n.w, n.h) = if row { (main_size, cross_size) } else { (cross_size, main_size) };
+    constrain(doc, id, before);
+    for (c, old) in &resized {
+        constrain(doc, c, *old);
     }
-    let mut again = Vec::new();
-    for (c, before) in resized {
-        constrain(doc, &c, before);
-        again.push(c);
+    resized.into_iter().map(|(c, _)| c).collect()
+}
+
+fn limit(value: f64, min: Option<f64>, max: Option<f64>) -> f64 {
+    value.min(max.unwrap_or(f64::INFINITY)).max(min.unwrap_or(0.0))
+}
+
+/// Solves the sum of clamped shares by walking its slope changes.
+fn fill_share(fills: &[&Node], budget: f64, limit: impl Fn(&Node, f64) -> f64) -> f64 {
+    let mut events = Vec::new();
+    let mut used = 0.0;
+    for child in fills {
+        let low = limit(child, 0.0);
+        let high = limit(child, f64::INFINITY);
+        used += low;
+        if low < high {
+            events.push((low, 1.0));
+            if high.is_finite() { events.push((high, -1.0)); }
+        }
     }
-    again
+    if used >= budget { return 0.0; }
+    events.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut share, mut slope) = (0.0, 0.0);
+    for (at, change) in events {
+        let next = used + (at - share) * slope;
+        if slope > 0.0 && next >= budget {
+            return share + (budget - used) / slope;
+        }
+        used = next;
+        share = at;
+        slope += change;
+    }
+    if slope > 0.0 { share + (budget - used) / slope } else { share }
 }
