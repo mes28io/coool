@@ -735,6 +735,13 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
     request.current(true);
     refit.current();
   }, [doc, page, theme, editing]);
+  // The page's theme flips after this component's effects (App applies it, sometimes after the window's glass):
+  // repaint when the attribute itself changes, so the canvas never keeps the old theme's colours.
+  useEffect(() => {
+    const mo = new MutationObserver(() => request.current(true));
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => mo.disconnect();
+  }, []);
   useEffect(() => request.current(), [ui.selection, ui.pins, pinEdit]);
   useEffect(() => request.current(true), [cam]);
 

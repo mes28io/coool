@@ -87,6 +87,7 @@ import { typingScenarios } from "./selftestTyping";
 import { restartScenarios } from "./selftestRestart";
 import { relaunchScenarios } from "./selftestRelaunch";
 import { view3dScenarios } from "./selftestView3d";
+import { designScenarios } from "./selftestDesign";
 import { steerScenarios } from "./selftestSteer";
 import { platformScenarios } from "./selftestPlatform";
 import { historyScenarios } from "./selftestHistory";
@@ -7913,6 +7914,7 @@ scenarios.relaunch = (c: Ctx) => relaunchScenarios({ dir: c.cfg.dir, log, sleep,
 // server, the engine's start and stop, the page over the panel, chips, error states. No model, no Blender. Not in `all`.
 scenarios.view3d = (c: Ctx) => view3dScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s), invoke: (cmd, a) => invoke(cmd, a) }).view3d();
 scenarios["view3d-cli"] = (c: Ctx) => view3dScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s), invoke: (cmd, a) => invoke(cmd, a) })["view3d-cli"]();
+scenarios.design = (c: Ctx) => designScenarios({ dir: c.cfg.dir, log, sleep, waitFor, step, shot: (x, s) => shot(x, undefined, s), invoke: (cmd, a) => invoke(cmd, a) }).design();
 
 // `steer-queue` (selftestSteer.ts): queued and Now notes against the stand-in Claude CLI in queue mode (background
 // tasks whose notifications get turns of their own, a subagent step, a restart), in the chat host and inside coool

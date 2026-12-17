@@ -238,8 +238,9 @@ export function drawScene(ctx: CanvasRenderingContext2D, doc: Doc, items: Item[]
   }
   const view = visibleRect(cam, size);
   const pv = opts.preview ?? null;
-  ctx.save();
+  // The camera first, then save: each clip change restores to this state (camera kept, no clip).
   ctx.setTransform(dpr * z, 0, 0, dpr * z, -cam.x * z * dpr, -cam.y * z * dpr);
+  ctx.save();
   let curClip: Item["clip"] = null;
   const labels: Item[] = [];
   for (let i = 0; i < items.length; i++) {
@@ -582,8 +583,10 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, m: OverlayModel, cam:
         [u.x + u.w, u.y + u.h], [u.x + u.w / 2, u.y + u.h], [u.x, u.y + u.h], [u.x, u.y + u.h / 2],
       ];
       ctx.lineWidth = 1;
-      for (const [hx, hy] of pts) {
+      for (let i = 0; i < pts.length; i++) {
+        const [hx, hy] = pts[i];
         // Side handles of a small box would sit on its corners: skip them.
+        if (i % 2 === 1 && (i === 1 || i === 5 ? u.w : u.h) < HANDLE * 4) continue;
         ctx.fillStyle = colors.handle;
         ctx.strokeStyle = colors.accent;
         ctx.beginPath();

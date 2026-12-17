@@ -86,13 +86,26 @@ pub fn wrap(doc: &Doc, node: &Node) -> Vec<String> {
     let cw = f.size * 0.55 + f.letter_spacing;
     let text = node.text.as_deref().unwrap_or("");
     let width = if node.text_size() == "auto-width" { None } else { Some(node.w) };
+    let Some(w) = width.filter(|w| *w > cw) else {
+        return text.split('\n').map(String::from).collect();
+    };
+    // The estimate (0.55em a character) can wrap more than the panel's real measure did: its height says how
+    // many lines the text took there, so allow more characters a line until it fits in those.
+    let fits = if f.line_height > 0.0 { (node.h / f.line_height).round().max(1.0) as usize } else { usize::MAX };
+    let longest = text.chars().count().max(1);
+    let mut per = (w / cw).floor().max(1.0) as usize;
+    loop {
+        let out = wrap_at(text, per);
+        if out.len() <= fits || per >= longest {
+            return out;
+        }
+        per += 1;
+    }
+}
+
+fn wrap_at(text: &str, per: usize) -> Vec<String> {
     let mut out = Vec::new();
     for para in text.split('\n') {
-        let Some(w) = width.filter(|w| *w > cw) else {
-            out.push(para.to_string());
-            continue;
-        };
-        let per = (w / cw).floor().max(1.0) as usize;
         let mut line = String::new();
         for word in para.split(' ') {
             if line.is_empty() {

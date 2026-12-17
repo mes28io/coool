@@ -100,7 +100,8 @@ impl Mcp {
         }
     }
 
-    /// A chat's project folder without a CLI (tests and the self-test's scripted client).
+    /// A chat's project folder without a CLI (tests).
+    #[cfg(test)]
     pub fn set_cwd(&self, chat: usize, cwd: &str) {
         self.cwds.lock().unwrap().insert(chat, cwd.to_string());
     }
@@ -986,7 +987,7 @@ fn describe_wait(a: &Value) -> String {
 
 /// Every screenshot a tool returns is kept in coool's capture folder (the chat's Media panel lists it), and its result
 /// says where, so the agent can `show` it or use the file.
-fn keep_screenshots(mut content: Vec<Value>) -> Vec<Value> {
+pub(crate) fn keep_screenshots(mut content: Vec<Value>) -> Vec<Value> {
     let mut saved = Vec::new();
     for c in &content {
         if c["type"] == "image"
