@@ -4,9 +4,19 @@
 
 const drafts = new Map<number | string, string>();
 
+const watchers = new Set<(chat: number | string, text: string) => void>();
+
 export function setDraft(chat: number | string, text: string) {
+  const before = drafts.get(chat) ?? "";
   if (text.trim()) drafts.set(chat, text);
   else drafts.delete(chat);
+  if ((drafts.get(chat) ?? "") !== before) for (const w of watchers) w(chat, drafts.get(chat) ?? "");
+}
+
+/** Every change to a chat's draft, whoever made it (the Code composer and Design mode's floating chat share one draft). Returns the unsubscribe. */
+export function onDraftChange(f: (chat: number | string, text: string) => void): () => void {
+  watchers.add(f);
+  return () => watchers.delete(f);
 }
 
 export function draftOf(chat: number | string): string {

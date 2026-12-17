@@ -7,6 +7,8 @@
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { chatCall } from "../../lib/actions";
+import { draftOf } from "../../lib/drafts";
+import { useDraftSync } from "../../lib/useDraftSync";
 import { addFiles, htmlDrop, pickFiles, readyAttachments, useAttach, useDrafts, type Draft } from "../../lib/attach";
 import { api } from "../../lib/backend";
 import { pendingPermission, pendingQuestion, useChatShell, type Chat, type ChatItem } from "../../lib/chat";
@@ -69,7 +71,8 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
   const field = useRef<HTMLTextAreaElement>(null);
   const [canvas, setCanvas] = useState<Size>({ w: 0, h: 0 });
   const [cardSize, setCardSize] = useState<Size>({ w: W, h: 120 });
-  const [text, setText] = useState("");
+  const [text, setText] = useState(() => draftOf(chatId));
+  useDraftSync(chatId, text, setText, field);
   const [more, setMore] = useState(false);
   // Chips removed for the next message only.
   const [skip, setSkip] = useState({ selection: false, pins: false });
