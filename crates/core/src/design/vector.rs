@@ -6,6 +6,13 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::model::{Doc, Kind, Node, PathPt, SubPath};
 
+/// Deepest group / boolean nesting `try_outline` follows.
+const MAX_DEPTH: usize = 32;
+/// Most flattened points or edges one boolean will work on; beyond it the operation fails.
+pub const MAX_EDGES: usize = 20_000;
+/// Most line segments one cubic is flattened to.
+const MAX_CURVE_DEPTH: usize = 8;
+
 /// The circle constant for four cubic arcs.
 const K: f64 = 0.552_284_749_830_793_4;
 
@@ -92,19 +99,32 @@ pub fn scale(paths: &[SubPath], sx: f64, sy: f64) -> Vec<SubPath> {
 }
 
 /// A node's outline in its own coordinates (groups and booleans: their children's, combined). Text has none.
+/// Empty when the outline cannot be built (see `try_outline`); for the renderer and exporters.
 pub fn outline(doc: &Doc, id: &str) -> Vec<SubPath> {
+    try_outline(doc, id).unwrap_or_default()
+}
+
+/// Like `outline`, but fails (nesting deeper than 32, or a boolean past the size caps) instead of dropping geometry.
+pub fn try_outline(doc: &Doc, id: &str) -> Result<Vec<SubPath>, String> {
     outline_depth(doc, id, 0)
 }
 
-fn outline_depth(doc: &Doc, id: &str, depth: usize) -> Vec<SubPath> {
-    let Some(n) = doc.nodes.get(id) else { return vec![] };
-    if depth > 32 || !n.visible {
-        return vec![];
+fn outline_depth(doc: &Doc, id: &str, depth: usize) -> Result<Vec<SubPath>, String> {
+    let Some(n) = doc.nodes.get(id) else { return Ok(vec![]) };
+    if depth > MAX_DEPTH {
+        return Err(format!("nesting is deeper than {MAX_DEPTH} levels"));
     }
-    let kids = |doc: &Doc| -> Vec<Vec<SubPath>> {
-        n.children.iter().filter_map(|c| doc.nodes.get(c).map(|k| (c, k))).filter(|(_, k)| k.visible).map(|(c, k)| translate(&rotate(&outline_depth(doc, c, depth + 1), k.rotation, k.w / 2.0, k.h / 2.0), k.x, k.y)).collect()
+    if !n.visible {
+        return Ok(vec![]);
+    }
+    let kids = |doc: &Doc| -> Result<Vec<Vec<SubPath>>, String> {
+        let mut out = Vec::new();
+        for (c, k) in n.children.iter().filter_map(|c| doc.nodes.get(c).map(|k| (c, k))).filter(|(_, k)| k.visible) {
+            out.push(translate(&rotate(&outline_depth(doc, c, depth + 1)?, k.rotation, k.w / 2.0, k.h / 2.0), k.x, k.y));
+        }
+        Ok(out)
     };
-    match n.kind {
+    Ok(match n.kind {
         Kind::Rect | Kind::Frame | Kind::Component | Kind::Instance | Kind::Image | Kind::Variants => vec![rect(n.w, n.h, radius(n))],
         Kind::Ellipse => vec![ellipse(n.w, n.h)],
         Kind::Line => {
@@ -112,10 +132,10 @@ fn outline_depth(doc: &Doc, id: &str, depth: usize) -> Vec<SubPath> {
             vec![SubPath { points: vec![pt(a.0, a.1), pt(b.0, b.1)], closed: false }]
         }
         Kind::Vector => n.paths.clone(),
-        Kind::Group => boolean("union", &kids(doc)),
-        Kind::Boolean => boolean(n.bool_op.as_deref().unwrap_or("union"), &kids(doc)),
+        Kind::Group => try_boolean("union", &kids(doc)?)?,
+        Kind::Boolean => try_boolean(n.bool_op.as_deref().unwrap_or("union"), &kids(doc)?)?,
         Kind::Text | Kind::Slice => vec![],
-    }
+    })
 }
 
 fn radius(n: &Node) -> [f64; 4] {
@@ -138,8 +158,10 @@ fn flatten_cubic([a, b, c, d]: [Point; 4], depth: usize, points: &mut Vec<Point>
     let chord = (d[0] - a[0]).hypot(d[1] - a[1]);
     // The absolute tolerance caps geometric error. The relative cap keeps
     // small curved shapes accurate enough for area calculations.
-    let tolerance = 0.25_f64.min(chord * 0.01);
-    if depth == 16 || deviation(b, 1.0 / 3.0).max(deviation(c, 2.0 / 3.0)) <= tolerance {
+    // A zero-length chord (a loop, or all points equal) falls back to the control polygon's size.
+    let hull = (b[0] - a[0]).hypot(b[1] - a[1]) + (c[0] - b[0]).hypot(c[1] - b[1]) + (d[0] - c[0]).hypot(d[1] - c[1]);
+    let tolerance = 0.25_f64.min(chord.max(hull * 0.25) * 0.01);
+    if depth == MAX_CURVE_DEPTH || deviation(b, 1.0 / 3.0).max(deviation(c, 2.0 / 3.0)) <= tolerance {
         points.push(d);
         return;
     }
@@ -154,9 +176,15 @@ fn flatten_cubic([a, b, c, d]: [Point; 4], depth: usize, points: &mut Vec<Point>
 }
 
 fn polygon(path: &SubPath) -> Vec<Point> {
+    polygon_in(path, &mut usize::MAX).unwrap_or_default()
+}
+
+/// The flattened ring; `budget` is the number of points still allowed (errors when it runs out).
+fn polygon_in(path: &SubPath, budget: &mut usize) -> Result<Vec<Point>, String> {
     let Some(first) = path.points.first() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
+    let too_big = || format!("the shapes are too complex to combine (over {MAX_EDGES} edges)");
     let mut points = vec![[first.x, first.y]];
     let segments = if path.closed {
         path.points.len()
@@ -175,18 +203,24 @@ fn polygon(path: &SubPath) -> Vec<Point> {
             [b.x, b.y],
         ];
         if !cubic.iter().flatten().all(|v| v.is_finite()) {
-            return Vec::new();
+            return Ok(Vec::new());
         }
+        let before = points.len();
         if a.hout.is_some() || b.hin.is_some() {
             flatten_cubic(cubic, 0, &mut points);
         } else {
             points.push(cubic[3]);
         }
+        let added = points.len() - before;
+        if added > *budget {
+            return Err(too_big());
+        }
+        *budget -= added;
     }
     if path.closed {
         points.pop();
     }
-    points
+    Ok(points)
 }
 
 fn ring_edges<T: Copy>(points: &[T]) -> impl Iterator<Item = (T, T)> + '_ {
@@ -214,7 +248,7 @@ struct Edge {
 fn split_pair(first: Edge, second: Edge, a_splits: &mut Vec<Vertex>, b_splits: &mut Vec<Vertex>) {
     let Edge { a, b, .. } = first;
     let Edge { a: c, b: d, .. } = second;
-    if a[1].min(b[1]) > c[1].max(d[1]) || c[1].min(d[1]) > a[1].max(b[1]) {
+    if a[1].min(b[1]) > c[1].max(d[1]) || c[1].min(d[1]) > a[1].max(b[1]) || a[0].min(b[0]) > c[0].max(d[0]) || c[0].min(d[0]) > a[0].max(b[0]) {
         return;
     }
     let ab = difference(b, a);
@@ -265,16 +299,52 @@ fn arrangement(mut edges: Vec<(Edge, i32)>) -> Arrangement {
     // each edge at crossings and at both ends of any coincident interval.
     edges.sort_unstable_by_key(|(edge, _)| edge.a);
     let mut splits: Vec<_> = edges.iter().map(|(edge, _)| vec![edge.a, edge.b]).collect();
+    // Candidate pairs come from a uniform grid over the edges' boxes; a pair is handled in the first cell
+    // both boxes share, so each is tried once (and always in index order).
+    if edges.len() > 1 {
+        let n = edges.len();
+        let g = ((n as f64).sqrt().ceil() as usize).clamp(1, 256);
+        let (mut lo, mut hi) = ([i64::MAX; 2], [i64::MIN; 2]);
+        for (e, _) in &edges {
+            for v in [e.a, e.b] {
+                for k in 0..2 {
+                    lo[k] = lo[k].min(v[k]);
+                    hi[k] = hi[k].max(v[k]);
+                }
+            }
+        }
+        let scale = |k: usize| g as f64 / ((hi[k] - lo[k]) as f64 + 1.0);
+        let (sx, sy) = (scale(0), scale(1));
+        let cell = |v: i64, k: usize, s: f64| (((v - lo[k]) as f64 * s) as usize).min(g - 1);
+        let boxes: Vec<[usize; 4]> = edges
+            .iter()
+            .map(|(e, _)| [cell(e.a[0].min(e.b[0]), 0, sx), cell(e.a[1].min(e.b[1]), 1, sy), cell(e.a[0].max(e.b[0]), 0, sx), cell(e.a[1].max(e.b[1]), 1, sy)])
+            .collect();
+        let mut cells: Vec<Vec<u32>> = vec![Vec::new(); g * g];
+        for (i, b) in boxes.iter().enumerate() {
+            for y in b[1]..=b[3] {
+                for x in b[0]..=b[2] {
+                    cells[y * g + x].push(i as u32);
+                }
+            }
+        }
+        for (c, list) in cells.iter().enumerate() {
+            let (cx, cy) = (c % g, c / g);
+            for (k, &i) in list.iter().enumerate() {
+                for &j in &list[k + 1..] {
+                    let (i, j) = (i as usize, j as usize);
+                    if cx != boxes[i][0].max(boxes[j][0]) || cy != boxes[i][1].max(boxes[j][1]) {
+                        continue;
+                    }
+                    let (before, after) = splits.split_at_mut(j);
+                    split_pair(edges[i].0, edges[j].0, &mut before[i], &mut after[0]);
+                }
+            }
+        }
+    }
     let mut atoms = Arrangement::new();
     for (i, &(edge, direction)) in edges.iter().enumerate() {
-        let (before, after) = splits.split_at_mut(i + 1);
-        let points = &mut before[i];
-        for (&(other, _), other_points) in edges[i + 1..].iter().zip(after) {
-            if other.a[0] > edge.b[0] {
-                break;
-            }
-            split_pair(edge, other, points, other_points);
-        }
+        let points = &mut splits[i];
         // Order by the dominant axis so nearly vertical segments remain
         // monotone even when intersection coordinates round to the same x.
         let [dx, dy] = difference(edge.b, edge.a);
@@ -318,8 +388,24 @@ fn filled(op: &str, winding: &[i32]) -> bool {
 fn boundary(op: &str, shape_count: usize, atoms: &Arrangement) -> Vec<(Vertex, Vertex)> {
     let mut winding = vec![0; shape_count];
     let mut result = Vec::new();
-    let mut by_y: Vec<_> = atoms.iter().collect();
-    by_y.sort_unstable_by_key(|&(&(a, b), _)| a[1].min(b[1]));
+    // Atoms bucketed into horizontal bands by their y extent, so each ray only meets the atoms in its own band.
+    let (mut lo, mut hi) = (i64::MAX, i64::MIN);
+    for &(a, b) in atoms.keys() {
+        lo = lo.min(a[1].min(b[1]));
+        hi = hi.max(a[1].max(b[1]));
+    }
+    let bands = (atoms.len() / 4).clamp(1, 1024);
+    let scale = bands as f64 / ((hi.saturating_sub(lo)) as f64 + 1.0);
+    let band = |y: i64| (((y - lo) as f64 * scale) as usize).min(bands - 1);
+    let mut by_band: Vec<Vec<(&(Vertex, Vertex), &Vec<(usize, i32)>)>> = vec![Vec::new(); bands];
+    for entry in atoms {
+        let &(c, d) = entry.0;
+        if c[1] != d[1] {
+            for b in band(c[1].min(d[1]))..=band(c[1].max(d[1])) {
+                by_band[b].push(entry);
+            }
+        }
+    }
     for (&(a, b), changes) in atoms {
         winding.fill(0);
         let middle = [a[0] + b[0], a[1] + b[1]];
@@ -327,11 +413,8 @@ fn boundary(op: &str, shape_count: usize, atoms: &Arrangement) -> Vec<(Vertex, V
         let normal = [-dy, dx];
         // Evaluate the horizontal ray at midpoint + infinitesimal * normal.
         // Doubled midpoint coordinates avoid rounding at vertices and edges.
-        for &(&(c, d), crossings) in &by_y {
-            if 2 * c[1].min(d[1]) > middle[1] {
-                break;
-            }
-            if 2 * c[1].max(d[1]) < middle[1] || c[1] == d[1] {
+        for &(&(c, d), crossings) in &by_band[band(middle[1].div_euclid(2))] {
+            if 2 * c[1].min(d[1]) > middle[1] || 2 * c[1].max(d[1]) < middle[1] {
                 continue;
             }
             let above = |y| (middle[1] - 2 * y, normal[1]) >= (0, 0);
@@ -428,13 +511,25 @@ fn rings(edges: &[(Vertex, Vertex)], grid: f64) -> Vec<SubPath> {
 /// Clips shapes under the nonzero rule, implicitly closing open subpaths.
 /// Cubics are flattened to within 0.25 units and output edges remain straight.
 /// In y-down coordinates outer rings run clockwise and holes counterclockwise.
+/// Empty when the operation fails (see `try_boolean`).
 pub fn boolean(op: &str, shapes: &[Vec<SubPath>]) -> Vec<SubPath> {
-    let polygons: Vec<_> = shapes
-        .iter()
-        .enumerate()
-        .flat_map(|(shape, paths)| paths.iter().map(move |path| (shape, polygon(path))))
-        .filter(|(_, points)| points.len() >= 2)
-        .collect();
+    try_boolean(op, shapes).unwrap_or_default()
+}
+
+/// Like `boolean`, but fails with a message when the shapes flatten to more than `MAX_EDGES` edges.
+pub fn try_boolean(op: &str, shapes: &[Vec<SubPath>]) -> Result<Vec<SubPath>, String> {
+    let mut budget = MAX_EDGES;
+    let mut polygons = Vec::new();
+    for (shape, paths) in shapes.iter().enumerate() {
+        for path in paths {
+            let points = polygon_in(path, &mut budget)?;
+            // Every point costs an edge, plus the first point and closing edge.
+            budget = budget.checked_sub(1).ok_or_else(|| format!("the shapes are too complex to combine (over {MAX_EDGES} edges)"))?;
+            if points.len() >= 2 {
+                polygons.push((shape, points));
+            }
+        }
+    }
     let magnitude = polygons
         .iter()
         .flat_map(|(_, points)| points.iter().flatten())
@@ -456,7 +551,7 @@ pub fn boolean(op: &str, shapes: &[Vec<SubPath>]) -> Vec<SubPath> {
             }
         }
     }
-    rings(&boundary(op, shapes.len(), &arrangement(edges)), grid)
+    Ok(rings(&boundary(op, shapes.len(), &arrangement(edges)), grid))
 }
 
 /// Absolute signed-sum area of the flattened rings, including implicit closure.
@@ -728,5 +823,73 @@ mod tests {
         let result = boolean("union", &[vec![shape]]);
         assert_eq!(result.len(), 2);
         assert_eq!(area(&result), 8.0);
+    }
+
+    #[test]
+    fn degenerate_cubics_flatten_to_few_points() {
+        let start = Instant::now();
+        let same = SubPath { points: vec![PathPt { x: 5.0, y: 5.0, hin: Some([0.0; 2]), hout: Some([0.0; 2]) }, pt(5.0, 5.0)], closed: true };
+        assert!(polygon(&same).len() <= 3);
+        // Zero chord with handles: a loop.
+        let a = PathPt { x: 0.0, y: 0.0, hin: None, hout: Some([100.0, 100.0]) };
+        let b = PathPt { x: 0.0, y: 0.0, hin: Some([-100.0, 100.0]), hout: None };
+        let looped = SubPath { points: vec![a, b], closed: false };
+        let n = polygon(&looped).len();
+        assert!(n <= 257, "{n}");
+        assert!(start.elapsed() < Duration::from_millis(100));
+        assert!(try_boolean("union", &[vec![looped]]).is_ok());
+    }
+
+    #[test]
+    fn over_the_cap_errors() {
+        let big = SubPath { points: (0..MAX_EDGES + 5).map(|i| pt(i as f64, (i * i % 97) as f64)).collect(), closed: true };
+        assert!(try_boolean("union", &[vec![big]]).is_err());
+        let many: Vec<_> = (0..MAX_EDGES / 2).map(|i| square(i as f64 * 3.0, 0.0, 1.0)).collect();
+        assert!(try_boolean("union", &many).is_err());
+    }
+
+    #[test]
+    fn nested_depth_errors_in_try_outline() {
+        let mut doc = Doc::default();
+        let mut parent = String::new();
+        for i in 0..40 {
+            let id = format!("g{i}");
+            let mut n = Node::new(Kind::Group, &parent);
+            n.w = 10.0;
+            n.h = 10.0;
+            if !parent.is_empty() {
+                doc.nodes.get_mut(&parent).unwrap().children.push(id.clone());
+            }
+            doc.nodes.insert(id.clone(), n);
+            parent = id;
+        }
+        let mut leaf = Node::new(Kind::Rect, &parent);
+        leaf.w = 4.0;
+        leaf.h = 4.0;
+        doc.nodes.insert("leaf".into(), leaf);
+        doc.nodes.get_mut(&parent).unwrap().children.push("leaf".into());
+        assert!(try_outline(&doc, "g0").is_err());
+        assert!(outline(&doc, "g0").is_empty());
+        assert!(try_outline(&doc, "g30").is_ok());
+        assert_eq!(try_outline(&doc, "g30").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn few_hundred_edge_union_is_fast() {
+        let circles: Vec<_> = (0..12).map(|i| translate(&[ellipse(60.0, 60.0)], i as f64 * 20.0, (i % 3) as f64 * 15.0)).collect();
+        let start = Instant::now();
+        let result = try_boolean("union", &circles).unwrap();
+        let elapsed = start.elapsed();
+        let edges: usize = circles.iter().map(|c| polygon(&c[0]).len()).sum();
+        use std::io::Write;
+        writeln!(std::io::stderr().lock(), "{edges}-edge circle union: {elapsed:?}").unwrap();
+        assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+        assert!(area(&result) > 0.0);
+        let lattice: Vec<_> = (0..400).map(|i| square((i % 20) as f64 * 5.0, (i / 20) as f64 * 5.0, 7.0)).collect();
+        let start = Instant::now();
+        let r = try_boolean("union", &lattice).unwrap();
+        writeln!(std::io::stderr().lock(), "1600-edge lattice union: {:?}", start.elapsed()).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(area(&r), 102.0 * 102.0 - 0.0 - (area(&r) - 102.0 * 102.0));
     }
 }
