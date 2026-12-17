@@ -50,7 +50,7 @@ export interface RewindTarget {
   chat: number | null;
 }
 import type { FoldersBackend } from "./folders";
-import type { DesignChanged, DesignFile, DesignNote, DesignOpenAsk, DesignOpened, DesignRenderAsk, DesignView, Op } from "./design/types";
+import type { DesignChanged, DesignFile, DesignNote, DesignOpenAsk, DesignOpened, DesignPresence, DesignRenderAsk, DesignView, FontFamily, Op } from "./design/types";
 
 export interface PtyChunk {
   id: number;
@@ -431,6 +431,10 @@ export interface Backend extends SettingsBackend, FoldersBackend, HistoryBackend
   onDesignNote(cb: (e: DesignNote) => void): Unlisten;
   onDesignRender(cb: (e: DesignRenderAsk) => void): Unlisten;
   onDesignOpenAsk(cb: (e: DesignOpenAsk) => void): Unlisten;
+  /** The system's font families with their styles (the text inspector's list; cached by the backend). */
+  designFonts(): Promise<FontFamily[]>;
+  /** `design-presence`: an agent points at something (`design_point`). */
+  onDesignPresence(cb: (e: DesignPresence) => void): Unlisten;
 
   /** What projects allowed the agents' device tools to do without asking ("Always in this project"; APP_SPEC "Device permissions"). */
   deviceGrants(): Promise<DeviceGrant[]>;
@@ -1097,6 +1101,8 @@ async function tauriBackend(): Promise<Backend> {
     onDesignNote: (cb) => sub<DesignNote>("design-note", cb),
     onDesignRender: (cb) => sub<DesignRenderAsk>("design-render", cb),
     onDesignOpenAsk: (cb) => sub<DesignOpenAsk>("design-open", cb),
+    designFonts: () => invoke("design_fonts"),
+    onDesignPresence: (cb) => sub<DesignPresence>("design-presence", cb),
     deviceGrants: () => soft("device_grants"),
     deviceGrantsRevoke: (project, device, site) => soft("device_grants_revoke", { project, device: device ?? null, site: site ?? null }),
   };

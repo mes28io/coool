@@ -400,3 +400,22 @@ export const PRESETS: { id: string; label: string; w: number; h: number }[] = [
 
 /** An op as Rust takes it (crates/core/src/design/ops.rs). */
 export type Op = { op: string } & Record<string, unknown>;
+
+/** One of the system's font families (`design_fonts`). */
+export interface FontFamily {
+  family: string;
+  styles: { name: string; postscript: string; weight: number; italic: boolean }[];
+}
+
+/** `design-presence`: an agent points at nodes or a page point without changing the file (`design_point`). */
+export interface DesignPresence {
+  chat: number;
+  cwd: string;
+  rel: string;
+  author: Author;
+  /** Page coordinates. */
+  x: number;
+  y: number;
+  ids: string[];
+  say?: string | null;
+}
