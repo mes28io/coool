@@ -447,6 +447,10 @@ fn vectors_booleans_flatten_and_scale() {
     assert_eq!((bo.x, bo.y, bo.w, bo.h), (0.0, 0.0, 75.0, 75.0));
     assert_eq!(bo.fill_color(), Some("#D9D9D9"));
     assert!(try_run(&a.doc, json!([{ "op": "boolean", "ids": ["v"], "boolOp": "union" }])).is_err());
+    // A boolean comes back whole from a paste (create with its operands).
+    let p = run(&a.doc, json!([{ "op": "create", "type": "boolean", "id": "bo2", "boolOp": "intersect", "x": 200, "children": [{ "type": "rect", "w": 10, "h": 10 }, { "type": "ellipse", "x": 5, "w": 10, "h": 10 }] }]));
+    assert_eq!((p.doc.nodes["bo2"].w, p.doc.nodes["bo2"].bool_op.as_deref()), (15.0, Some("intersect")));
+    assert!(try_run(&a.doc, json!([{ "op": "create", "type": "boolean", "children": [{ "type": "rect" }] }])).is_err());
     // Flatten: one vector, operands gone.
     let f = run(&a.doc, json!([{ "op": "flatten", "id": "bo" }]));
     let bo = &f.doc.nodes["bo"];

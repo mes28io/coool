@@ -419,7 +419,11 @@ impl Work {
             Kind::Vector => {
                 n.strokes = vec![model::Stroke { align: "center".into(), ..model::Stroke::solid("#000000", 1.0) }];
             }
-            Kind::Boolean => return Err("make a boolean with the boolean op (ids of the shapes to combine)".into()),
+            // A boolean made whole (a paste or a duplicate): its operands come as children.
+            Kind::Boolean => {
+                n.fills = vec![Paint::solid("#D9D9D9")];
+                n.bool_op = Some("union".into());
+            }
             _ => {}
         }
         n.name = default_name(kind, spec);
@@ -470,6 +474,12 @@ impl Work {
         }
         if kind == Kind::Group && self.doc.nodes[&id].children.is_empty() {
             return Err("a group needs children (or use a frame)".into());
+        }
+        if kind == Kind::Boolean {
+            if self.doc.nodes[&id].children.len() < 2 {
+                return Err("a boolean needs two or more shapes as children (or use the boolean op on existing ones)".into());
+            }
+            layout::fit_group(&mut self.doc, &id);
         }
         Ok(id)
     }

@@ -28,7 +28,7 @@ interface CommentState {
 export const useCommentUi = create<CommentState>(() => ({ showResolved: false, open: null, draft: null, draftText: "" }));
 const patch = (p: Partial<CommentState>) => useCommentUi.setState(p);
 
-const col = (tint: number) => `var(--presence-${tint % 3})`;
+const col = (tint: number) => `var(${["--design-agent-claude", "--design-agent-codex", "--design-agent-opencode"][tint % 3]})`;
 const initial = (by: string) => (by.trim()[0] ?? "?").toUpperCase();
 
 const ringFocus = "outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_60%,transparent)]";
