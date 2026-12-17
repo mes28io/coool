@@ -378,3 +378,27 @@ fn jpg_and_pdf_exports_are_real_files() {
     let png = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"\x89PNG\r\n\x1a\nrest");
     assert!(export(&root, rel, &doc, "home", "pdf", None, Some(&png)).is_err(), "a PDF needs a JPEG");
 }
+
+#[test]
+fn exports_never_replace_the_persons_own_files_unasked() {
+    let root = tmp("export-own");
+    let rel = "design/a.coool-design.json";
+    let doc = coool_core::design::apply(&Doc::default(), &[json!({ "op": "create", "type": "frame", "id": "f", "name": "App", "w": 100, "h": 50 })], None).unwrap().doc;
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/App.tsx"), "real app").unwrap();
+    assert_eq!(export_names(&doc, "f", "react", Some("src")).unwrap(), ["src/App.tsx", "src/App.css"]);
+    assert_eq!(export_conflicts(&root, &export_names(&doc, "f", "react", Some("src")).unwrap()), ["src/App.tsx"]);
+    let e = export_to(&root, rel, &doc, "f", "react", Some("src"), None, false).unwrap_err();
+    assert!(e.contains("src/App.tsx already exists") && e.contains("overwrite"), "{e}");
+    assert_eq!(std::fs::read_to_string(root.join("src/App.tsx")).unwrap(), "real app");
+    assert!(!root.join("src/App.css").exists(), "nothing written");
+    // With overwrite it goes, and from then on the files are design's own: a second export needs no flag.
+    assert_eq!(export_to(&root, rel, &doc, "f", "react", Some("src"), None, true).unwrap(), ["src/App.tsx", "src/App.css"]);
+    assert!(std::fs::read_to_string(root.join("design/.exports.json")).unwrap().contains("src/App.tsx"));
+    assert!(export_to(&root, rel, &doc, "f", "react", Some("src"), None, false).is_ok());
+    // design/exports is design's own folder: re-exporting there is always fine.
+    std::fs::create_dir_all(root.join("design/exports")).unwrap();
+    std::fs::write(root.join("design/exports/App.svg"), "old").unwrap();
+    assert!(export_to(&root, rel, &doc, "f", "svg", None, None, false).is_ok());
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -536,9 +536,9 @@ fn variables_follow_the_frames_mode() {
     let a = run(&a.doc, json!([{ "op": "update", "id": "f", "modes": { "theme": "dark" } }]));
     assert_eq!(a.doc.color_at(Some("r"), "$bg").as_deref(), Some("#000000"));
     assert!(try_run(&a.doc, json!([{ "op": "variable", "collection": "theme", "var": { "id": "bg", "values": { "sepia": "#FFF" } } }])).is_err());
-    // Deleting the collection bakes the first mode's value in.
+    // Deleting the collection bakes in the value of the mode each frame chose (f is Dark).
     let a = run(&a.doc, json!([{ "op": "variable", "collection": "theme", "delete": true }]));
-    assert_eq!(a.doc.nodes["r"].fill_color(), Some("#FFFFFF"));
+    assert_eq!(a.doc.nodes["r"].fill_color(), Some("#000000"));
     assert!(a.doc.nodes["f"].modes.is_empty());
 }
 
@@ -829,4 +829,119 @@ fn flattening_a_turned_child_uses_its_turned_outline() {
     assert_eq!(v.kind, Kind::Vector);
     // Union of a 20 × 100 bar (x 40..60, y -40..60) and a 10 × 10 square at the origin.
     assert!((v.w - 60.0).abs() < 0.5 && (v.h - 100.0).abs() < 0.5, "{} × {}", v.w, v.h);
+}
+
+#[test]
+fn v1_instance_overrides_follow_the_field_rename() {
+    let d = run(&sample(), json!([{ "op": "update", "id": "b2.label", "fill": "#FF0000" }])).doc;
+    assert!(d.nodes["b2.label"].overrides.contains(&"fills".to_string()));
+    // The same file as v1 wrote it: `fill` on the node and in its overrides.
+    let mut v: serde_json::Value = serde_json::from_str(&d.to_text()).unwrap();
+    v["version"] = json!(1);
+    let n = &mut v["nodes"]["b2.label"];
+    n["fill"] = json!("#FF0000");
+    n.as_object_mut().unwrap().remove("fills");
+    for k in n["overrides"].as_array_mut().unwrap() {
+        if k == "fills" {
+            *k = json!("fill");
+        }
+    }
+    let back = Doc::parse(&v.to_string()).unwrap();
+    assert!(back.nodes["b2.label"].overrides.contains(&"fills".to_string()), "{:?}", back.nodes["b2.label"].overrides);
+    // A sync (any change to the component) keeps the instance's red.
+    let after = run(&back, json!([{ "op": "update", "id": "label", "fill": "#00FF00" }])).doc;
+    assert_eq!(after.nodes["b2.label"].fill_color(), Some("#FF0000"));
+    assert_eq!(after.nodes["b1.label"].fill_color(), Some("#00FF00"));
+}
+
+#[test]
+fn flatten_refuses_what_it_would_lose() {
+    let d = run(&Doc::default(), json!([
+        { "op": "create", "type": "frame", "id": "f", "w": 200, "h": 200, "children": [{ "type": "rect", "id": "r", "w": 10, "h": 10 }] },
+        { "op": "create", "type": "group", "id": "g", "children": [{ "type": "rect", "id": "a", "w": 10, "h": 10 }, { "type": "text", "id": "t", "text": "Hi" }] },
+        { "op": "create", "type": "frame", "id": "empty", "w": 40, "h": 40 }
+    ])).doc;
+    let e = apply(&d, &[json!({ "op": "flatten", "ids": ["f"] })], None).unwrap_err();
+    assert!(e.contains("frame with layers inside"), "{e}");
+    let e = apply(&d, &[json!({ "op": "flatten", "ids": ["g"] })], None).unwrap_err();
+    assert!(e.contains("[t]"), "{e}");
+    // An empty frame is just its rectangle.
+    let v = run(&d, json!([{ "op": "flatten", "ids": ["empty"] }])).doc;
+    assert_eq!(v.nodes["empty"].kind, Kind::Vector);
+    // Nested past the outline's depth: the op fails and nothing is deleted.
+    let mut ops = vec![json!({ "op": "create", "type": "group", "id": "g0", "children": [{ "type": "rect", "id": "leaf", "w": 5, "h": 5 }] })];
+    for i in 1..40 {
+        ops.push(json!({ "op": "group", "ids": [format!("g{}", i - 1)], "id": format!("g{i}") }));
+    }
+    let deep = apply(&Doc::default(), &ops, None).map(|a| a.doc);
+    if let Ok(deep) = deep {
+        assert!(apply(&deep, &[json!({ "op": "flatten", "ids": ["g39"] })], None).is_err());
+    }
+}
+
+#[test]
+fn picture_sources_are_project_paths_or_data_uris() {
+    for ok in ["design/assets/photo.png", "a b/c-d_e.png", "data:image/png;base64,iVBORw0KGgo="] {
+        assert!(model::safe_src(ok), "{ok}");
+    }
+    for bad in [r"https:\\attacker.test/x.png", "https://x.test/a.png", "//x.test/a.png", "/etc/passwd", "../x.png", "a/../../x.png", "a//b.png", "x.png) ; background:url(y", "x\".png", "javascript:alert(1)", "data:text/html;base64,AAAA", "data:image/png;base64,a\"b", "a\\b.png"] {
+        assert!(!model::safe_src(bad), "{bad}");
+        let e = apply(&Doc::default(), &[json!({ "op": "create", "type": "rect", "fills": [{ "type": "image", "src": bad }] })], None);
+        assert!(e.is_err(), "{bad}");
+        let e = apply(&Doc::default(), &[json!({ "op": "create", "type": "image", "src": bad })], None);
+        assert!(e.is_err(), "{bad}");
+    }
+    // A hand-edited file's URL never reaches an export.
+    let mut d = run(&Doc::default(), json!([{ "op": "create", "type": "frame", "id": "f", "w": 10, "h": 10, "children": [
+        { "type": "rect", "id": "r", "w": 10, "h": 10, "fills": [{ "type": "image", "src": "design/assets/ok.png" }] },
+        { "type": "image", "id": "i", "w": 10, "h": 10, "src": "design/assets/ok.png" }
+    ] }])).doc;
+    d.nodes.get_mut("r").unwrap().fills[0].src = Some(r"https:\\attacker.test/x.png".into());
+    d.nodes.get_mut("i").unwrap().src = Some(r"https:\\attacker.test/y.png".into());
+    let (_, tsx, css) = code::react(&d, "f").unwrap();
+    let svg = svg::export(&d, "f", &|p| p.to_string()).unwrap();
+    for out in [&tsx, &css, &svg] {
+        assert!(!out.contains("attacker"), "{out}");
+    }
+}
+
+#[test]
+fn deleting_a_variable_bakes_each_frames_own_mode() {
+    let d = run(&Doc::default(), json!([
+        { "op": "variable", "collection": "theme", "modes": ["Light", "Dark"], "var": { "id": "bg", "type": "color", "values": { "light": "#FFFFFF", "dark": "#000000" } } },
+        { "op": "variable", "collection": "theme", "var": { "id": "surface", "type": "color", "values": { "light": "$bg", "dark": "$bg" } } },
+        { "op": "create", "type": "frame", "id": "l", "w": 10, "h": 10, "fill": "$bg" },
+        { "op": "create", "type": "frame", "id": "dk", "w": 10, "h": 10, "modes": { "theme": "dark" }, "children": [{ "type": "rect", "id": "inner", "w": 5, "h": 5, "fill": "$bg" }] }
+    ])).doc;
+    let d = run(&d, json!([{ "op": "variable", "collection": "theme", "var": { "id": "bg", "delete": true } }])).doc;
+    assert_eq!(d.nodes["l"].fill_color(), Some("#FFFFFF"));
+    assert_eq!(d.nodes["inner"].fill_color(), Some("#000000"), "the Dark frame keeps its Dark value");
+    let surface = d.variables[0].vars.iter().find(|v| v.id == "surface").unwrap();
+    assert_eq!(surface.values["dark"], json!("#000000"));
+    assert_eq!(surface.values["light"], json!("#FFFFFF"));
+}
+
+#[test]
+fn variable_alias_loops_are_refused_and_never_recurse_forever() {
+    let d = run(&Doc::default(), json!([
+        { "op": "variable", "collection": "c", "var": { "id": "a", "type": "color", "values": { "default": "#111111" } } },
+        { "op": "variable", "collection": "c", "var": { "id": "b", "type": "color", "values": { "default": "$a" } } }
+    ])).doc;
+    let e = apply(&d, &[json!({ "op": "variable", "collection": "c", "var": { "id": "a", "values": { "default": "$b" } } })], None).unwrap_err();
+    assert!(e.contains("refers back to itself"), "{e}");
+    // A loop written into the file by hand resolves to nothing instead of overflowing the stack.
+    let mut looped = d.clone();
+    looped.variables[0].vars[0].values.insert("default".into(), json!("$b"));
+    assert_eq!(looped.color_at(None, "$a"), None);
+    assert_eq!(looped.var_cycle().as_deref(), Some("a"));
+}
+
+#[test]
+fn layout_grids_are_bounded_on_apply_and_on_load() {
+    for g in [json!({ "type": "columns", "count": 0 }), json!({ "type": "columns", "count": 4_000_000_000u64 }), json!({ "type": "grid", "size": 0.001 }), json!({ "type": "grid", "size": -2 })] {
+        assert!(apply(&Doc::default(), &[json!({ "op": "create", "type": "frame", "w": 10, "h": 10, "grids": [g] })], None).is_err(), "{g}");
+    }
+    let d = run(&Doc::default(), json!([{ "op": "create", "type": "frame", "id": "f", "w": 10, "h": 10, "grids": [{ "type": "columns", "count": 12 }] }])).doc;
+    let text = d.to_text().replace("\"count\": 12", "\"count\": 4000000000");
+    assert!(Doc::parse(&text).is_err());
 }

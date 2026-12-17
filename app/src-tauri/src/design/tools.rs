@@ -2,7 +2,7 @@
 //! chat's project's design files and reads what the person selected and pinned. Scoped to the chat's project folder;
 //! changes pass the device gate as the Design panel (the first change in a chat asks once in an asking mode).
 
-use super::{Author, Designs, export, list, project_root, rel_of};
+use super::{Author, Designs, export_conflicts, export_names, export_to, list, project_root, rel_of};
 use crate::device::Devices;
 use crate::device::gate::{Act, Dev};
 use coool_core::design::{import, read};
@@ -355,8 +355,16 @@ fn export_tool(c: &Ctx, a: &Value) -> Result<Vec<Value>, String> {
     let node = target(c, &rel, &doc, a)?;
     let format = a["format"].as_str().ok_or("design_export needs `format`: png, jpg, pdf, svg, react or swiftui")?.to_string();
     let out = a["out"].as_str();
-    c.gate(format!("Export [{node}] as {format} into {}", out.unwrap_or("design/exports")))?;
+    let overwrite = a["overwrite"].as_bool() == Some(true);
     let root = project_root(&c.cwd)?;
+    // The exact files, and which of them would replace the person's own, before anything is asked or drawn.
+    let names = export_names(&doc, &node, &format, out)?;
+    let taken = export_conflicts(&root, &names);
+    if !taken.is_empty() && !overwrite {
+        return Err(format!("{} already exists and wasn't made by a design export. Export into design/exports (the default) or another folder, or pass overwrite: true to replace it (the person is asked first).", taken.join(" and ")));
+    }
+    let replacing = if taken.is_empty() { String::new() } else { format!(", replacing {}", taken.join(" and ")) };
+    c.gate(format!("Export [{node}] as {format}: writes {}{replacing}", names.join(", ")))?;
     let png = if matches!(format.as_str(), "png" | "jpg" | "pdf") {
         let scale = a["scale"].as_f64().unwrap_or(2.0).clamp(0.1, 4.0);
         // JPG and PDF take a JPEG picture (a PDF page holds it at the layer's size).
@@ -365,7 +373,7 @@ fn export_tool(c: &Ctx, a: &Value) -> Result<Vec<Value>, String> {
     } else {
         None
     };
-    let files = export(&root, &rel, &doc, &node, &format, out, png.as_deref())?;
+    let files = export_to(&root, &rel, &doc, &node, &format, out, png.as_deref(), overwrite)?;
     let what = match format.as_str() {
         "react" => " A starting point: flexbox from auto-layout, absolute positions elsewhere; adapt it to the project's components and styles.",
         "swiftui" => " A starting point: stacks from auto-layout, offsets elsewhere; adapt it to the project's views and assets.",
@@ -462,7 +470,8 @@ Ids you give (letters, digits, -, _) can be used by later ops in the same batch.
                 "file": file, "node": { "type": "string" },
                 "format": { "type": "string", "enum": ["png", "jpg", "pdf", "svg", "react", "swiftui"] },
                 "out": { "type": "string", "description": "A folder inside the project (default design/exports)." },
-                "scale": { "type": "number", "description": "PNG, JPG or PDF picture scale (default 2)." }
+                "scale": { "type": "number", "description": "PNG, JPG or PDF picture scale (default 2)." },
+                "overwrite": { "type": "boolean", "description": "Replace files that exist and weren't made by a design export (refused without it; the person sees the exact files)." }
             } }
         }),
         json!({

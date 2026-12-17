@@ -896,6 +896,9 @@ impl Doc {
                 }
             }
         }
+        for g in &self.styles.grids {
+            grids_ok(&g.grids).map_err(|e| format!("grid style {}: {e}", g.id))?;
+        }
         for (id, n) in &self.nodes {
             numbers_ok(n).map_err(|e| format!("node {id}: {e}"))?;
             if let Some(p) = self.nodes.get(&n.parent) {
@@ -1040,6 +1043,14 @@ impl Doc {
 
     /// A colour string resolved for the node `at` (whose ancestors choose the variable modes).
     pub fn color_at(&self, at: Option<&str>, p: &str) -> Option<String> {
+        self.color_at_depth(at, p, 0)
+    }
+
+    /// `color_at` following at most 16 aliases (a hand-made loop `$a` → `$b` → `$a` resolves to nothing).
+    fn color_at_depth(&self, at: Option<&str>, p: &str, depth: usize) -> Option<String> {
+        if depth > 16 {
+            return None;
+        }
         if let Some(id) = p.strip_prefix('@') {
             return self.styles.colors.iter().find(|s| s.id == id).map(|s| s.value.clone());
         }
@@ -1048,9 +1059,33 @@ impl Doc {
             let mode = at.and_then(|a| self.mode_at(a, &col.id)).or_else(|| col.modes.first().map(|m| m.id.clone()))?;
             let val = var.values.get(&mode).or_else(|| var.values.values().next())?.as_str()?;
             // A variable may alias another (`$other`) or a style.
-            return if val.starts_with(['$', '@']) && val != p { self.color_at(at, val) } else { Some(val.to_string()) };
+            return if val.starts_with(['$', '@']) && val != p { self.color_at_depth(at, val, depth + 1) } else { Some(val.to_string()) };
         }
         Some(p.to_string())
+    }
+
+    /// A variable whose values lead back to itself through aliases (`$a` → `$b` → `$a`), if any.
+    pub fn var_cycle(&self) -> Option<String> {
+        let target = |v: &Value| v.as_str().and_then(|s| s.strip_prefix('$')).map(String::from);
+        let edges: BTreeMap<String, Vec<String>> = self.variables.iter().flat_map(|c| c.vars.iter()).map(|v| (v.id.clone(), v.values.values().filter_map(target).collect())).collect();
+        // Depth-first with colours: 1 on the path, 2 done.
+        fn visit(at: &str, edges: &BTreeMap<String, Vec<String>>, state: &mut BTreeMap<String, u8>) -> bool {
+            match state.get(at) {
+                Some(1) => return true,
+                Some(2) => return false,
+                _ => {}
+            }
+            state.insert(at.to_string(), 1);
+            for t in edges.get(at).into_iter().flatten() {
+                if visit(t, edges, state) {
+                    return true;
+                }
+            }
+            state.insert(at.to_string(), 2);
+            false
+        }
+        let mut state = BTreeMap::new();
+        edges.keys().find(|k| visit(k, &edges, &mut state)).cloned()
     }
 
     /// The mode the nearest ancestor (or the node) picks for a collection.
@@ -1109,7 +1144,24 @@ pub const MAX_COORD: f64 = 1e7;
 pub const MAX_SPACING: f64 = 1e5;
 
 /// Every number of `n` finite and in range, so the file always reads back.
+/// Layout grids a canvas can draw and snap to: count 1..1000, size at least 1, gutter and margin in range.
+pub fn grids_ok(gs: &[Grid]) -> Result<(), String> {
+    for g in gs {
+        if g.count.is_some_and(|c| c == 0 || c > 1000) {
+            return Err("grids.count is 1 to 1000".into());
+        }
+        if g.size.is_some_and(|s| !s.is_finite() || !(1.0..=MAX_COORD).contains(&s)) {
+            return Err("grids.size is at least 1".into());
+        }
+        if !g.gutter.is_finite() || !g.margin.is_finite() || g.gutter.abs() > MAX_COORD || g.margin.abs() > MAX_COORD {
+            return Err("grids.gutter and margin are out of range".into());
+        }
+    }
+    Ok(())
+}
+
 pub fn numbers_ok(n: &Node) -> Result<(), String> {
+    grids_ok(&n.grids)?;
     let big = |what: &str, v: f64, max: f64| if v.is_finite() && v.abs() <= max { Ok(()) } else { Err(format!("{what} {v} is out of range (at most {max})")) };
     for (what, v) in [("x", n.x), ("y", n.y), ("w", n.w), ("h", n.h)] {
         big(what, v, MAX_COORD)?;
@@ -1326,6 +1378,21 @@ fn inside() -> String {
 fn is_inside(s: &str) -> bool {
     s == "inside"
 }
+/// A picture source a file may hold: a project-relative path (letters, digits, space and `._-/@+,`; no empty or `..`
+/// segment, no leading `/`, no `:` or `\\`) or a base64 `data:image/…` URI. Anything else (URLs, `https:\\host`,
+/// CSS or markup breakers) is refused on apply and left out of exports.
+pub fn safe_src(src: &str) -> bool {
+    if let Some(rest) = src.strip_prefix("data:image/") {
+        let Some((mime, body)) = rest.split_once(";base64,") else { return false };
+        return matches!(mime, "png" | "jpeg" | "jpg" | "gif" | "webp" | "svg+xml") && !body.is_empty() && body.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='));
+    }
+    !src.is_empty()
+        && src.len() <= 512
+        && !src.starts_with('/')
+        && src.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-' | '/' | '@' | '+' | ','))
+        && src.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != ".." && seg.trim() == seg)
+}
+
 /// An angle in degrees brought into (-180, 180]; near-whole values are rounded to 1/1000 degree.
 pub fn norm_angle(a: f64) -> f64 {
     if !a.is_finite() {
@@ -1407,6 +1474,20 @@ pub fn migrate(v: &mut Value) {
 
 /// v1 node fields to v2 in place (also used for ops' shorthands).
 pub fn migrate_node(o: &mut serde_json::Map<String, Value>) {
+    // An instance child's overrides name v1 fields too: they follow the rename, or the next sync drops the override.
+    if let Some(Value::Array(ov)) = o.get_mut("overrides") {
+        for k in ov.iter_mut() {
+            let renamed = match k.as_str() {
+                Some("fill") => "fills",
+                Some("stroke") => "strokes",
+                Some("shadow") => "effects",
+                _ => continue,
+            };
+            *k = Value::from(renamed);
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        ov.retain(|k| seen.insert(k.to_string()));
+    }
     if let Some(f) = o.remove("fill")
         && !f.is_null()
         && !o.contains_key("fills")

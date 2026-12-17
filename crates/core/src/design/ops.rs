@@ -1097,6 +1097,8 @@ impl Work {
         g.fills = if look.fills.is_empty() { vec![Paint::solid("#D9D9D9")] } else { look.fills };
         g.strokes = look.strokes;
         g.effects = look.effects;
+        // Too deep or too many edges to combine: the batch fails rather than the canvas hanging on it.
+        vector::try_outline(&self.doc, &gid).map_err(|e| format!("can't combine these shapes: {e}"))?;
         Ok(())
     }
 
@@ -1112,7 +1114,17 @@ impl Work {
         if matches!(n.kind, Kind::Component | Kind::Variants) {
             return Err(format!("[{id}] is a component; flatten one of its shapes, or detach an instance"));
         }
-        let paths = vector::outline(&self.doc, id);
+        // Everything flatten deletes must be in the outline: a frame's children, text, pictures and the like aren't.
+        if n.kind.framelike() && !n.children.is_empty() {
+            return Err(format!("[{id}] is a frame with layers inside; flatten its shapes (or a group or boolean of them) instead"));
+        }
+        for k in self.doc.subtree(id).into_iter().filter(|k| k != id) {
+            let Some(d) = self.doc.nodes.get(&k) else { continue };
+            if matches!(d.kind, Kind::Text | Kind::Image | Kind::Slice | Kind::Instance | Kind::Component | Kind::Variants) || (d.kind.framelike() && !d.children.is_empty()) {
+                return Err(format!("[{id}] holds {} [{k}], which has no outline; flatten only shapes, vectors, groups and booleans of them", d.kind.name()));
+            }
+        }
+        let paths = vector::try_outline(&self.doc, id).map_err(|e| format!("[{id}] can't be flattened: {e}"))?;
         let Some((bx, by, bw, bh)) = vector::bounds(&paths) else { return Err(format!("[{id}] has no outline to flatten")) };
         // A group takes its first child's look.
         let look = if n.kind == Kind::Group { n.children.first().and_then(|c| self.doc.nodes.get(c)).cloned().unwrap_or_else(|| n.clone()) } else { n.clone() };
@@ -1413,20 +1425,46 @@ impl Work {
                 Some(i) => col.vars[i] = var,
                 None => col.vars.push(var),
             }
+            if let Some(v) = self.doc.var_cycle() {
+                return Err(format!("variable {v} refers back to itself through its aliases"));
+            }
         }
         Ok(())
     }
 
-    /// A variable's (first mode) value baked into every paint that used it.
+    /// A variable's value baked into every paint that used it, each node getting the value for the mode its frame
+    /// chose; other variables aliasing it get its value for the same mode (else its first).
     fn bake_var(&mut self, vid: &str) {
         let r = format!("${vid}");
-        let val = self.doc.paint(&r);
-        for n in self.doc.nodes.values_mut() {
-            n.colors_mut(&mut |c| {
-                if *c == r {
-                    *c = val.clone().unwrap_or_else(|| "#000000".into());
+        let mut baked: Vec<(String, String)> = Vec::new();
+        for (id, n) in &self.doc.nodes {
+            let mut uses = false;
+            n.clone().colors_mut(&mut |c| uses |= *c == r);
+            if uses {
+                baked.push((id.clone(), self.doc.color_at(Some(id), &r).unwrap_or_else(|| "#000000".into())));
+            }
+        }
+        for (id, val) in baked {
+            if let Some(n) = self.doc.nodes.get_mut(&id) {
+                n.colors_mut(&mut |c| {
+                    if *c == r {
+                        *c = val.clone();
+                    }
+                });
+            }
+        }
+        let Some((own, var)) = self.doc.variables.iter().find_map(|c| c.vars.iter().find(|v| v.id == vid).map(|v| (c.id.clone(), v.clone()))) else { return };
+        let first = var.values.values().next().cloned();
+        for c in &mut self.doc.variables {
+            let same = c.id == own;
+            for v in &mut c.vars {
+                for (mode, val) in v.values.iter_mut() {
+                    if val.as_str() == Some(r.as_str()) {
+                        let by_mode = if same { var.values.get(mode).cloned() } else { None };
+                        *val = by_mode.or_else(|| first.clone()).unwrap_or_else(|| Value::from("#000000"));
+                    }
                 }
-            });
+            }
         }
     }
 
@@ -1541,7 +1579,7 @@ fn check_paint(what: &str, p: &Paint) -> Result<(), String> {
         _ => {}
     }
     if let Some(src) = &p.src
-        && (src.contains("..") || src.starts_with('/') || src.contains("://"))
+        && !model::safe_src(src)
     {
         return Err(format!("{what}.src {src:?}: a path inside the project, like design/assets/photo.png"));
     }
@@ -1578,14 +1616,8 @@ fn check_grids(gs: &[model::Grid]) -> Result<(), String> {
         if let Some(a) = &g.align {
             one_of("grids.align", a, &["stretch", "start", "center", "end"])?;
         }
-        if g.count.is_some_and(|c| c == 0 || c > 1000) {
-            return Err("grids.count is 1 to 1000".into());
-        }
-        if g.size.is_some_and(|s| s <= 0.0) {
-            return Err("grids.size must be above 0".into());
-        }
     }
-    Ok(())
+    model::grids_ok(gs)
 }
 
 fn ids_of(op: &Value) -> Result<Vec<String>, String> {
@@ -1809,7 +1841,7 @@ fn validate(n: &Node) -> Result<(), String> {
         one_of("font.align", a, &["left", "center", "right", "justify"])?;
     }
     if let Some(src) = &n.src
-        && (src.contains("..") || src.starts_with('/') || src.contains("://"))
+        && !model::safe_src(src)
     {
         return Err(format!("src {src:?}: a path inside the project, like design/assets/photo.png"));
     }

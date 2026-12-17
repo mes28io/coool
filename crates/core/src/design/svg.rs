@@ -174,7 +174,7 @@ impl Ctx<'_> {
             "solid" => p.color.as_deref().and_then(|c| color(self.doc, id, c)).unwrap_or(("none".into(), 1.0)),
             "image" => {
                 let key = self.id("imagePaint");
-                let src = esc(&(self.asset)(p.src.as_deref().unwrap_or("")));
+                let src = esc(&(self.asset)(p.src.as_deref().filter(|s| super::model::safe_src(s)).unwrap_or("")));
                 let fit = p.fit.as_deref().unwrap_or("fill");
                 let (w, h) = if fit == "tile" {
                     let scale = p.scale.unwrap_or(1.0).max(0.01);
@@ -307,7 +307,7 @@ impl Ctx<'_> {
             self.text(id, nd, x, y, out, None);
         } else if nd.kind != Kind::Line {
             if nd.kind == Kind::Image {
-                if let Some(src) = &nd.src {
+                if let Some(src) = nd.src.as_ref().filter(|s| super::model::safe_src(s)) {
                     let ratio = match nd.fit.as_deref() {
                         Some("contain") => "xMidYMid meet",
                         Some("stretch") => "none",

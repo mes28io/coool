@@ -416,7 +416,8 @@ impl React<'_> {
             Kind::Vector | Kind::Boolean => self.vector(node, &class, &attrs, depth),
             Kind::Line if svg_line(node) => self.vector(node, &class, &attrs, depth),
             Kind::Image => {
-                let src = esc(node.src.as_deref().unwrap_or(""));
+                // Only a project path or a data URI is written out (a file edited by hand may hold anything).
+                let src = esc(node.src.as_deref().filter(|s| super::model::safe_src(s)).unwrap_or(""));
                 let alt = esc(&node.name);
                 line(&mut self.jsx, depth, format_args!(r#"<img {attrs} src="{src}" alt="{alt}" />"#));
             }
@@ -1074,7 +1075,7 @@ impl Export<'_> {
             return Some(format!("linear-gradient({solid}, {solid})"));
         }
         if paint.kind == "image" {
-            let src = css_string(paint.src.as_deref()?);
+            let src = css_string(paint.src.as_deref().filter(|s| super::model::safe_src(s))?);
             let (position, size, repeat) = match paint.fit.as_deref() {
                 Some("tile") => ("0 0".into(), paint.scale.map(|s| format!("{}% auto", n(s * 100.0))).unwrap_or("auto".into()), "repeat"),
                 Some("crop") => {

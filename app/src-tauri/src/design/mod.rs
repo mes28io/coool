@@ -708,11 +708,85 @@ fn file_stem(doc: &Doc, node: &str) -> String {
 
 /// Writes `node` as `format` into `out` (project-relative folder, default `design/exports`). `png`: the renderer's
 /// base64 picture for the png (PNG), jpg and pdf (JPEG) formats. Answers the files written (project-relative).
-pub fn export(root: &Path, rel: &str, doc: &Doc, node: &str, format: &str, out: Option<&str>, png: Option<&str>) -> Result<Vec<String>, String> {
+/// The project-relative files an export of `node` as `format` into `out` would write, without writing anything.
+pub fn export_names(doc: &Doc, node: &str, format: &str, out: Option<&str>) -> Result<Vec<String>, String> {
+    if !doc.nodes.contains_key(node) {
+        return Err(format!("no node [{node}]"));
+    }
+    let folder = export_folder(out);
+    let stem = file_stem(doc, node);
+    let names = match format {
+        "svg" | "png" | "jpg" | "pdf" => vec![format!("{stem}.{format}")],
+        "react" => {
+            let (name, _, _) = design::code::react(doc, node)?;
+            vec![format!("{name}.tsx"), format!("{name}.css")]
+        }
+        "swiftui" => vec![format!("{}.swift", design::code::swiftui(doc, node)?.0)],
+        f => return Err(format!("format is png, jpg, pdf, svg, react or swiftui, not {f:?}")),
+    };
+    Ok(names.into_iter().map(|n| format!("{folder}/{n}")).collect())
+}
+
+fn export_folder(out: Option<&str>) -> String {
+    out.unwrap_or("design/exports").trim().trim_start_matches("./").trim_end_matches('/').to_string()
+}
+
+/// Where coool lists the files its design exports wrote (project-relative), so it can tell them from the person's.
+const EXPORTS_MANIFEST: &str = "design/.exports.json";
+
+fn export_manifest(root: &Path) -> Vec<String> {
+    let Ok(dir) = open_dir(root, "design", false) else { return vec![] };
+    let Ok(Some(mut f)) = open_in(&dir, ".exports.json") else { return vec![] };
+    let mut s = String::new();
+    let _ = std::io::Read::read_to_string(&mut f, &mut s);
+    serde_json::from_str(&s).unwrap_or_default()
+}
+
+/// The files among `names` that exist and weren't written by a design export (design/exports is design's own).
+pub fn export_conflicts(root: &Path, names: &[String]) -> Vec<String> {
+    let made = export_manifest(root);
+    names
+        .iter()
+        .filter(|rel| !rel.starts_with("design/exports/") && !made.contains(rel))
+        .filter(|rel| {
+            let (d, name) = split_rel(rel);
+            open_dir(root, d, false).ok().is_some_and(|dir| !matches!(open_in(&dir, name), Ok(None)))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Writes `node` as `format` (see `export_names`). A file there that a design export didn't make is only replaced
+/// with `overwrite`.
+#[allow(clippy::too_many_arguments)]
+pub fn export_to(root: &Path, rel: &str, doc: &Doc, node: &str, format: &str, out: Option<&str>, png: Option<&str>, overwrite: bool) -> Result<Vec<String>, String> {
+    if !overwrite {
+        let names = export_names(doc, node, format, out)?;
+        let taken = export_conflicts(root, &names);
+        if !taken.is_empty() {
+            return Err(format!("{} already exists and wasn't made by a design export; export somewhere else (default design/exports), or pass overwrite: true to replace it", taken.join(" and ")));
+        }
+    }
+    let written = export(root, rel, doc, node, format, out, png)?;
+    let mut made = export_manifest(root);
+    let before = made.len();
+    for w in &written {
+        if !w.starts_with("design/exports/") && !made.contains(w) {
+            made.push(w.clone());
+        }
+    }
+    if made.len() > before {
+        let text = serde_json::to_string_pretty(&made).unwrap_or_default() + "\n";
+        write_in(root, EXPORTS_MANIFEST, text.as_bytes(), Expect::Any)?;
+    }
+    Ok(written)
+}
+
+fn export(root: &Path, rel: &str, doc: &Doc, node: &str, format: &str, out: Option<&str>, png: Option<&str>) -> Result<Vec<String>, String> {
     if !doc.nodes.contains_key(node) {
         return Err(format!("no node [{node}] in {rel}"));
     }
-    let folder = out.unwrap_or("design/exports").trim().trim_start_matches("./").trim_end_matches('/').to_string();
+    let folder = export_folder(out);
     export_folder_ok(&folder)?;
     let stem = file_stem(doc, node);
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
@@ -960,11 +1034,17 @@ pub fn design_open(devices: State<'_, Arc<Devices>>, cwd: String, rel: Option<St
     devices.design.open(app_of(&devices), &cwd, rel.as_deref(), create.unwrap_or(false))
 }
 
+/// Off the main thread: a big boolean or flatten may take a moment, and the window keeps drawing meanwhile.
 #[tauri::command]
-pub fn design_apply(devices: State<'_, Arc<Devices>>, cwd: String, rel: String, ops: Vec<Value>, label: String) -> Result<Value, String> {
+pub async fn design_apply(devices: State<'_, Arc<Devices>>, cwd: String, rel: String, ops: Vec<Value>, label: String) -> Result<Value, String> {
     let rel = rel_of(&rel)?;
-    let s = devices.design.apply(app_of(&devices), &cwd, &rel, &ops, &label, &Author::person(), None, false)?;
-    Ok(json!({ "version": s.version }))
+    let d = devices.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let s = d.design.apply(app_of(&d), &cwd, &rel, &ops, &label, &Author::person(), None, false)?;
+        Ok(json!({ "version": s.version }))
+    })
+    .await
+    .map_err(|e| format!("the change didn't finish: {e}"))?
 }
 
 #[tauri::command]
@@ -1011,7 +1091,7 @@ pub fn design_export(devices: State<'_, Arc<Devices>>, cwd: String, rel: String,
     let rel = rel_of(&rel)?;
     let root = project_root(&cwd)?;
     let (doc, _) = devices.design.read(app_of(&devices), &cwd, &rel)?;
-    export(&root, &rel, &doc, &node, &format, None, png.as_deref())
+    export_to(&root, &rel, &doc, &node, &format, None, png.as_deref(), false)
 }
 
 #[tauri::command]
