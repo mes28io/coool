@@ -39,3 +39,11 @@ test("shift chooses the default or configured big nudge", () => {
   assert.equal(nudgeStep(true), 10);
   assert.equal(nudgeStep(true, 20), 20);
 });
+
+test("hand-edited grids stay bounded", () => {
+  assert.equal(gridLines({ type: "columns", count: 4e9, margin: 0, gutter: 0 }, 1000, 100).length, 1000, "count is clamped");
+  assert.equal(gridLines({ type: "columns", count: -5 }, 100, 100).length, 1, "count is at least 1");
+  assert.deepEqual(gridLines({ type: "grid", size: 0 }, 100, 100), []);
+  assert.deepEqual(gridLines({ type: "grid", size: -3 }, 100, 100), []);
+  assert.deepEqual(gridLines({ type: "grid", size: 1e-9 }, 1000, 1000), [], "a tiny size on a frame is not drawn");
+});

@@ -273,3 +273,13 @@ export function nudge(key: "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown",
     dy: key === "ArrowUp" ? -step : key === "ArrowDown" ? step : 0,
   };
 }
+
+/** The scale a PNG render is drawn at: the longest side never passes `max` px and the whole picture stays within `maxPixels`. A bad `scale` means 1. */
+export function renderScale(w: number, h: number, scale: number, max: number, maxPixels = 4096 * 4096): number {
+  const longest = Math.max(w, h);
+  if (!(longest > 0)) return 1;
+  let s = scale > 0 && Number.isFinite(scale) ? scale : 1;
+  if (max > 0 && Number.isFinite(max)) s = Math.min(s, max / longest);
+  if (w * h > 0) s = Math.min(s, Math.sqrt(maxPixels / (w * h)));
+  return s;
+}

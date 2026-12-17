@@ -356,7 +356,7 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
           {entry && doc && (
             <div className="pointer-events-none absolute inset-0 z-[5] overflow-hidden" data-design-overlays>
               {tab === "prototype" && <LinkHandles actions={actions} entry={entry} selection={selection} camKey={camStoreKey(panelKey, entry.rel, page)} page={page} />}
-              <AgentCursors entry={entry} camKey={camStoreKey(panelKey, entry.rel, page)} page={page} />
+              <AgentCursors entry={entry} camKey={camStoreKey(panelKey, entry.rel, page)} page={page} chat={chat} />
               <CommentsLayer cwd={cwd} entry={entry} ui={ui} panelKey={panelKey} camKey={camStoreKey(panelKey, entry.rel, page)} page={page} />
             </div>
           )}

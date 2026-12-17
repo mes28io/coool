@@ -18,7 +18,7 @@ import { strokeShape } from "./strokes.ts";
 import { layoutOf, paintText } from "./textDraw.ts";
 import { drawList, fontOf, isContainer } from "./doc.ts";
 import type { Item } from "./doc.ts";
-import type { Box } from "./geometry.ts";
+import { renderScale, type Box } from "./geometry.ts";
 import { visibleRect } from "./panelRules.ts";
 import type { Camera } from "./panelRules.ts";
 import type { DNode, Doc, Effect } from "./types.ts";
@@ -492,7 +492,7 @@ export async function renderNodePng(doc: Doc, id: string, scale: number, max: nu
   // A rotated node is drawn as it appears: the picture is the box of its turned corners (the node's own turn only).
   const turn = n.rotation ?? 0;
   const rb = rotatedBounds({ x: 0, y: 0, w: n.w, h: n.h }, turn);
-  const s = Math.max(0.01, Math.min(scale > 0 ? scale : 1, max / Math.max(rb.w, rb.h)));
+  const s = renderScale(rb.w, rb.h, scale, max);
   // Room for what spills past the box (shadows, outside strokes, blur): the picture is the node's bounds.
   const root: DNode = { ...n, parent: "__render", x: 0, y: 0 };
   const sub: Doc = { ...doc, pages: [{ id: "__render", name: "", children: [id] }], nodes: { ...doc.nodes, [id]: root } };

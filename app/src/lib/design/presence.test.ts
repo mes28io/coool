@@ -70,3 +70,15 @@ test("cardSide flips near the right edge only when there is room on the left", (
   assert.equal(cardSide(800, 1000), "left");
   assert.equal(cardSide(200, 400), "right");
 });
+
+test("a canvas shows only its own chat's agents (no owner known: shown)", async () => {
+  const { forChat, cursorKey, moveCursor } = await import("./presence.ts");
+  assert.equal(forChat(1, 1), true);
+  assert.equal(forChat(1, 2), false);
+  assert.equal(forChat(null, 2), true);
+  assert.equal(forChat(undefined, 2), true);
+  assert.notEqual(cursorKey("Claude", "claude", 1), cursorKey("Claude", "claude", 2), "two chats' agents don't share a cursor");
+  const c = moveCursor(undefined, { name: "Claude", provider: "claude", chat: 7 }, { x: 1, y: 2 }, 0);
+  assert.equal(c.chat, 7);
+  assert.equal(moveCursor(undefined, { name: "Claude", provider: "claude" }, { x: 1, y: 2 }, 0).chat, null);
+});

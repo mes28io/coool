@@ -10,7 +10,7 @@ import { api } from "../../lib/backend";
 import { planAnims, startAnims } from "../../lib/design/animIn";
 import { reducedMotion } from "../../lib/motion";
 import { pageOf as docPageOf } from "../../lib/design/doc";
-import { ARRIVE_MS, boxCentre, createdIds, GLIDE_MS, idleAlpha, nodeBoxes, outermostIds, pruneAgents, putArrival, putCursor, RISE_MS, sayVisible, tintFor, useAgents, type Cursor } from "../../lib/design/presence";
+import { ARRIVE_MS, boxCentre, createdIds, forChat, GLIDE_MS, idleAlpha, nodeBoxes, outermostIds, pruneAgents, putArrival, putCursor, RISE_MS, sayVisible, tintFor, useAgents, type Cursor } from "../../lib/design/presence";
 import { findDoc, useDesign, type DocEntry } from "../../lib/design/store";
 import { camOf, PageBox, useCamPlace } from "./camPlace";
 
@@ -22,7 +22,7 @@ export function wirePresence() {
   api().onDesignPresence((e) => {
     const path = findDoc(e.cwd, e.rel)?.path;
     if (!path) return;
-    putCursor(path, { name: e.author.name, provider: e.author.provider ?? null }, { x: e.x, y: e.y, ids: e.ids ?? [], say: e.say ?? undefined });
+    putCursor(path, { name: e.author.name, provider: e.author.provider ?? null, chat: typeof e.chat === "number" ? e.chat : null }, { x: e.x, y: e.y, ids: e.ids ?? [], say: e.say ?? undefined });
   });
   useDesign.subscribe((s, prev) => {
     for (const [path, list] of Object.entries(s.touches)) {
@@ -35,11 +35,11 @@ export function wirePresence() {
         const ids = outermostIds(doc, t.ids).slice(0, 40);
         const c = boxCentre(nodeBoxes(doc, t.ids));
         if (!c) continue;
-        putCursor(path, { name: t.author, provider: t.provider }, { ...c, ids });
+        putCursor(path, { name: t.author, provider: t.provider, chat: t.chat ?? null }, { ...c, ids });
         // What the step created or changed fades in; what it moved glides from its old box (drawn by the canvas).
         startAnims(path, planAnims(prev.docs[path]?.doc, doc, t.ids, performance.now(), reducedMotion()));
         const made = outermostIds(doc, createdIds(prev.docs[path]?.doc, doc, t.ids)).slice(0, 40);
-        if (made.length) putArrival(path, { ids: made, tint: tintFor(t.provider, t.author), at: t.at });
+        if (made.length) putArrival(path, { chat: t.chat ?? null, ids: made, tint: tintFor(t.provider, t.author), at: t.at });
       }
     }
   });
@@ -48,7 +48,7 @@ export function wirePresence() {
 const AGENT_VARS = ["--design-agent-claude", "--design-agent-codex", "--design-agent-opencode"];
 const col = (tint: number) => `var(${AGENT_VARS[tint % 3]})`;
 
-export function AgentCursors({ entry, camKey, page }: { entry: DocEntry; camKey: string; page: string }) {
+export function AgentCursors({ entry, camKey, page, chat }: { entry: DocEntry; camKey: string; page: string; chat: number }) {
   const cursors = useAgents((s) => s.cursors[entry.path]);
   const arrivals = useAgents((s) => s.arrivals[entry.path]);
   const [now, setNow] = useState(() => Date.now());
@@ -63,7 +63,7 @@ export function AgentCursors({ entry, camKey, page }: { entry: DocEntry; camKey:
   }, [live]);
   const doc = entry.doc;
   const onPage = (c: Cursor) => !c.ids.length || !doc.nodes[c.ids[0]] || docPageOf(doc, c.ids[0]) === page;
-  const list = Object.values(cursors ?? {}).filter(onPage);
+  const list = Object.values(cursors ?? {}).filter((c) => forChat(c.chat, chat) && onPage(c));
   return (
     <>
       {list.map((c) => {
@@ -78,7 +78,7 @@ export function AgentCursors({ entry, camKey, page }: { entry: DocEntry; camKey:
           </div>
         );
       })}
-      {(arrivals ?? []).flatMap((ar) => ar.ids.map((id) => ({ ar, id }))).filter(({ id }) => doc.nodes[id] && docPageOf(doc, id) === page).map(({ ar, id }) => {
+      {(arrivals ?? []).filter((ar) => forChat(ar.chat, chat)).flatMap((ar) => ar.ids.map((id) => ({ ar, id }))).filter(({ id }) => doc.nodes[id] && docPageOf(doc, id) === page).map(({ ar, id }) => {
         const b = nodeBoxes(doc, [id])[0];
         return (
           <PageBox key={`${ar.at}-${id}`} camKey={camKey} box={b} data-agent-arrival={id}>

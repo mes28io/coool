@@ -1,13 +1,18 @@
 import type { Box } from "./geometry.ts";
 import type { Grid } from "./types.ts";
 
+export const MAX_GRID_COUNT = 1000;
+/** A square grid with more cells than this isn't drawn or snapped to (a tiny size on a big frame). */
+const MAX_GRID_CELLS = 100_000;
+
 export function gridLines(grid: Grid, frameW: number, frameH: number): Box[] {
   const { type, align = "stretch", size = 10, gutter = 0, margin = 0 } = grid;
-  const count = Math.floor(grid.count ?? 1);
+  // A hand-edited file can hold any number: keep the work bounded (count 1..1000, size above 0).
+  const count = Math.min(MAX_GRID_COUNT, Math.max(1, Math.floor(grid.count ?? 1)));
   if (![frameW, frameH, size, gutter, margin, count].every(Number.isFinite) || frameW <= 0 || frameH <= 0) return [];
   const boxes: Box[] = [];
   if (type === "grid") {
-    if (size <= 0) return boxes;
+    if (size <= 0 || Math.ceil(frameH / size) * Math.ceil(frameW / size) > MAX_GRID_CELLS) return boxes;
     for (let row = 0; row < Math.ceil(frameH / size); row++) {
       for (let col = 0; col < Math.ceil(frameW / size); col++) {
         const x = col * size, y = row * size;

@@ -54,6 +54,8 @@ export interface Touch {
   ids: string[];
   author: string;
   provider: string | null;
+  /** The chat whose agent made the step. */
+  chat?: number | null;
   label: string;
   at: number;
 }
@@ -161,7 +163,7 @@ function onChanged(e: DesignChanged) {
   if (e.author?.kind === "agent" && e.kind !== "measure") {
     const ids = (e.touched ?? []).filter((id) => !!doc.nodes[id]);
     const now = Date.now();
-    patch.touches = { ...s.touches, [e.path]: [...(s.touches[e.path] ?? []).filter((t) => now - t.at < 2000), { ids, author: e.author.name, provider: e.author.provider ?? null, label: e.label ?? "", at: now }] };
+    patch.touches = { ...s.touches, [e.path]: [...(s.touches[e.path] ?? []).filter((t) => now - t.at < 2000), { ids, author: e.author.name, provider: e.author.provider ?? null, chat: typeof e.author.chat === "number" ? e.author.chat : null, label: e.label ?? "", at: now }] };
     if (typeof e.author.chat === "number") patch.unseen = { ...s.unseen, [e.author.chat]: true };
   }
   useDesign.setState(patch);

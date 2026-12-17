@@ -34,6 +34,8 @@ export interface Cursor {
   key: string;
   name: string;
   provider: string | null;
+  /** The chat whose agent this is; a canvas shows only its own chat's agents (null: unknown, shown everywhere). */
+  chat: number | null;
   tint: number;
   /** Page coordinates. */
   x: number;
@@ -45,7 +47,10 @@ export interface Cursor {
   at: number;
 }
 
-export const cursorKey = (name: string, provider?: string | null) => `${(provider ?? "").toLowerCase()}|${name.toLowerCase()}`;
+export const cursorKey = (name: string, provider?: string | null, chat?: number | null) => `${(provider ?? "").toLowerCase()}|${name.toLowerCase()}${chat == null ? "" : `|${chat}`}`;
+
+/** Whether a canvas working for `chat` shows something that belongs to `owner` (no owner known: shown). */
+export const forChat = (owner: number | null | undefined, chat: number): boolean => owner == null || owner === chat;
 
 /** 1 while active, fading to 0 after IDLE_MS. */
 export function idleAlpha(at: number, now: number): number {
@@ -89,16 +94,17 @@ export function outermostIds(doc: Doc, ids: string[]): string[] {
 /** An agent's cursor after a `design-presence` event or a step. `say` replaces the bubble only when given. */
 export function moveCursor(
   prev: Cursor | undefined,
-  who: { name: string; provider: string | null },
+  who: { name: string; provider: string | null; chat?: number | null },
   at: { x: number; y: number; ids?: string[]; say?: string | null },
   now: number,
 ): Cursor {
   const say = at.say === undefined ? (prev?.say ?? null) : at.say && at.say.trim() ? at.say.trim() : null;
   const said = at.say !== undefined && !!say;
   return {
-    key: cursorKey(who.name, who.provider),
+    key: cursorKey(who.name, who.provider, who.chat),
     name: who.name,
     provider: who.provider,
+    chat: who.chat ?? null,
     tint: tintFor(who.provider, who.name),
     x: at.x,
     y: at.y,
@@ -130,6 +136,7 @@ export const cardSide = (sx: number, layerW: number, cardW = 300): "right" | "le
 // ---------- the store ----------
 
 export interface Arrival {
+  chat?: number | null;
   ids: string[];
   tint: number;
   at: number;
@@ -143,10 +150,10 @@ interface State {
 
 export const useAgents = create<State>(() => ({ cursors: {}, arrivals: {} }));
 
-export function putCursor(path: string, who: { name: string; provider: string | null }, at: { x: number; y: number; ids?: string[]; say?: string | null }, now = Date.now()) {
+export function putCursor(path: string, who: { name: string; provider: string | null; chat?: number | null }, at: { x: number; y: number; ids?: string[]; say?: string | null }, now = Date.now()) {
   useAgents.setState((s) => {
     const mine = s.cursors[path] ?? {};
-    const key = cursorKey(who.name, who.provider);
+    const key = cursorKey(who.name, who.provider, who.chat);
     return { cursors: { ...s.cursors, [path]: { ...mine, [key]: moveCursor(mine[key], who, at, now) } } };
   });
 }
