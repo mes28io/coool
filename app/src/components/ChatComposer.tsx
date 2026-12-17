@@ -18,7 +18,8 @@ import { IArrowUp, ICaret, ICheck, ITerminal } from "./icons";
 import { InfoPanel, type InfoTab } from "./InfoPanel";
 import { useInfoRequest } from "../lib/infoRequest";
 import { flushLocal, steer } from "../lib/steer";
-import { draftOf, onFillDraft, setDraft } from "../lib/drafts";
+import { draftOf, onFillDraft } from "../lib/drafts";
+import { useDraftSync } from "../lib/useDraftSync";
 import { fitTextarea } from "../lib/fitTextarea";
 import { SteerStrip } from "./SteerStrip";
 import { LidAskBanner } from "./LidAskBanner";
@@ -113,7 +114,8 @@ function rankItem(it: MenuItem, q: string): number {
 export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?: boolean; focused?: boolean }) {
   // Starts with what was typed here before and not sent (kept across project and chat switches: lib/drafts.ts).
   const [text, setText] = useState(() => draftOf(chat.id));
-  useEffect(() => setDraft(chat.id, text), [chat.id, text]);
+  const ta = useRef<HTMLTextAreaElement>(null);
+  useDraftSync(chat.id, text, setText, ta);
   // A message offered for this chat (lib/drafts.ts `offerDraft`: the PR notice's Tell the agent) lands in the box.
   useEffect(() => {
     const on = (e: Event) => (e as CustomEvent<{ chat: number }>).detail?.chat === chat.id && setText(draftOf(chat.id));
@@ -137,7 +139,6 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
   }, [req.seq]); // eslint-disable-line react-hooks/exhaustive-deps
   const [pendingModel, setPendingModel] = useState<string | null>(null);
   const hist = useRef<{ i: number | null; draft: string }>({ i: null, draft: "" });
-  const ta = useRef<HTMLTextAreaElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const failed = chat.openFailed;
   const working = chat.running && chat.state !== "idle" && !failed;
