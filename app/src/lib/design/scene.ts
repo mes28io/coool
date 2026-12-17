@@ -326,7 +326,8 @@ function artboardShadow(env: Env, n: DNode, fx: Effect[]): Effect | null {
   if (fx.some((e) => e.type === "drop-shadow")) return null;
   const bottom = visiblePaints(n.fills)[0];
   const solid = bottom && bottom.type === "solid" && (bottom.opacity ?? 1) >= 1 && bottom.color && bottom.color.length <= 7 && !bottom.color.startsWith("$") ? bottom : null;
-  return solid ? { type: "drop-shadow", x: 0, y: 3, blur: 14, color: env.colors.dark ? "#0000008C" : "#00000029" } : null;
+  // A hairline edge so a white board reads on a light canvas, not a floating card.
+  return solid ? { type: "drop-shadow", x: 0, y: 0, blur: 1.5, color: env.colors.dark ? "#00000059" : "#0000001F" } : null;
 }
 
 /** One node: its own layer when it blends or blurs (or is a boolean), else straight onto the canvas. */
