@@ -110,12 +110,12 @@ impl Applied {
 const PROPS: &[&str] = &[
     "name", "x", "y", "w", "h", "visible", "locked", "opacity", "blend", "fills", "strokes", "radius", "smoothing", "effects", "effectStyle", "clip", "constraints", "sizing", "minW",
     "maxW", "minH", "maxH", "absolute", "layout", "grids", "gridStyle", "text", "font", "textStyle", "textSize", "list", "runs", "src", "fit", "flip", "paths", "winding", "boolOp",
-    "preset", "variant", "props", "bind", "modes", "links", "exports",
+    "preset", "variant", "props", "bind", "modes", "links", "exports", "rotation",
 ];
 /// v1 names ops still take: each replaces its whole v2 list.
 const SHORTHANDS: &[(&str, &str)] = &[("fill", "fills"), ("stroke", "strokes"), ("shadow", "effects")];
 /// An instance's own fields: never overrides, never taken from its component.
-const INSTANCE_OWN: &[&str] = &["name", "x", "y", "visible", "locked", "constraints", "absolute", "sizing", "minW", "maxW", "minH", "maxH", "props", "modes", "links", "exports"];
+const INSTANCE_OWN: &[&str] = &["name", "x", "y", "rotation", "visible", "locked", "constraints", "absolute", "sizing", "minW", "maxW", "minH", "maxH", "props", "modes", "links", "exports"];
 /// What decides a text's box.
 const TEXT_KEYS: &[&str] = &["text", "font", "textStyle", "textSize"];
 /// Merged rather than replaced by `update`.
@@ -689,8 +689,17 @@ impl Work {
         for (k, c) in g.children.iter().enumerate() {
             let n = self.doc.nodes.get_mut(c).unwrap();
             n.parent = g.parent.clone();
-            n.x += g.x;
-            n.y += g.y;
+            if g.rotation == 0.0 {
+                n.x += g.x;
+                n.y += g.y;
+            } else {
+                // The child keeps where it shows: its centre turned with the group, and the group's turn added to its own.
+                let (sn, cs) = g.rotation.to_radians().sin_cos();
+                let (ux, uy) = (n.x + n.w / 2.0 - g.w / 2.0, n.y + n.h / 2.0 - g.h / 2.0);
+                n.x = g.x + g.w / 2.0 + ux * cs - uy * sn - n.w / 2.0;
+                n.y = g.y + g.h / 2.0 + ux * sn + uy * cs - n.h / 2.0;
+                n.rotation = model::norm_angle(n.rotation + g.rotation);
+            }
             self.insert_child(&g.parent, c, at.map(|a| a + k));
         }
         self.doc.nodes.remove(id);
@@ -1116,8 +1125,7 @@ impl Work {
         let m = self.doc.nodes.get_mut(id).unwrap();
         m.kind = Kind::Vector;
         m.paths = vector::translate(&paths, -bx, -by);
-        m.x += bx;
-        m.y += by;
+        (m.x, m.y) = model::reframe_turned(m.x, m.y, m.w, m.h, bx, by, bw, bh, m.rotation);
         m.w = bw;
         m.h = bh;
         m.children.clear();
@@ -1647,6 +1655,7 @@ fn normalize(k: &str, v: &Value) -> Result<Value, String> {
     Ok(match (k, v) {
         ("fills" | "strokes" | "effects" | "grids" | "runs" | "links" | "exports" | "paths", v) if !v.is_array() => list_of(v),
         ("sizing", Value::String(w)) => json!({ "w": w, "h": w }),
+        ("rotation", Value::Number(a)) => json!(model::norm_angle(a.as_f64().unwrap_or(0.0))),
         ("layout", Value::String(d)) => json!({ "dir": d }),
         ("layout", Value::Object(o)) => {
             let mut o = o.clone();

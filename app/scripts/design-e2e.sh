@@ -64,7 +64,9 @@ echo "--- the project after the run"
 ls -la "$W/design" "$W/design/exports" 2>/dev/null || true
 for f in "$W"/design/exports/*; do
   [ -f "$f" ] || continue
-  case "$f" in *.png) echo "$f: $(wc -c < "$f") bytes, $(file -b "$f")" ;; *) echo "--- $f"; head -c 1400 "$f"; echo ;; esac
+  case "$f" in *.png|*.jpg|*.pdf) echo "$f: $(wc -c < "$f") bytes, $(file -b "$f")" ;; *) echo "--- $f"; head -c 1400 "$f"; echo ;; esac
+  # A PDF that macOS can draw is a real one: its page as a PNG next to the screenshots.
+  case "$f" in *.pdf) sips -s format png "$f" --out "$ROOT/shots/export-pdf-page.png" >/dev/null 2>&1 && echo "PDF page drawn: $(sips -g pixelWidth -g pixelHeight "$ROOT/shots/export-pdf-page.png" | tail -2 | tr -s ' \n' ' ')" || echo "FAIL the PDF didn't draw" ;; esac
 done
 echo "--- git diff stat of the design file (it diffs as text)"
 (cd "$W" && git add -N design 2>/dev/null; git diff --stat -- design | tail -3) || true

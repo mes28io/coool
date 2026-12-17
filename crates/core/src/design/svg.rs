@@ -27,8 +27,11 @@ pub fn export(doc: &Doc, id: &str, asset: &dyn Fn(&str) -> String) -> Result<Str
     let mut defs = String::new();
     let mut body = String::new();
     let mut ctx = Ctx { doc, defs: &mut defs, next: 0, asset };
-    ctx.node(id, -root.x, -root.y, &mut body);
-    let mut out = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{}" height="{}" viewBox="0 0 {} {}">"#, n(root.w), n(root.h), n(root.w), n(root.h));
+    // A turned node is drawn as it shows: the picture is the box around its turned corners.
+    let (x0, y0, x1, y1) = super::model::turned_box(root.x, root.y, root.w, root.h, root.rotation);
+    ctx.node(id, -x0, -y0, &mut body);
+    let (w, h) = (x1 - x0, y1 - y0);
+    let mut out = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{}" height="{}" viewBox="0 0 {} {}">"#, n(w), n(h), n(w), n(h));
     out.push('\n');
     if !defs.is_empty() {
         let _ = writeln!(out, "<defs>\n{defs}</defs>");
@@ -268,6 +271,7 @@ impl Ctx<'_> {
         let mut attrs = self.effects(id, nd, out);
         if nd.opacity < 1.0 { let _ = write!(attrs, r#" opacity="{}""#, n(nd.opacity)); }
         if let Some(blend) = nd.blend.as_deref().filter(|b| *b != "pass-through") { let _ = write!(attrs, r#" style="mix-blend-mode:{}""#, esc(blend)); }
+        if nd.rotation != 0.0 { let _ = write!(attrs, r#" transform="rotate({} {} {})""#, n(nd.rotation), n(x + nd.w / 2.0), n(y + nd.h / 2.0)); }
         let _ = writeln!(out, r#"<g data-id="{}"{attrs}>"#, esc(id));
         if nd.smoothing.unwrap_or(0.0) > 0.0 {
             out.push_str("<!-- Corner smoothing approximated with rounded corners. -->\n");

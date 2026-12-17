@@ -18,7 +18,7 @@ atomically as one undo step the person sees live, your cursor showing where you 
 {dir, gap, padding, align, justify, wrap}, sizing hug/fill, minW/maxW) over absolute positions; colour, text, effect \
 and grid styles and variables (light/dark modes) over repeated values; components with variants and properties for \
 repeated parts. Point at something without changing it with design_point. Check your work with design_render (a PNG). \
-design_export writes PNG, SVG, React+CSS or SwiftUI; design_import_html turns a page into editable frames; \
+design_export writes PNG, JPG, PDF, SVG, React+CSS or SwiftUI; design_import_html turns a page into editable frames; \
 design_fonts lists the system's fonts.";
 
 fn author(d: &Devices, chat: usize) -> Author {
@@ -353,13 +353,15 @@ fn export_tool(c: &Ctx, a: &Value) -> Result<Vec<Value>, String> {
     let rel = c.file(a, false)?;
     let (doc, _) = c.designs().read(c.app(), &c.cwd, &rel)?;
     let node = target(c, &rel, &doc, a)?;
-    let format = a["format"].as_str().ok_or("design_export needs `format`: png, svg, react or swiftui")?.to_string();
+    let format = a["format"].as_str().ok_or("design_export needs `format`: png, jpg, pdf, svg, react or swiftui")?.to_string();
     let out = a["out"].as_str();
     c.gate(format!("Export [{node}] as {format} into {}", out.unwrap_or("design/exports")))?;
     let root = project_root(&c.cwd)?;
-    let png = if format == "png" {
+    let png = if matches!(format.as_str(), "png" | "jpg" | "pdf") {
         let scale = a["scale"].as_f64().unwrap_or(2.0).clamp(0.1, 4.0);
-        Some(c.designs().render(c.app(), &c.cwd, &rel, &node, scale, 4096.0)?)
+        // JPG and PDF take a JPEG picture (a PDF page holds it at the layer's size).
+        let pic = if format == "png" { "png" } else { "jpeg" };
+        Some(c.designs().render_as(c.app(), &c.cwd, &rel, &node, scale, 4096.0, pic)?)
     } else {
         None
     };
@@ -426,7 +428,7 @@ pub fn tools() -> Vec<Value> {
 {op:style, kind:color|text|effect|grid, id, name, value|font|effects|grids, delete?} · {op:variable, collection, name?, modes?:[\"Light\",\"Dark\"], var?:{id, name, type:color|number|string|boolean, values:{<mode>: value}}, delete?} · \
 {op:comment, node?, x, y, text | reply:<thread id>, text | id, resolve:true | id, delete:true} · {op:page, id, name?, start?:<frame id>, guides?:[{axis:x|y, at}], delete?}. \
 Node fields: fills [paint] (a paint is \"#RRGGBB\" | \"#RRGGBBAA\" | \"@colourStyle\" | \"$variable\" | {type:solid|linear|radial|angular|image, color, stops:[{at,color}], from:[x,y], to:[x,y] (fractions of the box), src (project image), fit:fill|fit|crop|tile, opacity, blend}); fill: a shorthand for one; \
-strokes [{color or paint fields, width, align:inside|center|outside, dash:[on,off], cap, join}] (stroke: shorthand); effects [{type:drop-shadow|inner-shadow|layer-blur|background-blur, x, y, blur, spread, color}] or effectStyle; blend (multiply, screen, overlay, …); opacity; radius (n | [tl,tr,br,bl]); smoothing 0..1 (0.6 = iOS corners); clip; \
+strokes [{color or paint fields, width, align:inside|center|outside, dash:[on,off], cap, join}] (stroke: shorthand); effects [{type:drop-shadow|inner-shadow|layer-blur|background-blur, x, y, blur, spread, color}] or effectStyle; blend (multiply, screen, overlay, …); opacity; radius (n | [tl,tr,br,bl]); smoothing 0..1 (0.6 = iOS corners); rotation (degrees, clockwise, about the box centre; x/y/w/h stay the unturned box); clip; \
 layout {dir:row|column, gap, padding (n | [v,h] | [t,r,b,l]), align:start|center|end|stretch, justify:start|center|end|between, wrap, crossGap}; sizing {w,h: fixed|hug|fill}; minW, maxW, minH, maxH; absolute; constraints {h:left|right|center|stretch|scale, v:top|bottom|center|stretch|scale}; grids [{type:columns|rows|grid, count, gutter, margin, size}] or gridStyle; \
 text, font {family (design_fonts lists them), size, weight, italic, lineHeight, letterSpacing, paragraphSpacing, align, decoration:underline|strikethrough, case:upper|lower|title}, textStyle, textSize auto-width|auto-height|fixed, list bullet|number, runs [{start, end (characters), font, fills}]; \
 vector paths [{points:[{x,y,in:[dx,dy],out:[dx,dy]}], closed}] in its own coordinates, winding; src, fit (image); \
@@ -455,12 +457,12 @@ Ids you give (letters, digits, -, _) can be used by later ops in the same batch.
         }),
         json!({
             "name": "design_export",
-            "description": "Export a frame or node to files in the project: png (rendered, 2x by default), svg, react (Name.tsx + Name.css, flexbox from auto-layout) or swiftui (Name.swift, stacks from auto-layout). Code is a good-faith starting point to adapt to the project. Default folder design/exports.",
+            "description": "Export a frame or node to files in the project: png (rendered, 2x by default), jpg (on white), pdf (one page the layer's size, holding its picture), svg, react (Name.tsx + Name.css, flexbox from auto-layout) or swiftui (Name.swift, stacks from auto-layout). Code is a good-faith starting point to adapt to the project. Default folder design/exports.",
             "inputSchema": { "type": "object", "required": ["format"], "properties": {
                 "file": file, "node": { "type": "string" },
-                "format": { "type": "string", "enum": ["png", "svg", "react", "swiftui"] },
+                "format": { "type": "string", "enum": ["png", "jpg", "pdf", "svg", "react", "swiftui"] },
                 "out": { "type": "string", "description": "A folder inside the project (default design/exports)." },
-                "scale": { "type": "number", "description": "PNG scale (default 2)." }
+                "scale": { "type": "number", "description": "PNG, JPG or PDF picture scale (default 2)." }
             } }
         }),
         json!({

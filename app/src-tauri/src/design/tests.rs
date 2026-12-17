@@ -341,3 +341,40 @@ fn helpers_acting_for_a_lead_get_no_design_tools() {
     drop(_g);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn jpg_and_pdf_exports_are_real_files() {
+    let root = tmp("export-jpg-pdf");
+    let cwd = root.to_str().unwrap();
+    let d = Designs::default();
+    let rel = "design/main.coool-design.json";
+    d.apply(None, cwd, rel, &[json!({ "op": "create", "type": "frame", "id": "home", "name": "Card", "w": 300, "h": 200 })], "Add", &agent(), None, true).unwrap();
+    let (doc, _) = d.read(None, cwd, rel).unwrap();
+    // A minimal JPEG head: SOI, an APP0 segment, then SOF0 with 600 × 400.
+    let mut jpg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xC0, 0x00, 0x11, 0x08];
+    jpg.extend(400u16.to_be_bytes());
+    jpg.extend(600u16.to_be_bytes());
+    jpg.extend([3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xFF, 0xD9]);
+    assert_eq!(jpeg_size(&jpg), Some((600, 400)));
+    assert_eq!(jpeg_size(b"\x89PNG"), None);
+    let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &jpg);
+    assert_eq!(export(&root, rel, &doc, "home", "jpg", None, Some(&b64)).unwrap(), ["design/exports/Card.jpg"]);
+    assert_eq!(std::fs::read(root.join("design/exports/Card.jpg")).unwrap(), jpg);
+    assert_eq!(export(&root, rel, &doc, "home", "pdf", None, Some(&b64)).unwrap(), ["design/exports/Card.pdf"]);
+    let pdf = std::fs::read(root.join("design/exports/Card.pdf")).unwrap();
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(pdf.starts_with(b"%PDF-1.4") && text.trim_end().ends_with("%%EOF"));
+    assert!(text.contains("/MediaBox [0 0 300 200]") && text.contains("/Width 600 /Height 400") && text.contains("/DCTDecode"), "{text}");
+    // The xref offsets (in bytes) point at their objects.
+    let find = |pat: &[u8]| pdf.windows(pat.len()).position(|w| w == pat).unwrap();
+    let xref = find(b"\nxref\n") + 1;
+    let tail = String::from_utf8(pdf[xref..].to_vec()).unwrap();
+    let start: usize = tail[tail.find("startxref\n").unwrap() + 10..].lines().next().unwrap().parse().unwrap();
+    assert_eq!(start, xref);
+    for (k, line) in tail.lines().skip(3).take(5).enumerate() {
+        let off: usize = line[..10].parse().unwrap();
+        assert!(pdf[off..].starts_with(format!("{} 0 obj", k + 1).as_bytes()), "object {}", k + 1);
+    }
+    let png = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"\x89PNG\r\n\x1a\nrest");
+    assert!(export(&root, rel, &doc, "home", "pdf", None, Some(&png)).is_err(), "a PDF needs a JPEG");
+}

@@ -51,7 +51,7 @@ export function ExportSection({ c }: { c: Ctx }) {
             <MinusButton title="Remove this export setting" onClick={() => write(list.filter((_, k) => k !== i), "export")} />
           </div>
         ))}
-      <Button variant="outline" className="!h-[28px] !px-2 !text-[12px]" onClick={() => void c.actions.exportAs(first?.format === "svg" ? "svg" : "png")} disabled={c.nodes.length === 0} data-design-export-button title={`Export ${name} to the project's design folder`}>
+      <Button variant="outline" className="!h-[28px] !px-2 !text-[12px]" onClick={() => void c.actions.exportAs(first?.format ?? "png")} disabled={c.nodes.length === 0} data-design-export-button title={`Export ${name} to the project's design folder`}>
         <IExport size={14} /> Export {name}
       </Button>
       {list.length === 0 && <Help>Without settings it exports a PNG at 2×. Add settings to export several sizes at once.</Help>}

@@ -289,6 +289,10 @@ impl React<'_> {
         if node.opacity != 1.0 {
             property("opacity", &n(node.opacity));
         }
+        if node.rotation != 0.0 {
+            // About the box centre, as in the design (CSS's default transform-origin).
+            property("transform", &format!("rotate({}deg)", n(node.rotation)));
+        }
         if node.kind.framelike() && node.clips() {
             property("overflow", "hidden");
         }
@@ -799,6 +803,9 @@ impl Swift<'_> {
         }
         if node.opacity != 1.0 {
             line(&mut self.code, depth, format_args!(".opacity({})", n(node.opacity)));
+        }
+        if node.rotation != 0.0 {
+            line(&mut self.code, depth, format_args!(".rotationEffect(.degrees({}))", n(node.rotation)));
         }
         if offset {
             line(&mut self.code, depth, format_args!(".offset(x: {}, y: {})", n(node.x), n(node.y)));

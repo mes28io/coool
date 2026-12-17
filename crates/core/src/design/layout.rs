@@ -167,10 +167,12 @@ pub fn fit_group(doc: &mut Doc, id: &str) {
     let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
     for c in &kids {
         if let Some(k) = doc.nodes.get(c) {
-            x0 = x0.min(k.x);
-            y0 = y0.min(k.y);
-            x1 = x1.max(k.x + k.w);
-            y1 = y1.max(k.y + k.h);
+            // A turned child counts with the box around its turned corners.
+            let (a0, b0, a1, b1) = crate::design::model::turned_box(k.x, k.y, k.w, k.h, k.rotation);
+            x0 = x0.min(a0);
+            y0 = y0.min(b0);
+            x1 = x1.max(a1);
+            y1 = y1.max(b1);
         }
     }
     if x0 == f64::MAX {
@@ -183,10 +185,13 @@ pub fn fit_group(doc: &mut Doc, id: &str) {
         }
     }
     let g = doc.nodes.get_mut(id).unwrap();
-    g.x += x0;
-    g.y += y0;
-    g.w = limit(x1 - x0, g.min_w, g.max_w);
-    g.h = limit(y1 - y0, g.min_h, g.max_h);
+    let (ow, oh) = (g.w, g.h);
+    let nw = limit(x1 - x0, g.min_w, g.max_w);
+    let nh = limit(y1 - y0, g.min_h, g.max_h);
+    // A turned group keeps its children where they show.
+    (g.x, g.y) = crate::design::model::reframe_turned(g.x, g.y, ow, oh, x0, y0, nw, nh, g.rotation);
+    g.w = nw;
+    g.h = nh;
 }
 
 /// Whether `id`'s width and height are set by its parent's auto-layout (fill, or stretch on the cross axis).

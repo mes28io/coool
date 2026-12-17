@@ -181,7 +181,7 @@ export function wireDesign() {
     try {
       const e = findDoc(a.cwd, a.rel) ?? (await loadDoc(a.cwd, a.rel));
       const assets = assetsFor(a.cwd);
-      const png = await renderNodePng(e.doc, a.node, a.scale, a.max, (src) => assets.load(src));
+      const png = await renderNodePng(e.doc, a.node, a.scale, a.max, (src) => assets.load(src), a.format === "jpeg" ? "jpeg" : "png");
       await b.designRenderDone(a.req, png, null);
     } catch (err) {
       await b.designRenderDone(a.req, null, msg(err)).catch(() => {});

@@ -320,7 +320,7 @@ export function makeActions(panelKey: string, cwd: string) {
     return childrenOf(c.doc, c.page).find((i) => c.doc.nodes[i]?.type === "frame" || c.doc.nodes[i]?.type === "component") ?? null;
   };
 
-  const exportAs = async (format: "png" | "svg" | "react" | "swiftui") => {
+  const exportAs = async (format: "png" | "jpg" | "pdf" | "svg" | "react" | "swiftui") => {
     const c = ctx();
     if (!c) return;
     const id = exportTarget(c);
@@ -328,18 +328,19 @@ export function makeActions(panelKey: string, cwd: string) {
     const name = c.doc.nodes[id].name || id;
     try {
       let png: string | undefined;
-      if (format === "png") {
+      if (format === "png" || format === "jpg" || format === "pdf") {
         // A slice draws nothing itself: its region of the page is rendered through a clipping frame.
         const sliced = c.doc.nodes[id].type === "slice" ? regionDoc(c.doc, c.page, id) : null;
-        const scale = c.doc.nodes[id].exports?.find((x) => x.format === "png")?.scale ?? 2;
-        png = await renderNodePng(sliced ?? c.doc, sliced ? "__slice" : id, scale, 4096, (src) => assetsFor(cwd).load(src));
+        const scale = c.doc.nodes[id].exports?.find((x) => x.format === format)?.scale ?? 2;
+        // PDF pages carry a JPEG picture of the layer at that scale (the page itself is the layer's size in points).
+        png = await renderNodePng(sliced ?? c.doc, sliced ? "__slice" : id, scale, 4096, (src) => assetsFor(cwd).load(src), format === "png" ? "png" : "jpeg");
       }
       const files = await api().designExport(cwd, c.e.rel, id, format, png);
       const first = files[0] ?? "";
       const text = files.length > 1 ? `Exported ${name} to ${files.join(" and ")}` : `Exported ${name} to ${first}`;
       toast(text, "done", first ? { label: "Show in Finder", run: () => void api().designReveal(cwd, first).catch(() => {}) } : undefined);
     } catch (e) {
-      toast(`Couldn't export ${name} as ${format === "png" ? "PNG" : format === "svg" ? "SVG" : format === "react" ? "React" : "SwiftUI"}: ${msg(e)}`, "error");
+      toast(`Couldn't export ${name} as ${({ png: "PNG", jpg: "JPG", pdf: "PDF", svg: "SVG", react: "React", swiftui: "SwiftUI" } as const)[format]}: ${msg(e)}`, "error");
     }
   };
 

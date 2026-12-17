@@ -422,7 +422,7 @@ export interface Backend extends SettingsBackend, FoldersBackend, HistoryBackend
   /** Copies a picture the person picked into `design/assets/`; answers its project-relative path and size. */
   designImportImage(cwd: string, from: string): Promise<{ rel: string; w: number; h: number }>;
   /** Writes an export the person asked for: `png` (base64 from the renderer) or `svg` / `react` / `swiftui` (made in Rust). Answers the files written (project-relative). */
-  designExport(cwd: string, rel: string, node: string, format: "png" | "svg" | "react" | "swiftui", png?: string): Promise<string[]>;
+  designExport(cwd: string, rel: string, node: string, format: "png" | "jpg" | "pdf" | "svg" | "react" | "swiftui", png?: string): Promise<string[]>;
   /** The renderer's answer to a `design-render` ask. */
   designRenderDone(req: number, png: string | null, error: string | null): Promise<void>;
   /** Shows a file in Finder. */

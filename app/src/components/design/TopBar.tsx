@@ -241,6 +241,8 @@ export function TopBar({
             <div className="p-1" data-design-export-list>
               <div className="px-2 pb-1 pt-1.5 text-[11px] leading-snug text-faint">{exportName ? <>Exports <span className="text-dim">{exportName}</span> into design/exports/ in this project.</> : "Add a frame to export."}</div>
               <MenuItem disabled={!exportName} data={{ "data-design-export": "png" }} hint="2×" onClick={() => { close(); void actions.exportAs("png"); }}>PNG image</MenuItem>
+              <MenuItem disabled={!exportName} data={{ "data-design-export": "jpg" }} hint="2×" onClick={() => { close(); void actions.exportAs("jpg"); }}>JPG image</MenuItem>
+              <MenuItem disabled={!exportName} data={{ "data-design-export": "pdf" }} onClick={() => { close(); void actions.exportAs("pdf"); }}>PDF document</MenuItem>
               <MenuItem disabled={!exportName} data={{ "data-design-export": "svg" }} onClick={() => { close(); void actions.exportAs("svg"); }}>SVG drawing</MenuItem>
               <MenuItem disabled={!exportName} data={{ "data-design-export": "react" }} hint=".tsx .css" onClick={() => { close(); void actions.exportAs("react"); }}>React component</MenuItem>
               <MenuItem disabled={!exportName} data={{ "data-design-export": "swiftui" }} hint=".swift" onClick={() => { close(); void actions.exportAs("swiftui"); }}>SwiftUI view</MenuItem>

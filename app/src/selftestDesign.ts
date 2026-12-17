@@ -10,11 +10,13 @@
 //      again), the title bar's switch returns to Design.
 //   3. design_render returns a PNG drawn by the panel's renderer (kept in the capture folder).
 //   4. The person selects an instance in the layers list; design_context reads that selection back, with a pin.
-//   5. Floating chat: with a selection and a pin the person types "make this bigger" and presses Enter; the chat's
-//      user message carries the "[Design mode ..." preamble and the text; the stand-in's reply shows in the card;
+//   5. Floating chat: with a selection and a pin (and the selection's Snapshot chip plus a pasted picture) the person
+//      types "make this bigger" and presses Enter; the chat's user message carries the "[Design mode ..." preamble,
+//      the text and both pictures as attachments; the stand-in's reply shows in the card;
 //      the card collapses to its pill and opens again.
 //   6. The agent changes the frame again; the person's Undo undoes it, in the file too.
-//   7. design_export writes PNG, SVG, React and SwiftUI files (the script lists them after the run).
+//   7. design_export writes PNG, JPG, PDF, SVG, React and SwiftUI files (the script lists them after the run and
+//      draws the PDF's page with sips).
 //   8. design_import_html turns a page of the project into an editable frame through the Browser panel.
 //   9. Pen and boolean: the Pen tool and three clicks and a closing click make a closed three-point vector; two rects
 //      (the agent's) are combined with ⌥⇧S into a "subtract" boolean; ⌘E flattens it into a vector.
@@ -22,8 +24,12 @@
 //      linear gradient fill and a dashed outside stroke; design_render returns a PNG larger than 1 KB.
 //  11. Variants: the agent builds a Button variant set (Size=sm / Size=lg, a bound Label) and an instance; the person
 //      switches Size in the inspector's Component section: the instance follows lg and keeps its Label override.
+//      Editing lg's own Size to sm is refused (a duplicate); adding a property puts it on both members.
+//  11b. Rotation: the agent's new tag animates in; the person types 30° in the inspector; design_read shows rot=30,
+//      the SVG export and the renderer's picture follow (its turned box); Rotate 90° makes it 120°.
 //  12. Prototype and Present: Home and Detail frames, a click link with a slide-left transition and the start frame;
-//      Present opens on Home, the hotspot leads to Detail within 2 s, Escape closes it.
+//      Present opens on Home (390x844), the hotspot leads to Detail (640x480, shown at its own size) within 2 s,
+//      Escape closes it.
 //  13. Comments: the Comment tool (C), a click on a node, a composer; a marker appears; the agent reads the thread
 //      with design_comments, replies with the comment op, and the open card shows its reply.
 //  14. The agent's cursor: design_point shows it with the agent's name (and its bubble); a design_apply shows it too.
@@ -290,6 +296,14 @@ export function designScenarios(k: DesignKit): Record<string, () => Promise<void
           const f = $("[data-design-chat-input]") as HTMLTextAreaElement | null;
           return f && !f.disabled ? f : null;
         }, 10_000);
+        // A pasted picture and the selection's Snapshot chip ride along as attachments.
+        await k.waitFor("the Snapshot chip", () => $("[data-design-chat-snapshot]"), 8_000);
+        const png = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0));
+        const paste = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(paste, "clipboardData", { value: { files: [new File([png], "image.png", { type: "image/png" })], items: [], types: ["Files"], getData: () => "" } });
+        field.dispatchEvent(paste);
+        await k.waitFor("the pasted picture's chip", () => Number($("[data-design-chat-attachments]")?.dataset.designChatAttachments ?? 0) >= 2, 8_000);
+        const nAtt = Number($("[data-design-chat-attachments]")?.dataset.designChatAttachments ?? 0);
         const before = items().length;
         setValue(field, "make this bigger");
         await k.waitFor("the send button enabled", () => ($("[data-design-chat-send]") as HTMLButtonElement | null)?.disabled === false, 3_000);
@@ -299,6 +313,8 @@ export function designScenarios(k: DesignKit): Record<string, () => Promise<void
           return it && it.kind === "prompt" ? it : null;
         }, 15_000);
         for (const part of ["[Design mode", "[b2]", "bigger please", "make this bigger"]) if (!sent.text.includes(part)) throw new Error(`the message lacks ${part}: ${sent.text}`);
+        const atts = (sent.attachments ?? []).map((a) => a.name);
+        if (atts.length < 2) throw new Error(`the message carries ${atts.length} attachments (${atts.join(", ")}), wanted the picture and the snapshot`);
         // The stand-in's reply (its own text item after the message) shows in the card's reply area.
         const at = items().findIndex((i) => i.key === sent.key);
         await k.waitFor("the stand-in's reply", () => items().slice(at + 1).some((i) => i.kind === "text" && i.parent === null && !i.streaming && i.text.trim().length > 0), 30_000);
@@ -314,7 +330,7 @@ export function designScenarios(k: DesignKit): Record<string, () => Promise<void
         await k.shot("design-chat-pill", 300);
         press(pill);
         await k.waitFor("the card again", () => $('[data-design-chat="card"]'), 5_000);
-        return `${sent.text.split("\n")[0].slice(0, 120)} -> reply "${reply.slice(0, 60)}"`;
+        return `${sent.text.split("\n")[0].slice(0, 100)} + ${nAtt} chips, attachments ${atts.join(", ")} -> reply "${reply.slice(0, 60)}"`;
       });
 
       await k.step("design: the person's Undo undoes the agent's latest step, in the file too", async () => {
@@ -336,9 +352,9 @@ export function designScenarios(k: DesignKit): Record<string, () => Promise<void
         return after.split("\n").find((l) => l.startsWith("[home]")) ?? after;
       });
 
-      await k.step("design: design_export writes PNG, SVG, React and SwiftUI", async () => {
+      await k.step("design: design_export writes PNG, JPG, PDF, SVG, React and SwiftUI", async () => {
         const out: string[] = [];
-        for (const format of ["png", "svg", "react", "swiftui"]) {
+        for (const format of ["png", "jpg", "pdf", "svg", "react", "swiftui"]) {
           const r = await tool("design_export", { node: "home", format });
           if (!r.startsWith("Wrote design/exports/")) throw new Error(`${format}: ${r}`);
           out.push(r.split(" (in the project)")[0].replace("Wrote ", ""));
@@ -485,7 +501,52 @@ export function designScenarios(k: DesignKit): Record<string, () => Promise<void
         await k.waitFor("the instance on lg", () => node("b")?.component === "lg", 8_000);
         await k.waitFor("the Label override on lg", () => node("b.lg-label")?.text === "Mine", 5_000);
         const b = node("b");
-        return `b -> ${b?.component} (${b?.w}x${b?.h}), label "${node("b.lg-label")?.text}"`;
+        // Editing a member's variant values: lg can't also be sm (refused inline); a new property goes on every member.
+        setUi(panelKey(), { selection: ["lg"] });
+        const edit = await k.waitFor("the variant editor", () => $('[data-variant-edit="lg"]'), 8_000);
+        const val = await k.waitFor("lg's Size value", () => edit.querySelector<HTMLSelectElement>('[data-design-field="variant-value-Size"] select, select[data-design-field="variant-value-Size"]'), 5_000);
+        setValue(val, "sm");
+        await k.waitFor("the duplicate refused", () => $("[data-variant-error]"), 5_000);
+        if (node("lg")?.variant?.Size !== "lg") throw new Error(`lg's Size became ${node("lg")?.variant?.Size}`);
+        const addProp = await k.waitFor("the add-property button", () => edit.querySelector<HTMLElement>('[data-design-mini="variant-add"]'), 3_000);
+        addProp.click();
+        await k.waitFor("a second property on both members", () => Object.keys(node("sm")?.variant ?? {}).length === 2 && Object.keys(node("lg")?.variant ?? {}).length === 2, 8_000);
+        await k.shot("design-variant-edit", 500);
+        return `b -> ${b?.component} (${b?.w}x${b?.h}), label "${node("b.lg-label")?.text}"; lg=sm refused; props now ${Object.keys(node("lg")?.variant ?? {}).join("/")}`;
+      });
+
+      await k.step("design: rotation: the person turns a layer in the inspector; the read, the SVG and the picture follow; the agent's change animates in", async () => {
+        const anim0 = window.__designAnim?.started ?? 0;
+        const made = await tool("design_apply", { file: "v2", label: "A tilted tag", ops: [{ op: "create", type: "rect", id: "tilt", name: "Tag", x: 1060, y: 220, w: 120, h: 60, fill: "#7A5CFF", radius: 10 }] });
+        if (!made.startsWith("Applied 1 op")) throw new Error(made);
+        await k.waitFor("the tag in the panel", () => node("tilt"), 5_000);
+        const reduce = document.documentElement.classList.contains("reduce-motion") || !!$(".reduce-motion");
+        if (!reduce) await k.waitFor("the agent's new layer animating in", () => (window.__designAnim?.started ?? 0) > anim0, 3_000);
+        setUi(panelKey(), { selection: ["tilt"] });
+        $('[data-design-inspector-tab="design"]')?.click();
+        const input = await k.waitFor("the rotation field", () => $('[data-design-field="rotation"] input') as HTMLInputElement | null, 5_000);
+        input.focus();
+        setValue(input, "30");
+        key(input, "Enter", "Enter");
+        await k.waitFor("the tag turned 30°", () => node("tilt")?.rotation === 30, 5_000);
+        const line = await tool("design_read", { file: "v2", node: "tilt", depth: 0 });
+        if (!line.includes("rot=30")) throw new Error(line);
+        const svg = await tool("design_export", { file: "v2", node: "tilt", format: "svg" });
+        if (!svg.startsWith("Wrote design/exports/")) throw new Error(svg);
+        const e = cur();
+        if (!e) throw new Error("no document");
+        // The picture is the box around the turned corners: 120cos30 + 60sin30 ≈ 134 by 120sin30 + 60cos30 ≈ 112.
+        const b64 = await renderNodePng(e.doc, "tilt", 1, 1600, async () => null);
+        const head = Uint8Array.from(atob(b64.slice(0, 44)), (c) => c.charCodeAt(0));
+        const dv = new DataView(head.buffer);
+        const pw = dv.getUint32(16), ph = dv.getUint32(20);
+        if (Math.abs(pw - 134) > 1 || Math.abs(ph - 112) > 1) throw new Error(`the turned picture is ${pw}x${ph}`);
+        // Rotate 90° from the inspector: 120°.
+        const r90 = await k.waitFor("Rotate 90°", () => $("[data-design-rotation] button"), 3_000);
+        r90.click();
+        await k.waitFor("the tag at 120°", () => node("tilt")?.rotation === 120, 5_000);
+        await k.shot("design-rotation", 600);
+        return `rot=30 in the read, SVG ${svg.split(" (")[0].replace("Wrote ", "")}, picture ${pw}x${ph}; Rotate 90° -> ${node("tilt")?.rotation}; anim started ${(window.__designAnim?.started ?? 0) - anim0}${reduce ? " (reduced motion)" : ""}`;
       });
 
       await k.step("design: prototype: Present plays Home, the hotspot slides to Detail, Escape closes", async () => {
@@ -500,7 +561,7 @@ export function designScenarios(k: DesignKit): Record<string, () => Promise<void
                 { type: "frame", id: "go", name: "Go", x: 40, y: 700, w: 310, h: 56, fill: "#2F6BFF", radius: 14, children: [{ type: "text", id: "go-label", text: "Open detail", fill: "#FFFFFF", x: 100, y: 16 }] },
               ],
             },
-            { op: "create", type: "frame", id: "detail", name: "Detail", x: 500, y: 0, w: 390, h: 844, fill: "#101114", children: [{ type: "text", id: "dt", text: "Detail", fill: "#FFFFFF", x: 24, y: 80, font: { size: 28, weight: 700 } }] },
+            { op: "create", type: "frame", id: "detail", name: "Detail", x: 500, y: 0, w: 640, h: 480, fill: "#101114", children: [{ type: "text", id: "dt", text: "Detail", fill: "#FFFFFF", x: 24, y: 80, font: { size: 28, weight: 700 } }] },
             { op: "update", id: "go", links: [{ trigger: "click", to: "detail", transition: "slide-left", duration: 200 }] },
             { op: "page", id: "page-1", start: "home" },
           ],
@@ -511,16 +572,19 @@ export function designScenarios(k: DesignKit): Record<string, () => Promise<void
         present.click();
         const pres = await k.waitFor("the Present overlay", () => $("[data-present]"), 5_000);
         await k.waitFor("Home playing", () => pres.dataset.presentFrame === "home", 5_000);
+        const size = () => $("[data-present-stage]")?.dataset.presentSize ?? "";
+        await k.waitFor("Home's size on the stage", () => size() === "390x844" || size() === "390×844", 3_000);
         const hot = await k.waitFor("the hotspot", () => $("[data-present-hotspot]"), 10_000);
         const t0 = performance.now();
         hot.click();
         await k.waitFor("Detail playing within 2 s", () => pres.dataset.presentFrame === "detail", 2_000);
         const ms = Math.round(performance.now() - t0);
+        await k.waitFor("Detail at its own size", () => size() === "640x480" || size() === "640×480", 3_000);
         await k.sleep(300);
         await k.shot("present", 300);
         key(window, "Escape", "Escape");
         await k.waitFor("Present closed", () => ($("[data-present]") ? null : true), 5_000);
-        return `home -> detail in ${ms} ms, closed with Escape`;
+        return `home (390x844) -> detail (${size() || "640x480"}) in ${ms} ms, closed with Escape`;
       });
 
       await k.step("design: comments: the Comment tool, a thread on the card, the agent reads and replies", async () => {

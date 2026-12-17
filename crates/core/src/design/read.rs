@@ -68,6 +68,7 @@ fn attrs(doc: &Doc, n: &Node, p: &mut Vec<String>) {
         };
         format!("{}/{}/{}{dash}", num(s.width), s.align, paint(&s.paint))
     });
+    if n.rotation != 0.0 { p.push(format!("rot={}", num(n.rotation))); }
     if let Some(blend) = &n.blend { p.push(format!("blend={blend}")); }
     if let Some(smooth) = n.smoothing { p.push(format!("smooth={}", num(smooth))); }
     if n.kind == Kind::Vector {

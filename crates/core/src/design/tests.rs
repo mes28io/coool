@@ -177,7 +177,7 @@ fn every_op_kind() {
     let gn = &g.doc.nodes["g"];
     assert_eq!((gn.x, gn.y, gn.w, gn.h), (50.0, 40.0, 170.0, 180.0));
     assert_eq!(g.doc.abs("e"), (650.0, 200.0));
-    let u = run(&g.doc, json!([{ "op": "ungroup", "id": "g" }]));
+    let u = run(&g.doc, json!([{ "op": "ungroup", "ids": ["g"] }]));
     assert_eq!(u.doc.abs("e"), (650.0, 200.0));
     assert!(!u.doc.nodes.contains_key("g"));
     // moving a group's last child out removes the group
@@ -761,4 +761,72 @@ fn estimates_text_with_case_runs_lists_and_paragraph_spacing() {
     ])).doc;
     assert_eq!((d.nodes["a"].w, d.nodes["a"].h), (55.0, 50.0));
     assert_eq!((d.nodes["b"].w, d.nodes["b"].h), (177.0, 82.0));
+}
+
+#[test]
+fn rotation_is_kept_normalised_and_exported() {
+    let d = run(&Doc::default(), json!([
+        { "op": "create", "type": "frame", "id": "f", "w": 400, "h": 400, "children": [
+            { "type": "rect", "id": "r", "x": 100, "y": 100, "w": 100, "h": 50, "fill": "#FF0000", "rotation": 450 }
+        ] }
+    ])).doc;
+    assert_eq!(d.nodes["r"].rotation, 90.0, "450 comes back as 90");
+    let d = run(&d, json!([{ "op": "update", "id": "r", "rotation": -190 }])).doc;
+    assert_eq!(d.nodes["r"].rotation, 170.0);
+    let d = run(&d, json!([{ "op": "update", "id": "r", "rotation": 90 }])).doc;
+    assert!(d.to_text().contains("\"rotation\": 90"));
+    assert!(read::line(&d, "r").contains("rot=90"), "{}", read::line(&d, "r"));
+    let svg = svg::export(&d, "f", &|p| p.to_string()).unwrap();
+    assert!(svg.contains(r#"transform="rotate(90 150 125)""#), "{svg}");
+    // The turned node alone: its picture is the box around its turned corners (50 × 100).
+    let one = svg::export(&d, "r", &|p| p.to_string()).unwrap();
+    assert!(one.contains(r#"width="50" height="100""#), "{one}");
+    let (_, _, css) = code::react(&d, "f").unwrap();
+    assert!(css.contains("transform: rotate(90deg)"), "{css}");
+    let (_, swift) = code::swiftui(&d, "f").unwrap();
+    assert!(swift.contains(".rotationEffect(.degrees(90))"), "{swift}");
+    assert!(apply(&Doc::default(), &[json!({ "op": "create", "type": "rect", "rotation": "a lot" })], None).is_err());
+    assert_eq!(model::norm_angle(-180.0), 180.0);
+    assert_eq!(model::norm_angle(720.0), 0.0);
+}
+
+#[test]
+fn turned_children_fit_groups_and_ungroup_where_they_show() {
+    let d = run(&Doc::default(), json!([
+        { "op": "create", "type": "rect", "id": "a", "x": 0, "y": 0, "w": 100, "h": 20, "rotation": 90 },
+        { "op": "create", "type": "rect", "id": "b", "x": 200, "y": 0, "w": 20, "h": 20 },
+        { "op": "group", "ids": ["a", "b"], "id": "g" }
+    ])).doc;
+    // a turned 90° shows 20 wide (x 40..60) and 100 tall (y -40..60).
+    let g = &d.nodes["g"];
+    assert_eq!((g.x, g.y, g.w, g.h), (40.0, -40.0, 180.0, 100.0));
+    // Turn the group, then ungroup: each child's centre stays where it shows.
+    let centre = |d: &Doc, id: &str| {
+        let n = &d.nodes[id];
+        (n.x + n.w / 2.0, n.y + n.h / 2.0)
+    };
+    let t = run(&d, json!([{ "op": "update", "id": "g", "rotation": 90 }])).doc;
+    let u = run(&t, json!([{ "op": "ungroup", "ids": ["g"] }])).doc;
+    // Group centre (130, 10); b's centre (210, 10) is 80 right of it, so turned 90° it shows 80 below: (130, 90).
+    let (bx, by) = centre(&u, "b");
+    assert!((bx - 130.0).abs() < 1e-6 && (by - 90.0).abs() < 1e-6, "{bx},{by}");
+    assert_eq!(u.nodes["b"].rotation, 90.0);
+    assert_eq!(u.nodes["a"].rotation, 180.0);
+    let (ax, ay) = centre(&u, "a");
+    assert!((ax - 130.0).abs() < 1e-6 && (ay - -70.0).abs() < 1e-6, "{ax},{ay}");
+}
+
+#[test]
+fn flattening_a_turned_child_uses_its_turned_outline() {
+    let d = run(&Doc::default(), json!([
+        { "op": "create", "type": "boolean", "id": "u", "children": [
+            { "type": "rect", "id": "a", "x": 0, "y": 0, "w": 100, "h": 20, "rotation": 90 },
+            { "type": "rect", "id": "b", "x": 0, "y": 0, "w": 10, "h": 10 }
+        ] },
+        { "op": "flatten", "ids": ["u"] }
+    ])).doc;
+    let v = &d.nodes["u"];
+    assert_eq!(v.kind, Kind::Vector);
+    // Union of a 20 × 100 bar (x 40..60, y -40..60) and a 10 × 10 square at the origin.
+    assert!((v.w - 60.0).abs() < 0.5 && (v.h - 100.0).abs() < 0.5, "{} × {}", v.w, v.h);
 }

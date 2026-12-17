@@ -484,7 +484,8 @@ function imageNode(env: Env, n: DNode, sh: Shape, box: Rect, alpha: number) {
 export const EXPORT_COLORS: SceneColors = { dark: false, canvas: "#FFFFFF", placeholder: "#DADADD", placeholderLine: "#C8C8CC" };
 
 /** A node's subtree as a PNG (base64, no `data:` prefix) at its own origin; the longest side stays within `max` px. */
-export async function renderNodePng(doc: Doc, id: string, scale: number, max: number, getAsset: (src: string) => Promise<Img | null>): Promise<string> {
+/** `format` jpeg draws on white (JPEG has no transparency); the answer is base64 without the data-URL head. */
+export async function renderNodePng(doc: Doc, id: string, scale: number, max: number, getAsset: (src: string) => Promise<Img | null>, format: "png" | "jpeg" = "png"): Promise<string> {
   const n = doc.nodes[id];
   if (!n) throw new Error(`There is no layer [${id}] in this design.`);
   if (!(n.w > 0) || !(n.h > 0)) throw new Error(`[${id}] has no size to draw (${n.w} × ${n.h}).`);
@@ -512,7 +513,16 @@ export async function renderNodePng(doc: Doc, id: string, scale: number, max: nu
   if (!ctx) throw new Error("This computer's canvas isn't available, so the design can't be drawn.");
   // Zoom 1 with the device ratio as the scale: one design unit is `s` pixels.
   drawSceneBody(ctx, sub, items, { x: rb.x, y: rb.y, zoom: 1 }, { w: cw / s, h: ch / s, dpr: s }, (src) => images.get(src), { chrome: false, background: null, perf: false }, EXPORT_COLORS);
-  const url = canvas.toDataURL("image/png");
+  if (format === "jpeg") {
+    // Under the drawing, so transparent parts come out white rather than black.
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = "destination-over";
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(0, 0, cw, ch);
+    ctx.restore();
+  }
+  const url = format === "jpeg" ? canvas.toDataURL("image/jpeg", 0.92) : canvas.toDataURL("image/png");
   return url.slice(url.indexOf(",") + 1);
 }
 

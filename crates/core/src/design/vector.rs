@@ -57,6 +57,29 @@ pub fn translate(paths: &[SubPath], dx: f64, dy: f64) -> Vec<SubPath> {
     paths.iter().map(|s| SubPath { points: s.points.iter().map(|p| PathPt { x: p.x + dx, y: p.y + dy, ..p.clone() }).collect(), closed: s.closed }).collect()
 }
 
+/// Paths turned by `deg` (clockwise on screen) about (cx, cy), handles too.
+pub fn rotate(paths: &[SubPath], deg: f64, cx: f64, cy: f64) -> Vec<SubPath> {
+    if deg == 0.0 {
+        return paths.to_vec();
+    }
+    let (sn, cs) = deg.to_radians().sin_cos();
+    let turn = |[a, b]: [f64; 2]| [a * cs - b * sn, a * sn + b * cs];
+    paths
+        .iter()
+        .map(|s| SubPath {
+            points: s
+                .points
+                .iter()
+                .map(|p| {
+                    let [x, y] = turn([p.x - cx, p.y - cy]);
+                    PathPt { x: x + cx, y: y + cy, hin: p.hin.map(turn), hout: p.hout.map(turn) }
+                })
+                .collect(),
+            closed: s.closed,
+        })
+        .collect()
+}
+
 /// Paths scaled about the origin (handles too).
 pub fn scale(paths: &[SubPath], sx: f64, sy: f64) -> Vec<SubPath> {
     paths
@@ -79,7 +102,7 @@ fn outline_depth(doc: &Doc, id: &str, depth: usize) -> Vec<SubPath> {
         return vec![];
     }
     let kids = |doc: &Doc| -> Vec<Vec<SubPath>> {
-        n.children.iter().filter_map(|c| doc.nodes.get(c).map(|k| (c, k))).filter(|(_, k)| k.visible).map(|(c, k)| translate(&outline_depth(doc, c, depth + 1), k.x, k.y)).collect()
+        n.children.iter().filter_map(|c| doc.nodes.get(c).map(|k| (c, k))).filter(|(_, k)| k.visible).map(|(c, k)| translate(&rotate(&outline_depth(doc, c, depth + 1), k.rotation, k.w / 2.0, k.h / 2.0), k.x, k.y)).collect()
     };
     match n.kind {
         Kind::Rect | Kind::Frame | Kind::Component | Kind::Instance | Kind::Image | Kind::Variants => vec![rect(n.w, n.h, radius(n))],

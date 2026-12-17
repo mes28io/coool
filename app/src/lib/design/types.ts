@@ -382,6 +382,8 @@ export interface DesignRenderAsk {
   scale: number;
   /** Longest side cap in px. */
   max: number;
+  /** The picture's format (png when absent). */
+  format?: "png" | "jpeg";
 }
 
 /** `design-open`: an agent's first design call; the chat's Design panel opens. */

@@ -668,11 +668,17 @@ impl Designs {
 
     /// A PNG (base64) of `node` drawn by the panel's renderer (the same one the person sees).
     pub fn render(&self, app: Option<&AppHandle>, cwd: &str, rel: &str, node: &str, scale: f64, max: f64) -> Result<String, String> {
+        self.render_as(app, cwd, rel, node, scale, max, "png")
+    }
+
+    /// `render` as `format` (png or jpeg), base64.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_as(&self, app: Option<&AppHandle>, cwd: &str, rel: &str, node: &str, scale: f64, max: f64, format: &str) -> Result<String, String> {
         let app = app.ok_or("rendering needs the coool app's window")?;
         let req = self.next.fetch_add(1, Ordering::SeqCst) + 1;
         let (tx, rx) = mpsc::channel();
         self.renders.lock().unwrap().insert(req, tx);
-        let _ = app.emit_to("main", "design-render", json!({ "req": req, "cwd": cwd, "rel": rel, "node": node, "scale": scale, "max": max }));
+        let _ = app.emit_to("main", "design-render", json!({ "req": req, "cwd": cwd, "rel": rel, "node": node, "scale": scale, "max": max, "format": format }));
         let r = rx.recv_timeout(Duration::from_secs(20));
         self.renders.lock().unwrap().remove(&req);
         match r {
@@ -701,7 +707,7 @@ fn file_stem(doc: &Doc, node: &str) -> String {
 }
 
 /// Writes `node` as `format` into `out` (project-relative folder, default `design/exports`). `png`: the renderer's
-/// base64 picture for the png format. Answers the files written (project-relative).
+/// base64 picture for the png (PNG), jpg and pdf (JPEG) formats. Answers the files written (project-relative).
 pub fn export(root: &Path, rel: &str, doc: &Doc, node: &str, format: &str, out: Option<&str>, png: Option<&str>) -> Result<Vec<String>, String> {
     if !doc.nodes.contains_key(node) {
         return Err(format!("no node [{node}] in {rel}"));
@@ -734,7 +740,22 @@ pub fn export(root: &Path, rel: &str, doc: &Doc, node: &str, format: &str, out: 
             }
             files.push((format!("{stem}.png"), b));
         }
-        f => return Err(format!("format is png, svg, react or swiftui, not {f:?}")),
+        "jpg" | "pdf" => {
+            use base64::Engine;
+            let b = base64::engine::general_purpose::STANDARD.decode(png.ok_or("no picture to write")?.trim()).map_err(|e| format!("bad JPEG data: {e}"))?;
+            let (pw, ph) = jpeg_size(&b).ok_or("bad JPEG data")?;
+            if format == "jpg" {
+                files.push((format!("{stem}.jpg"), b));
+            } else {
+                // The page is the layer's size in points (its turned box when turned), the picture filling it.
+                let n = &doc.nodes[node];
+                let (x0, _, x1, _) = design::model::turned_box(n.x, n.y, n.w, n.h, n.rotation);
+                let w = (x1 - x0).max(1.0);
+                let h = w * ph as f64 / pw as f64;
+                files.push((format!("{stem}.pdf"), pdf_of_jpeg(&b, pw, ph, w, h)));
+            }
+        }
+        f => return Err(format!("format is png, jpg, pdf, svg, react or swiftui, not {f:?}")),
     }
     // Every file checked before any is written (a React export is two files: both or neither).
     let dir = open_dir(root, &folder, true)?;
@@ -751,6 +772,64 @@ pub fn export(root: &Path, rel: &str, doc: &Doc, node: &str, format: &str, out: 
         written.push(rel);
     }
     Ok(written)
+}
+
+/// A baseline or progressive JPEG's pixel size, from its frame header.
+pub(crate) fn jpeg_size(b: &[u8]) -> Option<(u32, u32)> {
+    if !b.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+    let mut i = 2;
+    while i + 9 < b.len() {
+        if b[i] != 0xFF {
+            return None;
+        }
+        let m = b[i + 1];
+        if m == 0xFF {
+            i += 1;
+            continue;
+        }
+        let len = u16::from_be_bytes([b[i + 2], b[i + 3]]) as usize;
+        // SOF0..SOF15 except DHT (C4), JPG (C8) and DAC (CC).
+        if (0xC0..=0xCF).contains(&m) && !matches!(m, 0xC4 | 0xC8 | 0xCC) {
+            let h = u16::from_be_bytes([b[i + 5], b[i + 6]]) as u32;
+            let w = u16::from_be_bytes([b[i + 7], b[i + 8]]) as u32;
+            return (w > 0 && h > 0).then_some((w, h));
+        }
+        i += 2 + len;
+    }
+    None
+}
+
+/// A one-page PDF (`w` × `h` points) whose page is the JPEG `jpg` (`pw` × `ph` pixels, RGB), stretched to fill it.
+pub(crate) fn pdf_of_jpeg(jpg: &[u8], pw: u32, ph: u32, w: f64, h: f64) -> Vec<u8> {
+    let f = |v: f64| format!("{:.3}", v).trim_end_matches('0').trim_end_matches('.').to_string();
+    let content = format!("q {} 0 0 {} 0 0 cm /Im0 Do Q\n", f(w), f(h));
+    let mut out: Vec<u8> = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
+    let mut offs = Vec::new();
+    let mut obj = |out: &mut Vec<u8>, head: String, stream: Option<&[u8]>| {
+        offs.push(out.len());
+        out.extend_from_slice(head.as_bytes());
+        if let Some(st) = stream {
+            out.extend_from_slice(b"stream\n");
+            out.extend_from_slice(st);
+            out.extend_from_slice(b"\nendstream\n");
+        }
+        out.extend_from_slice(b"endobj\n");
+    };
+    obj(&mut out, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\n".into(), None);
+    obj(&mut out, "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\n".into(), None);
+    obj(&mut out, format!("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>\n", f(w), f(h)), None);
+    obj(&mut out, format!("4 0 obj\n<< /Type /XObject /Subtype /Image /Width {pw} /Height {ph} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\n", jpg.len()), Some(jpg));
+    obj(&mut out, format!("5 0 obj\n<< /Length {} >>\n", content.len()), Some(content.as_bytes()));
+    let xref = out.len();
+    let mut tail = format!("xref\n0 {}\n0000000000 65535 f \n", offs.len() + 1);
+    for o in &offs {
+        tail.push_str(&format!("{o:010} 00000 n \n"));
+    }
+    tail.push_str(&format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offs.len() + 1));
+    out.extend_from_slice(tail.as_bytes());
+    out
 }
 
 /// Repository and tool metadata folders an export never writes into (any letter case: macOS folders ignore it).

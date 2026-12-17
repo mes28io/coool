@@ -558,6 +558,9 @@ pub struct Node {
     pub strokes: Vec<Stroke>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub radius: Option<Radius>,
+    /// Degrees, clockwise on screen, about the box centre; x/y/w/h stay the unturned box. (-180, 180], 0 = none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rotation: f64,
     /// Corner smoothing 0..1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub smoothing: Option<f64>,
@@ -1136,6 +1139,7 @@ pub fn numbers_ok(n: &Node) -> Result<(), String> {
             big("scale", sc, 1000.0)?;
         }
     }
+    big("rotation", n.rotation, 1e6)?;
     for (what, v) in [("minW", n.min_w), ("maxW", n.max_w), ("minH", n.min_h), ("maxH", n.max_h), ("smoothing", n.smoothing)] {
         if let Some(v) = v {
             big(what, v, MAX_COORD)?;
@@ -1322,6 +1326,45 @@ fn inside() -> String {
 fn is_inside(s: &str) -> bool {
     s == "inside"
 }
+/// An angle in degrees brought into (-180, 180]; near-whole values are rounded to 1/1000 degree.
+pub fn norm_angle(a: f64) -> f64 {
+    if !a.is_finite() {
+        return 0.0;
+    }
+    let mut r = a % 360.0;
+    if r <= -180.0 {
+        r += 360.0;
+    } else if r > 180.0 {
+        r -= 360.0;
+    }
+    let r = (r * 1000.0).round() / 1000.0;
+    if r == 0.0 { 0.0 } else { r }
+}
+
+/// The axis-aligned box around (x, y, w, h) turned by `deg` about its centre: (x0, y0, x1, y1).
+pub fn turned_box(x: f64, y: f64, w: f64, h: f64, deg: f64) -> (f64, f64, f64, f64) {
+    if deg == 0.0 {
+        return (x, y, x + w, y + h);
+    }
+    let (s, c) = deg.to_radians().sin_cos();
+    let hw = (w * c.abs() + h * s.abs()) / 2.0;
+    let hh = (w * s.abs() + h * c.abs()) / 2.0;
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    (cx - hw, cy - hh, cx + hw, cy + hh)
+}
+
+/// Where a turned box's top-left goes when its contents shift by (dx, dy) in its own axes and it becomes nw × nh,
+/// so what is inside stays where it shows. Unturned, that is just (x + dx, y + dy).
+#[allow(clippy::too_many_arguments)]
+pub fn reframe_turned(x: f64, y: f64, w: f64, h: f64, dx: f64, dy: f64, nw: f64, nh: f64, deg: f64) -> (f64, f64) {
+    if deg == 0.0 {
+        return (x + dx, y + dy);
+    }
+    let (s, c) = deg.to_radians().sin_cos();
+    let (ux, uy) = (dx + nw / 2.0 - w / 2.0, dy + nh / 2.0 - h / 2.0);
+    (x + w / 2.0 - nw / 2.0 + ux * c - uy * s, y + h / 2.0 - nh / 2.0 + ux * s + uy * c)
+}
+
 fn is_zero(f: &f64) -> bool {
     *f == 0.0
 }
