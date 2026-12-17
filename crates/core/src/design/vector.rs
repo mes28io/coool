@@ -890,6 +890,6 @@ mod tests {
         let r = try_boolean("union", &lattice).unwrap();
         writeln!(std::io::stderr().lock(), "1600-edge lattice union: {:?}", start.elapsed()).unwrap();
         assert!(start.elapsed() < Duration::from_secs(1));
-        assert_eq!(area(&r), 102.0 * 102.0 - 0.0 - (area(&r) - 102.0 * 102.0));
+        assert_eq!(area(&r), 102.0 * 102.0);
     }
 }
