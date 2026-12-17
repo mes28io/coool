@@ -246,7 +246,7 @@ fn the_compact_read_names_ids_and_what_matters() {
     assert!(t.starts_with("design/app.coool-design.json · v7 · 1 page · "), "{t}");
     assert!(t.contains("colour styles: @primary \"Primary\" #2F6BFF"), "{t}");
     assert!(t.contains("components: [btn] \"Button\" (2 instances)"), "{t}");
-    assert!(t.contains("[home] frame \"Home\" 0,0 402x874 preset=iphone fill=#FFFFFF layout=column gap=16 pad=24"), "{t}");
+    assert!(t.contains("[home] frame \"Home\" 0,0 402x874 preset=iphone fills=#FFFFFF layout=column gap=16 pad=24"), "{t}");
     assert!(t.contains("  [hello] text \"Hello\" 24,24 "), "{t}");
     assert!(t.contains("[b1] instance of [btn] \"Button\""), "{t}");
     assert!(t.contains("(copy of [btn], 1 nodes, nothing overridden)"), "{t}");
@@ -589,4 +589,172 @@ fn effect_and_grid_styles_text_runs_and_layout_fields() {
     let a = run(&a.doc, json!([{ "op": "style", "kind": "effect", "id": "elev", "delete": true }]));
     assert_eq!(a.doc.nodes["f"].effects.len(), 1, "deleting a style bakes it in");
     assert_eq!(Doc::parse(&a.doc.to_text()).unwrap(), a.doc);
+}
+
+#[test]
+fn wrapped_layout_hugs_lines_and_justifies_each_one() {
+    let d = run(&Doc::default(), json!([
+        { "op": "create", "type": "frame", "id": "row", "w": 100, "h": 100,
+          "layout": { "dir": "row", "wrap": true, "gap": 8, "crossGap": 12, "align": "center", "justify": "center" },
+          "sizing": { "h": "hug" }, "children": [
+              { "type": "rect", "id": "a", "w": 40, "h": 20 },
+              { "type": "rect", "id": "b", "w": 40, "h": 30 },
+              { "type": "rect", "id": "c", "w": 40, "h": 10 },
+              { "type": "rect", "id": "pin", "absolute": true, "x": 7, "y": 85, "w": 5, "h": 5,
+                "constraints": { "v": "bottom" } },
+              { "type": "rect", "id": "free", "absolute": true, "x": 4, "y": 6, "w": 5, "h": 5 }
+          ] },
+        { "op": "create", "type": "frame", "id": "column", "w": 80, "h": 60,
+          "layout": { "dir": "column", "wrap": true, "gap": 7 },
+          "sizing": { "w": "hug" }, "children": [
+              { "type": "rect", "id": "d", "w": 20, "h": 35 },
+              { "type": "rect", "id": "e", "w": 30, "h": 35 }
+          ] }
+    ])).doc;
+    assert_eq!(d.nodes["row"].h, 52.0);
+    assert_eq!((d.nodes["a"].x, d.nodes["a"].y), (6.0, 5.0));
+    assert_eq!((d.nodes["b"].x, d.nodes["b"].y), (54.0, 0.0));
+    assert_eq!((d.nodes["c"].x, d.nodes["c"].y), (30.0, 42.0));
+    assert_eq!((d.nodes["pin"].x, d.nodes["pin"].y), (7.0, 37.0));
+    assert_eq!((d.nodes["free"].x, d.nodes["free"].y), (4.0, 6.0));
+    assert_eq!((d.nodes["column"].w, d.nodes["e"].x, d.nodes["e"].y), (57.0, 27.0, 0.0));
+}
+
+#[test]
+fn fill_redistributes_at_bounds_and_hug_clamps() {
+    let d = run(&Doc::default(), json!([
+        { "op": "create", "type": "frame", "id": "row", "w": 120, "h": 50,
+          "layout": { "dir": "row", "align": "stretch" }, "children": [
+            { "type": "rect", "id": "limited", "maxW": 20, "maxH": 15, "sizing": { "w": "fill" } },
+            { "type": "rect", "id": "minimum", "minW": 65, "sizing": { "w": "fill" } },
+            { "type": "rect", "id": "remainder", "sizing": { "w": "fill" } }
+          ] },
+        { "op": "create", "type": "frame", "id": "hug", "minH": 30, "maxW": 50,
+          "layout": { "dir": "row", "wrap": true },
+          "sizing": { "w": "hug", "h": "hug" }, "children": [
+            { "type": "rect", "id": "a", "w": 40, "h": 10 },
+            { "type": "rect", "id": "b", "w": 40, "h": 12 }
+          ] }
+    ])).doc;
+    assert_eq!((d.nodes["limited"].w, d.nodes["limited"].h), (20.0, 15.0));
+    assert_eq!((d.nodes["minimum"].w, d.nodes["remainder"].w), (65.0, 35.0));
+    assert_eq!((d.nodes["hug"].w, d.nodes["hug"].h), (50.0, 30.0));
+    assert_eq!((d.nodes["b"].x, d.nodes["b"].y), (40.0, 0.0));
+}
+
+#[test]
+fn v2_read_and_export_styles() {
+    let stops = json!([{ "at": 0, "color": "$ink" }, { "at": 1, "color": "#FFF" }]);
+    let children = json!([
+            { "type": "vector", "id": "curve", "w": 30, "h": 20, "fill": "$ink", "winding": "evenodd",
+              "paths": [{ "closed": true, "points": [{ "x": 0, "y": 0, "out": [5, 6] }, { "x": 30, "y": 0 }, { "x": 30, "y": 20 }] }] },
+            { "type": "text", "id": "label", "text": "Hello world\nNext", "list": "bullet",
+              "font": { "decoration": "underline", "case": "upper", "paragraphSpacing": 5 },
+              "runs": [{ "start": 0, "end": 5, "font": { "size": 24 }, "fills": ["$ink"] }] },
+            { "type": "slice", "id": "slice" }
+          ]);
+    let d = run(&Doc::default(), json!([
+        { "op": "variable", "collection": "theme", "modes": ["Light", "Dark"] },
+        { "op": "variable", "collection": "theme", "var": { "id": "ink", "name": "Ink", "type": "color",
+          "values": { "light": "#000", "dark": "#123456" } } },
+        { "op": "style", "kind": "grid", "id": "cols", "grids": { "type": "columns", "count": 12, "gutter": 16, "margin": 24 } },
+        { "op": "style", "kind": "effect", "id": "elev", "effects": [
+            { "type": "drop-shadow", "y": 4, "blur": 12, "color": "#00000033" },
+            { "type": "inner-shadow", "blur": 2, "spread": 1, "color": "$ink" },
+            { "type": "layer-blur", "blur": 8 }, { "type": "background-blur", "blur": 20 }] },
+        { "op": "create", "type": "frame", "id": "home", "w": 150, "h": 120, "minW": 100, "maxW": 600,
+          "effectStyle": "elev", "gridStyle": "cols", "blend": "multiply", "radius": [1, 2, 3, 4], "smoothing": 0.6,
+          "modes": { "theme": "dark" }, "layout": { "dir": "row", "wrap": true, "gap": 8, "crossGap": 12 },
+          "fills": ["#FFF", { "type": "linear", "stops": stops, "from": [0, 0], "to": [1, 0] },
+            { "type": "radial", "stops": stops }, { "type": "angular", "stops": stops },
+            { "type": "image", "src": "design/assets/p.png", "fit": "tile", "opacity": 0.5 },
+            { "type": "solid", "color": "#000", "visible": false }],
+          "strokes": [{ "color": "#E5E5E5", "width": 1, "dash": [4, 2], "cap": "round", "join": "bevel" },
+            { "color": "$ink", "width": 2, "align": "outside" }, { "color": "#FFF", "width": 3, "align": "center" }],
+          "children": children },
+        { "op": "create", "type": "frame", "id": "detail" },
+        { "op": "update", "id": "home", "links": [{ "to": "detail", "transition": "slide-left" }] },
+        { "op": "page", "id": "page-1", "start": "home" }
+    ])).doc;
+    let read = read::document(&d, "test", 2, None, None);
+    let svg = svg::export(&d, "home", &|p| p.into()).unwrap();
+    let (_, tsx, css) = super::code::react(&d, "home").unwrap();
+    let (_, swift) = super::code::swiftui(&d, "home").unwrap();
+    for (output, expected) in [
+        (&read, &["fills=#FFF,linear($ink→#FFF),radial(", "image(design/assets/p.png tile) +1 hidden",
+            "strokes=1/inside/#E5E5E5,dash 4 2", "fxStyle=elev fx=drop(0,4,12,#00000033)",
+            "blur(8),bgblur(20)", "blend=multiply smooth=0.6", "[curve] vector", "3pts closed",
+            "slice", "modes theme=dark", "gridStyle=cols", "12col/16/24", "min 100..600",
+            "wrap gap=8/12", "runs=1 deco=underline case=upper list=bullet",
+            "link click→[detail] slide-left 300ms", "variables theme", "start=[home]",
+            "comments (design_comments reads them)"][..]),
+        (&svg, &["<linearGradient", "<radialGradient", "Angular gradient approximated", "<pattern",
+            "fill-opacity=\"0.5\"", "<clipPath id=\"inside", "<mask id=\"outside",
+            "stroke-dasharray=\"4 2\"", "stroke-linecap=\"round\"", "stroke-linejoin=\"bevel\"",
+            "<feDropShadow", "<feMorphology", "<feGaussianBlur", "Background blur is unsupported",
+            "mix-blend-mode:multiply", "Corner smoothing approximated", "fill-rule=\"evenodd\"",
+            "C5 6", "#123456", "text-decoration=\"underline\"", "• ", ">HELLO</tspan>"][..]),
+        (&tsx, &["<svg ", "<path d=", "data-mode=\"dark\"", "<span style={{fontSize: 24"][..]),
+        (&css, &["linear-gradient(90deg", "radial-gradient(", "conic-gradient(", "url(\"design/assets/p.png\")",
+            "repeat", "border-style: dashed", "outline-offset: -1.5px", "box-shadow: 0px 4px 12px",
+            "inset 0px 0px 2px 1px var(--ink)", "filter: blur(8px)", "backdrop-filter: blur(20px)",
+            "mix-blend-mode: multiply", "border-radius: 1px 2px 3px 4px", "flex-wrap: wrap", "row-gap: 12px",
+            "min-width: 100px", "max-width: 600px", "text-decoration: underline", "text-transform: uppercase",
+            "--ink: #123456", "var(--ink)"][..]),
+        (&swift, &["LinearGradient(stops:", "UnitPoint(", "RadialGradient(stops:", "AngularGradient(",
+            ".background {", "ZStack {", ".resizable(resizingMode: .tile)", ".strokeBorder(",
+            ".inset(by: -1)", "StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .bevel, dash: [4, 2])",
+            ".shadow(color:", "Approximate the inner shadow", ".blur(radius: 8)", ".background(.ultraThinMaterial)",
+            ".blendMode(.multiply)", "UnevenRoundedRectangle(", "style: .continuous", "p.addCurve(",
+            "LazyVGrid(columns: [GridItem(.adaptive", ".frame(minWidth: 100, maxWidth: 600",
+            ".underline()", ".textCase(.uppercase)", "+ Text(", "theme.ink", "0x123456"][..]),
+    ] {
+        for needle in expected {
+            assert!(output.contains(needle), "missing {needle:?} in:\n{output}");
+        }
+    }
+    assert!(!svg.contains("data-id=\"slice\""));
+}
+
+#[test]
+fn compact_reads_component_metadata_and_boolean_outlines() {
+    let mut d = run(&Doc::default(), json!([
+        { "op": "create", "type": "component", "id": "button", "variant": { "Size": "sm", "State": "hover" },
+          "props": { "Label": { "type": "text", "default": "Button" }, "Icon": { "type": "instance", "default": "star" } },
+          "children": [{ "type": "text", "id": "bound", "text": "Button", "bind": { "text": "Label" } }] },
+        { "op": "create", "type": "component", "id": "star" },
+        { "op": "create", "type": "rect", "id": "base", "w": 50, "h": 50 },
+        { "op": "create", "type": "ellipse", "id": "hole", "x": 10, "y": 10, "w": 20, "h": 20 },
+        { "op": "boolean", "ids": ["base", "hole"], "id": "cut", "boolOp": "subtract" }
+    ])).doc;
+    let mut instance = Node::new(Kind::Instance, "page-1");
+    instance.props.insert("Label".into(), json!("Buy"));
+    instance.props.insert("ShowIcon".into(), json!(false));
+    d.nodes.insert("copy".into(), instance);
+    let mut set = Node::new(Kind::Variants, "page-1");
+    set.children.push("button".into());
+    d.nodes.insert("set".into(), set);
+    let set_read = read::tree(&d, "set", None);
+    assert!(set_read.contains("[set] variants"));
+    assert!(set_read.contains("variant Size=sm,State=hover"));
+    assert!(set_read.contains("props Icon:instance=star Label:text=\"Button\""));
+    assert!(set_read.contains("bind text=Label"));
+    assert!(read::line(&d, "copy").contains("props Label=\"Buy\" ShowIcon=false"));
+    let (id, _) = d.nodes.iter().find(|(_, n)| n.kind == Kind::Boolean).unwrap();
+    assert!(read::line(&d, id).contains("boolean subtract"));
+    let rendered = svg::export(&d, id, &|s| s.into()).unwrap();
+    assert!(rendered.contains("<path d="));
+    assert!(!rendered.contains("data-id=\"base\"") && !rendered.contains("data-id=\"hole\""));
+}
+
+#[test]
+fn estimates_text_with_case_runs_lists_and_paragraph_spacing() {
+    let d = run(&Doc::default(), json!([
+        { "op": "create", "id": "a", "type": "text", "text": "hello\nworld", "font": { "size": 20 } },
+        { "op": "create", "id": "b", "type": "text", "text": "hello\nworld", "list": "number",
+          "font": { "size": 20, "case": "upper", "letterSpacing": 2, "paragraphSpacing": 7 },
+          "runs": [{ "start": 6, "end": 11, "font": { "size": 40 } }] }
+    ])).doc;
+    assert_eq!((d.nodes["a"].w, d.nodes["a"].h), (55.0, 50.0));
+    assert_eq!((d.nodes["b"].w, d.nodes["b"].h), (177.0, 82.0));
 }
