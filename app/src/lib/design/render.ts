@@ -6,7 +6,7 @@
 
 import { api } from "../backend";
 import type { Item } from "./doc.ts";
-import { boundsOf, drawSceneBody, hasBackdrop, labelItems, recordPerf } from "./scene.ts";
+import { drawSceneBody, itemBounds, hasBackdrop, labelItems, recordPerf } from "./scene.ts";
 import type { Img, Preview, SceneOptions, SceneSize } from "./scene.ts";
 import { SceneTiles } from "./tiles.ts";
 import { visibleRect } from "./panelRules.ts";
@@ -168,6 +168,8 @@ export class SceneRenderer {
         }
       }
     }
+    // Layers animating in are drawn live too (on top), so the tiles hold nothing that moves.
+    if (opts.fade) for (const id of opts.fade.keys()) live.add(id);
     const exclude = new Set(live);
     if (opts.skip) exclude.add(opts.skip);
     const theme = `${colors.dark}|${colors.canvas}|${colors.placeholder}`;
@@ -175,7 +177,7 @@ export class SceneRenderer {
       this.tiles.invalidateAll();
       this.theme = theme;
     }
-    const bounds = (it: Item) => boundsOf(doc, it.n, it.x, it.y, it.w, it.h);
+    const bounds = (it: Item) => itemBounds(doc, it);
     this.tiles.sync(items, (it) => {
       const b = bounds(it);
       return it.depth === 0 ? { x: b.x - 24, y: b.y - 24, w: b.w + 48, h: b.h + 48 } : b;

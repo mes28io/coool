@@ -4,6 +4,7 @@ import { useState } from "react";
 import { IAlignBottom, IAlignHCenter, IAlignLeft, IAlignRight, IAlignTop, IAlignVCenter, IDistH, IDistV } from "../../icons";
 import { cx } from "../../primitives";
 import { MiniButton, NumField, PopButton, Section } from "../ui";
+import { normaliseAngle } from "../../../lib/design/rotate";
 import { every, isMixed, val, type Ctx } from "./shared";
 
 /** Layers whose ratio the person locked (this session). */
@@ -54,6 +55,18 @@ export function PositionSection({ c }: { c: Ctx }) {
       <div className="grid grid-cols-2 gap-1.5">
         <NumField label="X" value={val(c, (n) => n.x)} disabled={!placed} onCommit={(v) => set({ x: v }, "position")} data="x" title={placed ? "Position in its parent" : "Auto-layout places this layer: turn on Ignore auto-layout to place it by hand"} />
         <NumField label="Y" value={val(c, (n) => n.y)} disabled={!placed} onCommit={(v) => set({ y: v }, "position")} data="y" title={placed ? "Position in its parent" : "Auto-layout places this layer: turn on Ignore auto-layout to place it by hand"} />
+      </div>
+      <div className="grid grid-cols-2 items-center gap-1.5" data-design-rotation>
+        <NumField label="∠" suffix="°" value={val(c, (n) => n.rotation ?? 0)} step={1} onCommit={(v) => set({ rotation: normaliseAngle(v) }, "rotation")} data="rotation" title="Rotation in degrees, clockwise, about the layer's centre" />
+        <button
+          type="button"
+          title="Rotate 90° clockwise"
+          data-design-rotate90
+          onClick={() => void c.send(nodes.map((n, i) => ({ op: "update", ids: [c.ids[i]], rotation: normaliseAngle((n.rotation ?? 0) + 90) })), `Rotate ${nodes.length === 1 ? (nodes[0].name || "layer") : `${nodes.length} layers`}`)}
+          className="h-[28px] rounded-[6px] bg-[color-mix(in_oklab,var(--text)_5.5%,transparent)] px-2 text-left text-[11.5px] text-dim transition-colors hover:bg-[color-mix(in_oklab,var(--text)_8%,transparent)] hover:text-fg"
+        >
+          Rotate 90°
+        </button>
       </div>
       <div className="grid grid-cols-[1fr_1fr_24px] items-center gap-1.5" key={key}>
         <NumField label="W" value={w} min={allLine ? 0 : 1} onCommit={(v) => setSize("w", v)} data="w" title="Width" />

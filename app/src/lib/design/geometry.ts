@@ -1,4 +1,5 @@
 import type { Item } from "./doc.ts";
+import { aabbThrough, apply, inverseOf } from "./xf.ts";
 
 export interface Box { x: number; y: number; w: number; h: number }
 
@@ -45,8 +46,14 @@ export function inside(b: Box, x: number, y: number): boolean {
   return x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
 }
 
-function hitsShape(item: Item, x: number, y: number, tol: number): boolean {
+/** An item's box as it appears on the page (the box itself unless it, or an ancestor, is rotated). */
+export const itemBox = (item: Item): Box => (item.xf ? aabbThrough(item, item.xf) : item);
+
+function hitsShape(item: Item, x0: number, y0: number, tol: number): boolean {
   const { w, h, n } = item;
+  let x = x0;
+  let y = y0;
+  if (item.xf) [x, y] = apply(inverseOf(item.xf), x0, y0);
   if (n.type === "line") {
     const px = x - item.x;
     const py = y - item.y - (n.flip ? h : 0);
@@ -67,7 +74,7 @@ export function hitsAt(items: Item[], x: number, y: number, tol = 3): string[] {
   const hits: string[] = [];
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i];
-    if (!item.hidden && (!item.clip || inside(item.clip, x, y)) && hitsShape(item, x, y, tol)) {
+    if (!item.hidden && (!item.clip || inside(item.clip, ...(item.clipXf ? apply(inverseOf(item.clipXf), x, y) : [x, y]) as [number, number])) && hitsShape(item, x, y, tol)) {
       hits.push(item.id);
     }
   }
@@ -75,7 +82,7 @@ export function hitsAt(items: Item[], x: number, y: number, tol = 3): string[] {
 }
 
 export function marquee(items: Item[], rect: Box): string[] {
-  return items.filter((item) => !item.hidden && touches(item, rect)).map((item) => item.id);
+  return items.filter((item) => !item.hidden && touches(itemBox(item), rect)).map((item) => item.id);
 }
 
 function nearest(sources: number[], targets: number[], threshold: number, low = -Infinity, high = Infinity): number {

@@ -1,6 +1,8 @@
 // Reading a design document in the panel: absolute boxes, the draw list, paints and fonts. Pure (no DOM), tested in
 // doc.test.ts. Mirrors the read side of crates/core/src/design/model.rs.
 
+import { rotAbout, mul } from "./xf.ts";
+import type { Mat } from "./xf.ts";
 import type { Change, Doc, DNode, Effect, Font, FontR, Grid, Paint, PaintObj, Stroke } from "./types.ts";
 
 export const DEFAULT_FAMILY = "system-ui";
@@ -214,6 +216,15 @@ export interface Item {
   clip: { x: number; y: number; w: number; h: number } | null;
   /** Hidden itself or under a hidden ancestor. */
   hidden: boolean;
+  /**
+   * Rotation: x, y, w, h are the node's box in "virtual" coordinates (its ancestors' offsets summed, rotations
+   * ignored); `xf` maps those to the page (null when neither the node nor an ancestor is rotated), `pxf` is the same
+   * for its parent. A child that isn't itself rotated shares its parent's `xf` object.
+   */
+  xf?: Mat | null;
+  pxf?: Mat | null;
+  /** The matrix of the frame `clip` belongs to (the clip box is in that frame's virtual coordinates). */
+  clipXf?: Mat | null;
 }
 
 /** The page's nodes as a flat list in paint order, with absolute boxes. */
@@ -221,20 +232,27 @@ export function drawList(doc: Doc, page: string): Item[] {
   const out: Item[] = [];
   const p = doc.pages.find((x) => x.id === page);
   if (!p) return out;
-  const walk = (id: string, ox: number, oy: number, depth: number, clip: Item["clip"], hidden: boolean) => {
+  const walk = (id: string, ox: number, oy: number, depth: number, clip: Item["clip"], clipXf: Mat | null, hidden: boolean, pxf: Mat | null) => {
     const n = doc.nodes[id];
     if (!n) return;
     const x = ox + n.x;
     const y = oy + n.y;
     const h = hidden || !visible(n);
-    out.push({ id, n, x, y, w: n.w, h: n.h, depth, clip, hidden: h });
+    const xf: Mat | null = n.rotation ? mul(pxf ?? [1, 0, 0, 1, 0, 0], rotAbout(x + n.w / 2, y + n.h / 2, n.rotation)) : pxf;
+    out.push({ id, n, x, y, w: n.w, h: n.h, depth, clip, hidden: h, xf, pxf, clipXf });
     const kids = n.children;
     if (!kids?.length) return;
     let c = clip;
-    if (clips(n) && isFramelike(n)) c = intersect(clip, { x, y, w: n.w, h: n.h });
-    for (const k of kids) walk(k, x, y, depth + 1, c, h);
+    let cx = clipXf;
+    if (clips(n) && isFramelike(n)) {
+      const box = { x, y, w: n.w, h: n.h };
+      // Clips in different turned frames can't be intersected as boxes: the inner one stands.
+      c = clip && clipXf === xf ? intersect(clip, box) : box;
+      cx = xf;
+    }
+    for (const k of kids) walk(k, x, y, depth + 1, c, cx, h, xf);
   };
-  for (const c of p.children) walk(c, 0, 0, 0, null, false);
+  for (const c of p.children) walk(c, 0, 0, 0, null, null, false, null);
   return out;
 }
 

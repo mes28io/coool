@@ -25,6 +25,12 @@ export interface TouchOutline {
 
 export interface OverlayModel {
   selection: Box[];
+  /** Per selected node (same order as `selection`): its four corners on the page when it is turned, else null. */
+  selQuads: ([number, number][] | null)[];
+  /** The hovered node's corners when it is turned. */
+  hoverQuad: [number, number][] | null;
+  /** A single turned selection: its page corners (top-left first); the resize handles sit on these, not on the union. */
+  orient: [number, number][] | null;
   union: Box | null;
   handles: boolean;
   hover: Box | null;
@@ -61,7 +67,7 @@ export interface OverlayModel {
 }
 
 export const emptyOverlay = (): OverlayModel => ({
-  selection: [], union: null, handles: false, hover: null, highlightLabels: [], marquee: null, guides: [], line: null, drawing: null, touches: [], pins: [], pinActive: null,
+  selection: [], selQuads: [], hoverQuad: null, orient: null, union: null, handles: false, hover: null, highlightLabels: [], marquee: null, guides: [], line: null, drawing: null, touches: [], pins: [], pinActive: null,
   sizeLabel: false, sizeText: null, measure: [], measureBoxes: [], pageGuides: [], slices: [], ghosts: [], edit: null, pen: null, pencil: null, eyedrop: null,
 });
 
@@ -111,6 +117,12 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, m: OverlayModel, cam:
   const sy = (py: number) => (py - cam.y) * z;
   const sbox = (b: Box) => ({ x: sx(b.x), y: sy(b.y), w: b.w * z, h: b.h * z });
   const cx = (v: number) => snapLine(v, dpr);
+  const strokeQuad = (q: [number, number][]) => {
+    ctx.beginPath();
+    q.forEach(([px, py], i) => (i ? ctx.lineTo(sx(px), sy(py)) : ctx.moveTo(sx(px), sy(py))));
+    ctx.closePath();
+    ctx.stroke();
+  };
   const strokeBox = (b: Box) => {
     const c = crispRect(sbox(b), dpr);
     ctx.strokeRect(c.x, c.y, c.w, c.h);
@@ -158,7 +170,8 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, m: OverlayModel, cam:
     ctx.strokeStyle = colors.accent;
     ctx.globalAlpha = 0.7;
     ctx.lineWidth = 1;
-    strokeBox(m.hover);
+    if (m.hoverQuad) strokeQuad(m.hoverQuad);
+    else strokeBox(m.hover);
     ctx.globalAlpha = 1;
   }
 
@@ -187,29 +200,41 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, m: OverlayModel, cam:
   if (m.selection.length) {
     ctx.strokeStyle = colors.accent;
     ctx.lineWidth = 1;
-    for (const b of m.selection) {
+    m.selection.forEach((b, i) => {
       ctx.globalAlpha = m.selection.length > 1 ? 0.55 : 1;
-      strokeBox(b);
-    }
+      const q = m.selQuads[i];
+      if (q) strokeQuad(q);
+      else strokeBox(b);
+    });
     ctx.globalAlpha = 1;
   }
   if (m.union) {
     const u = sbox(m.union);
-    if (m.selection.length > 1) {
+    if (m.selection.length > 1 && !m.orient) {
       ctx.strokeStyle = colors.accent;
       ctx.lineWidth = 1;
       strokeBox(m.union);
     }
     if (m.handles) {
-      const pts: [number, number][] = [
+      let pts: [number, number][] = [
         [u.x, u.y], [u.x + u.w / 2, u.y], [u.x + u.w, u.y], [u.x + u.w, u.y + u.h / 2],
         [u.x + u.w, u.y + u.h], [u.x + u.w / 2, u.y + u.h], [u.x, u.y + u.h], [u.x, u.y + u.h / 2],
       ];
+      let uw = u.w;
+      let uh = u.h;
+      if (m.orient) {
+        // A turned node: handles on its own corners and sides (same order), sizes in its own axes.
+        const [a, b, c, d] = m.orient.map(([px, py]) => [sx(px), sy(py)] as [number, number]);
+        const mid = (p: [number, number], q: [number, number]): [number, number] => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+        pts = [a, mid(a, b), b, mid(b, c), c, mid(c, d), d, mid(d, a)];
+        uw = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        uh = Math.hypot(d[0] - a[0], d[1] - a[1]);
+      }
       ctx.lineWidth = 1;
       for (let i = 0; i < pts.length; i++) {
         const [hx, hy] = pts[i];
         // Side handles of a small box would sit on its corners: skip them.
-        if (i % 2 === 1 && (i === 1 || i === 5 ? u.w : u.h) < HANDLE_SIZE * 4) continue;
+        if (i % 2 === 1 && (i === 1 || i === 5 ? uw : uh) < HANDLE_SIZE * 4) continue;
         handle(ctx, hx, hy, dpr, colors);
       }
     }

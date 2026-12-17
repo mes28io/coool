@@ -7,6 +7,8 @@
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../lib/backend";
+import { planAnims, startAnims } from "../../lib/design/animIn";
+import { reducedMotion } from "../../lib/motion";
 import { pageOf as docPageOf } from "../../lib/design/doc";
 import { ARRIVE_MS, boxCentre, createdIds, GLIDE_MS, idleAlpha, nodeBoxes, outermostIds, pruneAgents, putArrival, putCursor, RISE_MS, sayVisible, tintFor, useAgents, type Cursor } from "../../lib/design/presence";
 import { findDoc, useDesign, type DocEntry } from "../../lib/design/store";
@@ -34,6 +36,8 @@ export function wirePresence() {
         const c = boxCentre(nodeBoxes(doc, t.ids));
         if (!c) continue;
         putCursor(path, { name: t.author, provider: t.provider }, { ...c, ids });
+        // What the step created or changed fades in; what it moved glides from its old box (drawn by the canvas).
+        startAnims(path, planAnims(prev.docs[path]?.doc, doc, t.ids, performance.now(), reducedMotion()));
         const made = outermostIds(doc, createdIds(prev.docs[path]?.doc, doc, t.ids)).slice(0, 40);
         if (made.length) putArrival(path, { ids: made, tint: tintFor(t.provider, t.author), at: t.at });
       }

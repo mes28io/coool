@@ -4,6 +4,7 @@
 // camera has rested (~120 ms) the tiles are redrawn at the exact zoom, which is as sharp as drawing directly.
 // The maths is pure and tested in tiles.test.ts; `SceneTiles` is the canvas side.
 
+import { sameMat } from "./xf.ts";
 import type { Item } from "./doc.ts";
 import type { Camera } from "./panelRules.ts";
 
@@ -64,7 +65,7 @@ export function diffItems(prev: Map<string, Item>, next: Item[], bounds: (it: It
     const it = next[i];
     seen.add(it.id);
     const old = prev.get(it.id);
-    if (old && old.n === it.n && old.x === it.x && old.y === it.y && old.w === it.w && old.h === it.h && old.hidden === it.hidden) continue;
+    if (old && old.n === it.n && old.x === it.x && old.y === it.y && old.w === it.w && old.h === it.h && old.hidden === it.hidden && sameMat(old.xf, it.xf)) continue;
     if (old) rects.push(bounds(old));
     rects.push(bounds(it));
     // A container that changed (opacity, modes, order of children) changes how everything under it looks.

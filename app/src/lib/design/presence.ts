@@ -5,6 +5,7 @@
 import { create } from "zustand";
 import { absOf } from "./doc.ts";
 import { union, type Box } from "./geometry.ts";
+import { isRotated, worldBox } from "./rotate.ts";
 import type { Doc } from "./types.ts";
 
 export const GLIDE_MS = 240;
@@ -67,7 +68,7 @@ export function nodeBoxes(doc: Doc, ids: string[]): Box[] {
   for (const id of ids) {
     const n = doc.nodes[id];
     if (!n) continue;
-    out.push({ ...absOf(doc, id), w: n.w, h: n.h });
+    out.push(isRotated(doc, id) ? worldBox(doc, id) : { ...absOf(doc, id), w: n.w, h: n.h });
   }
   return out;
 }

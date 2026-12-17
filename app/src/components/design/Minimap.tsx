@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import { fromMini, miniContent, miniMap, snapLine, toMini } from "../../lib/design/canvasTools";
 import { absOf, childrenOf } from "../../lib/design/doc";
+import { worldBox } from "../../lib/design/rotate";
 import type { Box } from "../../lib/design/geometry";
 import type { Camera } from "../../lib/design/panelRules";
 import { themeColors } from "../../lib/design/render";
@@ -30,6 +31,7 @@ export function Minimap({ doc, page, cam, size, selection, theme, onCamera }: Pr
         .filter((id) => doc.nodes[id] && doc.nodes[id].visible !== false)
         .map((id) => {
           const n = doc.nodes[id];
+          if (n.rotation) return { id, box: worldBox(doc, id) as Box };
           const a = absOf(doc, id);
           return { id, box: { x: a.x, y: a.y, w: n.w, h: n.h } as Box };
         }),

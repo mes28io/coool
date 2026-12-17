@@ -156,6 +156,8 @@ export interface DNode {
   visible?: boolean;
   locked?: boolean;
   opacity?: number;
+  /** Degrees, clockwise on screen, about the box centre (x, y, w, h stay the unrotated box); (-180, 180], absent = 0. Children rotate with it. */
+  rotation?: number;
   blend?: BlendMode;
   /** Bottom to top. For text, the text colour. */
   fills?: Paint[];

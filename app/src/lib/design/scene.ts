@@ -3,6 +3,10 @@
 // frames, isolates what needs a layer (blur, blend), and makes the PNGs of exports and `design_render`.
 
 import { acquire, close, deviceRect, open, release } from "./layers.ts";
+import { aabbThrough, IDENT, inverseOf, mul, rotAbout, translateMat } from "./xf.ts";
+import type { Mat } from "./xf.ts";
+import type { Ov } from "./animIn.ts";
+import { rotatedBounds } from "./rotate.ts";
 import type { Env, Img, SceneColors } from "./layers.ts";
 import { boundsOf, backdropBlur, dropShadow, innerShadow, sigmaOf, spreadPath, visibleEffects } from "./fx.ts";
 import { blendOp, drawPicture, imageRect, styleOf, visiblePaints } from "./paint.ts";
@@ -35,6 +39,8 @@ export interface Preview {
   dx: number;
   dy: number;
   override?: Map<string, Box>;
+  /** Moved items' matrices (made once per original matrix, so items that shared one still do). */
+  xfs?: Map<Mat, Mat>;
 }
 
 export interface SceneOptions {
@@ -51,6 +57,8 @@ export interface SceneOptions {
   only?: Set<string> | null;
   /** Keep what is on the canvas: no clearing, no background. */
   keep?: boolean;
+  /** Layers animating in after an agent step (animIn.ts): opacity factor and a page offset per layer, subtrees included. */
+  fade?: Map<string, Ov> | null;
   /** Count this draw in `window.__designPerf` (default yes). */
   perf?: boolean;
 }
@@ -71,12 +79,43 @@ export function recordPerf(ms: number) {
   perf.maxMs = Math.max(perf.maxMs, ms);
 }
 
-/** Where an item is drawn now: its box with a drag's preview applied. */
-function placed(it: Item, pv: Preview | null): { x: number; y: number; w: number; h: number; dx: number; dy: number } {
+/**
+ * Where an item is drawn now: its box with a drag's preview applied. An item under a rotation keeps its box and has
+ * its matrix moved instead (a page-space move); a resized rotated item turns about its new centre.
+ */
+const fadeXfs = new WeakMap<Mat, { dx: number; dy: number; m: Mat }>();
+function placed(it: Item, pv: Preview | null, f?: Ov): ReturnType<typeof placedBase> {
+  const r = placedBase(it, pv);
+  if (!f || (!f.dx && !f.dy)) return r;
+  if (r.xf) {
+    let c = fadeXfs.get(r.xf);
+    if (!c || c.dx !== f.dx || c.dy !== f.dy) fadeXfs.set(r.xf, (c = { dx: f.dx, dy: f.dy, m: mul(translateMat(f.dx, f.dy), r.xf) }));
+    return { ...r, xf: c.m };
+  }
+  return { ...r, x: r.x + f.dx, y: r.y + f.dy };
+}
+function placedBase(it: Item, pv: Preview | null): { x: number; y: number; w: number; h: number; dx: number; dy: number; xf: Mat | null; drag: boolean } {
+  const xf0 = it.xf ?? null;
   const o = pv?.override?.get(it.id);
-  if (o) return { x: o.x, y: o.y, w: o.w, h: o.h, dx: 0, dy: 0 };
-  const m = pv?.moved.has(it.id);
-  return { x: it.x + (m ? pv!.dx : 0), y: it.y + (m ? pv!.dy : 0), w: it.w, h: it.h, dx: m ? pv!.dx : 0, dy: m ? pv!.dy : 0 };
+  if (o) {
+    const turn = it.n.rotation;
+    const xf = xf0 ? (turn ? mul(it.pxf ?? IDENT, rotAbout(o.x + o.w / 2, o.y + o.h / 2, turn)) : (it.pxf ?? null)) : null;
+    return { x: o.x, y: o.y, w: o.w, h: o.h, dx: 0, dy: 0, xf, drag: false };
+  }
+  const m = !!pv?.moved.has(it.id);
+  if (m && xf0) {
+    const cache = (pv!.xfs ??= new Map());
+    let xf = cache.get(xf0);
+    if (!xf) cache.set(xf0, (xf = mul(translateMat(pv!.dx, pv!.dy), xf0)));
+    return { x: it.x, y: it.y, w: it.w, h: it.h, dx: 0, dy: 0, xf, drag: true };
+  }
+  return { x: it.x + (m ? pv!.dx : 0), y: it.y + (m ? pv!.dy : 0), w: it.w, h: it.h, dx: m ? pv!.dx : 0, dy: m ? pv!.dy : 0, xf: xf0, drag: m && (pv!.dx !== 0 || pv!.dy !== 0) };
+}
+
+/** An item's paint bounds on the page (its own bounds, turned through its matrix when it, or an ancestor, is rotated). */
+export function itemBounds(doc: Doc, it: Item): Rect {
+  const b = boundsOf(doc, it.n, it.x, it.y, it.w, it.h);
+  return it.xf ? aabbThrough(b, it.xf) : b;
 }
 
 /** Opacity of a node times its ancestors' (stopping below `root`, whose own opacity a layer applies). */
@@ -117,6 +156,10 @@ interface RangeOpts {
   view: Rect;
   /** The node whose subtree is on its own layer (its blur and blend are the layer's). */
   iso: string | null;
+  /** The matrix the range's coordinates have to the page (null: the page's own), and the item a rotation layer starts at. */
+  xf: Mat | null;
+  entry: number;
+  fade: Map<string, Ov> | null;
 }
 
 /** Paints the scene into `ctx`. Returns nothing; labels are drawn by the caller (render.ts). */
@@ -140,7 +183,7 @@ export function drawSceneBody(ctx: CanvasRenderingContext2D, doc: Doc, items: It
   ctx.setTransform(k, 0, 0, k, -cam.x * k, -cam.y * k);
   const env: Env = { doc, ctx, k, z, cx: cam.x * k, cy: cam.y * k, dw: Math.ceil(w * dpr), dh: Math.ceil(h * dpr), assets, colors, id: "" };
   const skip = opts.skip ? new Set([opts.skip, ...(opts.exclude ?? [])]) : (opts.exclude ?? null);
-  drawRange(env, items, 0, items.length, { pv: opts.preview ?? null, exclude: skip, only: opts.only ?? null, chrome: opts.chrome ?? true, view: visibleRect(cam, size), iso: null });
+  drawRange(env, items, 0, items.length, { pv: opts.preview ?? null, exclude: skip, only: opts.only ?? null, chrome: opts.chrome ?? true, view: visibleRect(cam, size), iso: null, xf: null, entry: -1, fade: opts.fade ?? null });
   ctx.globalAlpha = 1;
   if (opts.perf !== false) recordPerf(performance.now() - t0);
 }
@@ -166,18 +209,25 @@ function drawRange(env: Env, items: Item[], i0: number, i1: number, o: RangeOpts
       // Containers of live nodes aren't live themselves, but their layers may hold some: nothing to do.
       continue;
     }
-    const p = placed(it, o.pv);
+    const fo = o.fade?.get(it.id);
+    const p = placed(it, o.pv, fo);
     const fx = visibleEffects(doc, n);
     const box = { x: p.x, y: p.y, w: p.w, h: p.h };
-    const b = boundsOf(doc, n, p.x, p.y, p.w, p.h);
+    const turned = p.xf !== o.xf && i !== o.entry;
+    // Where the item's coordinates meet this range's: the identity unless a rotation sits between.
+    const rel = turned ? mul(inverseOf(o.xf ?? IDENT), p.xf ?? IDENT) : null;
+    const b0 = boundsOf(doc, n, p.x, p.y, p.w, p.h);
+    const b = rel ? aabbThrough(b0, rel) : b0;
     const m = o.chrome && it.depth === 0 ? 24 : 0;
     if (!hits({ x: b.x - m, y: b.y - m, w: b.w + 2 * m, h: b.h + 2 * m }, o.view)) continue;
-    if (it.clip) {
-      const c = it.clip;
+    // The clip of a frame in another turned space was applied by whoever drew this layer.
+    const clipHere = !!it.clip && (it.clipXf ?? null) === o.xf;
+    if (clipHere) {
+      const c = it.clip!;
       if (!hits({ x: c.x + p.dx, y: c.y + p.dy, w: c.w, h: c.h }, o.view)) continue;
     }
     // A node being dragged is drawn unclipped (it may leave its frame).
-    const want = p.dx || p.dy ? null : it.clip;
+    const want = p.drag || !clipHere ? null : it.clip;
     if (!sameClip(want, curClip)) {
       ctx.restore();
       ctx.save();
@@ -188,7 +238,15 @@ function drawRange(env: Env, items: Item[], i0: number, i1: number, o: RangeOpts
       }
       curClip = want;
     }
-    const alpha = effectiveOpacity(doc, it.id, o.iso);
+    const alpha = effectiveOpacity(doc, it.id, o.iso) * (fo?.alpha ?? 1);
+    // Under a rotation: the subtree is drawn upright on a layer, which is then turned onto the canvas.
+    if (rel) {
+      let end = i + 1;
+      while (end < i1 && items[end].depth > it.depth) end++;
+      drawTurned(env, items, i, end, o, p.xf, rel, boundsOf(doc, n, p.x, p.y, p.w, p.h), o.chrome && it.depth === 0 ? 24 : 0);
+      i = end - 1;
+      continue;
+    }
     // A container with a blur or a blend mode paints its whole subtree on a layer first.
     const blur = fx.find((e) => e.type === "layer-blur");
     const op = blendOp(n.blend);
@@ -201,7 +259,7 @@ function drawRange(env: Env, items: Item[], i0: number, i1: number, o: RangeOpts
       if (d) {
         const lo = open(env, d);
         drawRange(lo.env, items, i, end, { ...o, iso: it.id });
-        close(env, lo, effectiveOpacity(doc, it.id, null), op, sigma);
+        close(env, lo, effectiveOpacity(doc, it.id, null) * (fo?.alpha ?? 1), op, sigma);
         i = end - 1;
         // Layers leave the clip state alone, but the loop's own clip stays valid.
         continue;
@@ -212,6 +270,37 @@ function drawRange(env: Env, items: Item[], i0: number, i1: number, o: RangeOpts
     ctx.globalAlpha = 1;
   }
   ctx.restore();
+}
+
+const MAX_LAYER = 40_000_000;
+
+/** Draws items [from, to) (a rotated subtree) upright on a layer cut to what shows, and turns it onto `env` through `rel`. */
+function drawTurned(env: Env, items: Item[], from: number, to: number, o: RangeOpts, xf: Mat | null, rel: Mat, own: Rect, margin: number) {
+  const visible = aabbThrough(o.view, inverseOf(rel));
+  const all = unionBounds(env.doc, items, from, to, o.pv, own);
+  const x0 = Math.max(all.x - margin, visible.x);
+  const y0 = Math.max(all.y - margin, visible.y);
+  const x1 = Math.min(all.x + all.w + margin, visible.x + visible.w);
+  const y1 = Math.min(all.y + all.h + margin, visible.y + visible.h);
+  if (x1 <= x0 || y1 <= y0) return;
+  const R = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  let k = env.k;
+  if (R.w * R.h * k * k > MAX_LAYER) k *= Math.sqrt(MAX_LAYER / (R.w * R.h * k * k));
+  const layer = acquire(R.w * k, R.h * k);
+  const e: Env = { ...env, ctx: layer.ctx, k, z: env.z * (k / env.k), cx: R.x * k, cy: R.y * k, dw: layer.w, dh: layer.h };
+  layer.ctx.save();
+  layer.ctx.setTransform(k, 0, 0, k, -e.cx, -e.cy);
+  drawRange(e, items, from, to, { ...o, xf, view: R, entry: from });
+  const c = env.ctx;
+  c.save();
+  c.transform(rel[0], rel[1], rel[2], rel[3], rel[4], rel[5]);
+  c.globalAlpha = 1;
+  c.globalCompositeOperation = "source-over";
+  c.imageSmoothingEnabled = true;
+  c.imageSmoothingQuality = "high";
+  c.drawImage(layer.canvas, 0, 0, R.w * k, R.h * k, R.x, R.y, R.w, R.h);
+  c.restore();
+  release(layer);
 }
 
 function unionBounds(doc: Doc, items: Item[], from: number, to: number, pv: Preview | null, start: Rect): Rect {
@@ -399,13 +488,16 @@ export async function renderNodePng(doc: Doc, id: string, scale: number, max: nu
   const n = doc.nodes[id];
   if (!n) throw new Error(`There is no layer [${id}] in this design.`);
   if (!(n.w > 0) || !(n.h > 0)) throw new Error(`[${id}] has no size to draw (${n.w} × ${n.h}).`);
-  const s = Math.max(0.01, Math.min(scale > 0 ? scale : 1, max / Math.max(n.w, n.h)));
+  // A rotated node is drawn as it appears: the picture is the box of its turned corners (the node's own turn only).
+  const turn = n.rotation ?? 0;
+  const rb = rotatedBounds({ x: 0, y: 0, w: n.w, h: n.h }, turn);
+  const s = Math.max(0.01, Math.min(scale > 0 ? scale : 1, max / Math.max(rb.w, rb.h)));
   // Room for what spills past the box (shadows, outside strokes, blur): the picture is the node's bounds.
   const root: DNode = { ...n, parent: "__render", x: 0, y: 0 };
   const sub: Doc = { ...doc, pages: [{ id: "__render", name: "", children: [id] }], nodes: { ...doc.nodes, [id]: root } };
   const items = drawList(sub, "__render");
-  const cw = Math.max(1, Math.ceil(n.w * s));
-  const ch = Math.max(1, Math.ceil(n.h * s));
+  const cw = Math.max(1, Math.ceil(rb.w * s));
+  const ch = Math.max(1, Math.ceil(rb.h * s));
   const images = new Map<string, Img | null>();
   const srcs = new Set<string>();
   for (const i of items) {
@@ -419,7 +511,7 @@ export async function renderNodePng(doc: Doc, id: string, scale: number, max: nu
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("This computer's canvas isn't available, so the design can't be drawn.");
   // Zoom 1 with the device ratio as the scale: one design unit is `s` pixels.
-  drawSceneBody(ctx, sub, items, { x: 0, y: 0, zoom: 1 }, { w: cw / s, h: ch / s, dpr: s }, (src) => images.get(src), { chrome: false, background: null, perf: false }, EXPORT_COLORS);
+  drawSceneBody(ctx, sub, items, { x: rb.x, y: rb.y, zoom: 1 }, { w: cw / s, h: ch / s, dpr: s }, (src) => images.get(src), { chrome: false, background: null, perf: false }, EXPORT_COLORS);
   const url = canvas.toDataURL("image/png");
   return url.slice(url.indexOf(",") + 1);
 }

@@ -11,6 +11,7 @@ import {
   constrain45, continueFrom, dominantAxis, endpointHit, factorLabel, gridEdges, guideXs, guideYs, handlesOfSelected, pointsIn, proportionalBoxes, resizeOps,
   rulerBand, scaleFactor, scaleOrigin, setGuide, shiftPaths, sliceOp, snapToLines, thinPoints, vectorCreateOp, vectorUpdateOp,
 } from "../../lib/design/canvasTools";
+import { expandToSubtrees, frameOverrides, liveAnims, onAnims } from "../../lib/design/animIn";
 import { measure } from "../../lib/design/measure";
 import type { MeasureLine } from "../../lib/design/measure";
 import { deletePoints, fitCurve, hitHandle, hitPoint, insertPoint, moveHandle, movePoints, nearestOnPath, penDown, penDrag, penFinish, penUp, toggleSmooth } from "../../lib/design/pathEdit";
@@ -28,7 +29,8 @@ import { Assets, assetsFor, SceneRenderer, labelRect, themeColors, type Preview 
 import { camStoreKey, tintOf, useCams, useDesign, setUi } from "../../lib/design/store";
 import type { DocEntry, PanelUi } from "../../lib/design/store";
 import { PRESETS } from "../../lib/design/types";
-import type { DNode, Op, Pin, SubPath } from "../../lib/design/types";
+import type { DNode, Doc, Op, Pin, SubPath } from "../../lib/design/types";
+import { isRotated, localDelta, normaliseAngle, placeWorld, resizeCursor, resizeRotated, rotateDrag, rotatePoint, rotateZone, snapAngle, worldAngle, worldBox, worldCentre, worldQuad } from "../../lib/design/rotate";
 import { useStore } from "../../store";
 import { IClose, IPin } from "../icons";
 import { Button, cx } from "../primitives";
@@ -52,6 +54,19 @@ const CURSOR: Record<Handle, string> = { nw: "nwse-resize", se: "nwse-resize", n
 const DRAW_TOOLS: DrawTool[] = ["frame", "rect", "ellipse", "line", "text"];
 /** The tools that select, move and resize (Scale resizes by scaling everything inside). */
 const SELECTING = new Set(["move", "scale"]);
+const cursorCache = new Map<number, string>();
+/** The rotate cursor (a turning arrow), turned by `deg` so it follows the corner it is at. */
+function rotateCursor(deg: number): string {
+  const k = ((Math.round(deg / 15) * 15) % 360 + 360) % 360;
+  let c = cursorCache.get(k);
+  if (!c) {
+    const arc = "M7 14.5a6 6 0 0 1 10-4.5M17.2 5.6v4.8h-4.8";
+    const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><g transform='rotate(${k} 12 12)' fill='none' stroke-linecap='round' stroke-linejoin='round'><path d='${arc}' stroke='white' stroke-width='4'/><path d='${arc}' stroke='black' stroke-width='1.75'/></g></svg>`;
+    c = `url("data:image/svg+xml;utf8,${encodeURIComponent(svg)}") 12 12, crosshair`;
+    cursorCache.set(k, c);
+  }
+  return c;
+}
 /** Radius (screen px) of a path point or handle's grab area. */
 const GRAB = 6;
 
@@ -95,6 +110,8 @@ type Drag =
       /** Alt: the original stays and a copy moves. */
       dup: boolean;
     }
+  | { kind: "rotate"; ids: string[]; pivot: { x: number; y: number }; from: { x: number; y: number }; sx: number; sy: number; started: boolean; base: { id: string; centre: { x: number; y: number }; angle: number }[]; delta: number }
+  | { kind: "resizeRot"; id: string; handle: Handle; centre: { x: number; y: number }; angle: number; w: number; h: number; from: { x: number; y: number }; sx: number; sy: number; started: boolean; fields: { x: number; y: number; w: number; h: number } | null }
   | { kind: "resize"; handle: Handle; ids: string[]; start: Box; boxes: { id: string; box: Box }[]; others: Box[]; sx: number; sy: number; override: Map<string, Box>; box: Box; scale: boolean; center: boolean }
   | { kind: "pen" }
   | { kind: "pencil"; points: [number, number][]; parent: string; origin: { x: number; y: number } }
@@ -136,6 +153,8 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
     line: null as { x1: number; y1: number; x2: number; y2: number } | null,
     drawing: null as Box | null,
     preview: null as Preview | null,
+    /** A drag that turns or resizes a rotated node shows a whole changed copy of the document (children follow). */
+    pdoc: null as { doc: Doc; items: Item[] } | null,
     dropHi: null as string | null,
     raf: 0,
     scene: true,
@@ -187,12 +206,20 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
       const size = { w, h, dpr };
       if (S.current.scene) {
         S.current.scene = false;
-        scene.draw(sctx, p.doc, p.items, cam, size, (src) => assets.get(src), { preview: S.current.preview, skip: p.editing });
+        const pd = S.current.pdoc;
+        const items = pd?.items ?? p.items;
+        // Layers an agent step just made or moved fade in or glide: drawn live over the tiles for those 180-240 ms.
+        const running = liveAnims(p.entry.path, performance.now());
+        const ov = running.length ? frameOverrides(running, performance.now(), cam.zoom) : null;
+        const fade = ov?.live ? expandToSubtrees(items, ov.map) : null;
+        scene.draw(sctx, pd?.doc ?? p.doc, items, cam, size, (src) => assets.get(src), { preview: S.current.preview, skip: p.editing, fade });
+        if (fade || running.length) request.current(true);
       }
       const touchAnim = drawOverlayFrame(octx, cam, size);
       overC.dataset.designCam = `${cam.x.toFixed(2)},${cam.y.toFixed(2)},${cam.zoom.toFixed(4)}`;
       const root = rootEl();
       if (root) root.dataset.designZoom = String(+cam.zoom.toFixed(4));
+      if (root) root.dataset.designAnim = String(window.__designAnim?.started ?? 0);
       if (touchAnim) request.current();
     };
     request.current = (scene = false) => {
@@ -200,10 +227,15 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
       if (!S.current.raf) S.current.raf = requestAnimationFrame(paint);
     };
 
+    /** The document as shown now: a turning or resizing drag's changed copy, else the real one. */
+    const curDoc = (): Doc => S.current.pdoc?.doc ?? P.current.doc;
+    /** A node's box on the page: its own, or for a rotated node (or one inside a rotated parent) the box around it as it appears. */
     const absBox = (id: string): Box | null => {
-      const n = P.current.doc.nodes[id];
+      const d = curDoc();
+      const n = d.nodes[id];
       if (!n) return null;
-      return { ...absOf(P.current.doc, id), w: n.w, h: n.h };
+      if (isRotated(d, id)) return worldBox(d, id);
+      return { ...absOf(d, id), w: n.w, h: n.h };
     };
 
     /** Boxes of the selection as shown now (a drag's preview applied, until the document answers). */
@@ -227,16 +259,31 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
       m.selection = boxes.map((b) => b.box);
       m.union = union(m.selection);
       const sel = p.ui.selection;
+      const dd = curDoc();
+      m.selQuads = boxes.map((b) => (isRotated(dd, b.id) ? worldQuad(dd, b.id) : null));
+      const geo = selGeom();
+      m.orient = geo?.oriented ? geo.quad : null;
+      const anyTurned = m.selQuads.some((q) => !!q);
       // Groups and several nodes resize together now; only the parts of an instance have no handles.
       const resizable = !sel.some((i) => p.doc.nodes[i]?.master);
       const tool = p.ui.tool;
-      m.handles = !!m.union && resizable && !st.vec && !st.pen && !["hand", "pen", "pencil", "slice"].includes(tool) && !(st.drag?.kind === "move" && st.drag.started) && st.drag?.kind !== "draw" && !p.editing;
-      m.sizeLabel = !!m.union && (st.drag?.kind === "resize" || (st.drag?.kind === "move" && st.drag.started && !st.drag.dup));
+      m.handles = !!m.union && resizable && !st.vec && !st.pen && !["hand", "pen", "pencil", "slice"].includes(tool) && !(st.drag?.kind === "move" && st.drag.started) && st.drag?.kind !== "draw" && !p.editing && (!anyTurned || !!m.orient);
+      m.sizeLabel = !!m.union && (st.drag?.kind === "resize" || st.drag?.kind === "resizeRot" || (st.drag?.kind === "rotate" && st.drag.started) || (st.drag?.kind === "move" && st.drag.started && !st.drag.dup));
+      if (m.orient && geo) {
+        const nn = dd.nodes[geo.ids[0]];
+        if (nn) m.sizeText = `${Math.round(nn.w * 10) / 10} × ${Math.round(nn.h * 10) / 10}`;
+      }
+      if (st.drag?.kind === "rotate" && st.drag.started) {
+        const base = st.drag.base[0];
+        const a = st.drag.base.length === 1 ? normaliseAngle(base.angle + st.drag.delta) : st.drag.delta;
+        m.sizeText = `${Math.round(a * 10) / 10}°`;
+      }
       if (st.drag?.kind === "resize" && st.drag.scale) m.sizeText = factorLabel(scaleFactor(st.drag.start, st.drag.box));
       const hover = st.hover ?? st.dropHi;
       if (hover && !sel.includes(hover)) {
         const b = absBox(hover);
         if (b) m.hover = b;
+        if (b && isRotated(dd, hover)) m.hoverQuad = worldQuad(dd, hover);
       }
       for (const id of [...sel, ...(hover ? [hover] : [])]) {
         const it = p.itemById.get(id);
@@ -344,6 +391,9 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
     const unsubCam = useCams.subscribe((s, prev) => {
       if (s.cams[P.current.camKey] !== prev.cams[P.current.camKey]) request.current(true);
     });
+    const unsubAnim = onAnims((path) => {
+      if (path === P.current.entry.path) request.current(true);
+    });
     const unsubTouch = useDesign.subscribe((s, prev) => {
       const k = P.current.entry.path;
       if (s.touches[k] !== prev.touches[k]) request.current();
@@ -384,6 +434,46 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
       const cam = camOf();
       const [x, y] = toScreen(cam, u.x, u.y);
       return { x, y, w: u.w * cam.zoom, h: u.h * cam.zoom };
+    };
+    /** The selection's outline: one turned node keeps its own corners (resizing in its axes); else the union box. */
+    const selGeom = (): { quad: [number, number][]; oriented: boolean; ids: string[]; resize: boolean } | null => {
+      const dd = curDoc();
+      const boxes = shownBoxes();
+      if (!boxes.length) return null;
+      const ids = outermost(dd, boxes.map((b) => b.id));
+      const turned = boxes.some((b) => isRotated(dd, b.id));
+      if (ids.length === 1 && turned) return { quad: worldQuad(dd, ids[0]), oriented: true, ids, resize: true };
+      const u = union(boxes.map((b) => b.box))!;
+      return { quad: [[u.x, u.y], [u.x + u.w, u.y], [u.x + u.w, u.y + u.h], [u.x, u.y + u.h]], oriented: false, ids, resize: !turned };
+    };
+    const HANDLE_NAMES: Handle[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
+    /** The resize handle of a turned selection under a screen point. */
+    const orientHandleAt = (quad: [number, number][], sx: number, sy: number): Handle | null => {
+      const cam = camOf();
+      const [a, b, c, d] = quad.map(([x, y]) => toScreen(cam, x, y));
+      const mid = (p: [number, number], q: [number, number]): [number, number] => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+      const pts = [a, mid(a, b), b, mid(b, c), c, mid(c, d), d, mid(d, a)];
+      const lenW = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const lenH = Math.hypot(d[0] - a[0], d[1] - a[1]);
+      const half = (HANDLE_SIZE + 6) / 2;
+      for (let i = 0; i < 8; i++) {
+        if (i % 2 === 1 && (i === 1 || i === 5 ? lenW : lenH) < HANDLE_SIZE * 4) continue;
+        if (Math.abs(sx - pts[i][0]) <= half && Math.abs(sy - pts[i][1]) <= half) return HANDLE_NAMES[i];
+      }
+      return null;
+    };
+    /** Which corner's rotate zone (6-16 px outside it) the screen point is in. */
+    const rotZoneAt = (quad: [number, number][], sx: number, sy: number): number | null => {
+      const cam = camOf();
+      return rotateZone(quad.map(([x, y]) => toScreen(cam, x, y)), sx, sy);
+    };
+    /** The same placing with a changed node set (a drag's preview), as a document and its draw list. */
+    const withNodes = (changes: Map<string, Partial<DNode>>): { doc: Doc; items: Item[] } => {
+      const p = P.current;
+      const nodes = { ...p.doc.nodes };
+      for (const [id, c] of changes) if (nodes[id]) nodes[id] = { ...nodes[id], ...c };
+      const doc = { ...p.doc, nodes };
+      return { doc, items: drawList(doc, p.page) };
     };
     const othersFor = (ids: string[]): Box[] => {
       const p = P.current;
@@ -738,7 +828,26 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
       }
       const un = selUnionScreen();
       const resizable = !sel.some((i) => p.doc.nodes[i]?.master);
-      if (un && resizable) {
+      const geo = un && resizable ? selGeom() : null;
+      if (geo?.oriented && !p.ui.selection.some((i) => p.doc.nodes[i]?.locked)) {
+        const h = orientHandleAt(geo.quad, sx, sy);
+        const n = p.doc.nodes[geo.ids[0]];
+        if (h && n) {
+          S.current.drag = { kind: "resizeRot", id: geo.ids[0], handle: h, centre: worldCentre(p.doc, geo.ids[0]), angle: worldAngle(p.doc, geo.ids[0]), w: n.w, h: n.h, from: { x: px, y: py }, sx, sy, started: false, fields: null };
+          return;
+        }
+      }
+      if (geo && !p.ui.selection.some((i) => p.doc.nodes[i]?.locked)) {
+        const z = !labelAt(sx, sy) ? rotZoneAt(geo.quad, sx, sy) : null;
+        const hitsHandle = !geo.oriented && geo.resize && !!un && !!handleAt(un, sx, sy, HANDLE_SIZE + 6);
+        if (z !== null && !hitsHandle) {
+          const ids = geo.ids.filter((i) => p.doc.nodes[i]);
+          const pivot = { x: (geo.quad[0][0] + geo.quad[2][0]) / 2, y: (geo.quad[0][1] + geo.quad[2][1]) / 2 };
+          S.current.drag = { kind: "rotate", ids, pivot, from: { x: px, y: py }, sx, sy, started: false, delta: 0, base: ids.map((id) => ({ id, centre: worldCentre(p.doc, id), angle: worldAngle(p.doc, id) })) };
+          return;
+        }
+      }
+      if (un && resizable && (!geo || geo.resize)) {
         const h = handleAt(un, sx, sy, HANDLE_SIZE + 6);
         if (h) {
           const ids = outermost(p.doc, sel);
@@ -772,6 +881,20 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
       S.current.drag = { kind: "move", ids, target, sx, sy, p: [px, py], started: false, boxes, union: union(boxes.map((b) => b.box))!, others: othersFor(ids), moved, dx: 0, dy: 0, drop: frameParent(ids[0]), layout: null, blank, shift: e.shiftKey, dup: false };
     };
 
+    /** The fields each node of a turning drag has at its current angle. */
+    const rotatedFields = (d: Extract<Drag, { kind: "rotate" }>): Map<string, Partial<DNode>> => {
+      const doc = P.current.doc;
+      const out = new Map<string, Partial<DNode>>();
+      for (const b of d.base) {
+        const n = doc.nodes[b.id];
+        if (!n) continue;
+        const c = rotatePoint(b.centre.x, b.centre.y, d.pivot.x, d.pivot.y, d.delta);
+        const f = placeWorld(doc, b.id, { x: c[0], y: c[1] }, b.angle + d.delta, n.w, n.h);
+        out.set(b.id, { x: f.x, y: f.y, rotation: f.rotation || undefined });
+      }
+      return out;
+    };
+
     // ---- pointer move ----
     const move = (e: PointerEvent) => {
       const p = P.current;
@@ -802,9 +925,14 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
           const sel = p.ui.selection;
           const resizable = !sel.some((i) => p.doc.nodes[i]?.master);
           const vec = st.vec;
-          const h = un && resizable && !vec ? handleAt(un, sx, sy, HANDLE_SIZE + 6) : null;
+          const geo = un && resizable && !vec ? selGeom() : null;
+          const locked = sel.some((i) => p.doc.nodes[i]?.locked);
+          const oh = geo?.oriented ? orientHandleAt(geo.quad, sx, sy) : null;
+          const h = oh ?? (un && resizable && !vec && (!geo || (geo.resize && !geo.oriented)) ? handleAt(un, sx, sy, HANDLE_SIZE + 6) : null);
+          const zone = !h && geo && !locked && !labelAt(sx, sy) ? rotZoneAt(geo.quad, sx, sy) : null;
           const gi = vec ? null : guideAt(sx, sy);
-          if (h) cursor = CURSOR[h];
+          if (h) cursor = geo?.oriented ? resizeCursor(h, worldAngle(curDoc(), geo.ids[0])) : CURSOR[h];
+          else if (zone !== null && geo) cursor = rotateCursor((geo.oriented ? worldAngle(curDoc(), geo.ids[0]) : 0) + zone * 90);
           else if (gi !== null) cursor = pageGuides()[gi].axis === "x" ? "col-resize" : "row-resize";
           else if (pinAt(sx, sy)) cursor = "pointer";
           else if (vec && p.doc.nodes[vec.id]) {
@@ -977,6 +1105,26 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
         st.preview = d.dup ? null : { moved: d.moved, dx, dy };
         st.ghosts = d.dup ? d.boxes.map((b) => ({ ...b.box, x: b.box.x + dx, y: b.box.y + dy })) : [];
         request.current(true);
+      } else if (d.kind === "rotate") {
+        if (!d.started) {
+          if (!thr) return;
+          d.started = true;
+        }
+        let delta = rotateDrag(d.pivot, d.from, { x: px, y: py }, 0, false);
+        if (e.shiftKey) delta = d.base.length === 1 ? snapAngle(d.base[0].angle + delta) - d.base[0].angle : snapAngle(delta);
+        d.delta = normaliseAngle(delta);
+        st.pdoc = withNodes(rotatedFields(d));
+        request.current(true);
+      } else if (d.kind === "resizeRot") {
+        if (!d.started) {
+          if (!thr) return;
+          d.started = true;
+        }
+        const box = resizeRotated({ x: d.centre.x - d.w / 2, y: d.centre.y - d.h / 2, w: d.w, h: d.h }, d.angle, d.handle, px - d.from.x, py - d.from.y, { ratio: e.shiftKey, center: e.altKey, min: 1 });
+        const f = placeWorld(p.doc, d.id, { x: box.x + box.w / 2, y: box.y + box.h / 2 }, d.angle, box.w, box.h);
+        d.fields = f;
+        st.pdoc = withNodes(new Map([[d.id, { x: f.x, y: f.y, w: f.w, h: f.h }]]));
+        request.current(true);
       } else if (d.kind === "resize") {
         const z = cam.zoom;
         let dx = dxs / z;
@@ -1034,17 +1182,22 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
         st.dropHi = null;
         st.ghosts = [];
         st.pencil = null;
-        if (!keepPreview) st.preview = null;
+        if (!keepPreview) {
+          st.preview = null;
+          st.pdoc = null;
+        }
         request.current(true);
       };
       // A step was sent: the preview stays until the document answers (a failed step puts the layers back).
       const sent = (ops: Op[], label: string, select?: string[]) => {
         clear(true);
         const pv = st.preview;
+        const pd = st.pdoc;
         void p.actions.send(ops, label, select).then((ok) => {
           const drop = () => {
-            if (st.preview === pv) {
+            if (st.preview === pv && st.pdoc === pd) {
               st.preview = null;
+              st.pdoc = null;
               request.current(true);
             }
           };
@@ -1137,9 +1290,34 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
               if (frameParent(id) !== d.drop && !p.doc.nodes[id]?.master && (!d.dup || copyOf.has(id))) ops.push({ op: "reparent", id: target(id), parent: d.drop });
             }
           }
-          if (dx || dy) ops.push({ op: "move", ids: mover, dx, dy });
+          if (dx || dy) {
+            // Inside a rotated parent a page delta is a turned delta of the parent's own axes: one move per distinct one.
+            const groups = new Map<string, { ids: string[]; dx: number; dy: number }>();
+            for (const id of ids) {
+              const parent = there(d.drop) && frameParent(id) !== d.drop && !p.doc.nodes[id]?.master ? d.drop : p.doc.nodes[id].parent;
+              const [ldx, ldy] = parent && p.doc.nodes[parent] && isRotated(p.doc, parent) ? localDelta(p.doc, parent, dx, dy) : [dx, dy];
+              const r = (v: number) => Math.round(v * 100) / 100;
+              const key = `${r(ldx)},${r(ldy)}`;
+              const g = groups.get(key) ?? { ids: [], dx: r(ldx), dy: r(ldy) };
+              g.ids.push(target(id));
+              groups.set(key, g);
+            }
+            for (const g of groups.values()) ops.push({ op: "move", ids: g.ids, dx: g.dx, dy: g.dy });
+          }
         }
         return ops.length ? sent(ops, label, d.dup ? mover : undefined) : clear();
+      }
+      if (d.kind === "rotate") {
+        if (!d.started || !d.delta) return clear();
+        const ops: Op[] = [];
+        for (const [id, f] of rotatedFields(d)) ops.push({ op: "update", id, x: f.x, y: f.y, rotation: f.rotation ?? 0 });
+        return ops.length ? sent(ops, stepLabel("Rotate", namesOf(p.doc, d.ids))) : clear();
+      }
+      if (d.kind === "resizeRot") {
+        const f = d.fields;
+        if (!d.started || !f || !p.doc.nodes[d.id]) return clear();
+        const r2 = (v: number) => Math.round(v * 100) / 100;
+        return sent([{ op: "update", id: d.id, x: f.x, y: f.y, w: r2(f.w), h: r2(f.h) }], stepLabel("Resize", namesOf(p.doc, [d.id])));
       }
       if (d.kind === "resize") {
         const ids = d.ids.filter((id) => !!p.doc.nodes[id]);
@@ -1342,6 +1520,7 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
       ro.disconnect();
       unsubCam();
       unsubTouch();
+      unsubAnim();
       offAssets();
       scene.dispose();
       overC.removeEventListener("pointerdown", down);
@@ -1448,7 +1627,7 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
   const curCam = cam ?? DEF_CAM;
   const activePin = pins.find((p) => p.n === pinEdit) ?? null;
   const guides = useMemo(() => doc.pages.find((pg) => pg.id === page)?.guides ?? [], [doc, page]);
-  const selBox = useMemo(() => union(ui.selection.filter((i) => doc.nodes[i]).map((i) => ({ ...absOf(doc, i), w: doc.nodes[i].w, h: doc.nodes[i].h }))), [doc, ui.selection]);
+  const selBox = useMemo(() => union(ui.selection.filter((i) => doc.nodes[i]).map((i) => (isRotated(doc, i) ? worldBox(doc, i) : { ...absOf(doc, i), w: doc.nodes[i].w, h: doc.nodes[i].h }))), [doc, ui.selection]);
   const savePin = (n: number, note: string) => {
     pinEditRef.current = null;
     setPinEdit(null);
