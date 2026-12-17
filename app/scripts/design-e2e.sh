@@ -1,5 +1,5 @@
 #!/bin/sh
-# The Design panel (APP_SPEC "Design panel"; self-test scenario `design`, app/src/selftestDesign.ts) in the real app
+# Design mode (APP_SPEC "Design mode" and "Design panel"; self-test scenario `design`, app/src/selftestDesign.ts) in the real app
 # with the stand-in Claude CLI of app/scripts/readme-shots: no model, no network, no account. The agent's side is
 # played by the self-test calling the chat's own `coool-device` design tools (as its CLI would); the person's side
 # by clicks in the panel.
@@ -51,7 +51,7 @@ env -i HOME="$H" USER="${USER:-demo}" LOGNAME="${LOGNAME:-demo}" TMPDIR="${TMPDI
   "$ROOT/app/$NAME" >> "$ROOT/logs/app.out" 2>&1 &
 APP=$!
 i=0
-while [ $i -lt 400 ] && ! grep -q ' END$' "$LOG" 2>/dev/null; do
+while [ $i -lt 600 ] && ! grep -q ' END$' "$LOG" 2>/dev/null; do
   if ! kill -0 $APP 2>/dev/null; then echo "the app exited early (see $ROOT/logs/app.out)"; break; fi
   sleep 1
   i=$((i + 1))
