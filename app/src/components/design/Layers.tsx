@@ -1,0 +1,270 @@
+// The layers list (left of the canvas): the page's tree with type icons, names (double-click renames), eye and lock on
+// hover, click to select, drag to reorder or reparent. Rows are a fixed height and only the visible ones are in the
+// DOM, so a 2,000-layer page stays light.
+
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { layerRows, outermost, rowDrop, clickSelection, namesOf, stepLabel } from "../../lib/design/panelRules";
+import type { Row } from "../../lib/design/panelRules";
+import { setUi } from "../../lib/design/store";
+import type { DNode, Doc, Kind } from "../../lib/design/types";
+import { IChevron, IComponent, IEllipse, IEye, IEyeOff, IFrame, IGroup, IImage, IInstance, ILine, ILock, IRect, IText, IUnlock, IPlus } from "../icons";
+import { cx } from "../primitives";
+import type { Actions } from "./actions";
+
+const ROW = 26;
+
+export const KIND_ICON: Record<Kind, typeof IFrame> = {
+  frame: IFrame,
+  group: IGroup,
+  rect: IRect,
+  ellipse: IEllipse,
+  line: ILine,
+  text: IText,
+  image: IImage,
+  component: IComponent,
+  instance: IInstance,
+};
+
+type Drop = { over: string; where: "above" | "inside" | "below" } | null;
+
+export function Layers({ panelKey, actions, doc, page, selection, collapsed, onAddFrame }: { panelKey: string; actions: Actions; doc: Doc; page: string; selection: string[]; collapsed: string[]; onAddFrame: () => void }) {
+  const rows = useMemo(() => layerRows(doc, page, new Set(collapsed)), [doc, page, collapsed]);
+  const box = useRef<HTMLDivElement>(null);
+  const [view, setView] = useState({ top: 0, h: 400 });
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [drag, setDrag] = useState<{ ids: string[]; drop: Drop } | null>(null);
+  const dragRef = useRef<{ ids: string[]; x: number; y: number; started: boolean; drop: Drop } | null>(null);
+  const sel = useMemo(() => new Set(selection), [selection]);
+
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const on = () => setView({ top: el.scrollTop, h: el.clientHeight });
+    on();
+    el.addEventListener("scroll", on, { passive: true });
+    const ro = new ResizeObserver(on);
+    ro.observe(el);
+    return () => {
+      el.removeEventListener("scroll", on);
+      ro.disconnect();
+    };
+  }, []);
+
+  // The selection stays in view.
+  const index = useMemo(() => new Map(rows.map((r, i) => [r.id, i])), [rows]);
+  const lastShown = useRef("");
+  useEffect(() => {
+    const key = selection.join(" ");
+    if (key === lastShown.current) return;
+    lastShown.current = key;
+    const el = box.current;
+    const first = selection.map((s) => index.get(s)).filter((i): i is number => i !== undefined).sort((a, b) => a - b)[0];
+    if (!el || first === undefined) return;
+    const y = first * ROW;
+    if (y < el.scrollTop) el.scrollTop = Math.max(0, y - ROW);
+    else if (y + ROW > el.scrollTop + el.clientHeight) el.scrollTop = y + ROW * 2 - el.clientHeight;
+  }, [selection, index]);
+
+  const toggleCollapse = (id: string) => setUi(panelKey, (u) => ({ collapsed: u.collapsed.includes(id) ? u.collapsed.filter((c) => c !== id) : [...u.collapsed, id] }));
+
+  const rowAt = (clientY: number): { row: Row; where: "above" | "inside" | "below" } | null => {
+    const el = box.current;
+    if (!el) return null;
+    const y = clientY - el.getBoundingClientRect().top + el.scrollTop;
+    const i = Math.floor(y / ROW);
+    const row = rows[Math.max(0, Math.min(rows.length - 1, i))];
+    if (!row) return null;
+    const f = (y - i * ROW) / ROW;
+    const n = doc.nodes[row.id];
+    const container = !!n && (n.type === "frame" || n.type === "group" || n.type === "component") && !n.master;
+    const where = container ? (f < 0.25 ? "above" : f > 0.75 ? "below" : "inside") : f < 0.5 ? "above" : "below";
+    return { row, where };
+  };
+
+  const onRowDown = (e: React.PointerEvent, row: Row) => {
+    if (e.button !== 0 || renaming) return;
+    const n = doc.nodes[row.id];
+    if (!n) return;
+    const meta = e.shiftKey || e.metaKey || e.ctrlKey;
+    if (meta) actions.select(clickSelection(selection, row.id, true));
+    else if (!sel.has(row.id)) actions.select([row.id]);
+    if (row.dim || n.master) return;
+    const ids = outermost(doc, meta || !sel.has(row.id) ? (meta ? clickSelection(selection, row.id, true) : [row.id]) : selection).filter((i) => !doc.nodes[i]?.master && !doc.nodes[i]?.locked);
+    if (!ids.length) return;
+    dragRef.current = { ids, x: e.clientX, y: e.clientY, started: false, drop: null };
+    const move = (m: PointerEvent) => {
+      const d = dragRef.current;
+      if (!d) return;
+      if (!d.started && Math.hypot(m.clientX - d.x, m.clientY - d.y) < 5) return;
+      d.started = true;
+      const t = rowAt(m.clientY);
+      let drop: Drop = null;
+      if (t && !d.ids.some((id) => t.row.id === id)) {
+        const ok = rowDrop(doc, d.ids[0], t.row.id, t.where);
+        drop = ok ? { over: t.row.id, where: t.where } : null;
+      }
+      d.drop = drop;
+      setDrag({ ids: d.ids, drop });
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      const d = dragRef.current;
+      dragRef.current = null;
+      setDrag(null);
+      if (!d?.started || !d.drop) return;
+      const to = rowDrop(doc, d.ids[0], d.drop.over, d.drop.where);
+      if (!to) return;
+      void actions.send([{ op: "reparent", ids: d.ids, parent: to.parent, index: to.index }], stepLabel("Move", namesOf(doc, d.ids)));
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+
+  const first = Math.max(0, Math.floor(view.top / ROW) - 6);
+  const last = Math.min(rows.length, Math.ceil((view.top + view.h) / ROW) + 6);
+
+  return (
+    <div className="flex h-full min-h-0 w-full flex-col" data-design-layers>
+      <div className="flex h-9 shrink-0 items-center justify-between px-3 text-[11px] font-medium text-dim">
+        <span>Layers</span>
+        <span className="font-mono text-[10.5px] text-faint tnum">{rows.length}</span>
+      </div>
+      <div ref={box} className="relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden pb-2" onPointerDown={(e) => e.target === e.currentTarget && actions.select([])}>
+        {rows.length === 0 ? (
+          <div className="flex flex-col items-start gap-2 px-3 pt-2 text-small text-faint">
+            <span>Nothing on this page yet.</span>
+            <button type="button" onClick={onAddFrame} className="inline-flex h-7 items-center gap-1.5 rounded-[7px] px-2 text-[12px] font-medium text-dim hover:bg-hover hover:text-fg">
+              <IPlus size={13} /> Add a frame
+            </button>
+          </div>
+        ) : (
+          <div style={{ height: rows.length * ROW, position: "relative" }}>
+            {rows.slice(first, last).map((r, k) => (
+              <LayerRow
+                key={r.id}
+                row={r}
+                n={doc.nodes[r.id]}
+                top={(first + k) * ROW}
+                selected={sel.has(r.id)}
+                collapsed={collapsed.includes(r.id)}
+                renaming={renaming === r.id}
+                dropWhere={drag?.drop?.over === r.id ? drag.drop.where : null}
+                dragging={!!drag?.ids.includes(r.id)}
+                onDown={onRowDown}
+                onToggle={toggleCollapse}
+                onRenameStart={setRenaming}
+                onRename={(id, name) => {
+                  setRenaming(null);
+                  if (name !== null) actions.rename(id, name);
+                }}
+                onVisible={(id, shown) => void actions.update([id], { visible: shown ? false : null }, `${shown ? "Hide" : "Show"} ${doc.nodes[id]?.name ?? "layer"}`)}
+                onLock={(id, locked) => void actions.update([id], { locked: locked ? null : true }, `${locked ? "Unlock" : "Lock"} ${doc.nodes[id]?.name ?? "layer"}`)}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+const LayerRow = memo(function LayerRow({
+  row, n, top, selected, collapsed, renaming, dropWhere, dragging, onDown, onToggle, onRenameStart, onRename, onVisible, onLock,
+}: {
+  row: Row;
+  n: DNode | undefined;
+  top: number;
+  selected: boolean;
+  collapsed: boolean;
+  renaming: boolean;
+  dropWhere: "above" | "inside" | "below" | null;
+  dragging: boolean;
+  onDown: (e: React.PointerEvent, r: Row) => void;
+  onToggle: (id: string) => void;
+  onRenameStart: (id: string) => void;
+  onRename: (id: string, name: string | null) => void;
+  onVisible: (id: string, currentlyShown: boolean) => void;
+  onLock: (id: string, currentlyLocked: boolean) => void;
+}) {
+  if (!n) return null;
+  const Icon = KIND_ICON[n.type] ?? IRect;
+  const hidden = n.visible === false;
+  const locked = !!n.locked;
+  const name = n.name?.trim() || n.type;
+  const own = !n.master;
+  return (
+    <div
+      data-design-layer={row.id}
+      data-selected={selected ? "" : undefined}
+      data-design-layer-type={n.type}
+      onPointerDown={(e) => onDown(e, row)}
+      onDoubleClick={() => own && onRenameStart(row.id)}
+      style={{ top, height: ROW, paddingLeft: 8 + row.depth * 12 }}
+      className={cx(
+        "group absolute inset-x-1 flex items-center gap-1 rounded-[6px] pr-1 text-[12px]",
+        selected ? "bg-[color-mix(in_oklab,var(--status-running)_16%,transparent)] text-fg" : "text-dim hover:bg-hover hover:text-fg",
+        (hidden || row.dim) && "opacity-55",
+        dragging && "opacity-40",
+        dropWhere === "inside" && "ring-1 ring-inset ring-[var(--status-running)]",
+      )}
+    >
+      {dropWhere === "above" && <span className="pointer-events-none absolute -top-px left-2 right-0 h-[2px] rounded bg-[var(--status-running)]" />}
+      {dropWhere === "below" && <span className="pointer-events-none absolute -bottom-px left-2 right-0 h-[2px] rounded bg-[var(--status-running)]" />}
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label={collapsed ? "Expand" : "Collapse"}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={() => row.hasKids && onToggle(row.id)}
+        className={cx("inline-flex size-4 shrink-0 items-center justify-center rounded text-faint hover:text-fg", !row.hasKids && "invisible")}
+      >
+        <IChevron size={10} className={cx("transition-transform", !collapsed && "rotate-90")} />
+      </button>
+      <Icon size={14} className={cx("shrink-0", n.type === "component" || n.type === "instance" ? "text-[var(--presence-1)]" : "text-faint")} />
+      {renaming ? (
+        <input
+          autoFocus
+          defaultValue={name}
+          onPointerDown={(e) => e.stopPropagation()}
+          onFocus={(e) => e.currentTarget.select()}
+          onBlur={(e) => onRename(row.id, e.currentTarget.value)}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Enter") onRename(row.id, e.currentTarget.value);
+            else if (e.key === "Escape") onRename(row.id, null);
+          }}
+          className="h-5 min-w-0 flex-1 rounded-[4px] bg-[color-mix(in_oklab,var(--text)_10%,transparent)] px-1 text-[12px] text-fg outline-none ring-1 ring-[var(--status-running)]"
+        />
+      ) : (
+        <span className="min-w-0 flex-1 truncate" title={name}>
+          {name}
+        </span>
+      )}
+      {own && (
+        <>
+          <button
+            type="button"
+            title={locked ? "Unlock" : "Lock"}
+            aria-label={locked ? "Unlock" : "Lock"}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={() => onLock(row.id, locked)}
+            className={cx("size-5 shrink-0 items-center justify-center rounded-[5px] text-faint hover:bg-press hover:text-fg", locked ? "inline-flex" : "hidden group-hover:inline-flex")}
+          >
+            {locked ? <ILock size={12} /> : <IUnlock size={12} />}
+          </button>
+          <button
+            type="button"
+            title={hidden ? "Show" : "Hide"}
+            aria-label={hidden ? "Show" : "Hide"}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={() => onVisible(row.id, !hidden)}
+            className={cx("size-5 shrink-0 items-center justify-center rounded-[5px] text-faint hover:bg-press hover:text-fg", hidden ? "inline-flex" : "hidden group-hover:inline-flex")}
+          >
+            {hidden ? <IEyeOff size={12} /> : <IEye size={12} />}
+          </button>
+        </>
+      )}
+    </div>
+  );
+});

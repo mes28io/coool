@@ -310,3 +310,12 @@ test("3D permission requests read in the base form", () => {
   assert.deepEqual(permissionWhat(V("restore_version"), { label: "v1" }, ""), { name: "3D", detail: 'restore version "v1"' });
   assert.deepEqual(permissionWhat(V("viewport_screenshot"), {}, ""), { name: "3D", detail: "look at the viewport" });
 });
+
+test("design tools read as design steps", () => {
+  const r = toolRow({ name: "mcp__coool-device__design_apply", input: { label: "Sign-in screen", ops: [{}, {}] }, ok: true });
+  assert.deepEqual([r.label, r.detail, r.group], ["Designed", "Sign-in screen", "Design"]);
+  assert.equal(toolRow({ name: "mcp__coool-device__design_render", input: { node: "home" }, ok: true }).detail, "[home]");
+  assert.equal(toolRow({ name: "mcp__coool-device__design_export", input: { node: "home", format: "react" }, ok: true }).detail, "[home] as react");
+  assert.equal(groupOf("mcp__coool-device__design_context"), "Design");
+  assert.equal(readableToolNames("select:mcp__coool-device__design_read"), "Design read");
+});

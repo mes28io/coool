@@ -367,3 +367,63 @@ export const IFilm = mk(
 export const IWave = mk(<path d="M1.75 8h1M4.25 5.75v4.5M6.75 3v10M9.25 5v6M11.75 6.5v3M14.25 8h0" />);
 /** Pause: two bars. */
 export const IPause = mk(<path d="M5.5 3.25v9.5M10.5 3.25v9.5" />);
+
+// ---- Design panel (APP_SPEC "Design panel"): the header button, the tools, the layer types and the inspector ----
+/** Design (the panel's button): a square frame open at its corner, a pen nib laid over the gap. */
+export const IDesign = mk(
+  <>
+    <path d="M13.75 7.5V4.25a2 2 0 00-2-2h-7.5a2 2 0 00-2 2v7.5a2 2 0 002 2H7.5" />
+    <path d="M9.25 14.25l.5-2.5 3.5-3.5 2 2-3.5 3.5z" />
+  </>,
+);
+/** Move tool: a pointer arrow. */
+export const IPointer = mk(<path d="M3.25 2.25l9.5 4.5-4 1.5-1.5 4z" />);
+/** Frame (tool and layer): two vertical and two horizontal lines crossing, like crop marks. */
+export const IFrame = mk(<path d="M5.25 1.75v12.5M10.75 1.75v12.5M1.75 5.25h12.5M1.75 10.75h12.5" />);
+export const IRect = mk(<rect x="2.25" y="3.75" width="11.5" height="8.5" rx="1.5" />);
+export const IEllipse = mk(<ellipse cx="8" cy="8" rx="6.25" ry="5" />);
+export const ILine = mk(<path d="M3 13L13 3" />);
+/** Text (tool and layer): a capital T. */
+export const IText = mk(<path d="M3.25 4.75v-1.5h9.5v1.5M8 3.25v9.5M6 12.75h4" />);
+/** Pin (the Design panel's note tool): a map pin with a hole. */
+export const IPin = mk(
+  <>
+    <path d="M8 14.25s4.5-3.9 4.5-7.25a4.5 4.5 0 00-9 0c0 3.35 4.5 7.25 4.5 7.25z" />
+    <circle cx="8" cy="7" r="1.5" />
+  </>,
+);
+/** A group of layers: a dashed frame. */
+export const IGroup = mk(<rect x="2.25" y="2.25" width="11.5" height="11.5" rx="1.5" strokeDasharray="2.5 2.5" />);
+/** A component: four small diamonds in a square. */
+export const IComponent = mk(<path d="M8 1.75l2.25 2.25L8 6.25 5.75 4zM8 9.75L10.25 12 8 14.25 5.75 12zM3.75 5.75L6 8 3.75 10.25 1.5 8zM12.25 5.75L14.5 8l-2.25 2.25L10 8z" />);
+/** An instance of a component: one diamond. */
+export const IInstance = mk(<path d="M8 1.75l6.25 6.25L8 14.25 1.75 8z" />);
+export const IEye = mk(
+  <>
+    <path d="M1.75 8S4 3.75 8 3.75 14.25 8 14.25 8 12 12.25 8 12.25 1.75 8 1.75 8z" />
+    <circle cx="8" cy="8" r="1.75" />
+  </>,
+);
+export const IEyeOff = mk(<path d="M2.4 5.1C1.95 5.9 1.75 8 1.75 8S4 12.25 8 12.25c1 0 1.9-.27 2.7-.7M6.25 3.95c.55-.13 1.15-.2 1.75-.2 4 0 6.25 4.25 6.25 4.25s-.45.85-1.25 1.7M2.25 2.25l11.5 11.5M6.7 6.7a1.75 1.75 0 002.6 2.6" />);
+export const IUnlock = mk(
+  <>
+    <rect x="2.75" y="7.25" width="10.5" height="7" rx="1.25" />
+    <path d="M5 7.25V5a3 3 0 015.75-1.2" />
+  </>,
+);
+export const IUndo = mk(<path d="M2.75 6.25h6.5a3.75 3.75 0 010 7.5H5.5M5.75 3.25l-3 3 3 3" />);
+export const IRedo = mk(<path d="M13.25 6.25h-6.5a3.75 3.75 0 000 7.5h3.75M10.25 3.25l3 3-3 3" />);
+/** Export: a tray with an arrow leaving upward. */
+export const IExport = mk(<path d="M8 10V1.75M5 4.5l3-2.75 3 2.75M2.75 9v4.25h10.5V9" />);
+export const IAlignLeft = mk(<path d="M2.25 1.75v12.5M5.25 4h8.5M5.25 9.5h5" />);
+export const IAlignHCenter = mk(<path d="M8 1.75v12.5M3.5 4.25h9M5.25 9.75h5.5" />);
+export const IAlignRight = mk(<path d="M13.75 1.75v12.5M2.25 4h8.5M5.75 9.5h5" />);
+export const IAlignTop = mk(<path d="M1.75 2.25h12.5M4 5.25v8.5M9.5 5.25v5" />);
+export const IAlignVCenter = mk(<path d="M1.75 8h12.5M4.25 3.5v9M9.75 5.25v5.5" />);
+export const IAlignBottom = mk(<path d="M1.75 13.75h12.5M4 2.25v8.5M9.5 5.75v5" />);
+export const IDistH = mk(<path d="M2.25 1.75v12.5M13.75 1.75v12.5M6.75 4.5h2.5v7h-2.5z" />);
+export const IDistV = mk(<path d="M1.75 2.25h12.5M1.75 13.75h12.5M4.5 6.75h7v2.5h-7z" />);
+/** Layers (the Design panel's list toggle): three stacked sheets. */
+export const ILayers = mk(<path d="M8 2l6 3.25-6 3.25-6-3.25zM2 8.25l6 3.25 6-3.25M2 11.25L8 14.5l6-3.25" />);
+/** Sliders: the inspector's toggle. */
+export const ISliders = mk(<path d="M2.25 4.5h6.5M11.75 4.5h2M2.25 11.5h2M7.25 11.5h6.5M10.25 2.75v3.5M5.75 9.75v3.5" />);
