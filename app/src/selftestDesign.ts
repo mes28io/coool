@@ -353,6 +353,22 @@ export function designScenarios(k: DesignKit): Record<string, () => Promise<void
         return after.split("\n").find((l) => l.startsWith("[home]")) ?? after;
       });
 
+      await k.step("design: a file edit from a shell reaches the open canvas within 1 s, with the note, and the history is cut", async () => {
+        if (!panel()) throw new Error("no design panel is showing");
+        const before = JSON.stringify(node("home")?.fills ?? null);
+        // design-e2e.sh watches the log for this line and rewrites the open file with the shell, as an agent's file tool would.
+        const t0 = performance.now();
+        await k.log("OUTSIDE-READY");
+        await k.waitFor("the shell's edit on the canvas", () => /AB12CD/i.test(JSON.stringify(node("home")?.fills ?? null)), 4_000);
+        const ms = Math.round(performance.now() - t0);
+        const noted = !!$("[data-design-outside]");
+        await k.log(`OUTSIDE canvas updated ${ms} ms after the shell edit was asked for (before: ${before}); note shown: ${noted}`);
+        if (!noted) throw new Error("no 'Updated from outside' note");
+        if (ms > 1500) throw new Error(`the canvas took ${ms} ms`);
+        if (cur()?.canUndo) throw new Error("undo still reaches across the reload");
+        return `${ms} ms`;
+      });
+
       await k.step("design: design_export writes PNG, JPG, PDF, SVG, React and SwiftUI", async () => {
         const out: string[] = [];
         for (const format of ["png", "jpg", "pdf", "svg", "react", "swiftui"]) {

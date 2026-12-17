@@ -10,6 +10,7 @@ import { useStore } from "../../store";
 import { applyChange } from "./doc.ts";
 import type { Camera } from "./panelRules.ts";
 import { assetsFor, measureTexts, renderNodePng } from "./render.ts";
+import { createGate, isBusy, NOTE_MS, WATCH_MS } from "./outside.ts";
 import type { DesignChanged, Doc, Op, Pin } from "./types.ts";
 
 /** The tools with a canvas implementation, then the ones whose helpers are still to land (the id is set, the canvas treats them as Move). */
@@ -70,9 +71,13 @@ interface State {
   unseen: Record<number, true>;
   /** Chats whose agent asked for the panel: the file it works in. */
   asks: Record<number, string>;
+  /** Files (by path) that just changed from outside: the "Updated from outside" note shows for 2 s. */
+  outside: Record<string, true>;
+  /** Files (by path) deleted or renamed outside coool: the canvas keeps the last version and says so. */
+  gone: Record<string, true>;
 }
 
-export const useDesign = create<State>(() => ({ docs: {}, byRel: {}, ui: {}, touches: {}, unseen: {}, asks: {} }));
+export const useDesign = create<State>(() => ({ docs: {}, byRel: {}, ui: {}, touches: {}, unseen: {}, asks: {}, outside: {}, gone: {} }));
 
 const keyOf = (cwd: string, rel: string) => `${cwd}\n${rel}`;
 
@@ -136,6 +141,12 @@ const touchTints: Record<string, number> = { claude: 0, codex: 1, opencode: 2 };
 export const tintOf = (provider: string | null | undefined, name: string) => touchTints[(provider ?? name).toLowerCase()] ?? 2;
 
 function onChanged(e: DesignChanged) {
+  gate.push(e);
+}
+
+function applyChanged(e: DesignChanged, afterWait: boolean) {
+  if (e.kind === "reload") showOutside(e.path);
+  void afterWait;
   const s = useDesign.getState();
   const cur = s.docs[e.path];
   if (!cur) {
@@ -170,11 +181,87 @@ function onChanged(e: DesignChanged) {
   if (e.kind !== "measure") measureSoon(e.path);
 }
 
+const gate = createGate<DesignChanged>(
+  () => {
+    const a = typeof document === "undefined" ? null : document.activeElement;
+    return isBusy({ pointerDown, focus: a ? { tag: a.tagName, editable: (a as HTMLElement).isContentEditable === true } : null });
+  },
+  applyChanged,
+);
+let pointerDown = false;
+const noteTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+/** "Updated from outside" for 2 s. */
+function showOutside(path: string) {
+  useDesign.setState((s) => ({ outside: { ...s.outside, [path]: true } }));
+  clearTimeout(noteTimers.get(path));
+  noteTimers.set(
+    path,
+    setTimeout(() => {
+      noteTimers.delete(path);
+      useDesign.setState((s) => {
+        const outside = { ...s.outside };
+        delete outside[path];
+        return { outside };
+      });
+    }, NOTE_MS),
+  );
+}
+
+/**
+ * Watches `rel` while it is open in Design mode: asks Rust every 300 ms (it reloads the file when something outside
+ * coool changed it and says `design-changed`) and keeps the "gone" state. Returns the stop function.
+ */
+export function watchDesignFile(cwd: string, rel: string): () => void {
+  let stopped = false;
+  let busy = false;
+  const tick = async () => {
+    gate.flush();
+    if (busy || stopped) return;
+    busy = true;
+    try {
+      const present = await api().designCheck(cwd, rel);
+      const path = findDoc(cwd, rel)?.path;
+      if (path && !stopped) {
+        const was = !!useDesign.getState().gone[path];
+        if (was === present) {
+          useDesign.setState((s) => {
+            const gone = { ...s.gone };
+            if (present) delete gone[path];
+            else gone[path] = true;
+            return { gone };
+          });
+        }
+      }
+    } catch {
+      /* a file that doesn't parse (mid-write) or a backend hiccup: the open document stays, the next tick asks again */
+    } finally {
+      busy = false;
+    }
+  };
+  const t = setInterval(() => void tick(), WATCH_MS);
+  return () => {
+    stopped = true;
+    clearInterval(t);
+  };
+}
+
 let wired = false;
 /** Listens for the backend's design events and asks (once, from App). */
 export function wireDesign() {
   if (wired) return;
   wired = true;
+  if (typeof window !== "undefined") {
+    const down = () => (pointerDown = true);
+    const up = () => {
+      pointerDown = false;
+      setTimeout(() => gate.flush(), 60);
+    };
+    window.addEventListener("pointerdown", down, true);
+    window.addEventListener("pointerup", up, true);
+    window.addEventListener("pointercancel", up, true);
+    window.addEventListener("focusout", () => setTimeout(() => gate.flush(), 60), true);
+  }
   const b = api();
   b.onDesignChanged(onChanged);
   b.onDesignNote((n) => useStore.getState().toast(n.text, "info"));

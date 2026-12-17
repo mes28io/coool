@@ -2887,6 +2887,7 @@ pub fn run() {
             design::design_undo,
             design::design_redo,
             design::design_measure,
+            design::design_check,
             design::design_sync,
             design::design_unsync,
             design::design_asset,

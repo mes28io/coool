@@ -523,6 +523,21 @@ impl Designs {
         Ok(json!({ "path": root.join(&rel), "rel": rel, "doc": st.doc, "version": st.version, "canUndo": !st.undo.is_empty(), "canRedo": !st.redo.is_empty() }))
     }
 
+    /// The watch on an open file (the panel asks every ~300 ms while the file is open): a stamp compare, and only
+    /// when it moved a hash compare. Something outside coool wrote it (an agent's file tools, git, an editor):
+    /// the document is read again, the history is cut there (the person's undo never reverts across the reload) and
+    /// `design-changed` carries the whole document (`kind: "reload"`). coool's own writes carry the stamp and hash
+    /// it just wrote, so they never count. Returns false when the file is gone (deleted or renamed), true otherwise;
+    /// a file that doesn't parse is an error, with the open document untouched.
+    pub fn check(&self, app: Option<&AppHandle>, cwd: &str, rel: &str) -> Result<bool, String> {
+        let root = project_root(cwd)?;
+        match self.state(app, &root, rel, false) {
+            Ok(_) => Ok(true),
+            Err(e) if e.contains("is gone from the project") => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     /// A read of the current document: (doc, version).
     pub fn read(&self, app: Option<&AppHandle>, cwd: &str, rel: &str) -> Result<(Doc, u64), String> {
         let root = project_root(cwd)?;
@@ -1057,6 +1072,12 @@ pub fn design_undo(devices: State<'_, Arc<Devices>>, cwd: String, rel: String) -
 pub fn design_redo(devices: State<'_, Arc<Devices>>, cwd: String, rel: String) -> Result<Option<Value>, String> {
     let rel = rel_of(&rel)?;
     Ok(devices.design.undo(app_of(&devices), &cwd, &rel, true)?.map(|(v, l)| json!({ "version": v, "label": l })))
+}
+
+#[tauri::command]
+pub fn design_check(devices: State<'_, Arc<Devices>>, cwd: String, rel: String) -> Result<bool, String> {
+    let rel = rel_of(&rel)?;
+    devices.design.check(app_of(&devices), &cwd, &rel)
 }
 
 #[tauri::command]
