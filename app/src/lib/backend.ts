@@ -50,6 +50,7 @@ export interface RewindTarget {
   chat: number | null;
 }
 import type { FoldersBackend } from "./folders";
+import type { DesignChanged, DesignFile, DesignNote, DesignOpenAsk, DesignOpened, DesignRenderAsk, DesignView, Op } from "./design/types";
 
 export interface PtyChunk {
   id: number;
@@ -401,13 +402,43 @@ export interface Backend extends SettingsBackend, FoldersBackend, HistoryBackend
   /** What the page posted since the last read (`selection`, `pins`, `stats`, `ready`). */
   view3dViewMessages(id: string): Promise<View3dMessage[]>;
 
+  // ---- Design panel (APP_SPEC "Design panel"; app/src-tauri/src/design/, crates/core/src/design/) ----
+  /** The project's design files (`design/*.coool-design.json`), newest first. */
+  designList(cwd: string): Promise<DesignFile[]>;
+  /** Opens (or with `create`, makes) a design file of the project; `rel` null: the project's only / newest file. */
+  designOpen(cwd: string, rel: string | null, create?: boolean): Promise<DesignOpened>;
+  /** Applies the person's ops as one undo step (the answer and a `design-changed` event follow). `label`: the step's name ("Move 2 layers"). */
+  designApply(cwd: string, rel: string, ops: Op[], label: string): Promise<{ version: number }>;
+  designUndo(cwd: string, rel: string): Promise<{ version: number; label?: string } | null>;
+  designRedo(cwd: string, rel: string): Promise<{ version: number; label?: string } | null>;
+  /** The panel's measured text boxes (real font): corrects the stored boxes, no undo step. */
+  designMeasure(cwd: string, rel: string, sizes: Record<string, [number, number]>): Promise<void>;
+  /** The person's selection, pins and view, for the agent's `design_context` (debounced by the panel). */
+  designSync(view: DesignView): Promise<void>;
+  /** The panel closed for `chat`: the agent's tools keep working on the file. */
+  designUnsync(chat: number): Promise<void>;
+  /** A project image as a data URL for the canvas (`rel`: project-relative). */
+  designAsset(cwd: string, rel: string): Promise<string>;
+  /** Copies a picture the person picked into `design/assets/`; answers its project-relative path and size. */
+  designImportImage(cwd: string, from: string): Promise<{ rel: string; w: number; h: number }>;
+  /** Writes an export the person asked for: `png` (base64 from the renderer) or `svg` / `react` / `swiftui` (made in Rust). Answers the files written (project-relative). */
+  designExport(cwd: string, rel: string, node: string, format: "png" | "svg" | "react" | "swiftui", png?: string): Promise<string[]>;
+  /** The renderer's answer to a `design-render` ask. */
+  designRenderDone(req: number, png: string | null, error: string | null): Promise<void>;
+  /** Shows a file in Finder. */
+  designReveal(cwd: string, rel: string): Promise<void>;
+  onDesignChanged(cb: (e: DesignChanged) => void): Unlisten;
+  onDesignNote(cb: (e: DesignNote) => void): Unlisten;
+  onDesignRender(cb: (e: DesignRenderAsk) => void): Unlisten;
+  onDesignOpenAsk(cb: (e: DesignOpenAsk) => void): Unlisten;
+
   /** What projects allowed the agents' device tools to do without asking ("Always in this project"; APP_SPEC "Device permissions"). */
   deviceGrants(): Promise<DeviceGrant[]>;
   /** Revokes a device, a site, or (neither) everything a project allowed. */
   deviceGrantsRevoke(project: string, device?: DeviceKind | null, site?: string | null): Promise<DeviceGrant[]>;
 }
 
-export type DeviceKind = "browser" | "iphone" | "mac";
+export type DeviceKind = "browser" | "iphone" | "mac" | "design";
 
 /** A 3D engine's state (view3d/mod.rs `EngineState`). */
 export type View3dState =
@@ -1049,6 +1080,23 @@ async function tauriBackend(): Promise<Backend> {
     view3dViewNavigate: (id, url, theme) => invoke("view3d_view_navigate", { id, url, theme }),
     view3dViewClose: (id) => invoke("view3d_view_close", { id }),
     view3dViewMessages: (id) => invoke("view3d_view_messages", { id }),
+    designList: (cwd) => invoke("design_list", { cwd }),
+    designOpen: (cwd, rel, create) => invoke("design_open", { cwd, rel, create: !!create }),
+    designApply: (cwd, rel, ops, label) => invoke("design_apply", { cwd, rel, ops, label }),
+    designUndo: (cwd, rel) => invoke("design_undo", { cwd, rel }),
+    designRedo: (cwd, rel) => invoke("design_redo", { cwd, rel }),
+    designMeasure: (cwd, rel, sizes) => soft("design_measure", { cwd, rel, sizes }),
+    designSync: (view) => soft("design_sync", { view }),
+    designUnsync: (chat) => soft("design_unsync", { chat }),
+    designAsset: (cwd, rel) => invoke("design_asset", { cwd, rel }),
+    designImportImage: (cwd, from) => invoke("design_import_image", { cwd, from }),
+    designExport: (cwd, rel, node, format, png) => invoke("design_export", { cwd, rel, node, format, png: png ?? null }),
+    designRenderDone: (req, png, error) => soft("design_render_done", { req, png, error }),
+    designReveal: (cwd, rel) => soft("design_reveal", { cwd, rel }),
+    onDesignChanged: (cb) => sub<DesignChanged>("design-changed", cb),
+    onDesignNote: (cb) => sub<DesignNote>("design-note", cb),
+    onDesignRender: (cb) => sub<DesignRenderAsk>("design-render", cb),
+    onDesignOpenAsk: (cb) => sub<DesignOpenAsk>("design-open", cb),
     deviceGrants: () => soft("device_grants"),
     deviceGrantsRevoke: (project, device, site) => soft("device_grants_revoke", { project, device: device ?? null, site: site ?? null }),
   };

@@ -9,6 +9,7 @@ pub mod checkpoints;
 pub mod chat;
 pub mod chatctx;
 pub mod context;
+pub mod design;
 pub mod explain;
 pub mod folders;
 pub mod gitcfg;

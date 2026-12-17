@@ -27,6 +27,7 @@ import { MockGit } from "./mockGit";
 import { committing, relPath } from "./mission";
 import { mockMac } from "./mockMac";
 import { mockView3d } from "./mockView3d";
+import { mockDesign } from "./mockDesign";
 import { mockHistory } from "./mockHistory";
 import { seedTriage, type Mark } from "./triage";
 import { mockName, mockRename } from "./mockTitles";
@@ -2045,6 +2046,8 @@ export function mockBackend(): Backend {
     ...mockMac(),
     // The 3D panel (lib/mockView3d.ts).
     ...mockView3d(),
+    // The Design panel (lib/mockDesign.ts).
+    ...mockDesign(),
     // The Settings page (lib/mockSettings.ts).
     ...mockSettings({ shutdown: (udid) => sim.simShutdown(udid) }),
     ...mockUpdate(),
