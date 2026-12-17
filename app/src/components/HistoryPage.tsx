@@ -9,6 +9,7 @@
 //
 // Keys: type to search, ↑ ↓ move, ↵ opens (⌘↵ in a new tab), Esc clears the search, then goes back.
 
+import { stripPreamble } from "../lib/design/chatContext";
 import { overlayRef } from "../lib/overlays";
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -379,7 +380,7 @@ function Row({ r, i, on, live, searching, opening, reduce, onHover, onOpen }: { 
               {r.snippet.map((s, k) => (s.hit ? <mark key={k} className="rounded-[3px] bg-[color-mix(in_oklab,var(--accent)_22%,transparent)] px-[1px] text-fg">{s.t}</mark> : <span key={k}>{s.t}</span>))}
             </span>
           ) : (
-            r.prompt && r.prompt !== r.title && <span className="mt-0.5 block truncate text-small text-dim">{r.prompt}</span>
+            r.prompt && stripPreamble(r.prompt) !== r.title && <span className="mt-0.5 block truncate text-small text-dim">{stripPreamble(r.prompt)}</span>
           )}
           <span className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-small text-faint">
             {meta.map((m, k) => (

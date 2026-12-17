@@ -15,7 +15,8 @@ import { stripPreamble } from "./design/chatContext";
 import { CONTINUE_TEXT, promptPhase, resumePhase, type LimitItem } from "./limitRules";
 
 /** A prompt for the composer's history: without the 3D panel's context line (it goes again with the next pick). */
-const promptText = (t: string) => splitContext(stripPreamble(t)).text;
+/** A prompt as the person typed it: without the Code/Design mode header and the 3D context coool added. */
+export const promptText = (t: string) => splitContext(stripPreamble(t)).text;
 
 /** "always": allowed and one of the request's remember options applied (`remembered`). */
 export type PermissionAnswer = "allow" | "always" | "deny" | "answered";
@@ -857,7 +858,7 @@ export function chatStatus(c: Chat): "busy" | "idle" | "ended" {
 export function chatTitle(c: Chat): string | null {
   const p = c.items.find((i) => i.kind === "prompt") as Extract<ChatItem, { kind: "prompt" }> | undefined;
   if (!p) return null;
-  return shortTitle(p.text) || null;
+  return shortTitle(promptText(p.text)) || null;
 }
 
 export function chatModels(c: Chat): { main: ModelUse[]; agents: { tool: string; label: string; models: ModelUse[] }[] } {

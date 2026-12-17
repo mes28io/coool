@@ -6,6 +6,7 @@
 // Keyboard: type to find a folder anywhere (the search field has focus), ↑ ↓ move, → or Enter go in, ← or ⌘↑ go up,
 // ⌘⇧N new folder, ⌘L the path (Tab completes), ⌘↵ start. In the list itself, typing selects by name as in Finder.
 
+import { stripPreamble } from "../lib/design/chatContext";
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { newChat, resumeSession } from "../lib/actions";
@@ -1050,10 +1051,10 @@ function Sidebar({ home, index, recents, loc, picked, onGo, close }: { home: str
               key={r.key}
               data={`session:${r.key}`}
               icon={<IClock size={13} />}
-              name={r.title || r.prompt || r.project}
+              name={r.title || stripPreamble(r.prompt) || r.project}
               meta={ago(r.last_ms).replace(" ago", "").replace("just now", "now")}
               on={false}
-              title={`${r.title || r.prompt}\n${r.project} · ${NAME[r.provider]} · last ${ago(r.last_ms)}\nOpen this session`}
+              title={`${r.title || stripPreamble(r.prompt)}\n${r.project} · ${NAME[r.provider]} · last ${ago(r.last_ms)}\nOpen this session`}
               onClick={() => void openHistoryRow(r).then((ok) => ok && close())}
             />
           ))}

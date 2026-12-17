@@ -19,6 +19,11 @@ export function onDraftChange(f: (chat: number | string, text: string) => void):
   return () => watchers.delete(f);
 }
 
+/** Puts a message that failed to send back, but only into an empty draft: what the person typed since is never overwritten. */
+export function restoreDraft(chat: number | string, text: string) {
+  if (!draftOf(chat).trim()) setDraft(chat, text);
+}
+
 export function draftOf(chat: number | string): string {
   return drafts.get(chat) ?? "";
 }

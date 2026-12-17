@@ -7,7 +7,7 @@
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { chatCall } from "../../lib/actions";
-import { draftOf } from "../../lib/drafts";
+import { draftOf, restoreDraft } from "../../lib/drafts";
 import { useDraftSync } from "../../lib/useDraftSync";
 import { addFiles, htmlDrop, pickFiles, readyAttachments, useAttach, useDrafts, type Draft } from "../../lib/attach";
 import { api } from "../../lib/backend";
@@ -163,7 +163,7 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
     setSnapOff(null);
     useAttach.getState().clear(chatId);
     const restore = () => {
-      setText(t);
+      restoreDraft(chatId, t);
       for (const d of kept) useAttach.getState().put(chatId, d);
     };
     try {

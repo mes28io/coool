@@ -2,7 +2,7 @@
 // used" strip after a turn, and a delivered note in the timeline.
 
 import { AnimatePresence, motion } from "motion/react";
-import type { Chat, ChatItem, Note } from "../lib/chat";
+import { promptText, type Chat, type ChatItem, type Note } from "../lib/chat";
 import { clockTime } from "../lib/format";
 import { MessageAttachments } from "./Attachments";
 import { canCancel, cancelNote, discardUnused, noteNow, sendUnused } from "../lib/steer";
@@ -42,8 +42,8 @@ export function SteerStrip({ chat }: { chat: Chat }) {
                 {queued.map((n) => (
                   <motion.div key={n.id} {...slide()} className="overflow-hidden">
                     <div className="group/note flex min-h-[34px] items-center gap-2 rounded-[12px] border border-[color-mix(in_oklab,var(--status-running)_22%,var(--border))] bg-[color-mix(in_oklab,var(--status-running)_7%,transparent)] py-1 pl-3 pr-1 text-base">
-                      <span className="min-w-0 flex-1 truncate text-fg" title={n.text}>
-                        {n.text}
+                      <span className="min-w-0 flex-1 truncate text-fg" title={promptText(n.text)}>
+                        {promptText(n.text)}
                       </span>
                       <NoteAtts n={n} />
                       {!local && canCancel(chat, n) && (
@@ -66,7 +66,7 @@ export function SteerStrip({ chat }: { chat: Chat }) {
         {unused.length > 0 && (
           <motion.div key="unused" {...slide()} className="overflow-hidden" data-steer-unused={unused.length}>
             <div className="flex items-center gap-2 px-3.5 pt-2.5 text-small text-dim">
-              <span className="min-w-0 flex-1 truncate" title={unused.map((n) => n.text).join("\n")}>
+              <span className="min-w-0 flex-1 truncate" title={unused.map((n) => promptText(n.text)).join("\n")}>
                 {unused.length === 1 ? "1 note wasn't used" : `${unused.length} notes weren't used`}
               </span>
               <button type="button" onClick={() => sendUnused(chat)} data-send-unused className="flex h-[24px] items-center rounded-[7px] px-2 font-medium text-fg hover:bg-hover">
@@ -106,9 +106,9 @@ export function NoteBubble({ item }: { item: Extract<ChatItem, { kind: "note" }>
   return (
     <div className="flex flex-col items-end gap-1 pt-1" data-note={item.state} data-note-id={item.noteId}>
       {!!item.attachments?.length && <MessageAttachments atts={item.attachments} scope={item.key} />}
-      {item.text.trim() && (
+      {promptText(item.text).trim() && (
         <div className="selectable max-w-[86%] whitespace-pre-wrap break-words rounded-[18px] rounded-br-[6px] border border-[color-mix(in_oklab,var(--status-running)_22%,var(--border))] bg-[color-mix(in_oklab,var(--status-running)_7%,var(--raised))] px-4 py-3 text-prose text-fg shadow-card">
-          {item.text}
+          {promptText(item.text)}
         </div>
       )}
       <span className="flex items-center gap-1 pr-1 font-mono text-mono-small text-faint tnum">

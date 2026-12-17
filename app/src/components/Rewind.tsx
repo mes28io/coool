@@ -4,7 +4,7 @@
 import { AnimatePresence, motion } from "motion/react";
 import { sheetRef } from "../lib/overlays";
 import { useEffect, useState } from "react";
-import type { ChatItem } from "../lib/chat";
+import { promptText, type ChatItem } from "../lib/chat";
 import { clockTime } from "../lib/format";
 import { applyRewind, closeRewind, undoRewind, useRewind } from "../lib/rewind";
 import { fileWord, planLines, type RewindFile, type RewoundNotice, rewindNote, UNDO_TITLE, undoable } from "../lib/rewindRules";
@@ -192,7 +192,7 @@ function Ghost({ it }: { it: ChatItem }) {
   if (it.kind === "prompt")
     return (
       <div className="flex justify-end">
-        <div className="max-w-[86%] whitespace-pre-wrap break-words rounded-[14px] rounded-br-[5px] border border-hairline px-3 py-2 text-base text-dim">{it.text}</div>
+        <div className="max-w-[86%] whitespace-pre-wrap break-words rounded-[14px] rounded-br-[5px] border border-hairline px-3 py-2 text-base text-dim">{promptText(it.text)}</div>
       </div>
     );
   if (it.kind === "text") return <div className="whitespace-pre-wrap break-words text-base text-dim">{it.text.length > 1200 ? it.text.slice(0, 1199) + "…" : it.text}</div>;
