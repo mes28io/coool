@@ -31,7 +31,7 @@
     "allow-pr-state", "allow-pr-push", "allow-pr-draft", "allow-pr-create", "allow-pr-watch", "allow-pr-unwatch",
     "allow-checkpoints-state", "allow-rewind-plan", "allow-rewind-apply", "allow-rewind-undo",
     "allow-design-list", "allow-design-open", "allow-design-apply", "allow-design-undo", "allow-design-redo", "allow-design-measure", "allow-design-sync", "allow-design-unsync",
-    "allow-design-asset", "allow-design-import-image", "allow-design-export", "allow-design-render-done", "allow-design-reveal",
+    "allow-design-asset", "allow-design-import-image", "allow-design-export", "allow-design-render-done", "allow-design-reveal", "allow-design-fonts",
     "allow-view3d-open", "allow-view3d-close", "allow-view3d-state", "allow-view3d-restart", "allow-view3d-stop", "allow-view3d-reveal", "allow-view3d-open-blender",
     "allow-view3d-view-open", "allow-view3d-view-bounds", "allow-view3d-view-navigate", "allow-view3d-view-close", "allow-view3d-view-messages",
     "allow-attach-paths", "allow-attach-bytes", "allow-attach-image", "allow-attach-preview", "allow-attach-reveal", "allow-media-grant", "allow-media-reveal", "allow-media-copy",

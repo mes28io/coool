@@ -1193,8 +1193,8 @@ mod tests {
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
         assert_eq!(&names[..10], ["pilot_run", "observe", "tap", "type", "swipe", "press", "batch", "wait_for", "app", "device"]);
         assert!(init["result"]["instructions"].as_str().unwrap().contains("pilot_run"));
-        assert!(names[24..37].iter().all(|n| n.starts_with("mac_")) && names.len() == 44 && names[37] == "show", "{names:?}");
-        assert_eq!(&names[38..], ["design_read", "design_apply", "design_render", "design_context", "design_export", "design_import_html"]);
+        assert!(names[24..37].iter().all(|n| n.starts_with("mac_")) && names.len() == 47 && names[37] == "show", "{names:?}");
+        assert_eq!(&names[38..], ["design_read", "design_apply", "design_render", "design_context", "design_export", "design_import_html", "design_comments", "design_point", "design_fonts"]);
         assert!(init["result"]["instructions"].as_str().unwrap().contains("design_apply"));
         assert!(init["result"]["instructions"].as_str().unwrap().contains("mac_observe"));
         assert_eq!(

@@ -6,6 +6,7 @@
 //! Paths: a document lives in the project's `design/` folder; names and paths given by the panel or an agent are
 //! resolved there and refused when they would leave it (`..`, absolute paths, symlinks out of the project).
 
+pub mod fonts;
 pub mod tools;
 
 use coool_core::design::{self, Change, Doc, model::SUFFIX, ops};
@@ -415,7 +416,7 @@ fn read_doc(root: &Path, rel: &str) -> Result<Option<(Doc, Stamp, [u8; 32])>, St
 }
 
 impl Designs {
-    fn emit(app: Option<&AppHandle>, event: &str, payload: Value) {
+    pub(crate) fn emit(app: Option<&AppHandle>, event: &str, payload: Value) {
         if let Some(a) = app {
             let _ = a.emit_to("main", event, payload);
         }
@@ -942,6 +943,12 @@ pub fn design_render_done(devices: State<'_, Arc<Devices>>, req: u64, png: Optio
         _ => Err("the renderer drew nothing".into()),
     };
     devices.design.render_done(req, r);
+}
+
+/// The system's font families (the text inspector's list).
+#[tauri::command]
+pub fn design_fonts(app: AppHandle) -> Result<Vec<fonts::Family>, String> {
+    fonts::fonts(Some(&app))
 }
 
 #[tauri::command]

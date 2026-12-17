@@ -188,6 +188,18 @@ fn the_tools_through_coool_device() {
     assert!(call("design_render", json!({})).unwrap_err().contains("window"));
     assert!(call("design_apply", json!({ "file": "../../etc/x", "ops": [{ "op": "create", "type": "rect" }] })).is_err());
     assert!(call("design_apply", json!({ "ops": [{ "op": "update", "id": "nope", "fill": "#000" }] })).unwrap_err().contains("Nothing was changed"));
+    // Comments: the agent's reply is signed with its name; design_comments reads the thread.
+    call("design_apply", json!({ "ops": [{ "op": "comment", "node": "b1", "x": 4, "y": 4, "text": "Bigger?" }] })).unwrap();
+    call("design_apply", json!({ "ops": [{ "op": "comment", "reply": "c1", "text": "Made it 52 tall" }] })).unwrap();
+    let cm = call("design_comments", json!({})).unwrap();
+    assert!(cm.contains("1 comment thread") && cm.contains("#c1 on [b1]") && cm.contains("Claude (just now): Made it 52 tall"), "{cm}");
+    call("design_apply", json!({ "ops": [{ "op": "comment", "id": "c1", "resolve": true }] })).unwrap();
+    assert!(call("design_comments", json!({})).unwrap().contains("0 comment threads (1 resolved hidden"));
+    // Pointing changes nothing and checks the node.
+    let p = call("design_point", json!({ "node": "b1", "say": "this one" })).unwrap();
+    assert!(p.contains("points at [b1]") && p.contains("\"this one\""), "{p}");
+    assert!(call("design_point", json!({ "node": "ghost" })).is_err());
+    assert!(call("design_point", json!({})).is_err());
     let _ = std::fs::remove_dir_all(&root);
 }
 
