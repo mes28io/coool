@@ -413,6 +413,8 @@ export interface Backend extends SettingsBackend, FoldersBackend, HistoryBackend
   designRedo(cwd: string, rel: string): Promise<{ version: number; label?: string } | null>;
   /** The panel's measured text boxes (real font): corrects the stored boxes, no undo step. */
   designMeasure(cwd: string, rel: string, sizes: Record<string, [number, number]>): Promise<void>;
+  /** Watches an open design file: reloads it when something outside coool changed it (design-changed, kind reload); false when it is gone. */
+  designCheck(cwd: string, rel: string): Promise<boolean>;
   /** The person's selection, pins and view, for the agent's `design_context` (debounced by the panel). */
   designSync(view: DesignView): Promise<void>;
   /** The panel closed for `chat`: the agent's tools keep working on the file. */
@@ -1090,6 +1092,7 @@ async function tauriBackend(): Promise<Backend> {
     designUndo: (cwd, rel) => invoke("design_undo", { cwd, rel }),
     designRedo: (cwd, rel) => invoke("design_redo", { cwd, rel }),
     designMeasure: (cwd, rel, sizes) => soft("design_measure", { cwd, rel, sizes }),
+    designCheck: (cwd, rel) => invoke("design_check", { cwd, rel }),
     designSync: (view) => soft("design_sync", { view }),
     designUnsync: (chat) => soft("design_unsync", { chat }),
     designAsset: (cwd, rel) => invoke("design_asset", { cwd, rel }),

@@ -12,7 +12,7 @@ import { absOf, childrenOf } from "../../lib/design/doc";
 import { topFrames } from "../../lib/design/protoRules";
 import { designLeaf, RAIL_DEFAULT } from "../../lib/design/modeRules";
 import { toPage, visibleRect } from "../../lib/design/panelRules";
-import { camStoreKey, clearUnseen, DEFAULT_UI, loadDoc, panelCwds, setUi, useCams, useDesign } from "../../lib/design/store";
+import { camStoreKey, clearUnseen, DEFAULT_UI, loadDoc, panelCwds, setUi, useCams, useDesign, watchDesignFile } from "../../lib/design/store";
 import { useDesignShell } from "../../lib/design/shell";
 import type { DesignFile } from "../../lib/design/types";
 import { recentProjects } from "../../lib/folderRules";
@@ -23,6 +23,7 @@ import { leaves, resolveTarget, useStore } from "../../store";
 import { Spinner } from "../DevicePanel";
 import { IDesign, IFolder, IPlus } from "../icons";
 import { Button, cx, Segmented } from "../primitives";
+import { goneText, NOTE_TEXT } from "../../lib/design/outside";
 import { Assets, COMPONENT_MIME, insertAsset } from "./Assets";
 import { AgentCursors, wirePresence } from "./AgentCursors";
 import { CommentsLayer } from "./CommentsLayer";
@@ -126,6 +127,11 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
   }, [active]);
 
   useEffect(() => wirePresence(), []);
+  // The open file is watched while this panel shows it: an outside edit reloads it live.
+  const watchRel = entry?.rel;
+  useEffect(() => (active && watchRel && cwd ? watchDesignFile(cwd, watchRel) : undefined), [active, watchRel, cwd]);
+  const outsideNote = useDesign((s) => (entry ? !!s.outside[entry.path] : false));
+  const fileGone = useDesign((s) => (entry ? !!s.gone[entry.path] : false));
   const doc = entry?.doc ?? null;
   const page = doc ? pageOf(doc, ui.page) : "";
   const selection = useMemo(() => (doc ? ui.selection.filter((i) => doc.nodes[i]) : []), [doc, ui.selection]);
@@ -317,7 +323,19 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
           onDrop={onDrop}
         >
           {entry && doc ? (
-            <DesignCanvas panelKey={panelKey} cwd={cwd} actions={actions} entry={entry} ui={ui} input={input} onAddFrame={addFrame} />
+            <>
+              <DesignCanvas panelKey={panelKey} cwd={cwd} actions={actions} entry={entry} ui={ui} input={input} onAddFrame={addFrame} />
+              {outsideNote && !fileGone && (
+                <div className="pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 rounded-full border border-hairline bg-panel px-3 py-1 text-small text-dim shadow-sm" role="status" data-design-outside>
+                  {NOTE_TEXT}
+                </div>
+              )}
+              {fileGone && (
+                <div className="absolute inset-x-3 top-3 mx-auto max-w-md rounded-lg border border-hairline bg-panel px-3 py-2 text-small text-dim shadow-sm" role="status" data-design-gone>
+                  {goneText(entry.rel)}
+                </div>
+              )}
+            </>
           ) : openErr ? (
             <Message
               title="This design file didn't open"

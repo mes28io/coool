@@ -402,3 +402,45 @@ fn exports_never_replace_the_persons_own_files_unasked() {
     assert!(export_to(&root, rel, &doc, "f", "svg", None, None, false).is_ok());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn the_watch_reloads_outside_edits_ignores_our_own_writes_and_reports_a_gone_file() {
+    let root = tmp("watch");
+    let cwd = root.to_str().unwrap();
+    let d = Designs::default();
+    let rel = "design/main.coool-design.json";
+    d.apply(None, cwd, rel, &[json!({ "op": "create", "type": "rect", "id": "r" })], "Add", &agent(), None, true).unwrap();
+    let v = d.read(None, cwd, rel).unwrap().1;
+    // Our own write: nothing to reload, the history stays.
+    assert!(d.check(None, cwd, rel).unwrap());
+    assert_eq!(d.read(None, cwd, rel).unwrap().1, v);
+    d.apply(None, cwd, rel, &[json!({ "op": "create", "type": "rect", "id": "q" })], "Add", &agent(), None, false).unwrap();
+    let v = d.read(None, cwd, rel).unwrap().1;
+    // Same bytes written from outside (a touch, a checkout of the same content): no reload.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let same = std::fs::read(root.join(rel)).unwrap();
+    std::fs::write(root.join(rel), &same).unwrap();
+    assert!(d.check(None, cwd, rel).unwrap());
+    assert_eq!(d.read(None, cwd, rel).unwrap().1, v, "same content, same version");
+    // A different content: reloaded by the watch alone (no other call), history cut.
+    let mut doc = d.read(None, cwd, rel).unwrap().0;
+    doc.nodes.get_mut("r").unwrap().w = 411.0;
+    std::fs::write(root.join(rel), doc.to_text() + "\n").unwrap();
+    assert!(d.check(None, cwd, rel).unwrap());
+    let (now, v2) = d.read(None, cwd, rel).unwrap();
+    assert_eq!(now.nodes["r"].w, 411.0);
+    assert!(v2 > v);
+    assert!(d.undo(None, cwd, rel, false).unwrap().is_none());
+    // A file that doesn't parse: an error, the open document kept.
+    std::fs::write(root.join(rel), "{ nope").unwrap();
+    assert!(d.check(None, cwd, rel).is_err());
+    // Deleted: reported as gone, no crash; back again: read again.
+    std::fs::remove_file(root.join(rel)).unwrap();
+    assert!(!d.check(None, cwd, rel).unwrap());
+    assert!(!d.check(None, cwd, rel).unwrap());
+    doc.nodes.get_mut("r").unwrap().w = 55.0;
+    std::fs::write(root.join(rel), doc.to_text() + "\n").unwrap();
+    assert!(d.check(None, cwd, rel).unwrap());
+    assert_eq!(d.read(None, cwd, rel).unwrap().0.nodes["r"].w, 55.0);
+    let _ = std::fs::remove_dir_all(&root);
+}

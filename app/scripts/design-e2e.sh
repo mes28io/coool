@@ -50,12 +50,25 @@ env -i HOME="$H" USER="${USER:-demo}" LOGNAME="${LOGNAME:-demo}" TMPDIR="${TMPDI
   COOOL_SELFTEST_BACKGROUND="${DESIGN_BACKGROUND:-0}" \
   "$ROOT/app/$NAME" >> "$ROOT/logs/app.out" 2>&1 &
 APP=$!
+# The self-test's "outside edit" step asks for a shell rewrite of the open file (as an agent's plain file tool would).
+(
+  n=0
+  while [ $n -lt 1200 ] && ! grep -q 'OUTSIDE-READY' "$LOG" 2>/dev/null; do sleep 0.1; n=$((n + 1)); done
+  grep -q 'OUTSIDE-READY' "$LOG" 2>/dev/null && python3 - "$W/design/main.coool-design.json" <<'PY'
+import re, sys
+p = sys.argv[1]
+t = open(p).read()
+open(p, "w").write(re.sub(r"#F6F7F9", "#AB12CD", t, flags=re.I))
+PY
+) &
+WATCH=$!
 i=0
 while [ $i -lt 600 ] && ! grep -q ' END$' "$LOG" 2>/dev/null; do
   if ! kill -0 $APP 2>/dev/null; then echo "the app exited early (see $ROOT/logs/app.out)"; break; fi
   sleep 1
   i=$((i + 1))
 done
+kill $WATCH 2>/dev/null || true
 kill $APP 2>/dev/null || true
 wait $APP 2>/dev/null || true
 grep -E 'PASS|FAIL|WARN|SUMMARY|PERF' "$LOG" || cat "$LOG"

@@ -5,7 +5,7 @@ import type { Backend } from "./backend";
 
 type DesignApi = Pick<
   Backend,
-  | "designList" | "designOpen" | "designApply" | "designUndo" | "designRedo" | "designMeasure" | "designSync" | "designUnsync" | "designAsset"
+  | "designList" | "designOpen" | "designApply" | "designUndo" | "designRedo" | "designMeasure" | "designCheck" | "designSync" | "designUnsync" | "designAsset"
   | "designImportImage" | "designExport" | "designRenderDone" | "designReveal" | "onDesignChanged" | "onDesignNote" | "onDesignRender" | "onDesignOpenAsk" | "designFonts" | "onDesignPresence"
 >;
 
@@ -21,6 +21,7 @@ export function mockDesign(): DesignApi {
     designUndo: async () => null,
     designRedo: async () => null,
     designMeasure: async () => {},
+    designCheck: async () => true,
     designSync: async () => {},
     designUnsync: async () => {},
     designAsset: no,

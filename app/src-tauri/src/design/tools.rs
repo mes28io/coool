@@ -19,7 +19,9 @@ atomically as one undo step the person sees live, your cursor showing where you 
 and grid styles and variables (light/dark modes) over repeated values; components with variants and properties for \
 repeated parts. Point at something without changing it with design_point. Check your work with design_render (a PNG). \
 design_export writes PNG, JPG, PDF, SVG, React+CSS or SwiftUI; design_import_html turns a page into editable frames; \
-design_fonts lists the system's fonts.";
+design_fonts lists the system's fonts. Prefer design_apply over editing the JSON file directly: apply is live, \
+attributed and undoable; a direct file edit still reaches the open canvas, but as an unattributed reload that cuts the \
+person's undo history.";
 
 fn author(d: &Devices, chat: usize) -> Author {
     let p = d.mcp.provider(chat);
