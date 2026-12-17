@@ -198,3 +198,134 @@ fn the_first_design_change_in_a_chat_asks_once() {
     assert!(c.lead.contains("the Design panel"), "{}", c.lead);
     assert!(matches!(decide(Mode::Free, &Default::default(), &Default::default(), None, &Act::new(Dev::Design, "x")), Verdict::Allow));
 }
+
+#[test]
+fn writes_never_follow_links_and_refuse_outside_changes() {
+    let root = tmp("fsx");
+    let outside = tmp("fsx-outside");
+    let rel = "design/main.coool-design.json";
+    // A file that is a symlink is replaced by the write, never written through.
+    std::fs::create_dir_all(root.join("design")).unwrap();
+    std::fs::write(outside.join("target"), "keep").unwrap();
+    std::os::unix::fs::symlink(outside.join("target"), root.join("design/x.svg")).unwrap();
+    write_in(&root, "design/x.svg", b"<svg/>", Expect::Any).unwrap();
+    assert_eq!(std::fs::read_to_string(outside.join("target")).unwrap(), "keep");
+    assert!(!std::fs::symlink_metadata(root.join("design/x.svg")).unwrap().file_type().is_symlink());
+    // A folder swapped for a link is refused, whatever was checked before.
+    std::fs::rename(root.join("design"), root.join("old")).unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("design")).unwrap();
+    assert!(write_in(&root, rel, b"{}", Expect::Any).unwrap_err().contains("symlink"));
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1, "nothing landed outside");
+    std::fs::remove_file(root.join("design")).unwrap();
+    std::fs::rename(root.join("old"), root.join("design")).unwrap();
+    // Temporary names are fresh each time, and none are left behind.
+    let a = write_in(&root, rel, b"one", Expect::Is(None)).unwrap();
+    assert!(write_in(&root, rel, b"two", Expect::Is(None)).unwrap_err().contains(CHANGED_OUTSIDE));
+    std::fs::write(root.join(rel), "oNe").unwrap(); // same length, an outside rewrite
+    assert!(write_in(&root, rel, b"two", Expect::Is(Some(a))).unwrap_err().contains(CHANGED_OUTSIDE));
+    assert_eq!(std::fs::read_to_string(root.join(rel)).unwrap(), "oNe", "the outside change is kept");
+    assert!(std::fs::read_dir(root.join("design")).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().contains(".tmp-")));
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&outside);
+}
+
+#[test]
+fn same_length_outside_edits_reload_and_a_racing_save_is_refused() {
+    let root = tmp("outside2");
+    let cwd = root.to_str().unwrap();
+    let rel = "design/main.coool-design.json";
+    let d = Designs::default();
+    d.apply(None, cwd, rel, &[json!({ "op": "create", "type": "rect", "id": "r", "fill": "#111111" })], "Add", &agent(), None, true).unwrap();
+    let text = std::fs::read_to_string(root.join(rel)).unwrap();
+    std::fs::write(root.join(rel), text.replace("#111111", "#222222")).unwrap();
+    assert_eq!(d.read(None, cwd, rel).unwrap().0.nodes["r"].fill.as_deref(), Some("#222222"), "a same-length rewrite is seen");
+    // Touching the file without changing it keeps the history.
+    d.apply(None, cwd, rel, &[json!({ "op": "update", "id": "r", "x": 5 })], "Move", &agent(), None, false).unwrap();
+    let same = std::fs::read(root.join(rel)).unwrap();
+    std::fs::write(root.join(rel), &same).unwrap();
+    assert!(d.undo(None, cwd, rel, false).unwrap().is_some(), "the same bytes: history kept");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn first_edits_racing_share_one_document() {
+    let root = tmp("race");
+    let cwd = root.to_str().unwrap().to_string();
+    let d = Arc::new(Designs::default());
+    let hs: Vec<_> = (0..8)
+        .map(|i| {
+            let (d, cwd) = (d.clone(), cwd.clone());
+            std::thread::spawn(move || d.apply(None, &cwd, "design/main.coool-design.json", &[json!({ "op": "create", "type": "rect", "id": format!("r{i}") })], "Add", &agent(), None, true).unwrap())
+        })
+        .collect();
+    for h in hs {
+        h.join().unwrap();
+    }
+    let on_disk = Doc::parse(&std::fs::read_to_string(root.join("design/main.coool-design.json")).unwrap()).unwrap();
+    assert_eq!(on_disk.nodes.len(), 8, "every first edit landed");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_failed_undo_write_keeps_the_step() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tmp("undofail");
+    let cwd = root.to_str().unwrap();
+    let rel = "design/main.coool-design.json";
+    let d = Designs::default();
+    d.apply(None, cwd, rel, &[json!({ "op": "create", "type": "rect", "id": "r" })], "Add", &agent(), None, true).unwrap();
+    let dir = root.join("design");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let failed = d.undo(None, cwd, rel, false);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(failed.is_err(), "the write failed");
+    assert_eq!(d.undo(None, cwd, rel, false).unwrap().unwrap().1, "Add", "the step is still there");
+    assert!(d.read(None, cwd, rel).unwrap().0.nodes.is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn measuring_and_reading_never_write() {
+    let root = tmp("measure");
+    let cwd = root.to_str().unwrap();
+    let rel = "design/main.coool-design.json";
+    let d = Designs::default();
+    d.apply(None, cwd, rel, &[json!({ "op": "create", "type": "text", "id": "t", "text": "Hello" })], "Add", &agent(), None, true).unwrap();
+    let before = std::fs::read(root.join(rel)).unwrap();
+    d.measure(None, cwd, rel, &BTreeMap::from([("t".to_string(), (61.0, 20.0))])).unwrap();
+    d.read(None, cwd, rel).unwrap();
+    assert_eq!(std::fs::read(root.join(rel)).unwrap(), before, "the file is untouched");
+    assert_eq!(d.read(None, cwd, rel).unwrap().0.nodes["t"].w, 61.0, "the panel's size is used");
+    // The next real step writes it.
+    d.apply(None, cwd, rel, &[json!({ "op": "update", "id": "t", "x": 4 })], "Move", &agent(), None, false).unwrap();
+    assert_eq!(Doc::parse(&std::fs::read_to_string(root.join(rel)).unwrap()).unwrap().nodes["t"].w, 61.0);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn exports_write_both_files_or_neither_and_skip_repository_folders() {
+    let root = tmp("export2");
+    let doc = coool_core::design::apply(&Doc::default(), &[json!({ "op": "create", "type": "frame", "id": "f", "name": "Card", "w": 100, "h": 50 })], None).unwrap().doc;
+    for out in [".GIT/refs/heads", "src/.Git", ".hg", "x/.SVN/y", "node_modules/a", ".jj"] {
+        assert!(export(&root, "design/a.coool-design.json", &doc, "f", "svg", Some(out), None).is_err(), "{out}");
+    }
+    // The CSS name is taken by a folder: the TSX isn't written either.
+    std::fs::create_dir_all(root.join("ui/Card.css")).unwrap();
+    assert!(export(&root, "design/a.coool-design.json", &doc, "f", "react", Some("ui"), None).is_err());
+    assert!(!root.join("ui/Card.tsx").exists(), "neither file");
+    std::fs::remove_dir(root.join("ui/Card.css")).unwrap();
+    assert_eq!(export(&root, "design/a.coool-design.json", &doc, "f", "react", Some("ui"), None).unwrap(), ["ui/Card.tsx", "ui/Card.css"]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn helpers_acting_for_a_lead_get_no_design_tools() {
+    let root = tmp("helper");
+    let devices = Arc::new(Devices::default());
+    devices.mcp.set_cwd(5, root.to_str().unwrap());
+    let _g = crate::device::gate::acting_as(Some(9));
+    let e = crate::device::mcp::call_tool(&devices, 5, "design_read", &json!({})).unwrap_err();
+    assert!(e.contains("helper"), "{e}");
+    drop(_g);
+    let _ = std::fs::remove_dir_all(&root);
+}

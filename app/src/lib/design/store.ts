@@ -96,6 +96,8 @@ export const getUi = (key: string): PanelUi => useDesign.getState().ui[key] ?? D
 // ---------- loading ----------
 
 const loading = new Map<string, Promise<DocEntry>>();
+/** Changes that arrived for a file while it was being opened (by path, at most 200 each): replayed onto the snapshot. */
+const early = new Map<string, DesignChanged[]>();
 
 /** Opens a design file (or with `create`, makes it) and keeps its document. */
 export function loadDoc(cwd: string, rel: string | null, create = false): Promise<DocEntry> {
@@ -110,10 +112,17 @@ export function loadDoc(cwd: string, rel: string | null, create = false): Promis
       const prev = useDesign.getState().docs[o.path];
       const entry: DocEntry = prev && prev.version > o.version ? prev : { path: o.path, rel: o.rel, cwd, doc: o.doc, version: o.version, canUndo: o.canUndo, canRedo: o.canRedo };
       useDesign.setState((s) => ({ docs: { ...s.docs, [o.path]: entry }, byRel: { ...s.byRel, [keyOf(cwd, o.rel)]: o.path, ...(rel ? { [keyOf(cwd, rel)]: o.path } : {}) } }));
+      // What changed while the snapshot was on its way: the newer changes, in order.
+      const missed = (early.get(o.path) ?? []).filter((e) => e.version > entry.version).sort((a, b) => a.version - b.version);
+      early.delete(o.path);
+      for (const e of missed) onChanged(e);
       measureSoon(o.path);
-      return entry;
+      return useDesign.getState().docs[o.path] ?? entry;
     })
-    .finally(() => loading.delete(k));
+    .finally(() => {
+      loading.delete(k);
+      if (!loading.size) early.clear();
+    });
   loading.set(k, p);
   return p;
 }
@@ -126,7 +135,17 @@ export const tintOf = (provider: string | null | undefined, name: string) => tou
 function onChanged(e: DesignChanged) {
   const s = useDesign.getState();
   const cur = s.docs[e.path];
-  if (!cur) return;
+  if (!cur) {
+    // Not open here yet, but maybe being opened: keep it for the snapshot.
+    if (loading.size) {
+      const q = early.get(e.path) ?? [];
+      q.push(e);
+      if (q.length > 200) q.shift();
+      early.set(e.path, q);
+    }
+    return;
+  }
+  if (e.version <= cur.version && !e.doc) return; // already in the snapshot
   const doc = e.doc ?? applyChange(cur.doc, e.change);
   const entry: DocEntry = { ...cur, doc, version: e.version, canUndo: e.canUndo, canRedo: e.canRedo };
   const gone = new Set(Object.entries(e.change.nodes ?? {}).filter(([, n]) => n === null).map(([id]) => id));

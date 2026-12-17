@@ -576,19 +576,26 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
           else if (!d.shift && p.ui.selection.length > 1 && p.ui.selection.includes(d.target)) setSel([d.target]);
           return clear();
         }
+        // An agent may have deleted some of them (or the drop target) during the drag: move what is still there.
+        const ids = d.ids.filter((id) => !!p.doc.nodes[id]);
+        if (!ids.length) return clear();
+        const there = (id: string | null) => id === null || !!p.doc.nodes[id] || p.doc.pages.some((pg) => pg.id === id);
         const ops: Op[] = [];
-        const names = namesOf(p.doc, d.ids);
+        const names = namesOf(p.doc, ids);
         let label = stepLabel("Move", names);
         if (d.layout) {
-          ops.push({ op: "reparent", ids: d.ids, parent: d.layout.parent, index: d.layout.index });
-          label = stepLabel(frameParent(d.ids[0]) === d.layout.parent ? "Reorder" : "Move", names);
+          if (!there(d.layout.parent)) return clear();
+          ops.push({ op: "reparent", ids, parent: d.layout.parent, index: d.layout.index });
+          label = stepLabel(frameParent(ids[0]) === d.layout.parent ? "Reorder" : "Move", names);
         } else {
           const dx = Math.round(d.dx * 100) / 100;
           const dy = Math.round(d.dy * 100) / 100;
-          for (const id of d.ids) {
-            if (frameParent(id) !== d.drop && !p.doc.nodes[id].master) ops.push({ op: "reparent", id, parent: d.drop });
+          if (there(d.drop)) {
+            for (const id of ids) {
+              if (frameParent(id) !== d.drop && !p.doc.nodes[id]?.master) ops.push({ op: "reparent", id, parent: d.drop });
+            }
           }
-          if (dx || dy) ops.push({ op: "move", ids: d.ids, dx, dy });
+          if (dx || dy) ops.push({ op: "move", ids, dx, dy });
         }
         return ops.length ? sent(ops, label) : clear();
       }

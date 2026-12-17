@@ -77,6 +77,10 @@ fn same_dir(a: &str, b: &str) -> bool {
 
 /// One `design_*` call for `chat`.
 pub fn call(d: &Arc<Devices>, chat: usize, name: &str, a: &Value) -> Result<Vec<Value>, String> {
+    // A computer-use helper's token stands for its lead's devices: the lead's designs and grant are not the helper's.
+    if crate::device::gate::acting().is_some_and(|c| c != chat) {
+        return Err("The design tools work only in the chat whose project it is; a computer-use helper can't read or change the lead's designs. Tell the lead what to change.".into());
+    }
     let cwd = d.mcp.cwd(chat).ok_or("The design tools work on this chat's project folder, and coool doesn't know it for this chat.")?;
     let c = Ctx { d, chat, cwd };
     match name {

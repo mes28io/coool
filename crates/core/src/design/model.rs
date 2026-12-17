@@ -384,6 +384,7 @@ impl Doc {
             }
         }
         for (id, n) in &self.nodes {
+            numbers_ok(n).map_err(|e| format!("node {id}: {e}"))?;
             if let Some(p) = self.nodes.get(&n.parent) {
                 if !p.children.contains(id) {
                     return Err(format!("node {id}'s parent {} doesn't list it", n.parent));
@@ -541,6 +542,48 @@ pub fn valid_paint(p: &str) -> bool {
     }
     let Some(h) = p.strip_prefix('#') else { return false };
     matches!(h.len(), 3 | 6 | 8) && h.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Largest coordinate or size a node may have; larger (or not finite) would not survive the file (JSON has no
+/// infinity) and nobody draws that far.
+pub const MAX_COORD: f64 = 1e7;
+/// Largest gap, padding, radius, stroke or shadow size.
+pub const MAX_SPACING: f64 = 1e5;
+
+/// Every number of `n` finite and in range, so the file always reads back.
+pub fn numbers_ok(n: &Node) -> Result<(), String> {
+    let big = |what: &str, v: f64, max: f64| if v.is_finite() && v.abs() <= max { Ok(()) } else { Err(format!("{what} {v} is out of range (at most {max})")) };
+    for (what, v) in [("x", n.x), ("y", n.y), ("w", n.w), ("h", n.h)] {
+        big(what, v, MAX_COORD)?;
+    }
+    big("opacity", n.opacity, 1.0)?;
+    if let Some(l) = &n.layout {
+        big("layout.gap", l.gap, MAX_SPACING)?;
+        for p in l.padding {
+            big("layout.padding", p, MAX_SPACING)?;
+        }
+    }
+    if let Some(s) = &n.stroke {
+        big("stroke.width", s.width, MAX_SPACING)?;
+    }
+    if let Some(r) = &n.radius {
+        for c in r.corners() {
+            big("radius", c, MAX_SPACING)?;
+        }
+    }
+    if let Some(s) = &n.shadow {
+        for (what, v) in [("shadow.x", s.x), ("shadow.y", s.y), ("shadow.blur", s.blur)] {
+            big(what, v, MAX_SPACING)?;
+        }
+    }
+    if let Some(f) = &n.font {
+        for (what, v) in [("font.size", f.size), ("font.lineHeight", f.line_height), ("font.letterSpacing", f.letter_spacing)] {
+            if let Some(v) = v {
+                big(what, v, MAX_SPACING)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Ids people and agents choose: letters, digits, `-` and `_` (instance children add `.`).

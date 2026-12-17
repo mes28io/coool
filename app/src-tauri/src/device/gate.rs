@@ -152,6 +152,11 @@ pub fn acting_as(caller: Option<usize>) -> ActingGuard {
     ActingGuard(before)
 }
 
+/// The computer-use helper this thread's call serves for another chat, if any ([`acting_as`]).
+pub fn acting() -> Option<usize> {
+    ACTING.with(|a| a.get())
+}
+
 pub struct ActingGuard(Option<usize>);
 
 impl Drop for ActingGuard {

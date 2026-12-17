@@ -193,7 +193,10 @@ fn auto_layout(doc: &mut Doc, id: &str) -> Vec<String> {
     let n = doc.nodes.get(id).unwrap();
     let l = n.layout.clone().unwrap();
     let row = l.dir == Dir::Row;
-    let [pt, pr, pb, pl] = l.padding;
+    // Out-of-range spacing never reaches the math (check refuses it; this keeps a pass finite regardless).
+    let sp = |v: f64| if v.is_finite() { v.clamp(-super::model::MAX_SPACING, super::model::MAX_SPACING) } else { 0.0 };
+    let [pt, pr, pb, pl] = l.padding.map(sp);
+    let l = super::model::Layout { gap: sp(l.gap), ..l };
     let (main_pad, cross_pad) = if row { (pl + pr, pt + pb) } else { (pt + pb, pl + pr) };
     // Hugging gives way where the node's own parent stretches or fills it.
     let (fw, fh) = filled_axes(doc, id);

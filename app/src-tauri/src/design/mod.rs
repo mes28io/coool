@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::device::Devices;
@@ -57,8 +57,9 @@ struct Entry {
 struct DocState {
     doc: Doc,
     version: u64,
-    /// (length, modified) of what coool last wrote or read.
-    disk: Option<(u64, SystemTime)>,
+    /// The file as coool last wrote or read it: its stamp and its content's hash.
+    disk: Option<Stamp>,
+    hash: Option<[u8; 32]>,
     undo: Vec<Entry>,
     redo: Vec<Entry>,
     /// (node, property) → who wrote it last, and when.
@@ -178,21 +179,211 @@ pub fn inside(root: &Path, rel: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn stamp(path: &Path) -> Option<(u64, SystemTime)> {
-    let m = std::fs::metadata(path).ok()?;
-    Some((m.len(), m.modified().ok()?))
+// ---- files: opened through the project folder, never following a symlink ----
+
+/// What a file on disk looked like: any write changes it (`ctime` and the inode can't be set back by a program, so a
+/// same-length rewrite in the same second still shows).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    len: u64,
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+    ino: u64,
 }
 
-/// Writes through a temporary file in the same folder and a rename.
-pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let dir = path.parent().ok_or("no folder")?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("can't make {}: {e}", dir.display()))?;
-    let tmp = dir.join(format!(".{}.tmp-{}", path.file_name().and_then(|n| n.to_str()).unwrap_or("design"), std::process::id()));
-    std::fs::write(&tmp, bytes).map_err(|e| format!("can't write {}: {e}", path.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("can't write {}: {e}", path.display())
+impl Stamp {
+    fn of(m: &std::fs::Metadata) -> Stamp {
+        use std::os::unix::fs::MetadataExt;
+        Stamp { len: m.len(), mtime: (m.mtime(), m.mtime_nsec()), ctime: (m.ctime(), m.ctime_nsec()), ino: m.ino() }
+    }
+}
+
+fn cstr(s: &str) -> Result<std::ffi::CString, String> {
+    std::ffi::CString::new(s).map_err(|_| format!("{s:?}: not a file name"))
+}
+
+fn os_err(what: &str) -> String {
+    let e = std::io::Error::last_os_error();
+    match e.raw_os_error() {
+        Some(libc::ELOOP) | Some(libc::ENOTDIR) => format!("{what} is a symlink or not a folder; coool doesn't follow it"),
+        _ => format!("{what}: {e}"),
+    }
+}
+
+/// A folder of the project (`rel`, "" for the project itself) opened component by component without following a
+/// symlink, so nothing swapped in later can send a write elsewhere. `create`: make missing folders.
+fn open_dir(root: &Path, rel: &str, create: bool) -> Result<std::os::fd::OwnedFd, String> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    let r = std::ffi::CString::new(root.as_os_str().as_bytes()).map_err(|_| "bad project path".to_string())?;
+    // SAFETY: plain open(2)/openat(2)/mkdirat(2) calls on valid C strings; each fd is owned right away.
+    let mut fd = unsafe {
+        let f = libc::open(r.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC);
+        if f < 0 {
+            return Err(os_err("the project folder"));
+        }
+        OwnedFd::from_raw_fd(f)
+    };
+    let mut so_far = String::new();
+    for part in rel.split('/').filter(|p| !p.is_empty()) {
+        if part == "." || part == ".." {
+            return Err(format!("{rel}: a folder inside the project"));
+        }
+        if !so_far.is_empty() {
+            so_far.push('/');
+        }
+        so_far.push_str(part);
+        let c = cstr(part)?;
+        use std::os::fd::AsRawFd;
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let mut f = unsafe { libc::openat(fd.as_raw_fd(), c.as_ptr(), flags) };
+        if f < 0 && create && std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT) {
+            if unsafe { libc::mkdirat(fd.as_raw_fd(), c.as_ptr(), 0o755) } < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EEXIST) {
+                return Err(os_err(&format!("can't make {so_far}")));
+            }
+            f = unsafe { libc::openat(fd.as_raw_fd(), c.as_ptr(), flags) };
+        }
+        if f < 0 {
+            return Err(os_err(&so_far));
+        }
+        fd = unsafe { OwnedFd::from_raw_fd(f) };
+    }
+    Ok(fd)
+}
+
+fn split_rel(rel: &str) -> (&str, &str) {
+    rel.rsplit_once('/').unwrap_or(("", rel))
+}
+
+/// Opens the file `name` in `dir` for reading, never through a symlink (and never blocking on a pipe).
+fn open_in(dir: &std::os::fd::OwnedFd, name: &str) -> Result<Option<std::fs::File>, String> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let c = cstr(name)?;
+    let f = unsafe { libc::openat(dir.as_raw_fd(), c.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC) };
+    if f < 0 {
+        return match std::io::Error::last_os_error().raw_os_error() {
+            Some(libc::ENOENT) => Ok(None),
+            _ => Err(os_err(name)),
+        };
+    }
+    let file = unsafe { std::fs::File::from_raw_fd(f) };
+    let m = file.metadata().map_err(|e| e.to_string())?;
+    if !m.is_file() {
+        return Err(format!("{name} isn't a file"));
+    }
+    Ok(Some(file))
+}
+
+/// The stamp of project file `rel`, None when it isn't there.
+pub fn stamp_in(root: &Path, rel: &str) -> Result<Option<Stamp>, String> {
+    let (d, name) = split_rel(rel);
+    let dir = match open_dir(root, d, false) {
+        Ok(x) => x,
+        Err(_) if !root.join(d).exists() => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    Ok(match open_in(&dir, name)? {
+        Some(f) => Some(Stamp::of(&f.metadata().map_err(|e| e.to_string())?)),
+        None => None,
     })
+}
+
+/// Project file `rel`'s bytes (at most `max`) and stamp; None when it isn't there.
+pub fn read_in(root: &Path, rel: &str, max: u64) -> Result<Option<(Vec<u8>, Stamp)>, String> {
+    use std::io::Read;
+    let (d, name) = split_rel(rel);
+    let dir = match open_dir(root, d, false) {
+        Ok(x) => x,
+        Err(_) if !root.join(d).exists() => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let Some(mut f) = open_in(&dir, name)? else { return Ok(None) };
+    let st = Stamp::of(&f.metadata().map_err(|e| e.to_string())?);
+    if st.len > max {
+        return Err(format!("{rel} is {} MB; coool opens files up to {} MB", st.len / 1_048_576, max / 1_048_576));
+    }
+    let mut b = Vec::with_capacity(st.len as usize);
+    f.read_to_end(&mut b).map_err(|e| format!("can't read {rel}: {e}"))?;
+    Ok(Some((b, st)))
+}
+
+/// What a write expects to replace.
+#[derive(Clone, Copy, Debug)]
+pub enum Expect {
+    /// Whatever is there.
+    Any,
+    /// Exactly this (or nothing, with None): anything else is an outside change and nothing is written.
+    Is(Option<Stamp>),
+}
+
+/// The write found the file changed by someone else just before it would have replaced it.
+pub const CHANGED_OUTSIDE: &str = "changed on disk outside coool just now";
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Writes project file `rel` through a new temporary file in the same folder (created exclusively, never through a
+/// symlink, its name unguessable) and a rename inside that one opened folder. Answers the new file's stamp.
+pub fn write_in(root: &Path, rel: &str, bytes: &[u8], expect: Expect) -> Result<Stamp, String> {
+    use std::io::Write;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let (d, name) = split_rel(rel);
+    if name.is_empty() || name.starts_with(".tmp-") {
+        return Err(format!("{rel}: not a file name"));
+    }
+    let dir = open_dir(root, d, true)?;
+    let dfd = dir.as_raw_fd();
+    let mut tmp = String::new();
+    let mut file = None;
+    for _ in 0..8 {
+        let salt = format!("{:?}{}{}{:?}", Instant::now(), std::process::id(), TMP_SEQ.fetch_add(1, Ordering::Relaxed), std::thread::current().id());
+        let h = sha2::Digest::finalize(sha2::Digest::chain_update(<sha2::Sha256 as sha2::Digest>::new(), salt.as_bytes()));
+        tmp = format!(".{name}.tmp-{}", h.iter().take(8).map(|b| format!("{b:02x}")).collect::<String>());
+        let c = cstr(&tmp)?;
+        let f = unsafe { libc::openat(dfd, c.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o644 as libc::c_uint) };
+        if f >= 0 {
+            file = Some(unsafe { std::fs::File::from_raw_fd(f) });
+            break;
+        }
+        if std::io::Error::last_os_error().raw_os_error() != Some(libc::EEXIST) {
+            return Err(os_err(&format!("can't write {rel}")));
+        }
+    }
+    let mut file = file.ok_or_else(|| format!("can't write {rel}: no free temporary name"))?;
+    let ctmp = cstr(&tmp)?;
+    let cname = cstr(name)?;
+    let drop_tmp = || unsafe {
+        libc::unlinkat(dfd, ctmp.as_ptr(), 0);
+    };
+    if let Err(e) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+        drop_tmp();
+        return Err(format!("can't write {rel}: {e}"));
+    }
+    drop(file);
+    if let Expect::Is(want) = expect {
+        let now = match open_in(&dir, name) {
+            Ok(f) => f.map(|f| f.metadata().map(|m| Stamp::of(&m))).transpose().map_err(|e| e.to_string()),
+            Err(e) => Err(e),
+        };
+        if now.as_ref().ok() != Some(&want) {
+            drop_tmp();
+            return Err(match now {
+                Err(e) => e,
+                Ok(_) => format!("{rel} {CHANGED_OUTSIDE}; nothing was written (coool reads it again on the next call)"),
+            });
+        }
+    }
+    if unsafe { libc::renameat(dfd, ctmp.as_ptr(), dfd, cname.as_ptr()) } < 0 {
+        let e = os_err(&format!("can't write {rel}"));
+        drop_tmp();
+        return Err(e);
+    }
+    let f = open_in(&dir, name)?.ok_or_else(|| format!("{rel} vanished right after it was written"))?;
+    Ok(Stamp::of(&f.metadata().map_err(|e| e.to_string())?))
+}
+
+fn hash(b: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    sha2::Sha256::digest(b).into()
 }
 
 /// The project's design files, newest first: (rel, name, modified ms).
@@ -215,13 +406,12 @@ pub fn list(root: &Path) -> Vec<(String, String, u64)> {
     out
 }
 
-fn read_doc(path: &Path) -> Result<Doc, String> {
-    let m = std::fs::metadata(path).map_err(|e| format!("can't read {}: {e}", path.display()))?;
-    if m.len() > MAX_FILE {
-        return Err(format!("{} is {} MB; coool opens design files up to {} MB", path.display(), m.len() / 1_048_576, MAX_FILE / 1_048_576));
-    }
-    let text = std::fs::read_to_string(path).map_err(|e| format!("can't read {}: {e}", path.display()))?;
-    Doc::parse(&text).map_err(|e| format!("{}: {e}", path.file_name().and_then(|n| n.to_str()).unwrap_or("design file")))
+/// Project file `rel` as a document, with its stamp and content hash; None when it isn't there.
+fn read_doc(root: &Path, rel: &str) -> Result<Option<(Doc, Stamp, [u8; 32])>, String> {
+    let Some((b, st)) = read_in(root, rel, MAX_FILE)? else { return Ok(None) };
+    let text = String::from_utf8(b).map_err(|_| format!("{rel}: not a design file (not text)"))?;
+    let doc = Doc::parse(&text).map_err(|e| format!("{}: {e}", rel.rsplit('/').next().unwrap_or(rel)))?;
+    Ok(Some((doc, st, hash(text.as_bytes()))))
 }
 
 impl Designs {
@@ -232,47 +422,88 @@ impl Designs {
     }
 
     /// The open document for `rel` in project `root` (read from disk, or made when `create`), refreshed when the file
-    /// changed on disk since coool last wrote or read it.
+    /// changed on disk since coool last wrote or read it. One state per file, however many calls race to open it.
     fn state(&self, app: Option<&AppHandle>, root: &Path, rel: &str, create: bool) -> Result<Arc<Mutex<DocState>>, String> {
         let path = inside(root, rel)?;
-        let existing = self.docs.lock().unwrap().get(&path).cloned();
-        if let Some(s) = existing {
-            let mut st = s.lock().unwrap();
-            let now = stamp(&path);
-            if now.is_some() && now != st.disk {
-                // Changed outside coool (an agent's file tools, git): read it again; the history no longer applies.
-                let doc = read_doc(&path)?;
-                st.doc = doc;
-                st.disk = now;
-                st.version += 1;
-                st.undo.clear();
-                st.redo.clear();
-                Self::emit(app, "design-changed", json!({ "path": path, "version": st.version, "change": { "nodes": {} }, "doc": st.doc, "kind": "reload", "canUndo": false, "canRedo": false }));
-            } else if now.is_none() {
+        let s = {
+            let mut docs = self.docs.lock().unwrap();
+            match docs.get(&path) {
+                Some(s) => s.clone(),
+                None => {
+                    // First use, under the map's lock: two first calls can't make two states (one would lose its step).
+                    let (doc, disk, h) = match read_doc(root, rel)? {
+                        Some((d, st, h)) => (d, Some(st), Some(h)),
+                        None if create => {
+                            let d = Doc::default();
+                            let text = d.to_text();
+                            let st = write_in(root, rel, text.as_bytes(), Expect::Is(None))?;
+                            (d, Some(st), Some(hash(text.as_bytes())))
+                        }
+                        None => {
+                            return Err(format!("no design file {rel} in this project{}", {
+                                let l = list(root);
+                                if l.is_empty() { String::new() } else { format!(" (it has: {})", l.iter().map(|f| f.0.as_str()).collect::<Vec<_>>().join(", ")) }
+                            }));
+                        }
+                    };
+                    let st = Arc::new(Mutex::new(DocState { doc, version: 1, disk, hash: h, undo: vec![], redo: vec![], writers: HashMap::new() }));
+                    docs.insert(path, st.clone());
+                    return Ok(st);
+                }
+            }
+        };
+        let mut st = s.lock().unwrap();
+        let now = stamp_in(root, rel)?;
+        match now {
+            Some(n) if Some(n) != st.disk => {
+                // Something touched the file outside coool (an agent's file tools, git). The same bytes: nothing to do;
+                // else read it again, and the history no longer applies.
+                let (doc, stamp, h) = read_doc(root, rel)?.ok_or_else(|| format!("{rel} is gone from the project"))?;
+                if Some(h) == st.hash {
+                    st.disk = Some(stamp);
+                } else {
+                    st.doc = doc;
+                    st.disk = Some(stamp);
+                    st.hash = Some(h);
+                    st.version += 1;
+                    st.undo.clear();
+                    st.redo.clear();
+                    Self::emit(app, "design-changed", json!({ "path": path, "version": st.version, "change": { "nodes": {} }, "doc": st.doc, "kind": "reload", "canUndo": false, "canRedo": false }));
+                }
+            }
+            None => {
                 if !create {
                     return Err(format!("{rel} is gone from the project"));
                 }
-                write_atomic(&path, st.doc.to_text().as_bytes())?;
-                st.disk = stamp(&path);
+                let text = st.doc.to_text();
+                st.disk = Some(write_in(root, rel, text.as_bytes(), Expect::Is(None))?);
+                st.hash = Some(hash(text.as_bytes()));
             }
-            drop(st);
-            return Ok(s);
+            _ => {}
         }
-        let doc = if path.exists() {
-            read_doc(&path)?
-        } else if create {
-            let d = Doc::default();
-            write_atomic(&path, d.to_text().as_bytes())?;
-            d
-        } else {
-            return Err(format!("no design file {rel} in this project{}", {
-                let l = list(root);
-                if l.is_empty() { String::new() } else { format!(" (it has: {})", l.iter().map(|f| f.0.as_str()).collect::<Vec<_>>().join(", ")) }
-            }));
-        };
-        let st = Arc::new(Mutex::new(DocState { doc, version: 1, disk: stamp(&path), undo: vec![], redo: vec![], writers: HashMap::new() }));
-        self.docs.lock().unwrap().insert(path, st.clone());
-        Ok(st)
+        drop(st);
+        Ok(s)
+    }
+
+    /// Writes `doc` as `rel` over exactly what coool last saw there (an outside change in between is refused, and read
+    /// on the next call).
+    fn save(st: &mut DocState, root: &Path, rel: &str, doc: &Doc) -> Result<(), String> {
+        let text = doc.to_text();
+        match write_in(root, rel, text.as_bytes(), Expect::Is(st.disk)) {
+            Ok(stamp) => {
+                st.disk = Some(stamp);
+                st.hash = Some(hash(text.as_bytes()));
+                Ok(())
+            }
+            Err(e) => {
+                if e.contains(CHANGED_OUTSIDE) {
+                    // Make the next call read it.
+                    st.disk = None;
+                    st.hash = None;
+                }
+                Err(e)
+            }
+        }
     }
 
     /// The opened document: (real path, rel, doc, version, can undo, can redo).
@@ -331,8 +562,7 @@ impl Designs {
             st.writers.insert(key, (author.clone(), now));
         }
         st.writers.retain(|_, (_, at)| now.duration_since(*at) < CONFLICT);
-        write_atomic(&path, applied.doc.to_text().as_bytes())?;
-        st.disk = stamp(&path);
+        Self::save(&mut st, &root, rel, &applied.doc)?;
         st.doc = applied.doc.clone();
         st.version += 1;
         let mut touched = applied.created.clone();
@@ -365,9 +595,11 @@ impl Designs {
         let root = project_root(cwd)?;
         let s = self.state(app, &root, rel, false)?;
         let mut st = s.lock().unwrap();
-        let e = if redo { st.redo.pop() } else { st.undo.pop() };
-        let Some(e) = e else { return Ok(None) };
-        let change = if redo { &e.after } else { &e.before };
+        // Taken off its list only once the file has it: a failed write keeps the step.
+        let Some(e) = (if redo { st.redo.last() } else { st.undo.last() }) else { return Ok(None) };
+        let change = (if redo { &e.after } else { &e.before }).clone();
+        let label = e.label.clone();
+        let touched = e.touched.clone();
         let mut doc = st.doc.clone();
         change.apply(&mut doc);
         if let Err(err) = doc.check() {
@@ -377,13 +609,17 @@ impl Designs {
             return Err(format!("couldn't {} that step ({err}); the history was cleared", if redo { "redo" } else { "undo" }));
         }
         let path = root.join(rel);
-        write_atomic(&path, doc.to_text().as_bytes())?;
-        st.disk = stamp(&path);
+        Self::save(&mut st, &root, rel, &doc)?;
         st.doc = doc;
         st.version += 1;
-        let label = e.label.clone();
-        let payload = json!({ "path": path, "version": st.version, "change": change, "label": label, "kind": if redo { "redo" } else { "undo" }, "touched": e.touched });
-        if redo { st.undo.push(e) } else { st.redo.push(e) }
+        let payload = json!({ "path": path, "version": st.version, "change": change, "label": label, "kind": if redo { "redo" } else { "undo" }, "touched": touched });
+        if redo {
+            let e = st.redo.pop().unwrap();
+            st.undo.push(e);
+        } else {
+            let e = st.undo.pop().unwrap();
+            st.redo.push(e);
+        }
         let mut p = payload;
         p["canUndo"] = json!(!st.undo.is_empty());
         p["canRedo"] = json!(!st.redo.is_empty());
@@ -397,9 +633,9 @@ impl Designs {
         let s = self.state(app, &root, rel, false)?;
         let mut st = s.lock().unwrap();
         let Some(m) = ops::measure(&st.doc, sizes) else { return Ok(()) };
+        // In memory only: drawing or reading a design never writes its file. The sizes reach the file with the
+        // next step (anyone's), which writes the whole document.
         let path = root.join(rel);
-        write_atomic(&path, m.doc.to_text().as_bytes())?;
-        st.disk = stamp(&path);
         st.doc = m.doc;
         st.version += 1;
         Self::emit(app, "design-changed", json!({ "path": path, "version": st.version, "change": m.after, "kind": "measure", "canUndo": !st.undo.is_empty(), "canRedo": !st.redo.is_empty() }));
@@ -469,16 +705,8 @@ pub fn export(root: &Path, rel: &str, doc: &Doc, node: &str, format: &str, out: 
     if !doc.nodes.contains_key(node) {
         return Err(format!("no node [{node}] in {rel}"));
     }
-    let folder = out.unwrap_or("design/exports").trim().trim_end_matches('/').to_string();
-    if folder.is_empty() || folder.starts_with('/') || folder.starts_with('~') || folder.split('/').any(|c| c == ".." || c == ".git") {
-        return Err(format!("out {folder:?}: a folder inside the project, like design/exports or src/components"));
-    }
-    let dir = inside(root, &folder)?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("can't make {folder}: {e}"))?;
-    let real = std::fs::canonicalize(&dir).map_err(|e| e.to_string())?;
-    if !real.starts_with(root) {
-        return Err(format!("{folder} leads out of the project"));
-    }
+    let folder = out.unwrap_or("design/exports").trim().trim_start_matches("./").trim_end_matches('/').to_string();
+    export_folder_ok(&folder)?;
     let stem = file_stem(doc, node);
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     match format {
@@ -507,16 +735,38 @@ pub fn export(root: &Path, rel: &str, doc: &Doc, node: &str, format: &str, out: 
         }
         f => return Err(format!("format is png, svg, react or swiftui, not {f:?}")),
     }
+    // Every file checked before any is written (a React export is two files: both or neither).
+    let dir = open_dir(root, &folder, true)?;
+    for (name, _) in &files {
+        if let Err(e) = open_in(&dir, name) {
+            return Err(format!("{folder}/{name}: {e}"));
+        }
+    }
+    drop(dir);
     let mut written = Vec::new();
     for (name, bytes) in files {
-        let p = dir.join(&name);
-        if std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(format!("{folder}/{name} is a symlink; coool doesn't write through it"));
-        }
-        write_atomic(&p, &bytes)?;
-        written.push(format!("{folder}/{name}"));
+        let rel = format!("{folder}/{name}");
+        write_in(root, &rel, &bytes, Expect::Any)?;
+        written.push(rel);
     }
     Ok(written)
+}
+
+/// Repository and tool metadata folders an export never writes into (any letter case: macOS folders ignore it).
+const METADATA: &[&str] = &[".git", ".hg", ".svn", ".jj", ".bzr", "_darcs", ".fossil", ".pijul", ".coool", ".claude", ".codex", ".vscode", ".idea", "node_modules"];
+
+/// `folder` (project-relative) is a plain folder of the project an export may write into.
+pub fn export_folder_ok(folder: &str) -> Result<(), String> {
+    let bad = folder.is_empty()
+        || folder.starts_with('/')
+        || folder.starts_with('~')
+        || folder.contains('\\')
+        || folder.contains('\0')
+        || folder.split('/').any(|c| c.is_empty() || c == "." || c == ".." || METADATA.iter().any(|m| c.eq_ignore_ascii_case(m)));
+    if bad {
+        return Err(format!("out {folder:?}: a folder inside the project, like design/exports or src/components (not repository or tool folders)"));
+    }
+    Ok(())
 }
 
 const IMAGE_EXT: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "svg", "heic"];
@@ -605,9 +855,9 @@ pub fn import_image(root: &Path, from: &Path) -> Result<(String, u32, u32), Stri
         i += 1;
     }
     let rel = format!("design/assets/{name}");
-    let p = inside(root, &rel)?;
-    if !p.exists() {
-        write_atomic(&p, &b)?;
+    inside(root, &rel)?;
+    if read_in(root, &rel, 64 * 1024 * 1024)?.is_none() {
+        write_in(root, &rel, &b, Expect::Is(None))?;
     }
     let (w, h) = image_size(&b).unwrap_or((200, 200));
     Ok((rel, w, h))

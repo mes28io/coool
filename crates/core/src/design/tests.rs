@@ -321,3 +321,24 @@ fn two_thousand_nodes_stay_quick() {
     // Debug-build budgets (release is several times faster).
     assert!(made.as_millis() < 3000 && step.as_millis() < 1500 && io.as_millis() < 1500, "create {made:?} step {step:?} io {io:?}");
 }
+
+#[test]
+fn huge_spacing_is_refused_and_every_file_reads_back() {
+    let d = sample();
+    for ops in [
+        json!([{ "op": "update", "id": "home", "layout": { "gap": 1e308 } }]),
+        json!([{ "op": "update", "id": "home", "layout": { "padding": [1e300, 0, 0, 0] } }]),
+        json!([{ "op": "update", "id": "home", "radius": 1e300 }]),
+        json!([{ "op": "update", "id": "home", "stroke": { "color": "#000000", "width": 1e300 } }]),
+    ] {
+        let e = apply(&d, ops.as_array().unwrap(), None).err().unwrap_or_else(|| panic!("{ops} was accepted"));
+        assert!(e.contains("Nothing was changed"), "{e}");
+    }
+    // Large but allowed spacing lays out to finite numbers that read back.
+    let big = run(&d, json!([{ "op": "update", "id": "home", "layout": { "gap": 99999, "padding": 99999 } }])).doc;
+    Doc::parse(&big.to_text()).unwrap();
+    // A file with out-of-range numbers is refused with a reason, not opened half-broken.
+    let text = d.to_text().replacen("\"gap\": 16", "\"gap\": 1e300", 1);
+    assert!(text.contains("1e300"));
+    assert!(Doc::parse(&text).unwrap_err().contains("layout.gap"));
+}

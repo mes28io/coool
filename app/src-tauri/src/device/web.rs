@@ -466,13 +466,35 @@ impl<'a> Browser<'a> {
     /// `design_import_html` (APP_SPEC "Design panel"): opens `url` (a page, or a file of the chat's project) in the
     /// chat's Browser panel under the Browser's own rules and gate, waits for it to settle, then reads its visible
     /// boxes (`capture` in web_agent.js). Without `url`: the page the panel shows.
+    ///
+    /// No network the person didn't start: `url` is a file of the project (served by coool on this Mac), or the page
+    /// the Browser panel already shows; any other address is refused. A project page that moves to another site
+    /// (a redirect or a script) is not imported.
     pub fn capture(&self, url: Option<&str>) -> Result<Value, String> {
+        let mut origin = None;
         if let Some(raw) = url {
-            let u = self.url(raw)?;
-            let (p, _) = self.navigate(u)?;
-            let _ = self.settle_by(&p.label, 1500, Mode::Act);
+            let cwd = self.devices.mcp.cwd(self.chat);
+            if super::files::is_local(raw, cwd.as_deref()) {
+                let u = self.url(raw)?;
+                origin = Some(u.origin().ascii_serialization());
+                let (p, _) = self.navigate(u)?;
+                let _ = self.settle_by(&p.label, 1500, Mode::Act);
+            } else {
+                let shown = self.current().and_then(|p| self.app().ok()?.get_webview(&p.label)?.url().ok());
+                if !shown.is_some_and(|s| same_page(&s, raw)) {
+                    return Err(format!(
+                        "design_import_html opens only files of this project. To import {raw}, it has to be showing in the Browser panel first (open it there with browser_navigate, under the Browser's own rules), then call design_import_html without url."
+                    ));
+                }
+            }
         }
         let p = self.page()?;
+        if let Some(o) = origin {
+            let now = self.app()?.get_webview(&p.label).ok_or("the page closed")?.url().map_err(|e| e.to_string())?;
+            if now.origin().ascii_serialization() != o {
+                return Err(format!("the page went to another site ({}) while loading; nothing was imported", now.origin().ascii_serialization()));
+            }
+        }
         self.activity(Some(p.tab), "observe", Some("design import".into()));
         self.eval(&p.label, &json!({ "op": "capture" }))
     }
@@ -1363,8 +1385,27 @@ pub fn tools() -> Vec<Value> {
     ]
 }
 
+/// `raw` names the page `shown` (the same address, ignoring the fragment and a trailing slash).
+fn same_page(shown: &tauri::Url, raw: &str) -> bool {
+    let Ok(mut want) = tauri::Url::parse(raw.trim()) else { return false };
+    let mut shown = shown.clone();
+    want.set_fragment(None);
+    shown.set_fragment(None);
+    want.as_str().trim_end_matches('/') == shown.as_str().trim_end_matches('/')
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn design_import_takes_only_the_page_already_shown() {
+        let shown = tauri::Url::parse("https://example.com/pricing#top").unwrap();
+        assert!(super::same_page(&shown, "https://example.com/pricing"));
+        assert!(super::same_page(&shown, "https://example.com/pricing/"));
+        assert!(!super::same_page(&shown, "https://example.com/other"));
+        assert!(!super::same_page(&shown, "https://evil.example/pricing"));
+        assert!(!super::same_page(&shown, "not a url"));
+    }
+
     use super::*;
 
     fn snap(v: Value) -> Snap {
@@ -1949,3 +1990,4 @@ pub fn remote_frame(devices: &Devices, chat: usize, max: f64) -> Result<Option<V
         Ok(None)
     }
 }
+
