@@ -134,6 +134,13 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, m: OverlayModel, cam:
     const c = crispRect(sbox(b), dpr);
     ctx.strokeRect(c.x, c.y, c.w, c.h);
   };
+  // Hover and selection outlines sit just outside the layer's edge, so they never cover its own edge or content.
+  const strokeOuter = (b: Box) => {
+    const o = sbox(b);
+    const lw = ctx.lineWidth;
+    const c = crispRect({ x: o.x - lw / 2, y: o.y - lw / 2, w: o.w + lw, h: o.h + lw }, dpr, lw);
+    ctx.strokeRect(c.x, c.y, c.w, c.h);
+  };
   ctx.lineJoin = "miter";
   ctx.lineCap = "butt";
   ctx.setLineDash([]);
@@ -178,7 +185,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, m: OverlayModel, cam:
     ctx.globalAlpha = 0.7;
     ctx.lineWidth = 1;
     if (m.hoverQuad) strokeQuad(m.hoverQuad);
-    else strokeBox(m.hover);
+    else strokeOuter(m.hover);
     ctx.globalAlpha = 1;
   }
 
@@ -213,7 +220,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, m: OverlayModel, cam:
       ctx.globalAlpha = m.selection.length > 1 ? 0.55 : 1;
       const q = m.selQuads[i];
       if (q) strokeQuad(q);
-      else strokeBox(b);
+      else strokeOuter(b);
     });
     ctx.globalAlpha = 1;
   }
