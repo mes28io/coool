@@ -24,9 +24,13 @@ import { toolRow } from "../../lib/toolNames";
 import { Approval, QuestionCard } from "../Chat";
 import { IArrowUp, IChevron, IClip, IClose, ICode, IImage, IStop } from "../icons";
 import { Markdown } from "../Markdown";
-import { cx, ease, StatusDot, type UiStatus } from "../primitives";
+import { AgentMark } from "../AgentMark";
+import { Shimmer } from "../Shimmer";
+import { plainReply } from "../../lib/design/replyText";
+import { cx, ease, type UiStatus } from "../primitives";
 
 const W = 320;
+const LINE = 20;
 
 /** What the agent is doing, in words: its running step, else thinking. */
 function stepText(c: Chat): string {
@@ -113,17 +117,21 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
   const ended = !chat || !chat.running || !!chat.openFailed;
   const working = !!chat?.running && chat.state !== "idle" && !needs;
   const status: UiStatus = ended ? "ended" : needs ? "needs" : working ? "busy" : "idle";
-  const line = !chat ? "Not connected" : ended ? "This chat has ended" : needs ? "Waiting for your answer" : working ? stepText(chat) : `${name} is ready`;
+  const line = !chat ? "Not connected" : ended ? "This chat has ended" : needs ? "Waiting for your answer" : working ? stepText(chat) : "";
   const turns = useMemo(() => (chat ? turnsOf(chat.items) : []), [chat?.items]); // eslint-disable-line react-hooks/exhaustive-deps
-  const reply = [...turns].reverse().find((t) => t.who === "agent");
+  // The last reply shows only once the turn is over, until it is dismissed or the person starts typing.
+  const last = turns[turns.length - 1];
+  const reply = last?.who === "agent" && !last.streaming && last.text.trim() ? last : undefined;
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const showReply = !!reply && !working && !needs && dismissed !== reply.key && !text.trim();
 
-  // The reply's clamp: one line, "More" opens the turns.
+  // The reply's clamp: three whole lines; a longer one fades out and a click opens the turns.
   const body = useRef<HTMLDivElement>(null);
   const [overflows, setOverflows] = useState(false);
   useLayoutEffect(() => {
     const el = body.current;
     if (el && !more) setOverflows(el.scrollHeight > el.clientHeight + 2);
-  }, [reply?.text, more, collapsed]);
+  }, [reply?.text, more, collapsed, showReply]);
   const scroller = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (more && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
@@ -208,31 +216,41 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
   };
 
   const ring = "outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_60%,transparent)]";
-  const iconBtn = cx("inline-flex size-6 shrink-0 items-center justify-center rounded-[6px] text-dim transition-colors duration-150 hover:bg-hover hover:text-fg active:bg-press", ring);
+  const iconBtn = cx("inline-flex size-6 shrink-0 items-center justify-center rounded-full text-faint transition-colors duration-150 hover:bg-hover hover:text-fg active:bg-press", ring);
   const nSel = selNodes.length;
   const nPins = sendPins.length;
   const place = { left: pos.x, top: pos.y };
+  const canSend = !((!text.trim() && !files.length && !snapNode) || ended || needs || sending);
+
+  // Drag from the card's own edge or any bare part of it (not its field, buttons or text).
+  const edgeDrag = (e: React.PointerEvent) => {
+    if ((e.target as HTMLElement).closest("button,textarea,a,[data-design-chat-ask],[data-design-chat-turns],[data-design-chat-chips]")) return;
+    startDrag(e);
+  };
 
   return (
     <div ref={wrap} className="pointer-events-none absolute inset-0 z-20 overflow-hidden" data-design-chat-layer>
       <AnimatePresence initial={false} mode="popLayout">
         {collapsed ? (
-          <motion.div
+          <motion.button
             key="pill"
-            ref={card}
+            type="button"
+            ref={card as React.Ref<HTMLButtonElement>}
             style={place}
-            initial={{ opacity: 0, scale: 0.96 }}
+            initial={{ opacity: 0, scale: 0.9 }}
             animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.12 } }}
+            exit={{ opacity: 0, scale: 0.9, transition: { duration: 0.12 } }}
             transition={{ duration: 0.16, ease }}
-            className="pointer-events-auto absolute flex h-9 cursor-grab items-center gap-2 rounded-full border border-hairline bg-raised pl-3 pr-3.5 shadow-pop active:cursor-grabbing"
+            className={cx("pointer-events-auto absolute flex size-10 cursor-grab items-center justify-center rounded-full border border-line bg-raised text-fg shadow-pop active:cursor-grabbing", ring)}
             data-design-chat="pill"
+            data-design-chat-state={status}
+            aria-label={`Ask ${name}`}
             onPointerDown={(e) => startDrag(e, () => shell.setChatCollapsed(false))}
-            title="Open the chat (drag to move it)"
+            title={`Ask ${name} (drag to move)`}
           >
-            <StatusDot status={status} size={7} />
-            <span className="text-small font-medium text-fg">Ask {name}</span>
-          </motion.div>
+            <AgentMark size={17} state={status === "busy" ? "live" : "plain"} />
+            {(status === "needs" || status === "busy") && <span className="absolute right-0.5 top-0.5 size-2 rounded-full border-2 border-[var(--raised)] bg-[var(--status-running)]" />}
+          </motion.button>
         ) : (
           <motion.div
             key="card"
@@ -242,55 +260,75 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.97, transition: { duration: 0.12 } }}
             transition={{ duration: 0.16, ease }}
-            className="pointer-events-auto absolute flex flex-col rounded-[12px] border border-hairline bg-raised shadow-pop"
+            className="group pointer-events-auto absolute flex flex-col gap-2 rounded-[16px] border border-line bg-raised p-2.5 shadow-pop"
             data-design-chat="card"
             data-chat-drop={chatId}
             {...htmlDrop(chatId)}
             data-design-chat-state={status}
+            onPointerDown={edgeDrag}
           >
-            <div className="flex h-9 shrink-0 items-center gap-1 border-b border-hairline pl-1 pr-1.5">
-              <span title="Drag to move" onPointerDown={(e) => startDrag(e)} className="flex h-6 w-5 shrink-0 cursor-grab items-center justify-center rounded-[6px] text-faint transition-colors duration-150 hover:bg-hover hover:text-dim active:cursor-grabbing" data-design-chat-grip>
+            <div className="absolute right-2 top-2 z-10 flex items-center rounded-full bg-[color-mix(in_oklab,var(--raised)_88%,transparent)] px-0.5 opacity-0 backdrop-blur transition-opacity duration-150 focus-within:opacity-100 group-hover:opacity-100" data-design-chat-controls>
+              <span title="Drag to move" onPointerDown={(e) => startDrag(e)} className="flex h-6 w-5 shrink-0 cursor-grab items-center justify-center rounded-full text-faint transition-colors duration-150 hover:text-dim active:cursor-grabbing" data-design-chat-grip>
                 <svg width="8" height="12" viewBox="0 0 8 12" fill="currentColor" aria-hidden>
                   {[2, 6, 10].flatMap((y) => [1.5, 6.5].map((x) => <circle key={`${x}${y}`} cx={x} cy={y} r="1" />))}
                 </svg>
               </span>
-              <StatusDot status={status} size={7} className="ml-0.5" />
-              <span className="min-w-0 flex-1 truncate pl-1 text-small text-dim" title={line} data-design-chat-status>
-                {line}
-              </span>
+              {showReply && (
+                <button type="button" title="Dismiss the reply" aria-label="Dismiss the reply" onClick={() => { setMore(false); setDismissed(reply!.key); }} className={iconBtn} data-design-chat-dismiss>
+                  <IClose size={10} />
+                </button>
+              )}
               <button type="button" title="Open this chat in Code mode" aria-label="Open in Code mode" onClick={onOpenCode} className={iconBtn} data-design-chat-code>
-                <ICode size={14} />
+                <ICode size={13} />
               </button>
               <button type="button" title="Collapse the chat" aria-label="Collapse the chat" onClick={() => shell.setChatCollapsed(true)} className={iconBtn} data-design-chat-collapse>
-                <IChevron size={13} className="rotate-90" />
+                <IChevron size={12} className="rotate-90" />
               </button>
             </div>
 
-            {(reply || more) && (
-              <div className="relative border-b border-hairline">
+            {showReply && (
+              <div className="relative px-1 pt-0.5">
                 {more ? (
-                  <div ref={scroller} className="scroll flex flex-col gap-2 overflow-y-auto px-3 py-2.5" style={{ maxHeight: Math.max(120, canvas.h * 0.4) }} data-design-chat-turns>
-                    {turns.map((t) => (
-                      <div key={t.key} className={cx("text-small leading-[1.45]", t.who === "you" ? "self-end rounded-[10px] bg-hover px-2.5 py-1 text-fg" : "text-fg/90")}>
-                        {t.who === "you" ? <span className="whitespace-pre-wrap break-words">{t.text}</span> : <Markdown text={t.text} streaming={t.streaming} className="text-small" />}
-                      </div>
-                    ))}
+                  <div className="flex flex-col gap-1.5">
+                    <div ref={scroller} className="scroll selectable flex flex-col gap-2 overflow-y-auto pr-1" style={{ maxHeight: Math.max(120, canvas.h * 0.4) }} data-design-chat-turns>
+                      {turns.map((t) => (
+                        <div key={t.key} className={cx("text-small leading-[1.5]", t.who === "you" ? "self-end rounded-[10px] bg-hover px-2.5 py-1 text-fg" : "text-fg/90")}>
+                          {t.who === "you" ? <span className="whitespace-pre-wrap break-words">{t.text}</span> : <Markdown text={t.text} streaming={t.streaming} className="text-small" />}
+                        </div>
+                      ))}
+                    </div>
+                    <button type="button" onClick={() => setMore(false)} aria-expanded className={cx("self-start rounded-[6px] px-1 text-[11px] font-medium text-faint transition-colors duration-150 hover:text-fg", ring)} data-design-chat-more>
+                      Show less
+                    </button>
                   </div>
                 ) : (
-                  <div ref={body} className={cx("selectable max-h-[2rem] overflow-hidden px-3 py-1.5 text-small leading-[1.45] text-fg/90", overflows && "pr-14")} style={overflows ? { maskImage: "linear-gradient(to right, #000 70%, transparent 88%)", WebkitMaskImage: "linear-gradient(to right, #000 70%, transparent 88%)" } : undefined} data-design-chat-reply>
-                    {reply && <Markdown text={reply.text} streaming={reply.streaming} className="text-small" />}
-                  </div>
-                )}
-                {(overflows || more) && (
-                  <button type="button" onClick={() => setMore((v) => !v)} aria-expanded={more} className={cx("absolute right-2 top-1.5 rounded-[6px] bg-raised px-1.5 py-px text-[11px] font-medium text-dim transition-colors duration-150 hover:bg-hover hover:text-fg", ring)} data-design-chat-more>
-                    {more ? "Less" : "More"}
+                  <button
+                    type="button"
+                    onClick={() => setMore(true)}
+                    aria-expanded={false}
+                    title={overflows ? "Show the whole reply" : undefined}
+                    className={cx("block w-full rounded-[8px] text-left outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_60%,transparent)]", overflows ? "cursor-pointer" : "cursor-text")}
+                    data-design-chat-more
+                  >
+                    <div ref={body} className="overflow-hidden text-small text-fg/90" style={{ lineHeight: `${LINE}px`, maxHeight: LINE * 3, ...(overflows ? { maskImage: "linear-gradient(to bottom, #000 62%, transparent 100%)", WebkitMaskImage: "linear-gradient(to bottom, #000 62%, transparent 100%)" } : {}) }} data-design-chat-reply>
+                      {reply ? plainReply(reply.text) : ""}
+                    </div>
                   </button>
                 )}
               </div>
             )}
 
+            {working && (
+              <div className="flex h-5 items-center gap-2 px-1" data-design-chat-status title={line}>
+                <span className="size-1.5 shrink-0 rounded-full bg-[var(--status-running)] opacity-80" aria-hidden />
+                <span className="min-w-0 flex-1 truncate text-small">
+                  <Shimmer className="max-w-full">{line}</Shimmer>
+                </span>
+              </div>
+            )}
+
             {chat && needs && (
-              <div className="scroll max-h-[260px] overflow-y-auto border-b border-hairline p-2" data-design-chat-ask>
+              <div className="scroll max-h-[260px] overflow-y-auto rounded-[10px]" data-design-chat-ask>
                 {perm ? <Approval item={perm} chat={chat} /> : ask ? <QuestionCard item={ask} chat={chat} /> : null}
                 <button type="button" onClick={onOpenCode} className={cx("mt-1.5 rounded-[6px] px-1.5 py-0.5 text-[11.5px] text-dim transition-colors duration-150 hover:bg-hover hover:text-fg", ring)}>
                   Answer in Code mode
@@ -299,13 +337,13 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
             )}
 
             {over && (
-              <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[12px] border border-dashed border-[var(--status-running)] bg-[color-mix(in_oklab,var(--status-running)_10%,var(--raised))] text-small font-medium text-fg" data-design-chat-veil>
+              <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[16px] border border-dashed border-[var(--status-running)] bg-[color-mix(in_oklab,var(--status-running)_10%,var(--raised))] text-small font-medium text-fg" data-design-chat-veil>
                 Drop to attach
               </div>
             )}
 
             {(nSel > 0 || nPins > 0 || skip.selection || skip.pins || files.length > 0 || errors.length > 0 || snapNode) && (
-              <div className="flex flex-wrap gap-1 px-2 pt-2" data-design-chat-chips data-design-chat-attachments={nAtt}>
+              <div className="flex flex-wrap gap-1 px-0.5" data-design-chat-chips data-design-chat-attachments={nAtt}>
                 {nSel > 0 && <Chip label={layerChip(nSel)} title={selNodes.map((n) => n.name || n.id).join(", ")} onRemove={() => setSkip((s) => ({ ...s, selection: true }))} />}
                 {nPins > 0 && <Chip label={pinChip(nPins)} title="The pins you dropped go with the message" onRemove={() => setSkip((s) => ({ ...s, pins: true }))} />}
                 {snapNode && <Chip label="Snapshot" title={`A picture of ${snapNode.name || snapNode.id} goes with the message`} snapshot icon={<IImage size={11} />} onRemove={() => setSnapOff(selKey)} />}
@@ -325,8 +363,8 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
               </div>
             )}
 
-            <div className="flex items-end gap-1.5 p-2">
-              <button type="button" title="Attach images or files (or paste, or drop them here)" aria-label="Attach" disabled={ended} onClick={() => void pickFiles(chatId).catch(() => {})} className={cx(iconBtn, "mb-0.5 disabled:opacity-40")} data-design-chat-attach>
+            <div className="flex min-h-[44px] items-end gap-1 rounded-[12px] bg-[color-mix(in_oklab,var(--text)_5%,transparent)] p-1.5 ring-1 ring-inset ring-transparent transition-shadow focus-within:ring-[color-mix(in_oklab,var(--status-running)_55%,transparent)]">
+              <button type="button" title="Attach images or files (or paste, or drop them here)" aria-label="Attach" disabled={ended} onClick={() => void pickFiles(chatId).catch(() => {})} className={cx(iconBtn, "size-8 disabled:opacity-40")} data-design-chat-attach>
                 <IClip size={15} />
               </button>
               <textarea
@@ -351,23 +389,27 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
                   }
                 }}
                 data-design-chat-input
-                className={cx("max-h-[108px] min-h-[28px] min-w-0 flex-1 resize-none rounded-[8px] bg-[color-mix(in_oklab,var(--text)_5.5%,transparent)] px-2.5 py-[5px] text-[12.5px] leading-[18px] text-fg outline-none ring-1 ring-inset ring-transparent transition-shadow placeholder:text-faint hover:bg-[color-mix(in_oklab,var(--text)_8%,transparent)] focus:ring-[color-mix(in_oklab,var(--status-running)_75%,transparent)] disabled:opacity-50")}
+                className="max-h-[108px] min-h-[32px] min-w-0 flex-1 resize-none bg-transparent px-1 py-[7px] text-[13px] leading-[18px] text-fg outline-none placeholder:text-faint disabled:opacity-50"
               />
               {working ? (
-                <button type="button" title="Stop the turn" aria-label="Stop" onClick={interrupt} className={cx("inline-flex size-7 shrink-0 items-center justify-center rounded-[8px] bg-[color-mix(in_oklab,var(--text)_10%,transparent)] text-fg transition-colors duration-150 hover:bg-[color-mix(in_oklab,var(--text)_16%,transparent)]", ring)} data-design-chat-stop>
-                  <IStop size={13} />
+                <button type="button" title="Stop the turn" aria-label="Stop" onClick={interrupt} className={cx("inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-[color-mix(in_oklab,var(--text)_10%,transparent)] text-fg transition-colors duration-150 hover:bg-[color-mix(in_oklab,var(--text)_16%,transparent)]", ring)} data-design-chat-stop>
+                  <IStop size={12} />
                 </button>
               ) : null}
               <button
                 type="button"
                 title="Send (↵)"
                 aria-label="Send"
-                disabled={(!text.trim() && !files.length && !snapNode) || ended || needs || sending}
+                disabled={!canSend}
                 onClick={() => void send(false)}
                 data-design-chat-send
-                className={cx("inline-flex size-7 shrink-0 items-center justify-center rounded-[8px] bg-fg text-bg transition-[opacity,transform] duration-150 hover:opacity-85 active:scale-95 disabled:opacity-30 disabled:hover:opacity-30", ring)}
+                className={cx(
+                  "inline-flex size-8 shrink-0 items-center justify-center rounded-full transition-[background-color,color,transform] duration-150",
+                  canSend ? "bg-[var(--status-running)] text-white hover:brightness-110 active:scale-95" : "cursor-default bg-[color-mix(in_oklab,var(--text)_7%,transparent)] text-faint",
+                  ring,
+                )}
               >
-                <IArrowUp size={14} />
+                <IArrowUp size={15} />
               </button>
             </div>
           </motion.div>
