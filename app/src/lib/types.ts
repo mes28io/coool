@@ -179,6 +179,8 @@ export interface Session {
   background_tasks?: boolean;
   /** Background shells this live session runs (APP_SPEC "Background shells"); missing = none. */
   shells?: Shell[];
+  /** The CLI's own processes (its git calls) running over a minute: not the agent's, never counted as jobs; shown as "Claude Code itself" with a Stop. */
+  internal?: Shell[];
   /** The CLI reports it is blocked on the person (e.g. a permission prompt). */
   waiting_for?: string | null;
   /** A helper another session started from its shell, and how it stands. */
@@ -217,6 +219,10 @@ export interface Shell {
   label?: string;
   /** The helper lane it runs, read from the command (lanes.rs `shell_lane`): its CLI, model and brief. */
   lane?: ShellLane;
+  /** Set on `Session.internal` entries (the CLI's own process, command already unwrapped). */
+  internal?: boolean;
+  /** Its folder (internal ones only). */
+  cwd?: string;
 }
 
 /** A shell's lane: `count` launches (a loop counts each); `brief` may read "prompt from /tmp/brief.md". */

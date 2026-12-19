@@ -35,6 +35,7 @@ import { BROWSER_CHAT_MIN, BROWSER_MIN, CHANGES_MIN, CONTEXT_MIN, DEVICE_MIN, MA
 import { liveTime, Timeline, ThinkingRow } from "./Activity";
 import { AgentsButton } from "./AgentsButton";
 import { AgentsBody } from "./AgentsPanel";
+import { internalOf } from "../lib/internalRows";
 import { RightPanel, type RightKind } from "./RightPanel";
 import { ChangesPanel } from "./ChangesPanel";
 import { changesTarget, useChanges, useChangesOpen } from "../lib/changes";
@@ -161,7 +162,8 @@ export function SessionView({
   useEffect(() => {
     if (panelKey && roomy && liveCards > 0 && panelState === undefined) setRightPanel(panelKey, "agents");
   }, [panelKey, roomy, liveCards, panelState, setRightPanel]);
-  const hasAgents = cards.length > 0 || shells.length > 0;
+  const internal = useMemo(() => internalOf(r.session), [r.session]);
+  const hasAgents = cards.length > 0 || shells.length > 0 || internal.length > 0;
   const panelOn = wide && hasAgents;
   const tabs = useStore((st) => (panelKey ? st.browser[panelKey] : undefined));
   const activeKind = tabs?.tabs.find((t) => t.id === tabs.active)?.page.kind;
@@ -784,7 +786,7 @@ export function SessionView({
             onDragging={setResizing} onClose={() => setPanel("closed")}>
             {(k, active) =>
               k === "agents" ? (
-                <AgentsBody cards={cards} roles={cardRoles(ladderTiers, cards, ladderCross)} shells={shells} onOpenCard={onOpenCard} onStop={onStopCard} onStopShell={(pid) => api().stopShell(pid)} />
+                <AgentsBody cards={cards} roles={cardRoles(ladderTiers, cards, ladderCross)} shells={shells} internal={internal} onOpenCard={onOpenCard} onStop={onStopCard} onStopShell={(pid) => api().stopShell(pid)} />
               ) : k === "browser" ? (
                 tabs ? <BrowserPanel panelKey={panelKey} chat={r.chat} state={tabs} active={active} onClose={onCloseBrowser} recent={recent} /> : null
               ) : k === "device" ? (

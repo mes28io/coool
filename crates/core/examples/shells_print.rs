@@ -67,6 +67,7 @@ fn print(all: &[coool_core::model::Session]) {
             let Some(p) = shells::sys::info(c) else { continue };
             let class = match shells::classify(&p.args, &HashSet::new()) {
                 Class::Shell(_) => "shell",
+                Class::Internal(_) => "internal (the CLI itself)",
                 Class::Helper => "helper (excluded)",
                 Class::Other => "other (walked into)",
             };
