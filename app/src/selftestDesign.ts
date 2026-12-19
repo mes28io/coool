@@ -343,7 +343,7 @@ export function designScenarios(k: DesignKit): Record<string, () => Promise<void
         const pill = await k.waitFor("the pill", () => $('[data-design-chat="pill"]'), 5_000);
         const pillName = pill.getAttribute("aria-label") ?? "";
         if (!/^Ask /.test(pillName)) throw new Error(`the pill says "${pillName}"`);
-        await k.shot("design-chat-pill", 300);
+        await both("pill");
         press(pill);
         await k.waitFor("the card again", () => $('[data-design-chat="card"]'), 5_000);
         return `${sent.text.split("\n")[0].slice(0, 100)} + ${nAtt} chips, attachments ${atts.join(", ")} -> reply "${reply.slice(0, 60)}"`;

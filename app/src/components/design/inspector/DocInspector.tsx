@@ -2,7 +2,7 @@
 // variable collections) live here too and are used by the rail's Assets tab under "Library".
 
 import { css } from "../../../lib/design/doc";
-import { uniqueId, WEIGHT_NAMES } from "../../../lib/design/inspectorRules";
+import { pageBackgroundValue, uniqueId, WEIGHT_NAMES } from "../../../lib/design/inspectorRules";
 import { useDesign } from "../../../lib/design/store";
 import { pageOf } from "../actions";
 import type { Collection, ColorStyle, Doc, TextStyle, Var } from "../../../lib/design/types";
@@ -32,7 +32,10 @@ export function DocInspector({ panelKey, actions, doc }: { panelKey: string; act
           value={pg?.background ?? null}
           allowNone
           data="page-background"
-          onCommit={(v) => void actions.send([{ op: "page", id: page, background: v && v.startsWith("#") ? v.slice(0, 7) : null }], v ? `Change the background of ${pg?.name ?? "the page"}` : `Reset the background of ${pg?.name ?? "the page"}`)}
+          onCommit={(v) => {
+            const bg = pageBackgroundValue(doc, v);
+            if (bg !== undefined) void actions.send([{ op: "page", id: page, background: bg }], v ? `Change the background of ${pg?.name ?? "the page"}` : `Reset the background of ${pg?.name ?? "the page"}`);
+          }}
         />
       </Section>
       <Section

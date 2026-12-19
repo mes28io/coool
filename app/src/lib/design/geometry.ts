@@ -193,6 +193,19 @@ export function snapResize(box: Box, edges: { l?: boolean; r?: boolean; t?: bool
   return { box: result, guides: [...lineGuides(result, "x", x.active, others), ...lineGuides(result, "y", y.active, others)] };
 }
 
+/**
+ * Pixel-snap a resized box: only the edges that moved are rounded, and only when that edge started on a whole unit
+ * (like moving, a box that began between pixels stays there). The size never collapses below one unit.
+ */
+export function snapResizePixels(start: Box, box: Box): Box {
+  const edge = (from: number, to: number) => (from !== to && Number.isInteger(from) ? Math.round(to) : to);
+  const L = edge(start.x, box.x);
+  const T = edge(start.y, box.y);
+  const R = edge(start.x + start.w, box.x + box.w);
+  const B = edge(start.y + start.h, box.y + box.h);
+  return R - L >= 1 && B - T >= 1 ? { x: L, y: T, w: R - L, h: B - T } : box;
+}
+
 /** Resize from a handle, preserving the anchor through flips. */
 export function resizeBox(start: Box, handle: Handle, dx: number, dy: number, opts: { ratio?: boolean; center?: boolean; min?: number }): Box {
   const horizontal = handle.includes("w") ? -1 : handle.includes("e") ? 1 : 0;

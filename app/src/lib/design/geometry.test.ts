@@ -160,3 +160,17 @@ test("the whole edge resizes, not only its middle, on a box big enough to still 
   assert.equal(handleAt(big, 100, 50, 14), null, "the middle moves the box");
   assert.equal(handleAt({ x: 0, y: 0, w: 40, h: 12 }, 12, 1, 8), null, "a small box keeps only its handles");
 });
+
+test("pixel snapping a resize rounds only the dragged edges", async () => {
+  const { snapResizePixels } = await import("./geometry.ts");
+  const start = { x: 10.4, y: 20.6, w: 30, h: 40 };
+  // Right handle only: left and top stay put, and they started between pixels anyway.
+  const r = snapResizePixels(start, { x: 10.4, y: 20.6, w: 55.3, h: 40 });
+  assert.deepEqual([r.x, r.y, r.h], [10.4, 20.6, 40]);
+  // Whole-number box: the dragged right edge lands on a whole unit, the others are untouched.
+  const s2 = { x: 10, y: 20, w: 30, h: 40 };
+  assert.deepEqual(snapResizePixels(s2, { x: 10, y: 20, w: 55.3, h: 40 }), { x: 10, y: 20, w: 55, h: 40 });
+  assert.deepEqual(snapResizePixels(s2, { x: 4.6, y: 20, w: 35.4, h: 40 }), { x: 5, y: 20, w: 35, h: 40 });
+  // Never collapses.
+  assert.deepEqual(snapResizePixels(s2, { x: 10, y: 20, w: 0.4, h: 40 }), { x: 10, y: 20, w: 0.4, h: 40 });
+});

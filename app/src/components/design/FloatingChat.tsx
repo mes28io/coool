@@ -24,10 +24,9 @@ import { toolRow } from "../../lib/toolNames";
 import { Approval, QuestionCard } from "../Chat";
 import { IArrowUp, IChevron, IClip, IClose, ICode, IImage, IStop } from "../icons";
 import { Markdown } from "../Markdown";
-import { AgentMark } from "../AgentMark";
 import { Shimmer } from "../Shimmer";
 import { plainReply } from "../../lib/design/replyText";
-import { cx, ease, type UiStatus } from "../primitives";
+import { cx, ease, ProviderMark, type UiStatus } from "../primitives";
 
 const W = 320;
 const LINE = 20;
@@ -241,15 +240,24 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.9, transition: { duration: 0.12 } }}
             transition={{ duration: 0.16, ease }}
-            className={cx("pointer-events-auto absolute flex size-10 cursor-grab items-center justify-center rounded-full border border-line bg-raised text-fg shadow-pop active:cursor-grabbing", ring)}
+            className={cx("pointer-events-auto absolute flex size-10 cursor-grab items-center justify-center rounded-full border border-line bg-raised text-fg shadow-pop transition-[background-color,border-color] duration-150 hover:bg-[color-mix(in_oklab,var(--raised)_92%,var(--text))] active:cursor-grabbing", ring)}
             data-design-chat="pill"
             data-design-chat-state={status}
             aria-label={`Ask ${name}`}
             onPointerDown={(e) => startDrag(e, () => shell.setChatCollapsed(false))}
             title={`Ask ${name} (drag to move)`}
           >
-            <AgentMark size={17} state={status === "busy" ? "live" : "plain"} />
-            {(status === "needs" || status === "busy") && <span className="absolute right-0.5 top-0.5 size-2 rounded-full border-2 border-[var(--raised)] bg-[var(--status-running)]" />}
+            <ProviderMark provider={chat?.provider ?? "claude"} size={18} />
+            {status === "busy" && (
+              <motion.span
+                aria-hidden
+                className="pointer-events-none absolute inset-0 rounded-full border-[1.5px] border-[var(--status-running)]"
+                animate={{ opacity: [0.55, 0, 0.55], scale: [1, 1.14, 1] }}
+                transition={{ duration: 2.2, repeat: Infinity, ease: "easeInOut" }}
+                data-design-chat-working
+              />
+            )}
+            {status === "needs" && <span className="absolute right-[3px] top-[3px] size-[9px] rounded-full bg-[var(--status-running)] ring-2 ring-[var(--raised)]" data-design-chat-unseen />}
           </motion.button>
         ) : (
           <motion.div

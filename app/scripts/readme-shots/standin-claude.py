@@ -24,6 +24,7 @@ from __future__ import annotations  # the sandbox Mac has Python 3.9 (`dict | No
 
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -933,7 +934,7 @@ def absorb():
             lifecycle(e["uuid"], "started")
             record({"type": "attachment", "attachment": {"type": "queued_command", "prompt": e["prompt"], "commandMode": "prompt", "source_uuid": e["uuid"]}})
             turn["uuids"].append(e["uuid"])
-            turn["notes"].append(e["prompt"])
+            turn["notes"].append(unheaded(e["prompt"]))
         else:
             turn["tasks"].append(e["name"])
 
@@ -1028,6 +1029,11 @@ def qresult(start, ok=True):
     registry("idle")
 
 
+def unheaded(p):
+    """The note as the person wrote it: without the [Code mode] / [Design mode] header coool puts on every message."""
+    return re.sub(r"^\[(?:Code|Design) mode(?: · [^\n]*)?\]\n\n", "", p)
+
+
 def noted():
     """What the agent saw mid-turn, said back (the e2e checks the agent had each note)."""
     parts = [f"Noted: {n}" for n in turn["notes"]] + [f"(The background task \"{t}\" finished.)" for t in turn["tasks"]]
@@ -1085,7 +1091,7 @@ def q_prompt_turn(e):
         elif "story demo" in low:
             ok = q_story_turn(e["prompt"], start)
         else:
-            text(f"Re: {e['prompt']}")
+            text(f"Re: {unheaded(e['prompt'])}")
             ok = True
     except BrokenPipeError:
         return

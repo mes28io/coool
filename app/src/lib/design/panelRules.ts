@@ -545,3 +545,20 @@ export function siblingSelection(doc: Doc, page: string, selection: string[], ba
   if (i < 0 || sibs.length < 2) return selection;
   return [sibs[(i + (back ? -1 : 1) + sibs.length) % sibs.length]];
 }
+
+/** Selector for focus that uses Enter and Tab itself (buttons, links, menus, tabs, switches, fields): layer navigation leaves those keys alone. */
+export const OWN_ENTER_TAB = "button, a, summary, select, input, textarea, [role='button'], [role='menuitem'], [role='tab'], [role='option'], [role='checkbox'], [role='switch'], [role='radio'], [role='slider'], [role='link'], [role='combobox'], [role='listbox'], [role='menu']";
+
+/**
+ * Enter / ⇧Enter / Tab / ⇧Tab on the canvas: Enter goes down into the selection, ⇧Enter up to its parent, Tab and ⇧Tab to the next
+ * or previous sibling. A lone text layer's plain Enter edits it instead. Null (not ours) when focus is on an element that uses the key.
+ */
+export function layerNavKey(doc: Doc, page: string, selection: string[], key: string, shift: boolean, onOwnKeys: boolean): { select: string[] } | { edit: string } | null {
+  if (onOwnKeys || !selection.length) return null;
+  if (key === "Enter") {
+    if (selection.length === 1 && !shift && doc.nodes[selection[0]]?.type === "text") return { edit: selection[0] };
+    return { select: shift ? parentSelection(doc, selection) : childSelection(doc, selection) };
+  }
+  if (key === "Tab") return { select: siblingSelection(doc, page, selection, shift) };
+  return null;
+}

@@ -236,3 +236,18 @@ test("variant edit: rename and add a property across the set", () => {
   assert.equal(freeVariantName(d, "set"), "Property");
   assert.equal(freeVariantName(d, "set", "Size"), "Size 2");
 });
+
+test("page background resolves styles and variables", async () => {
+  const { pageBackgroundValue } = await import("./inspectorRules.ts");
+  const d = {
+    styles: { colors: [{ id: "paper", name: "Paper", value: "#F0F1F3" }, { id: "grad", name: "G", value: "nope" }] },
+    variables: [{ id: "c", name: "C", modes: [{ id: "m", name: "M" }], vars: [{ id: "bg", name: "bg", type: "color", values: { m: "#112233" } }] }],
+    nodes: {}, pages: [],
+  } as unknown as Doc;
+  assert.equal(pageBackgroundValue(d, "#AABBCCDD"), "#AABBCC");
+  assert.equal(pageBackgroundValue(d, "@paper"), "#F0F1F3");
+  assert.equal(pageBackgroundValue(d, "$bg"), "#112233");
+  assert.equal(pageBackgroundValue(d, null), null);
+  assert.equal(pageBackgroundValue(d, "@missing"), undefined);
+  assert.equal(pageBackgroundValue(d, "$missing"), undefined);
+});

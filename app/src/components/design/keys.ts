@@ -6,7 +6,7 @@ import { BOOL_CODES } from "../../lib/design/canvasTools";
 import { childrenOf } from "../../lib/design/doc";
 import { nudgeStep } from "../../lib/design/gridSnap";
 import { toggleMinimap, togglePixelGrid, toggleRulers } from "../../lib/design/viewPrefs";
-import { childSelection, escapeSelection, parentSelection, siblingSelection } from "../../lib/design/panelRules";
+import { escapeSelection, layerNavKey, OWN_ENTER_TAB } from "../../lib/design/panelRules";
 import type { Doc } from "../../lib/design/types";
 import type { Tool } from "../../lib/design/store";
 import type { Actions } from "./actions";
@@ -98,9 +98,9 @@ export function handleDesignKey(e: KeyLike, c: KeyCtx): boolean {
   if (e.shiftKey && (e.code === "Digit2" || k === "@")) return actions.zoomSelection(), took();
   if (e.shiftKey && (e.code === "Digit0" || k === ")")) return actions.zoom100(), took();
   if (e.shiftKey && e.code === "Quote" && c.file) return togglePixelGrid(c.file), took();
-  // Enter goes one level down into the selection, ⇧Enter up to its parent, Tab / ⇧Tab to the next or previous sibling.
-  if (k === "Enter" && selection.length && !(selection.length === 1 && doc.nodes[selection[0]]?.type === "text")) return actions.select(e.shiftKey ? parentSelection(doc, selection) : childSelection(doc, selection)), took();
-  if (k === "Tab" && selection.length) return actions.select(siblingSelection(doc, page, selection, e.shiftKey)), took();
+  // Enter / ⇧Enter / Tab / ⇧Tab walk the layers (a lone text layer's Enter edits it), but never while focus is on a button, link or menu.
+  const nav = layerNavKey(doc, page, selection, k, e.shiftKey, !!(e.target as HTMLElement | null)?.closest?.(OWN_ENTER_TAB));
+  if (nav) return ("edit" in nav ? c.input.current.edit?.(nav.edit) : actions.select(nav.select)), took();
   if (e.shiftKey && e.code === "KeyR") return toggleRulers(), took();
   if (e.shiftKey && k.toLowerCase() === "a") return actions.addAutoLayout(), took();
   // Pencil is ⇧P (the other tool letters take no Shift).
@@ -111,7 +111,6 @@ export function handleDesignKey(e: KeyLike, c: KeyCtx): boolean {
     actions.nudge(k === "ArrowLeft" ? -step : k === "ArrowRight" ? step : 0, k === "ArrowUp" ? -step : k === "ArrowDown" ? step : 0);
     return took();
   }
-  if (k === "Enter" && selection.length === 1 && doc.nodes[selection[0]]?.type === "text") return c.input.current.edit?.(selection[0]), took();
   if (k === "Escape") {
     if (selection.length) return actions.select(escapeSelection(doc, selection)), took();
     if (c.tool !== "move") return actions.setTool("move"), took();

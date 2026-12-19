@@ -261,3 +261,18 @@ test("Enter, Shift+Enter and Tab walk the layer tree", () => {
   assert.deepEqual(siblingSelection(doc, "page-1", ["card"], true), ["title"], "wraps around");
   assert.deepEqual(siblingSelection(doc, "page-1", ["home"], false), ["loose"]);
 });
+
+test("layer keys: Enter and Tab yield to focused buttons; ⇧Enter on a text layer goes up", async () => {
+  const { layerNavKey } = await import("./panelRules.ts");
+  const d = {
+    nodes: { f: { type: "frame", children: ["t", "u"] }, t: { type: "text", parent: "f" }, u: { type: "rect", parent: "f" } },
+    pages: [{ id: "p", name: "P", children: ["f"] }],
+  } as never;
+  assert.equal(layerNavKey(d, "p", ["f"], "Enter", false, true), null);
+  assert.equal(layerNavKey(d, "p", ["f"], "Tab", false, true), null);
+  assert.deepEqual(layerNavKey(d, "p", ["f"], "Enter", false, false), { select: ["t", "u"] });
+  assert.deepEqual(layerNavKey(d, "p", ["t"], "Tab", false, false), { select: ["u"] });
+  assert.deepEqual(layerNavKey(d, "p", ["t"], "Enter", false, false), { edit: "t" });
+  assert.deepEqual(layerNavKey(d, "p", ["t"], "Enter", true, false), { select: ["f"] });
+  assert.equal(layerNavKey(d, "p", ["t"], "Enter", false, true), null);
+});
