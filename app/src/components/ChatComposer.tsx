@@ -398,8 +398,8 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
           : `Message ${PROVIDER_SHORT[chat.provider]}…  (/ for commands)`;
 
   return (
-    <div className={cx("composer-dock shrink-0 pb-3", compact ? "px-3" : "px-6")}>
-      <div className="relative mx-auto max-w-[700px]">
+    <div className={cx("composer-dock flex min-h-0 shrink flex-col pb-3", compact ? "px-3" : "px-6")}>
+      <div className="relative mx-auto flex min-h-0 w-full max-w-[700px] flex-col">
         {/* slash menu */}
         <AnimatePresence>
           {menuOpen && (
@@ -464,8 +464,9 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
 
         <LidAskBanner chat={chat} modes={modes} onModes={() => openPop("mode")} />
         <div
+          data-composer-card
           className={cx(
-            "rounded-[20px] border bg-raised shadow-card transition-[border-color,box-shadow] duration-200",
+            "flex min-h-0 flex-col rounded-[20px] border bg-raised shadow-card transition-[border-color,box-shadow] duration-200",
             chat.pendingPermission || chat.pendingQuestion ? "border-[color-mix(in_oklab,var(--status-needs)_45%,var(--border))]" : "border-line focus-within:border-[color-mix(in_oklab,var(--dim)_45%,var(--border))]",
             disabled && "opacity-60",
           )}

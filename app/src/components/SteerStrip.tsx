@@ -28,8 +28,8 @@ export function SteerStrip({ chat }: { chat: Chat }) {
     <>
       <AnimatePresence initial={false}>
         {queued.length > 0 && (
-          <motion.div key="queued" {...slide()} className="overflow-hidden" data-steer-queued={queued.length}>
-            <div className="flex flex-col gap-1.5 px-2.5 pb-1 pt-2.5">
+          <motion.div key="queued" {...slide()} className="flex min-h-0 flex-col overflow-hidden" data-steer-queued={queued.length}>
+            <div className="flex min-h-0 flex-col gap-1.5 px-2.5 pb-1 pt-2.5">
               <div className="flex items-center gap-1.5 px-1 text-small font-medium text-running-text">
                 <span className="relative flex size-[7px]" aria-hidden>
                   <span className="absolute inset-0 rounded-full bg-running opacity-40 motion-safe:animate-ping" />
@@ -38,9 +38,12 @@ export function SteerStrip({ chat }: { chat: Chat }) {
                 {queued.length > 1 ? `${queued.length} queued` : "Queued"}
                 <span className="font-normal text-faint">· {local ? "sends when this turn ends" : "goes in at the next step"}</span>
               </div>
+              {/* The notes scroll inside this box (about three rows); in a short pane it shrinks first, down to one row,
+                  so the composer's toolbar below is never pushed out of view. */}
+              <div className="flex max-h-[132px] min-h-[34px] flex-col gap-1.5 overflow-y-auto overscroll-contain [scrollbar-width:thin]" data-steer-list>
               <AnimatePresence initial={false}>
                 {queued.map((n) => (
-                  <motion.div key={n.id} {...slide()} className="overflow-hidden">
+                  <motion.div key={n.id} {...slide()} className="shrink-0 overflow-hidden">
                     <div className="group/note flex min-h-[34px] items-center gap-2 rounded-[12px] border border-[color-mix(in_oklab,var(--status-running)_22%,var(--border))] bg-[color-mix(in_oklab,var(--status-running)_7%,transparent)] py-1 pl-3 pr-1 text-base">
                       <span className="min-w-0 flex-1 truncate text-fg" title={promptText(n.text)}>
                         {promptText(n.text)}
@@ -60,6 +63,7 @@ export function SteerStrip({ chat }: { chat: Chat }) {
                   </motion.div>
                 ))}
               </AnimatePresence>
+              </div>
             </div>
           </motion.div>
         )}
