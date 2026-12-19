@@ -15,7 +15,7 @@ import { assetsFor, renderNodePng } from "../../lib/design/render";
 import type { DocEntry } from "../../lib/design/store";
 import type { Link } from "../../lib/design/types";
 import { overlayRef } from "../../lib/overlays";
-import { IBack, IChevron, IClose, IMoon, ISun } from "../icons";
+import { IBack, IChevron, IClose, IMoon, IMore, ISun } from "../icons";
 import { cx } from "../primitives";
 import { DeviceBody, DeviceScreen } from "./DeviceChrome";
 
@@ -37,9 +37,24 @@ interface Pic {
 }
 
 const reduced = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
-const pill = "rounded-full bg-[rgb(28_28_30/0.82)] text-[rgb(235_235_240)] shadow-[0_8px_28px_rgb(0_0_0/0.35),0_0_0_1px_rgb(255_255_255/0.07)] backdrop-blur-xl";
-const barBtn = "inline-flex size-8 items-center justify-center rounded-full outline-none transition-[background-color,opacity] duration-150 hover:bg-[rgb(255_255_255/0.12)] focus-visible:ring-2 focus-visible:ring-[var(--status-running)] active:bg-[rgb(255_255_255/0.18)] disabled:opacity-35 disabled:hover:bg-transparent";
-const seg = "inline-flex h-7 items-center rounded-full px-2.5 text-[12px] font-medium outline-none transition-[background-color] duration-150 hover:bg-[rgb(255_255_255/0.12)] focus-visible:ring-2 focus-visible:ring-[var(--status-running)]";
+/** The overlay's look: dark frosted pills on a dark backdrop, light frosted pills with dark text on a light one. */
+const look = (dark: boolean) => {
+  const hv = dark ? "hover:bg-[rgb(255_255_255/0.12)] active:bg-[rgb(255_255_255/0.18)]" : "hover:bg-[rgb(0_0_0/0.07)] active:bg-[rgb(0_0_0/0.11)]";
+  const focus = "outline-none focus-visible:ring-2 focus-visible:ring-[var(--status-running)]";
+  return {
+    pill: dark
+      ? "rounded-full bg-[rgb(28_28_30/0.82)] text-[rgb(235_235_240)] shadow-[0_8px_28px_rgb(0_0_0/0.3),0_0_0_1px_rgb(255_255_255/0.07)] backdrop-blur-xl"
+      : "rounded-full bg-[rgb(255_255_255/0.74)] text-[rgb(28_28_30)] shadow-[0_8px_28px_rgb(30_40_60/0.14),0_0_0_1px_rgb(0_0_0/0.07)] backdrop-blur-xl",
+    barBtn: `inline-flex size-8 items-center justify-center rounded-full ${focus} transition-[background-color,opacity] duration-150 ${hv} disabled:opacity-35 disabled:hover:bg-transparent`,
+    seg: `inline-flex h-7 items-center rounded-full px-2.5 text-[12px] font-medium ${focus} transition-[background-color] duration-150 ${hv}`,
+    on: dark ? "bg-[rgb(255_255_255/0.18)]" : "bg-[rgb(0_0_0/0.1)]",
+    line: dark ? "bg-[rgb(255_255_255/0.18)]" : "bg-[rgb(0_0_0/0.14)]",
+    dim: dark ? "text-[rgb(160_160_168)]" : "text-[rgb(100_100_108)]",
+    ring: dark ? "ring-[rgb(255_255_255/0.9)]" : "ring-[rgb(28_28_30/0.85)]",
+    thumb: dark ? "bg-[rgb(255_255_255/0.08)]" : "bg-[rgb(0_0_0/0.06)]",
+    menu: dark ? "bg-[rgb(36_36_40/0.94)] text-[rgb(235_235_240)] shadow-[0_14px_40px_rgb(0_0_0/0.45),0_0_0_1px_rgb(255_255_255/0.08)]" : "bg-[rgb(255_255_255/0.94)] text-[rgb(28_28_30)] shadow-[0_14px_40px_rgb(30_40_60/0.2),0_0_0_1px_rgb(0_0_0/0.08)]",
+  };
+};
 const THUMB = 52;
 
 const clock = () => {
@@ -73,6 +88,12 @@ export function PresentView({ entry, cwd, page, selection, onClose }: { entry: D
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
   const [time] = useState(clock);
   const [awake, setAwake] = useState(true);
+  const [menu, setMenu] = useState(false);
+  const menuOpen = useRef(false);
+  menuOpen.current = menu;
+  useEffect(() => {
+    if (!menu) hold.current = false;
+  }, [menu]);
   const oneToOne = prefs.scale === "full";
   const setPrefs = (patch: Partial<FilePrefs>) => {
     const next = { ...L.current.prefs, ...patch };
@@ -356,7 +377,7 @@ export function PresentView({ entry, cwd, page, selection, onClose }: { entry: D
       if (e.target instanceof HTMLInputElement && e.key !== "Escape") return;
       wake();
       let took = true;
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") (menuOpen.current ? setMenu(false) : onClose());
       else if (e.key === "ArrowRight" || e.key === "PageDown") stepBy(1);
       else if (e.key === "ArrowLeft" || e.key === "PageUp") stepBy(-1);
       else if (e.key === "z" || e.key === "Z") toggleZoom();
@@ -392,6 +413,8 @@ export function PresentView({ entry, cwd, page, selection, onClose }: { entry: D
   // The status bar sits over the frame's top edge; if the frame is letterboxed the edge is the screen's black.
   const letterTop = !!pl && !!r && r.y - pl.screen.y > 1;
   const ink = letterTop || !pic ? "light" : inkFor(pic.lum);
+  const U = look(bd.dark);
+  const { pill, barBtn, seg } = U;
   const pe = awake ? "pointer-events-auto" : "pointer-events-none";
   const turnable = kind === "phone" || kind === "tablet";
 
@@ -415,6 +438,7 @@ export function PresentView({ entry, cwd, page, selection, onClose }: { entry: D
       data-present-device={kind}
       onWheel={wheel}
       onPointerMove={wake}
+      onPointerDown={(e) => menu && !(e.target as Element).closest("[data-present-menu],[data-present-more]") && setMenu(false)}
       data-present-frame={curOk ?? ""}
       data-present-zoom={oneToOne ? "1:1" : "fit"}
       data-present-index={index + 1}
@@ -524,46 +548,70 @@ export function PresentView({ entry, cwd, page, selection, onClose }: { entry: D
         style={{ pointerEvents: "none" }}
         onFocusCapture={wake}
       >
-        <div
-          className="pointer-events-none absolute inset-x-0 top-4 flex items-center justify-center gap-2 px-16"
-        >
-          <div className={cx(pe, "flex h-9 items-center gap-0.5 px-1", pill)} onPointerEnter={() => (hold.current = true)} onPointerLeave={() => ((hold.current = false), wake())} role="group" aria-label="Device" data-present-picker>
-            {DEVICE_CHOICES.map((c) => (
-              <button key={c.id} type="button" className={cx(seg, prefs.device === c.id && "bg-[rgb(255_255_255/0.18)]")} aria-pressed={prefs.device === c.id} data-present-device-choice={c.id} onClick={() => setPrefs({ device: c.id as DeviceChoice })}>
-                {c.label}
+        <div className="pointer-events-none absolute inset-x-0 top-4 flex items-start justify-center px-16">
+          <div className="relative">
+            <div className={cx(pe, "flex h-9 items-center gap-0.5 px-1", pill)} onPointerEnter={() => (hold.current = true)} onPointerLeave={() => ((hold.current = false), wake())} role="group" aria-label="Device" data-present-picker>
+              {DEVICE_CHOICES.filter((c) => ["auto", "phone", "tablet", "laptop"].includes(c.id)).map((c) => (
+                <button key={c.id} type="button" className={cx(seg, prefs.device === c.id && U.on)} aria-pressed={prefs.device === c.id} data-present-device-choice={c.id} onClick={() => setPrefs({ device: c.id as DeviceChoice })}>
+                  {c.label}
+                </button>
+              ))}
+              <div className={cx("mx-1 h-4 w-px", U.line)} />
+              {turnable && (
+                <button type="button" className={barBtn} title={pl?.layout.landscape ? "Landscape: turn to portrait" : "Portrait: turn to landscape"} aria-label="Rotate the device" data-present-orientation={pl?.layout.landscape ? "landscape" : "portrait"} onClick={() => setPrefs({ orientation: (pl?.layout.landscape ? "portrait" : "landscape") as Orientation })}>
+                  <span className={cx("inline-block rounded-[2px] border-[1.5px] border-current transition-transform duration-200", pl?.layout.landscape ? "h-2.5 w-3.5" : "h-3.5 w-2.5")} />
+                </button>
+              )}
+              <button type="button" className={barBtn} title={finish === "dark" ? "Light finish" : "Dark finish"} aria-label="Switch the device finish" data-present-finish-toggle onClick={() => setPrefs({ finish: finish === "dark" ? "light" : "dark" })}>
+                {finish === "dark" ? <ISun size={14} /> : <IMoon size={14} />}
               </button>
-            ))}
-          </div>
-          <div className={cx(pe, "flex h-9 items-center gap-0.5 px-1", pill)} onPointerEnter={() => (hold.current = true)} onPointerLeave={() => ((hold.current = false), wake())} role="group" aria-label="Options">
-            {turnable && (
-              <button type="button" className={cx(seg, "gap-1.5")} title="Portrait or landscape" aria-label="Rotate the device" data-present-orientation={pl?.layout.landscape ? "landscape" : "portrait"} onClick={() => setPrefs({ orientation: (pl?.layout.landscape ? "portrait" : "landscape") as Orientation })}>
-                <span className={cx("inline-block rounded-[2px] border-[1.5px] border-current transition-transform duration-200", pl?.layout.landscape ? "h-2.5 w-3.5" : "h-3.5 w-2.5")} />
-                {pl?.layout.landscape ? "Landscape" : "Portrait"}
+              <button type="button" className={cx(barBtn, (menu || prefs.device === "window" || prefs.device === "none") && U.on)} title="More" aria-label="More options" aria-expanded={menu} data-present-more onClick={() => setMenu((v) => !v)}>
+                <IMore size={14} />
               </button>
+            </div>
+            {menu && (
+              <div
+                className={cx(pe, "absolute right-0 top-11 z-10 w-[220px] rounded-2xl p-2 text-[12.5px] backdrop-blur-xl", U.menu)}
+                data-present-menu
+                onPointerEnter={() => (hold.current = true)}
+                onPointerLeave={() => ((hold.current = false), wake())}
+              >
+                <div className={cx("px-2 pb-1 pt-0.5 text-[11px] font-medium uppercase tracking-wide", U.dim)}>Show in</div>
+                <div className="flex gap-1 pb-2">
+                  {DEVICE_CHOICES.filter((c) => c.id === "window" || c.id === "none").map((c) => (
+                    <button key={c.id} type="button" className={cx(seg, "flex-1 justify-center", prefs.device === c.id && U.on)} aria-pressed={prefs.device === c.id} data-present-device-choice={c.id} onClick={() => setPrefs({ device: c.id as DeviceChoice })}>
+                      {c.label}
+                    </button>
+                  ))}
+                </div>
+                <div className={cx("px-2 pb-1 text-[11px] font-medium uppercase tracking-wide", U.dim)}>Size</div>
+                <div className="flex gap-1 pb-2">
+                  <button type="button" className={cx(seg, "flex-1 justify-center", !oneToOne && U.on)} aria-pressed={!oneToOne} title="Fit the device in the window" data-present-fit onClick={() => oneToOne && toggleZoom()}>
+                    Fit
+                  </button>
+                  <button type="button" className={cx(seg, "flex-1 justify-center", oneToOne && U.on)} aria-pressed={oneToOne} title="Show at full size and scroll (Z)" aria-label="Show at actual size" data-present-actual onClick={() => !oneToOne && toggleZoom()}>
+                    Full
+                  </button>
+                </div>
+                <div className={cx("px-2 pb-1 text-[11px] font-medium uppercase tracking-wide", U.dim)}>Background</div>
+                <div className="flex items-center gap-2 px-1 pb-0.5">
+                  <label className="relative inline-flex h-7 flex-1 cursor-pointer items-center gap-2 rounded-full px-2 hover:bg-[rgb(128_128_128/0.14)]" title="Background colour" onDoubleClick={() => setPrefs({ bg: null })}>
+                    <span className="size-4 rounded-full ring-1 ring-[rgb(128_128_128/0.5)]" style={{ background: prefs.bg ?? "conic-gradient(#ff6b6b, #ffd93d, #6bcf7f, #4d96ff, #b36bff, #ff6b6b)" }} />
+                    {prefs.bg ?? "Theme"}
+                    <input type="color" value={prefs.bg ?? (bd.dark ? "#16171a" : "#e3e6ec")} onChange={(e) => setPrefs({ bg: e.target.value })} onFocus={() => (hold.current = true)} onBlur={() => (hold.current = false)} className="absolute inset-0 size-full cursor-pointer opacity-0" data-present-bg />
+                  </label>
+                  {prefs.bg && (
+                    <button type="button" className={cx(seg, "px-2")} onClick={() => setPrefs({ bg: null })}>
+                      Reset
+                    </button>
+                  )}
+                </div>
+              </div>
             )}
-            <button type="button" className={barBtn} title={finish === "dark" ? "Light finish" : "Dark finish"} aria-label="Switch the device finish" data-present-finish-toggle onClick={() => setPrefs({ finish: finish === "dark" ? "light" : "dark" })}>
-              {finish === "dark" ? <ISun size={14} /> : <IMoon size={14} />}
-            </button>
-            <label className={cx(barBtn, "relative cursor-pointer")} title="Background colour" aria-label="Background colour" onDoubleClick={() => setPrefs({ bg: null })}>
-              <span className="size-4 rounded-full ring-1 ring-[rgb(255_255_255/0.4)]" style={{ background: prefs.bg ?? "conic-gradient(#ff6b6b, #ffd93d, #6bcf7f, #4d96ff, #b36bff, #ff6b6b)" }} />
-              <input type="color" value={prefs.bg ?? (bd.dark ? "#16171a" : "#e3e6ec")} onChange={(e) => setPrefs({ bg: e.target.value })} onFocus={() => (hold.current = true)} onBlur={() => (hold.current = false)} className="absolute inset-0 size-full cursor-pointer opacity-0" data-present-bg />
-            </label>
-            {prefs.bg && (
-              <button type="button" className={cx(seg, "px-2")} title="Back to the theme's background" onClick={() => setPrefs({ bg: null })}>
-                Reset
-              </button>
-            )}
-            <div className="mx-1 h-4 w-px bg-[rgb(255_255_255/0.18)]" />
-            <button type="button" className={cx(seg, !oneToOne && "bg-[rgb(255_255_255/0.18)]")} aria-pressed={!oneToOne} title="Fit the device in the window" data-present-fit onClick={() => oneToOne && toggleZoom()}>
-              Fit
-            </button>
-            <button type="button" className={cx(seg, oneToOne && "bg-[rgb(255_255_255/0.18)]")} aria-pressed={oneToOne} title="Show at full size and scroll (Z)" aria-label="Show at actual size" data-present-actual onClick={() => !oneToOne && toggleZoom()}>
-              Full
-            </button>
           </div>
         </div>
 
-        <button type="button" onClick={onClose} title="Close (Esc)" aria-label="Close the preview" data-present-close className={cx(pe, "absolute right-4 top-4 flex h-9 items-center gap-1.5 pl-3 pr-2.5 text-[12.5px] font-medium outline-none transition-[background-color] duration-150 hover:bg-[rgb(60_60_64/0.9)] focus-visible:ring-2 focus-visible:ring-[var(--status-running)]", pill)}>
+        <button type="button" onClick={onClose} title="Close (Esc)" aria-label="Close the preview" data-present-close className={cx(pe, "absolute right-4 top-4 flex h-9 items-center gap-1.5 pl-3 pr-2.5 text-[12.5px] font-medium outline-none transition-[background-color] duration-150 focus-visible:ring-2 focus-visible:ring-[var(--status-running)]", pill)}>
           Close <IClose size={11} />
         </button>
 
@@ -599,7 +647,7 @@ export function PresentView({ entry, cwd, page, selection, onClose }: { entry: D
                     ref={(el) => {
                       if (id === curOk) el?.scrollIntoView({ block: "nearest", inline: "center" });
                     }}
-                    className={cx("flex shrink-0 items-center justify-center overflow-hidden rounded-[7px] bg-[rgb(255_255_255/0.08)] outline-none transition-[box-shadow,opacity] duration-150 focus-visible:ring-2 focus-visible:ring-[var(--status-running)]", id === curOk ? "opacity-100 ring-2 ring-[rgb(255_255_255/0.9)]" : "opacity-60 hover:opacity-100")}
+                    className={cx("flex shrink-0 items-center justify-center overflow-hidden rounded-[7px] outline-none transition-[box-shadow,opacity] duration-150 focus-visible:ring-2 focus-visible:ring-[var(--status-running)]", U.thumb, id === curOk ? cx("opacity-100 ring-2", U.ring) : "opacity-60 hover:opacity-100")}
                     style={{ height: THUMB, minWidth: 30, maxWidth: 96 }}
                   >
                     {thumbs[id] ? <img src={thumbs[id]} alt="" draggable={false} className="block h-full w-auto max-w-full object-contain" /> : <span className="px-2 text-[10.5px]">{i + 1}</span>}
@@ -609,7 +657,7 @@ export function PresentView({ entry, cwd, page, selection, onClose }: { entry: D
             )}
             <div className="flex min-w-[110px] max-w-[240px] items-baseline justify-center gap-2 px-1.5 text-[12.5px]" aria-live="polite">
               <span className="truncate font-medium" data-present-name>{n?.name || curOk || "No frame"}</span>
-              <span className="shrink-0 tabular-nums text-[rgb(160_160_168)]" data-present-position>{index >= 0 ? `${index + 1} / ${frames.length}` : `${frames.length}`}</span>
+              <span className={cx("shrink-0 tabular-nums", U.dim)} data-present-position>{index >= 0 ? `${index + 1} / ${frames.length}` : `${frames.length}`}</span>
             </div>
             <button type="button" className={barBtn} disabled={index < 0 || index >= frames.length - 1 || moving} onClick={() => stepBy(1)} title="Next frame (Right)" aria-label="Next frame">
               <IChevron size={14} />
