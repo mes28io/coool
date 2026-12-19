@@ -18,6 +18,7 @@
 
 import { newChat } from "./lib/actions";
 import { api } from "./lib/backend";
+import { useStore } from "./store";
 import { useChats, type ChatItem } from "./lib/chat";
 
 export interface SteerKit {
@@ -39,6 +40,34 @@ const bg = (i: ToolItem) => !!(i.input as { run_in_background?: boolean } | null
 /** The main-thread step running now (not a background command, whose step ends at once). */
 const running = (id: number, name?: string) => items(id).find((i): i is ToolItem => i.kind === "tool" && !i.parent && i.endTs === null && !bg(i) && (!name || i.name === name));
 const idle = (id: number) => chat(id)?.state === "idle";
+
+/** Where the composer's parts sit on screen (px): the card, its toolbar row, the queued strip and the window. */
+export function composerBox() {
+  const r = (e: Element | null) => (e ? e.getBoundingClientRect() : null);
+  const card = document.querySelector<HTMLElement>("[data-composer-card]");
+  const cs = card ? getComputedStyle(card) : null;
+  return {
+    vh: window.innerHeight,
+    pane: r(document.querySelector("[data-chat-pane]")),
+    card: r(card),
+    row: r(document.querySelector("[data-composer-row]")),
+    strip: r(document.querySelector("[data-steer-queued]")),
+    list: document.querySelector<HTMLElement>("[data-steer-list]"),
+    timeline: r(document.querySelector("[data-pane-body]")),
+    radii: cs ? [cs.borderTopLeftRadius, cs.borderTopRightRadius, cs.borderBottomRightRadius, cs.borderBottomLeftRadius] : [],
+  };
+}
+
+/** What is wrong with the composer's layout, or null: the whole card (toolbar included) is inside the window, corners even. */
+export function composerFault(b: ReturnType<typeof composerBox>): string | null {
+  if (!b.card || !b.row) return "no composer on screen";
+  if (b.row.bottom > b.vh + 0.5 || b.card.bottom > b.vh + 0.5) return `the toolbar is cut off: row bottom ${Math.round(b.row.bottom)}, card bottom ${Math.round(b.card.bottom)}, window ${b.vh}`;
+  // A split pane clips what runs past its bottom (overflow-hidden): the card must be inside its own pane.
+  if (b.pane && (b.row.bottom > b.pane.bottom + 0.5 || b.card.bottom > b.pane.bottom + 0.5)) return `the toolbar is cut off by its pane: row bottom ${Math.round(b.row.bottom)}, pane bottom ${Math.round(b.pane.bottom)}`;
+  if (b.card.top < 0) return `the card starts above the window (${Math.round(b.card.top)})`;
+  if (new Set(b.radii).size !== 1) return `uneven corners ${b.radii.join(" ")}`;
+  return null;
+}
 
 function composer(): HTMLTextAreaElement {
   const ta = [...document.querySelectorAll<HTMLTextAreaElement>(".composer-dock textarea")].filter((t) => t.offsetParent !== null);
@@ -240,6 +269,40 @@ export function steerScenarios(k: SteerKit): Record<string, () => Promise<void>>
         noUnused();
         await k.shot("steer-after-restart");
         return "unused at the restart, Send now delivered it to the new CLI";
+      });
+
+      await k.step("steer-queue: the composer stays whole (toolbar visible, even corners) with 1 and 3 queued notes, at any window size", async () => {
+        const long = (n: number) => `Queued note ${n}: please also look at the billing exports, the invoice rounding and the month formatting before you wrap up this turn`;
+        const out: string[] = [];
+        for (const [w, h, split] of [[1440, 900, false], [900, 640, false], [640, 520, false], [1100, 600, true]] as const) {
+          await k.invoke("selftest_resize", { width: w, height: h });
+          const id = await fresh("steer demo");
+          await k.waitFor("a foreground step", () => running(id, "Bash"), 15_000);
+          if (split) useStore.getState().split("col");
+          await k.sleep(500);
+          const before = composerBox().timeline?.height ?? 0;
+          for (let n = 1; n <= 3; n++) {
+            await say(k, long(w + n));
+            await k.waitFor("the queued note", () => strip()?.textContent?.includes(long(w + n)), 5_000);
+            await k.sleep(450);
+            if (n === 1 || n === 3) {
+              const b = composerBox();
+              await k.shot(`steer-layout-${w}-${n}`);
+              const f = composerFault(b);
+              if (f) throw new Error(`${w}x${h}, ${n} queued: ${f}`);
+              if ((b.timeline?.height ?? 0) !== before && n === 3 && b.timeline && b.timeline.height > before + 1) throw new Error(`the transcript grew (${before} -> ${b.timeline.height})`);
+              out.push(`${w}x${h}/${n}: card ${Math.round(b.card!.height)}px, row bottom ${Math.round(b.row!.bottom)}/${b.vh}`);
+            }
+          }
+          for (const x of [...document.querySelectorAll<HTMLElement>("[data-note-remove]")]) x.click();
+          await k.waitFor("the strip to empty", () => !strip(), 5_000);
+          if (split) {
+            const t = useStore.getState().tabs.find((x) => x.id === useStore.getState().activeTab);
+            if (t?.focus) useStore.getState().closePane(t.focus);
+          }
+        }
+        await k.invoke("selftest_resize", { width: 1440, height: 900 });
+        return out.join("; ");
       });
 
       for (const c of ids) await api().chatStop(c).catch(() => {});
