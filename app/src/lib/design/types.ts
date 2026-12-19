@@ -219,6 +219,8 @@ export interface Page {
   /** The prototype's first frame. */
   start?: string;
   guides?: Guide[];
+  /** The canvas colour behind this page's frames; none: the theme's canvas. */
+  background?: string;
 }
 export interface EffectStyle {
   id: string;

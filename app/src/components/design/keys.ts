@@ -5,8 +5,8 @@
 import { BOOL_CODES } from "../../lib/design/canvasTools";
 import { childrenOf } from "../../lib/design/doc";
 import { nudgeStep } from "../../lib/design/gridSnap";
-import { toggleMinimap, toggleRulers } from "../../lib/design/viewPrefs";
-import { escapeSelection } from "../../lib/design/panelRules";
+import { toggleMinimap, togglePixelGrid, toggleRulers } from "../../lib/design/viewPrefs";
+import { childSelection, escapeSelection, parentSelection, siblingSelection } from "../../lib/design/panelRules";
 import type { Doc } from "../../lib/design/types";
 import type { Tool } from "../../lib/design/store";
 import type { Actions } from "./actions";
@@ -31,6 +31,10 @@ export interface KeyCtx {
   selection: string[];
   tool: Tool;
   input: { current: CanvasInput };
+  /** The open file (its real path): view settings kept per file, like the pixel grid. */
+  file?: string;
+  /** Fold every layer row (⌥L). */
+  collapseAll?: () => void;
 }
 
 /** Plain letters that pick a tool (APP_SPEC "Tools"). */
@@ -57,10 +61,21 @@ export function handleDesignKey(e: KeyLike, c: KeyCtx): boolean {
   if (e.altKey && !mod) {
     if (e.shiftKey && BOOL_CODES[e.code]) return actions.combine(BOOL_CODES[e.code]), took();
     if (!e.shiftKey && e.code === "KeyM") return toggleMinimap(), took();
+    if (!e.shiftKey && e.code === "KeyL" && c.collapseAll) return c.collapseAll(), took();
     return false;
   }
   if (mod) {
     if (e.altKey && e.code === "KeyK") return actions.makeComponent(), took();
+    // ⌘' the pixel grid (as in Figma); ⌘⇧H hide or show, ⌘⇧L lock or unlock the selection.
+    if (e.code === "Quote" && !e.shiftKey && c.file) return togglePixelGrid(c.file), took();
+    if (e.shiftKey && !e.altKey && e.code === "KeyH" && selection.length) {
+      const show = selection.every((id) => doc.nodes[id]?.visible === false);
+      return void actions.update(selection, { visible: show ? null : false }, show ? "Show layers" : "Hide layers"), took();
+    }
+    if (e.shiftKey && !e.altKey && e.code === "KeyL" && selection.length) {
+      const unlock = selection.every((id) => doc.nodes[id]?.locked);
+      return void actions.update(selection, { locked: unlock ? null : true }, unlock ? "Unlock layers" : "Lock layers"), took();
+    }
     const lk = k.toLowerCase();
     if (lk === "k" && e.shiftKey && !e.altKey) return void actions.addImage(), took();
     if (lk === "z") return (e.shiftKey ? void actions.redo() : void actions.undo()), took();
@@ -81,6 +96,11 @@ export function handleDesignKey(e: KeyLike, c: KeyCtx): boolean {
   if (e.altKey) return false;
   if (e.shiftKey && (k === "1" || k === "!")) return actions.fit(), took();
   if (e.shiftKey && (e.code === "Digit2" || k === "@")) return actions.zoomSelection(), took();
+  if (e.shiftKey && (e.code === "Digit0" || k === ")")) return actions.zoom100(), took();
+  if (e.shiftKey && e.code === "Quote" && c.file) return togglePixelGrid(c.file), took();
+  // Enter goes one level down into the selection, ⇧Enter up to its parent, Tab / ⇧Tab to the next or previous sibling.
+  if (k === "Enter" && selection.length && !(selection.length === 1 && doc.nodes[selection[0]]?.type === "text")) return actions.select(e.shiftKey ? parentSelection(doc, selection) : childSelection(doc, selection)), took();
+  if (k === "Tab" && selection.length) return actions.select(siblingSelection(doc, page, selection, e.shiftKey)), took();
   if (e.shiftKey && e.code === "KeyR") return toggleRulers(), took();
   if (e.shiftKey && k.toLowerCase() === "a") return actions.addAutoLayout(), took();
   // Pencil is ⇧P (the other tool letters take no Shift).

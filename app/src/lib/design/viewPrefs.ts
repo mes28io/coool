@@ -37,3 +37,40 @@ export const toggleMinimap = () => {
   useView.setState((s) => ({ minimap: !s.minimap }));
   save();
 };
+
+// ---------- the pixel grid (⌘' or ⇧'), remembered per design file; on unless turned off ----------
+
+const GRID_KEY = "coool.design.pixelGrid";
+
+function loadGridOff(): Record<string, true> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(GRID_KEY) ?? "{}") as Record<string, unknown>;
+    const out: Record<string, true> = {};
+    for (const [k, v] of Object.entries(raw)) if (v === true) out[k] = true;
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** Files (project path + rel) whose pixel grid is turned off. */
+export const usePixelGridOff = create<Record<string, true>>(() => loadGridOff());
+
+export const pixelGridOn = (file: string) => !usePixelGridOff.getState()[file];
+
+export function togglePixelGrid(file: string) {
+  usePixelGridOff.setState((s) => {
+    const next = { ...s };
+    if (next[file]) delete next[file];
+    else next[file] = true;
+    return next;
+  }, true);
+  try {
+    localStorage.setItem(GRID_KEY, JSON.stringify(usePixelGridOff.getState()));
+  } catch {
+    // the toggle still works for this session
+  }
+}
+
+/** How strongly the pixel grid shows at a zoom: nothing below 600 %, fading in to full at 800 % (as in Figma). */
+export const pixelGridAlpha = (zoom: number) => Math.max(0, Math.min(1, (zoom - 6) / 2));

@@ -5,13 +5,14 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { layerRows, outermost, rowDrop, clickSelection, namesOf, stepLabel } from "../../lib/design/panelRules";
 import type { Row } from "../../lib/design/panelRules";
+import { setRowHover } from "../../lib/design/rowHover";
 import { setUi } from "../../lib/design/store";
 import type { DNode, Doc, Kind } from "../../lib/design/types";
 import { IChevron, IComponent, IEllipse, IEye, IEyeOff, IFrame, IGroup, IImage, IInstance, ILine, ILock, IOverlap, IPen, IRect, ISlice, IText, IUnlock, IPlus } from "../icons";
 import { cx } from "../primitives";
 import type { Actions } from "./actions";
 
-const ROW = 26;
+const ROW = 28;
 
 export const KIND_ICON: Record<Kind, typeof IFrame> = {
   frame: IFrame,
@@ -131,15 +132,14 @@ export function Layers({ panelKey, actions, doc, page, selection, collapsed, onA
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col" data-design-layers>
-      <div className="flex h-9 shrink-0 items-center justify-between px-3 text-[11px] font-medium text-dim">
+      <div className="flex h-9 shrink-0 items-center justify-between pl-4 pr-3 pt-1 text-small font-medium text-fg">
         <span>Layers</span>
-        <span className="font-mono text-[10.5px] text-faint tnum">{rows.length}</span>
+        <span className="text-micro font-normal text-faint tnum">{rows.length}</span>
       </div>
-      <div ref={box} className="relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden pb-2" onPointerDown={(e) => e.target === e.currentTarget && actions.select([])}>
+      <div ref={box} className="scroll relative min-h-0 flex-1 !overflow-x-hidden pb-2" onPointerDown={(e) => e.target === e.currentTarget && actions.select([])}>
         {rows.length === 0 ? (
-          <div className="flex flex-col items-start gap-2 px-3 pt-2 text-small text-faint">
-            <span>Nothing on this page yet.</span>
-            <button type="button" onClick={onAddFrame} className="inline-flex h-7 items-center gap-1.5 rounded-[7px] px-2 text-[12px] font-medium text-dim hover:bg-hover hover:text-fg">
+          <div className="px-2">
+            <button type="button" onClick={onAddFrame} title="Draw a frame (F)" className="inline-flex h-[28px] w-full items-center gap-2 rounded-[8px] px-2 text-small text-faint transition-colors duration-150 hover:bg-hover hover:text-fg">
               <IPlus size={13} /> Add a frame
             </button>
           </div>
@@ -204,11 +204,14 @@ const LayerRow = memo(function LayerRow({
       data-selected={selected ? "" : undefined}
       data-design-layer-type={n.type}
       onPointerDown={(e) => onDown(e, row)}
+      onPointerEnter={() => setRowHover(row.id)}
+      onPointerLeave={() => setRowHover(null)}
       onDoubleClick={() => own && onRenameStart(row.id)}
-      style={{ top, height: ROW, paddingLeft: 8 + row.depth * 12 }}
+      style={{ top, height: ROW, paddingLeft: 4 + row.depth * 16 }}
       className={cx(
-        "group absolute inset-x-1 flex items-center gap-1 rounded-[6px] pr-1 text-[12px]",
-        selected ? "bg-[color-mix(in_oklab,var(--status-running)_16%,transparent)] text-fg" : "text-dim hover:bg-hover hover:text-fg",
+        "group absolute inset-x-2 flex items-center gap-1.5 rounded-[8px] pr-1 text-small transition-colors duration-150",
+        // coool's sidebar rows: a soft grey pill for the selection, a lighter one on hover; top-level rows a touch stronger.
+        selected ? "bg-press text-fg" : cx("hover:bg-hover hover:text-fg", row.depth === 0 ? "text-fg" : "text-dim"),
         (hidden || row.dim) && "opacity-55",
         dragging && "opacity-40",
         dropWhere === "inside" && "ring-1 ring-inset ring-[var(--status-running)]",
@@ -222,11 +225,11 @@ const LayerRow = memo(function LayerRow({
         aria-label={collapsed ? "Expand" : "Collapse"}
         onPointerDown={(e) => e.stopPropagation()}
         onClick={() => row.hasKids && onToggle(row.id)}
-        className={cx("inline-flex size-4 shrink-0 items-center justify-center rounded text-faint hover:text-fg", !row.hasKids && "invisible")}
+        className={cx("-mr-1 inline-flex size-4 shrink-0 items-center justify-center rounded-[5px] text-faint opacity-60 transition-opacity hover:text-fg group-hover:opacity-100", !row.hasKids && "invisible")}
       >
-        <IChevron size={10} className={cx("transition-transform", !collapsed && "rotate-90")} />
+        <IChevron size={11} className={cx("transition-transform duration-150", !collapsed && "rotate-90")} />
       </button>
-      <Icon size={14} className={cx("shrink-0", n.type === "component" || n.type === "instance" ? "text-[var(--presence-1)]" : "text-faint")} />
+      <Icon size={16} className={cx("shrink-0", n.type === "component" || n.type === "instance" || n.type === "variants" ? "text-[var(--presence-1)]" : selected ? "text-dim" : "text-faint")} />
       {renaming ? (
         <input
           autoFocus
@@ -239,7 +242,7 @@ const LayerRow = memo(function LayerRow({
             if (e.key === "Enter") onRename(row.id, e.currentTarget.value);
             else if (e.key === "Escape") onRename(row.id, null);
           }}
-          className="h-5 min-w-0 flex-1 rounded-[4px] bg-[color-mix(in_oklab,var(--text)_10%,transparent)] px-1 text-[12px] text-fg outline-none ring-1 ring-[var(--status-running)]"
+          className="h-6 min-w-0 flex-1 rounded-[6px] bg-bg px-1.5 text-small text-fg outline-none ring-1 ring-[color-mix(in_oklab,var(--status-running)_75%,transparent)]"
         />
       ) : (
         <span className="min-w-0 flex-1 truncate" title={name}>
@@ -254,9 +257,9 @@ const LayerRow = memo(function LayerRow({
             aria-label={locked ? "Unlock" : "Lock"}
             onPointerDown={(e) => e.stopPropagation()}
             onClick={() => onLock(row.id, locked)}
-            className={cx("size-5 shrink-0 items-center justify-center rounded-[5px] text-faint hover:bg-press hover:text-fg", locked ? "inline-flex" : "hidden group-hover:inline-flex")}
+            className={cx("size-6 shrink-0 items-center justify-center rounded-[6px] text-faint hover:bg-press hover:text-fg", locked ? "inline-flex" : "hidden group-hover:inline-flex")}
           >
-            {locked ? <ILock size={12} /> : <IUnlock size={12} />}
+            {locked ? <ILock size={13} /> : <IUnlock size={13} />}
           </button>
           <button
             type="button"
@@ -264,9 +267,9 @@ const LayerRow = memo(function LayerRow({
             aria-label={hidden ? "Show" : "Hide"}
             onPointerDown={(e) => e.stopPropagation()}
             onClick={() => onVisible(row.id, !hidden)}
-            className={cx("size-5 shrink-0 items-center justify-center rounded-[5px] text-faint hover:bg-press hover:text-fg", hidden ? "inline-flex" : "hidden group-hover:inline-flex")}
+            className={cx("size-6 shrink-0 items-center justify-center rounded-[6px] text-faint hover:bg-press hover:text-fg", hidden ? "inline-flex" : "hidden group-hover:inline-flex")}
           >
-            {hidden ? <IEyeOff size={12} /> : <IEye size={12} />}
+            {hidden ? <IEyeOff size={13} /> : <IEye size={13} />}
           </button>
         </>
       )}

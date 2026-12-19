@@ -4,14 +4,14 @@ import { isFramelike } from "../../../lib/design/doc";
 import type { ExportSet } from "../../../lib/design/types";
 import { IExport } from "../../icons";
 import { Button } from "../../primitives";
-import { AddButton, FieldRow, Help, MinusButton, NumField, Section, Select, TextField } from "../ui";
+import { AddButton, FieldRow, MinusButton, NumField, Section, Select, TextField } from "../ui";
 import { every, listOf, MixedList, type Ctx } from "./shared";
 
 export function ModesSection({ c }: { c: Ctx }) {
   const cols = c.doc.variables ?? [];
   if (!cols.length || !every(c, (n) => isFramelike(n) && !n.master)) return null;
   return (
-    <Section title="Variable modes" data="modes">
+    <Section title="Variable modes" data="modes" hint="Variables resolve in the mode picked here, else in the nearest parent that picks one">
       {cols.map((col) => {
         const cur = c.nodes.every((n) => (n.modes?.[col.id] ?? "") === (c.nodes[0].modes?.[col.id] ?? "")) ? (c.nodes[0].modes?.[col.id] ?? "") : undefined;
         return (
@@ -26,7 +26,6 @@ export function ModesSection({ c }: { c: Ctx }) {
           </FieldRow>
         );
       })}
-      <Help>Variables resolve in the mode picked here, else in the nearest parent that picks one.</Help>
     </Section>
   );
 }
@@ -40,21 +39,22 @@ export function ExportSection({ c }: { c: Ctx }) {
   const name = c.single ? (c.single.name || "layer") : `${c.nodes.length} layers`;
   const first = list[0];
   return (
-    <Section title="Export" data="export" count={list.length} action={<AddButton title="Add an export setting" onClick={() => write([...list, { format: "png", scale: list.length ? 2 : 1 }], "export")} data="export-add" />}>
+    <Section title="Export" data="export" action={<AddButton title="Add an export setting" onClick={() => write([...list, { format: "png", scale: list.length ? 2 : 1 }], "export")} data="export-add" />}>
       {mixed && <MixedList onUnify={() => write(list, "export")} />}
       {!mixed &&
         list.map((e, i) => (
-          <div key={i} className="flex items-center gap-1.5" data-design-export={i}>
+          <div key={i} className="flex items-center gap-1" data-design-export={i}>
             <NumField value={e.scale} min={0.1} max={8} step={0.25} suffix="×" className="w-[62px] shrink-0" onCommit={(v) => edit(i, { scale: v })} title="Scale (0.1 to 8)" data="export-scale" />
             <TextField value={e.suffix ?? ""} placeholder="Suffix" onCommit={(t) => edit(i, { suffix: t || undefined })} className="min-w-0 flex-1" data="export-suffix" title="Added to the file name, like @2x" />
             <Select<ExportSet["format"]> value={e.format} options={FORMATS} onChange={(v) => edit(i, { format: v })} className="w-[66px] shrink-0" data="export-format" />
             <MinusButton title="Remove this export setting" onClick={() => write(list.filter((_, k) => k !== i), "export")} />
           </div>
         ))}
-      <Button variant="outline" className="!h-[28px] !px-2 !text-[12px]" onClick={() => void c.actions.exportAs(first?.format ?? "png")} disabled={c.nodes.length === 0} data-design-export-button title={`Export ${name} to the project's design folder`}>
-        <IExport size={14} /> Export {name}
+      {list.length > 0 && !mixed && (
+      <Button variant="outline" className="!h-[32px] !rounded-[8px] !px-2 !text-[12px]" onClick={() => void c.actions.exportAs(first?.format ?? "png")} disabled={c.nodes.length === 0} data-design-export-button title={`Export ${name} to the project's design folder`}>
+        <IExport size={16} /> Export {name}
       </Button>
-      {list.length === 0 && <Help>Without settings it exports a PNG at 2×. Add settings to export several sizes at once.</Help>}
+      )}
     </Section>
   );
 }

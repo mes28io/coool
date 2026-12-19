@@ -6,11 +6,11 @@ import { fontOf } from "../../../lib/design/doc";
 import { applyRunStyle, cpLen, rangeFont, styleKey, styleOptions, uniqueId, type RunPatch } from "../../../lib/design/inspectorRules";
 import { shared } from "../../../lib/design/panelRules";
 import type { Font, FontR } from "../../../lib/design/types";
-import { cx } from "../../primitives";
 import { ColorField } from "../ColorPicker";
 import { useTextSel } from "../Editors";
 import { familyOf, FontPicker, useFonts } from "../FontPicker";
-import { Help, NumField, Section, SegRow, Select } from "../ui";
+import { IconMenu, MenuRow, NumField, Section, SegRow, Select } from "../ui";
+import { IMore } from "../../icons";
 import type { Ctx } from "./shared";
 
 const Lines = ({ rows }: { rows: [number, number][] }) => (
@@ -80,9 +80,23 @@ export function TextSection({ c }: { c: Ctx }) {
   };
   const runFill = rf?.fillsMixed ? undefined : (rf?.fills?.[0] && (typeof rf.fills[0] === "string" ? rf.fills[0] : (rf.fills[0] as { color?: string }).color)) || null;
   return (
-    <Section title="Text" data="text">
+    <Section
+      title="Text"
+      data="text"
+      action={
+        !range && !ts.mixed && !ts.value ? (
+          <IconMenu title="More text options" icon={<IMore size={16} />} data="text-more">
+            {(close) => (
+              <div className="p-1">
+                <MenuRow onClick={() => (close(), createStyle())} data="create-text-style">Create text style</MenuRow>
+              </div>
+            )}
+          </IconMenu>
+        ) : undefined
+      }
+    >
       {range && single && (
-        <div className="flex items-center justify-between rounded-[7px] bg-[color-mix(in_oklab,var(--status-running)_14%,transparent)] px-2 py-1 text-[11.5px] text-fg" data-design-range>
+        <div className="flex items-center justify-between rounded-[8px] bg-[color-mix(in_oklab,var(--text)_5%,transparent)] px-2.5 py-1.5 text-[11.5px] text-fg" data-design-range title="Size, weight, spacing and decoration style the selected text; alignment, line height and case apply to the whole text">
           <span>
             Selected text · {cpLen(Array.from(range.text).slice(range.start, range.end).join(""))} characters
           </span>
@@ -103,7 +117,7 @@ export function TextSection({ c }: { c: Ctx }) {
         <Select value={ts.mixed ? undefined : (ts.value ?? "")} options={[{ value: "", label: "No text style" }, ...textStyles.map((s) => ({ value: s.id, label: s.name }))]} onChange={(v) => c.set({ textStyle: v || null }, "text style")} title="A text style sets the font for every layer that uses it" data="text-style" />
       )}
       <FontPicker family={family} onChange={(v) => put({ family: v }, "font")} />
-      <div className="grid grid-cols-2 gap-1.5">
+      <div className="grid grid-cols-2 gap-2">
         <Select
           value={wk}
           options={wOptions}
@@ -120,7 +134,7 @@ export function TextSection({ c }: { c: Ctx }) {
         <NumField label="¶" title="Space between paragraphs (px)" value={f("paragraphSpacing")} min={0} onCommit={(v) => c.set({ font: { paragraphSpacing: v } }, "paragraph spacing")} data="font-ps" />
       </div>
       <SegRow value={f("align") as "left" | undefined} options={[...ALIGN]} onChange={(v) => c.set({ font: { align: v } }, "text alignment")} className="w-full" data="font-align" />
-      <div className="grid grid-cols-2 gap-1.5">
+      <div className="grid grid-cols-2 gap-2">
         <SegRow
           value={f("decoration") as "none" | undefined}
           className="min-w-0"
@@ -161,7 +175,7 @@ export function TextSection({ c }: { c: Ctx }) {
       />
       {range && single && (
         <div className="flex flex-col gap-1">
-          <div className="text-[11px] text-faint">Colour of the selected text</div>
+          <div className="text-[11px] text-faint">Selected text colour</div>
           <ColorField
             doc={doc}
             value={runFill === undefined ? undefined : runFill}
@@ -173,12 +187,6 @@ export function TextSection({ c }: { c: Ctx }) {
             }}
           />
         </div>
-      )}
-      {range ? <Help>Size, weight, spacing and decoration style the selected text. Alignment, line height and case apply to the whole text.</Help> : single?.runs?.length ? <Help>Parts of this text have their own style. Select text while editing to change them.</Help> : null}
-      {!range && textStyles.length >= 0 && !ts.mixed && !ts.value && (
-        <button type="button" onClick={createStyle} className={cx("-mx-1 flex h-7 items-center gap-1.5 self-start rounded-[6px] px-1.5 text-[11.5px] font-medium text-dim hover:bg-hover hover:text-fg")} data-design-create-text-style title="Save this font as a text style you can reuse">
-          Create text style
-        </button>
       )}
     </Section>
   );

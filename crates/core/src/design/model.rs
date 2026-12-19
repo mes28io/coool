@@ -714,6 +714,9 @@ pub struct Page {
     pub start: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guides: Vec<Guide>,
+    /// The canvas colour behind this page's frames (#RRGGBB); none: the app theme's canvas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]

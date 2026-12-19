@@ -14,6 +14,8 @@ import type { SceneSize } from "./scene.ts";
 import type { Pin, SubPath } from "./types.ts";
 
 export { HANDLE_SIZE };
+/** Sides shorter than this (screen px) get a middle handle too. */
+const SIDE_HANDLES_UNDER = 48;
 
 export interface TouchOutline {
   boxes: Box[];
@@ -64,18 +66,20 @@ export interface OverlayModel {
   pencil: [number, number][] | null;
   /** The eyedropper: a magnified swatch by the pointer (screen px) with the colour under it. */
   eyedrop: { x: number; y: number; color: string } | null;
+  /** The pixel grid's strength, 0 (hidden) to 1: a hairline on every page unit when zoomed far in. */
+  pixelGrid: number;
 }
 
 export const emptyOverlay = (): OverlayModel => ({
   selection: [], selQuads: [], hoverQuad: null, orient: null, union: null, handles: false, hover: null, highlightLabels: [], marquee: null, guides: [], line: null, drawing: null, touches: [], pins: [], pinActive: null,
-  sizeLabel: false, sizeText: null, measure: [], measureBoxes: [], pageGuides: [], slices: [], ghosts: [], edit: null, pen: null, pencil: null, eyedrop: null,
+  sizeLabel: false, sizeText: null, measure: [], measureBoxes: [], pageGuides: [], slices: [], ghosts: [], edit: null, pen: null, pencil: null, eyedrop: null, pixelGrid: 0,
 });
 
-const UI_FONT = `500 11px system-ui, -apple-system, "Helvetica Neue", sans-serif`;
+const UI_FONT = `500 11px Geist, system-ui, -apple-system, "Helvetica Neue", sans-serif`;
 const MEASURE = "#F5424D";
 
 function pill(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, bg: string, fg: string, anchor: "center" | "left" | "right" = "center", maxW = Infinity, weight = 500) {
-  ctx.font = `${weight} 10.5px system-ui, -apple-system, "Helvetica Neue", sans-serif`;
+  ctx.font = `${weight} 10.5px Geist, system-ui, -apple-system, "Helvetica Neue", sans-serif`;
   // Too wide: cut at a character with an ellipsis.
   let t = text;
   if (ctx.measureText(t).width + 10 > maxW) {
@@ -135,15 +139,41 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, m: OverlayModel, cam:
     ctx.strokeRect(c.x, c.y, c.w, c.h);
   };
   // Hover and selection outlines sit just outside the layer's edge, so they never cover its own edge or content.
+  // The layer's edges are found on the device pixels the scene snapped them to (same camera, same rounding), and the
+  // line drawn on the pixels just outside them, the same on all four sides.
   const strokeOuter = (b: Box) => {
     const o = sbox(b);
-    const lw = ctx.lineWidth;
-    const c = crispRect({ x: o.x - lw / 2, y: o.y - lw / 2, w: o.w + lw, h: o.h + lw }, dpr, lw);
-    ctx.strokeRect(c.x, c.y, c.w, c.h);
+    const d = Math.max(1, Math.round(ctx.lineWidth * dpr));
+    const L = Math.round(o.x * dpr);
+    const T = Math.round(o.y * dpr);
+    const R = Math.max(L + 1, Math.round((o.x + o.w) * dpr));
+    const B = Math.max(T + 1, Math.round((o.y + o.h) * dpr));
+    ctx.strokeRect((L - d / 2) / dpr, (T - d / 2) / dpr, (R - L + d) / dpr, (B - T + d) / dpr);
   };
   ctx.lineJoin = "miter";
   ctx.lineCap = "butt";
   ctx.setLineDash([]);
+
+  // The pixel grid: one device-pixel hairline on every whole page unit, over the content, under everything else.
+  if (m.pixelGrid > 0 && z >= 2) {
+    ctx.save();
+    ctx.globalAlpha = m.pixelGrid;
+    ctx.strokeStyle = colors.dark ? "rgba(255,255,255,0.09)" : "rgba(0,0,0,0.09)";
+    ctx.lineWidth = 1 / dpr;
+    ctx.beginPath();
+    for (let x = Math.ceil(cam.x); x <= cam.x + w / z; x++) {
+      const at = (Math.round(sx(x) * dpr) + 0.5) / dpr;
+      ctx.moveTo(at, 0);
+      ctx.lineTo(at, h);
+    }
+    for (let y = Math.ceil(cam.y); y <= cam.y + h / z; y++) {
+      const at = (Math.round(sy(y) * dpr) + 0.5) / dpr;
+      ctx.moveTo(0, at);
+      ctx.lineTo(w, at);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
 
   // Artboard names, again in the accent where selected or hovered (over a patch of the canvas colour).
   for (const l of m.highlightLabels) {
@@ -182,7 +212,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, m: OverlayModel, cam:
   // Hover: a thin outline.
   if (m.hover) {
     ctx.strokeStyle = colors.accent;
-    ctx.globalAlpha = 0.7;
+    ctx.globalAlpha = 1;
     ctx.lineWidth = 1;
     if (m.hoverQuad) strokeQuad(m.hoverQuad);
     else strokeOuter(m.hover);
@@ -238,6 +268,14 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, m: OverlayModel, cam:
       ];
       let uw = u.w;
       let uh = u.h;
+      if (!m.orient) {
+        // Centred on the outline's own pixels (strokeOuter), so the corners sit exactly on it.
+        const x0 = (Math.round(u.x * dpr) - 0.5) / dpr;
+        const y0 = (Math.round(u.y * dpr) - 0.5) / dpr;
+        const x1 = (Math.round((u.x + u.w) * dpr) + 0.5) / dpr;
+        const y1 = (Math.round((u.y + u.h) * dpr) + 0.5) / dpr;
+        pts = [[x0, y0], [(x0 + x1) / 2, y0], [x1, y0], [x1, (y0 + y1) / 2], [x1, y1], [(x0 + x1) / 2, y1], [x0, y1], [x0, (y0 + y1) / 2]];
+      }
       if (m.orient) {
         // A turned node: handles on its own corners and sides (same order), sizes in its own axes.
         const [a, b, c, d] = m.orient.map(([px, py]) => [sx(px), sy(py)] as [number, number]);
@@ -249,12 +287,14 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, m: OverlayModel, cam:
       ctx.lineWidth = 1;
       for (let i = 0; i < pts.length; i++) {
         const [hx, hy] = pts[i];
-        // Side handles of a small box would sit on its corners: skip them.
-        if (i % 2 === 1 && (i === 1 || i === 5 ? uw : uh) < HANDLE_SIZE * 4) continue;
+        // As in Figma the sides have no handles (the whole edge resizes, the cursor shows it), except on a small box
+        // whose edges are hard to find; never so small that they would sit on the corners.
+        const side = i === 1 || i === 5 ? uw : uh;
+        if (i % 2 === 1 && (side >= SIDE_HANDLES_UNDER || side < HANDLE_SIZE * 3)) continue;
         handle(ctx, hx, hy, dpr, colors);
       }
     }
-    if (m.sizeLabel) pill(ctx, m.sizeText ?? `${fmt(m.union.w)} × ${fmt(m.union.h)}`, u.x + u.w / 2, u.y + u.h + (m.handles ? 20 : 16), colors.pill, colors.pillText);
+    if (m.sizeLabel) pill(ctx, m.sizeText ?? `${fmt(m.union.w)} × ${fmt(m.union.h)}`, u.x + u.w / 2, u.y + u.h + (m.handles ? 17 : 14), colors.pill, colors.pillText);
   }
 
   // Alt-drag copies.
@@ -538,24 +578,15 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, m: OverlayModel, cam:
   }
 }
 
-/** A resize handle: white, a 1px accent border, a soft shadow. */
+/** A resize handle as in Figma: a white square with square corners and a crisp 1px accent border, no shadow. */
 function handle(ctx: CanvasRenderingContext2D, x: number, y: number, dpr: number, colors: Colors) {
   const half = HANDLE_SIZE / 2;
-  const r = crispRect({ x: x - half, y: y - half, w: HANDLE_SIZE, h: HANDLE_SIZE }, dpr);
-  ctx.save();
-  ctx.shadowColor = "rgba(0,0,0,0.28)";
-  ctx.shadowBlur = 3 * dpr;
-  ctx.shadowOffsetY = 1 * dpr;
+  const r = crispRect({ x: x - half, y: y - half, w: HANDLE_SIZE - 1, h: HANDLE_SIZE - 1 }, dpr);
   ctx.fillStyle = colors.handle;
-  ctx.beginPath();
-  ctx.roundRect(r.x, r.y, r.w, r.h, 2);
-  ctx.fill();
-  ctx.restore();
+  ctx.fillRect(r.x, r.y, r.w, r.h);
   ctx.strokeStyle = colors.accent;
   ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.roundRect(r.x, r.y, r.w, r.h, 2);
-  ctx.stroke();
+  ctx.strokeRect(r.x, r.y, r.w, r.h);
 }
 
 /** A path point: a small square, filled when selected. */

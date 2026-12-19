@@ -41,8 +41,8 @@ export function themeColors(): Colors {
   if (cached?.key === key) return cached.colors;
   const colors: Colors = {
     dark,
-    canvas: dark ? "#111112" : "#E8E8EA",
-    label: v("--dim", dark ? "#b4b4b4" : "#5d5d5d"),
+    canvas: dark ? "#161616" : "#EFEFF0",
+    label: dark ? "#9a9a9a" : "#7a7a7a",
     accent,
     guide: "#FF3B7F",
     placeholder: dark ? "#2c2c2e" : "#DADADD",
@@ -54,6 +54,27 @@ export function themeColors(): Colors {
   };
   cached = { key, colors };
   return colors;
+}
+
+let pageCached: { base: Colors; bg: string; colors: Colors } | null = null;
+
+/** The theme's colours with the page's own background (Page > Background in the inspector), when it has one. */
+export function pageColors(doc: Doc, page: string): Colors {
+  const base = themeColors();
+  const bg = doc.pages.find((p) => p.id === page)?.background;
+  if (!bg) return base;
+  if (pageCached?.base === base && pageCached.bg === bg) return pageCached.colors;
+  pageCached = { base, bg, colors: { ...base, canvas: bg } };
+  return pageCached.colors;
+}
+
+/** The camera with its origin on a whole device pixel (zoom × dpr per page unit), so tiles blit 1:1 and match the overlay. */
+export function snapCam(cam: Camera, dpr: number): Camera {
+  const k = cam.zoom * dpr;
+  if (!(k > 0)) return cam;
+  const x = Math.round(cam.x * k) / k;
+  const y = Math.round(cam.y * k) / k;
+  return x === cam.x && y === cam.y ? cam : { x, y, zoom: cam.zoom };
 }
 
 // ---------- images ----------
@@ -200,7 +221,7 @@ export class SceneRenderer {
 
 // ---------- artboard names ----------
 
-const UI_FONT = `500 11px system-ui, -apple-system, "Helvetica Neue", sans-serif`;
+const UI_FONT = `500 11px Geist, system-ui, -apple-system, "Helvetica Neue", sans-serif`;
 
 /** An artboard's name label in screen px (above its top-left, constant size), or null when it is too small to show. */
 export function labelRect(it: Item, cam: Camera, ctx?: CanvasRenderingContext2D): { x: number; y: number; w: number; h: number; text: string } | null {

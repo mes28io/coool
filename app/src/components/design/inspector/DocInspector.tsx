@@ -1,84 +1,71 @@
-// Nothing selected: the document's colour, text, effect and grid styles, its variables (collections with modes as
-// columns and variables as rows), and its components.
+// Nothing selected: the page (its background) and Export. The library editors (colour, text, effect and grid styles,
+// variable collections) live here too and are used by the rail's Assets tab under "Library".
 
-import { css, pageOf as pageOfNode } from "../../../lib/design/doc";
+import { css } from "../../../lib/design/doc";
 import { uniqueId, WEIGHT_NAMES } from "../../../lib/design/inspectorRules";
-import { setUi } from "../../../lib/design/store";
+import { useDesign } from "../../../lib/design/store";
+import { pageOf } from "../actions";
 import type { Collection, ColorStyle, Doc, TextStyle, Var } from "../../../lib/design/types";
-import { IComponent, IPlus, ITrash } from "../../icons";
+import { IPlus, ITrash } from "../../icons";
 import { cx } from "../../primitives";
 import type { Actions } from "../actions";
 import { ColorBody, ColorField, Swatch } from "../ColorPicker";
-import { AddButton, Help, MiniButton, NumField, PopButton, Section, Select, Switch, TextField } from "../ui";
+import { IconMenu, MenuRow, MiniButton, NumField, PopButton, Section, Select, Switch, TextField } from "../ui";
 
-type Send = (ops: Record<string, unknown>[], label: string) => void;
+export type Send = (ops: Record<string, unknown>[], label: string) => void;
 
 export function DocInspector({ panelKey, actions, doc }: { panelKey: string; actions: Actions; doc: Doc }) {
-  const colors = doc.styles.colors ?? [];
-  const texts = doc.styles.text ?? [];
-  const fx = doc.styles.effects ?? [];
-  const grids = doc.styles.grids ?? [];
-  const comps = Object.entries(doc.nodes).filter(([, n]) => n.type === "component" && !n.master);
-  const send: Send = (ops, label) => void actions.send(ops.map((o) => ({ op: "style", ...o })) as never, label);
+  const want = useDesign((st) => st.ui[panelKey]?.page ?? null);
+  const page = pageOf(doc, want);
+  const pg = doc.pages.find((p) => p.id === page);
+  const target = actions.ctx() ? childrenOfPage(doc, page) : null;
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-y-auto" data-design-inspector-body="document">
-      <Section title="Colour styles" data="color-styles" count={colors.length} action={<AddButton title="Add a colour style" onClick={() => { const u = uniqueId("colour", colors.map((c) => c.id)); send([{ kind: "color", id: u.id, name: `Colour ${u.n}`, value: "#2F6BFF" }], "Add a colour style"); }} />}>
-        {colors.length === 0 ? <EmptyNote text="Colour styles name a colour once and use it anywhere: change the style and everything using it follows." action="Add a colour style" onAction={() => send([{ kind: "color", id: "primary", name: "Primary", value: "#2F6BFF" }], "Add a colour style")} /> : colors.map((c) => <ColorStyleRow key={c.id} c={c} doc={doc} onSend={send} />)}
+    <div className="scroll flex h-full min-h-0 flex-col !overflow-x-hidden" data-design-inspector-body="document">
+      <div className="flex h-[48px] shrink-0 items-center pl-4 pr-3" data-design-inspector-header>
+        <span className="min-w-0 truncate text-[13px] font-medium text-fg" title={pg?.name}>
+          Page
+        </span>
+      </div>
+      <Section title="Background" data="page" hint="The canvas colour behind this page's frames; none follows the app's theme">
+        <ColorField
+          doc={doc}
+          value={pg?.background ?? null}
+          allowNone
+          data="page-background"
+          onCommit={(v) => void actions.send([{ op: "page", id: page, background: v && v.startsWith("#") ? v.slice(0, 7) : null }], v ? `Change the background of ${pg?.name ?? "the page"}` : `Reset the background of ${pg?.name ?? "the page"}`)}
+        />
       </Section>
-      <Section title="Text styles" data="text-styles" count={texts.length} action={<AddButton title="Add a text style" onClick={() => { const u = uniqueId("text", texts.map((c) => c.id)); send([{ kind: "text", id: u.id, name: `Text ${u.n}`, font: { family: "system-ui", size: 16, weight: 400 } }], "Add a text style"); }} />}>
-        {texts.length === 0 ? <EmptyNote text="Text styles keep font, size and weight together. Select a text layer to create one from it." action="Add a text style" onAction={() => send([{ kind: "text", id: "body", name: "Body", font: { family: "system-ui", size: 16, weight: 400 } }], "Add a text style")} /> : texts.map((t) => <TextStyleRow key={t.id} t={t} onSend={send} />)}
-      </Section>
-      {(fx.length > 0 || grids.length > 0) && (
-        <Section title="Effect and grid styles" data="shared-styles" count={fx.length + grids.length}>
-          {fx.map((s) => (
-            <StyleName key={`e${s.id}`} kind="effect" id={s.id} name={s.name} note={`${s.effects.length} effect${s.effects.length === 1 ? "" : "s"}`} onSend={send} />
-          ))}
-          {grids.map((s) => (
-            <StyleName key={`g${s.id}`} kind="grid" id={s.id} name={s.name} note={`${s.grids.length} grid${s.grids.length === 1 ? "" : "s"}`} onSend={send} />
-          ))}
-          <Help>Select a layer and use "Create style" in Effects or Layout grid to add more.</Help>
-        </Section>
-      )}
-      <VariablesSection doc={doc} actions={actions} />
-      <Section title="Components" data="components" count={comps.length}>
-        {comps.length === 0 ? (
-          <Help>None yet. Select a frame and press ⌥⌘K to make it a component you can reuse.</Help>
-        ) : (
-          comps.map(([id, n]) => (
-            <button
-              key={id}
-              type="button"
-              data-design-component={id}
-              onClick={() => {
-                const pg = pageOfNode(doc, id);
-                if (pg) setUi(panelKey, { page: pg, selection: [id] });
-                requestAnimationFrame(() => actions.fit([id]));
-              }}
-              className="flex h-7 items-center gap-2 rounded-[7px] px-1.5 text-left text-[12px] text-dim hover:bg-hover hover:text-fg"
-            >
-              <IComponent size={14} className="shrink-0 text-[var(--presence-1)]" />
-              <span className="min-w-0 flex-1 truncate">{n.name || id}</span>
-            </button>
-          ))
-        )}
-      </Section>
-      <div className="px-3 pb-4 pt-2 text-[11px] leading-snug text-faint">Select a layer to edit it here.</div>
+      <Section
+        title="Export"
+        data="export"
+        hint={target ? `Exports ${target} into design/exports/` : "Add a frame to export"}
+        action={
+          <IconMenu title="Export" icon={<IPlus size={16} />} data="page-export" width={200}>
+            {(close) => (
+              <div className="p-1" role="menu">
+                {(["png", "jpg", "pdf", "svg"] as const).map((f) => (
+                  <MenuRow key={f} disabled={!target} hint={f === "png" || f === "jpg" ? "2×" : undefined} onClick={() => (close(), void actions.exportAs(f))} data={`export-${f}`}>
+                    {{ png: "PNG image", jpg: "JPG image", pdf: "PDF document", svg: "SVG drawing" }[f]}
+                  </MenuRow>
+                ))}
+              </div>
+            )}
+          </IconMenu>
+        }
+      />
     </div>
   );
 }
 
-function EmptyNote({ text, action, onAction }: { text: string; action: string; onAction: () => void }) {
-  return (
-    <div className="flex flex-col items-start gap-1.5">
-      <Help>{text}</Help>
-      <button type="button" onClick={onAction} className="-ml-1 inline-flex h-7 items-center gap-1 rounded-[6px] px-1.5 text-[11.5px] font-medium text-dim hover:bg-hover hover:text-fg">
-        <IPlus size={12} /> {action}
-      </button>
-    </div>
-  );
+/** The name of the frame an export with nothing selected takes (the page's first frame), or null. */
+function childrenOfPage(doc: Doc, page: string): string | null {
+  const p = doc.pages.find((x) => x.id === page);
+  const id = p?.children.find((i) => doc.nodes[i]?.type === "frame" || doc.nodes[i]?.type === "component");
+  return id ? doc.nodes[id].name || id : null;
 }
 
-function StyleName({ kind, id, name, note, onSend }: { kind: "effect" | "grid"; id: string; name: string; note: string; onSend: Send }) {
+/** An effect or grid style in the Library: its name (rename in place) and delete. */
+export function StyleName({ kind, id, name, note, onSend }: { kind: "effect" | "grid"; id: string; name: string; note: string; onSend: Send }) {
   return (
     <div className="flex items-center gap-1" data-design-style-row={`${kind}-${id}`}>
       <TextField value={name} onCommit={(t) => t.trim() && onSend([{ kind, id, name: t.trim() }], `Rename ${name}`)} className="!bg-transparent px-1 font-medium" />
@@ -90,7 +77,8 @@ function StyleName({ kind, id, name, note, onSend }: { kind: "effect" | "grid"; 
   );
 }
 
-function ColorStyleRow({ c, doc, onSend }: { c: ColorStyle; doc: Doc; onSend: Send }) {
+/** A colour style in the Library: name, delete, its colour. */
+export function ColorStyleRow({ c, doc, onSend }: { c: ColorStyle; doc: Doc; onSend: Send }) {
   return (
     <div className="flex flex-col gap-1" data-design-color-style={c.id}>
       <div className="flex items-center gap-1">
@@ -109,7 +97,8 @@ function ColorFieldPlain({ doc, value, onCommit }: { doc: Doc; value: string; on
   return <ColorField doc={doc} value={value} allowNone={false} opacity onCommit={(v) => v && onCommit(v)} />;
 }
 
-function TextStyleRow({ t, onSend }: { t: TextStyle; onSend: Send }) {
+/** A text style in the Library: name, delete, size and weight. */
+export function TextStyleRow({ t, onSend }: { t: TextStyle; onSend: Send }) {
   const font = t.font;
   const put = (patch: Record<string, unknown>) => onSend([{ kind: "text", id: t.id, font: { ...font, ...patch } }], `Change ${t.name}`);
   return (
@@ -134,26 +123,8 @@ const slug = (s: string) => s.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-")
 const TYPES = [{ value: "color", label: "Colour" }, { value: "number", label: "Number" }, { value: "string", label: "Text" }, { value: "boolean", label: "Boolean" }] as { value: Var["type"]; label: string }[];
 const blank = (t: Var["type"]): unknown => (t === "color" ? "#808080" : t === "number" ? 0 : t === "boolean" ? false : "");
 
-function VariablesSection({ doc, actions }: { doc: Doc; actions: Actions }) {
-  const cols = doc.variables ?? [];
-  const send = (ops: Record<string, unknown>[], label: string) => void actions.send(ops.map((o) => ({ op: "variable", ...o })) as never, label);
-  const allVars = cols.flatMap((c) => c.vars.map((v) => v.id));
-  return (
-    <Section
-      title="Variables"
-      data="variables"
-      count={cols.length}
-      action={<AddButton title="Add a variable collection" data="collection-add" onClick={() => { const u = uniqueId("collection", cols.map((c) => c.id)); send([{ collection: u.id, name: `Collection ${u.n}` }], `Add variable collection Collection ${u.n}`); }} />}
-    >
-      {cols.length === 0 && <EmptyNote text="Variables hold colours, numbers and text that change by mode (light and dark, a brand, a language). Layers use them like colour styles." action="Add a collection" onAction={() => send([{ collection: "theme", name: "Theme", modes: [{ id: "light", name: "Light" }, { id: "dark", name: "Dark" }] }], "Add variable collection Theme")} />}
-      {cols.map((col) => (
-        <Collection key={col.id} doc={doc} col={col} send={send} allVars={allVars} />
-      ))}
-    </Section>
-  );
-}
-
-function Collection({ doc, col, send, allVars }: { doc: Doc; col: Collection; send: (ops: Record<string, unknown>[], label: string) => void; allVars: string[] }) {
+/** A variable collection in the Library: modes as columns, variables as rows. */
+export function Collection({ doc, col, send, allVars }: { doc: Doc; col: Collection; send: (ops: Record<string, unknown>[], label: string) => void; allVars: string[] }) {
   const setModes = (modes: { id: string; name: string }[], label: string) => send([{ collection: col.id, modes }], label);
   const addMode = () => {
     const base = `Mode ${col.modes.length + 1}`;

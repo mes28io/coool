@@ -6,11 +6,11 @@ import { createPortal } from "react-dom";
 import { arrowDelta, evalNumber, scrubValue } from "../../lib/design/inspectorRules";
 import { fmtNum } from "../../lib/design/panelRules";
 import { registerOverlay } from "../../lib/overlays";
-import { ICaret, ICheck, IChevron, IPlus } from "../icons";
+import { ICaret, ICheck, IPlus } from "../icons";
 import { cx } from "../primitives";
 
 export const fieldBox =
-  "h-[28px] min-w-0 rounded-[6px] bg-[color-mix(in_oklab,var(--text)_5.5%,transparent)] px-2 text-[12px] text-fg outline-none ring-1 ring-inset ring-transparent transition-shadow placeholder:text-faint hover:bg-[color-mix(in_oklab,var(--text)_8%,transparent)] focus:ring-[color-mix(in_oklab,var(--status-running)_75%,transparent)]";
+  "h-[32px] min-w-0 rounded-[8px] bg-[color-mix(in_oklab,var(--text)_5%,transparent)] px-2.5 !text-[12px] text-fg outline-none ring-1 ring-inset ring-transparent transition-shadow placeholder:text-faint hover:bg-[color-mix(in_oklab,var(--text)_8%,transparent)] focus:ring-[color-mix(in_oklab,var(--status-running)_75%,transparent)]";
 
 export const MIXED = "Mixed";
 
@@ -97,7 +97,7 @@ export function NumField({
         <span
           onPointerDown={down}
           className={cx(
-            "absolute left-0 z-10 flex h-[28px] min-w-[22px] select-none items-center justify-center px-1 text-[10.5px] font-medium text-faint transition-colors",
+            "absolute left-0 z-10 flex h-[32px] min-w-[28px] select-none items-center justify-center pl-1.5 pr-0.5 text-[11px] font-medium text-faint transition-colors",
             disabled ? "" : "cursor-ew-resize hover:text-fg",
           )}
         >
@@ -132,11 +132,11 @@ export function NumField({
             onCommit(n);
           }
         }}
-        className={cx(fieldBox, "w-full tnum disabled:opacity-40", label !== undefined && "pl-[22px]", suffix && "pr-5")}
+        className={cx(fieldBox, "w-full tnum disabled:opacity-40", label !== undefined && "pl-[30px]", suffix && "pr-5")}
       />
       {suffix && (
         // Right after the number (an invisible copy of it sets where), not floating at the field's edge.
-        <span className="pointer-events-none absolute inset-y-0 left-0 flex items-center text-[12px] text-faint" style={{ paddingLeft: label !== undefined ? 22 : 8 }} aria-hidden>
+        <span className="pointer-events-none absolute inset-y-0 left-0 flex items-center text-[12px] text-faint" style={{ paddingLeft: label !== undefined ? 30 : 10 }} aria-hidden>
           <span className="invisible whitespace-pre tnum">{shown}</span>
           {suffix}
         </span>
@@ -208,7 +208,7 @@ export function Select<T extends string>({ value, options, onChange, className, 
           </option>
         ))}
       </select>
-      <ICaret size={12} className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-faint" />
+      <ICaret size={12} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-faint" />
     </span>
   );
 }
@@ -371,56 +371,79 @@ export function Menu<T extends string>({ value, groups, onChange, placeholder, c
 
 // ---------- sections ----------
 
-const COLLAPSE_KEY = "coool.design.inspector.collapsed";
-const collapsed = new Set<string>(
-  (() => {
-    try {
-      return JSON.parse(localStorage.getItem(COLLAPSE_KEY) ?? "[]") as string[];
-    } catch {
-      return [];
-    }
-  })(),
-);
-
 /**
- * An inspector section: a sticky header (chevron, title, count, the + on the right) over a hairline, and the body.
- * Click the header to collapse it (remembered). With no body (nothing to edit yet) the header is only a title and the +.
+ * An inspector section: a title row (medium weight; dim when the section is empty) with its actions on the right, a
+ * full-width hairline above, and the body under it. No collapsing and no help paragraphs: a `hint` becomes the title's
+ * tooltip.
  */
-export function Section({ title, action, children, data, count, hint }: { title: string; action?: ReactNode; children?: ReactNode; data?: string; count?: number; hint?: ReactNode }) {
-  const key = data ?? title.toLowerCase();
-  const [shut, setShut] = useState(collapsed.has(key));
+export function Section({ title, action, children, data, hint }: { title: ReactNode; action?: ReactNode; children?: ReactNode; data?: string; count?: number; hint?: ReactNode }) {
+  const key = data ?? String(title).toLowerCase();
   const hasBody = Children.toArray(children).length > 0;
-  const toggle = () => {
-    if (!hasBody) return;
-    setShut((s) => {
-      if (s) collapsed.delete(key);
-      else collapsed.add(key);
-      try {
-        localStorage.setItem(COLLAPSE_KEY, JSON.stringify([...collapsed]));
-      } catch {
-        /* storage may be off */
-      }
-      return !s;
-    });
-  };
   return (
-    <section className="shrink-0 border-t border-hairline first:border-t-0" data-design-section={key} data-open={hasBody && !shut ? "true" : "false"}>
-      <div className="sticky top-0 z-10 flex h-[34px] items-center justify-between bg-panel px-3">
-        <button
-          type="button"
-          onClick={toggle}
-          aria-expanded={hasBody ? !shut : undefined}
-          className={cx("group/h -ml-1 flex h-7 min-w-0 items-center gap-1 rounded-[6px] pl-0.5 pr-1.5 text-[11.5px] font-medium text-dim outline-none transition-colors focus-visible:ring-1 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_75%,transparent)]", hasBody ? "hover:text-fg" : "cursor-default")}
-        >
-          <IChevron size={11} className={cx("shrink-0 text-faint transition-transform duration-150", hasBody ? (shut ? "" : "rotate-90") : "opacity-0")} />
-          <span className="truncate">{title}</span>
-          {count !== undefined && count > 0 && <span className="tnum text-[10.5px] font-normal text-faint">{count}</span>}
-        </button>
-        <div className="flex items-center gap-0.5">{action}</div>
+    <section className="shrink-0 border-t border-hairline first:border-t-0" data-design-section={key} data-open={hasBody ? "true" : "false"}>
+      <div className={cx("flex items-center justify-between gap-2 pl-4 pr-3", hasBody ? "h-[42px]" : "h-[44px]")}>
+        <span className={cx("min-w-0 truncate text-[12.5px] font-medium", hasBody ? "text-fg" : "text-dim")} title={typeof hint === "string" ? hint : undefined}>
+          {title}
+        </span>
+        <div className="flex shrink-0 items-center gap-0.5">{action}</div>
       </div>
-      {hasBody && !shut && <div className="flex flex-col gap-2 px-3 pb-3 pt-0.5">{children}</div>}
-      {!hasBody && hint && <div className="px-3 pb-3 pt-0 text-[11px] leading-snug text-faint">{hint}</div>}
+      {hasBody && <div className="flex flex-col gap-2 px-4 pb-4">{children}</div>}
     </section>
+  );
+}
+
+/** A small grey label over a group of fields ("Position", "Rotation", "Dimensions"). */
+export const SubLabel = ({ children, className }: { children: ReactNode; className?: string }) => <div className={cx("-mb-1 text-[11px] text-faint", className)}>{children}</div>;
+
+/** A grouped strip of icon buttons on one filled rounded rect, split by hairline gaps (alignment, rotate and flip). */
+export function Strip({ items, className, data }: { items: { key: string; title: string; icon: ReactNode; onClick: () => void; active?: boolean; disabled?: boolean; data?: string }[]; className?: string; data?: string }) {
+  return (
+    <div className={cx("inline-flex h-[32px] gap-px overflow-hidden rounded-[8px]", className)} role="group" data-design-strip={data}>
+      {items.map((it) => (
+        <button
+          key={it.key}
+          type="button"
+          title={it.title}
+          aria-label={it.title}
+          aria-pressed={it.active}
+          disabled={it.disabled}
+          data-design-mini={it.data}
+          onClick={it.onClick}
+          className={cx(
+            "inline-flex min-w-0 flex-1 items-center justify-center outline-none transition-colors duration-150 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[color-mix(in_oklab,var(--status-running)_75%,transparent)] disabled:opacity-35",
+            it.active ? "bg-press text-fg" : "bg-[color-mix(in_oklab,var(--text)_5%,transparent)] text-dim hover:bg-[color-mix(in_oklab,var(--text)_9%,transparent)] hover:text-fg disabled:hover:bg-[color-mix(in_oklab,var(--text)_5%,transparent)] disabled:hover:text-dim",
+          )}
+        >
+          {it.icon}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** A menu of actions behind an icon button (the ⋯ of a section, the blend droplet). */
+export function IconMenu({ title, icon, data, width = 196, active, children }: { title: string; icon: ReactNode; data?: string; width?: number; active?: boolean; children: (close: () => void) => ReactNode }) {
+  return (
+    <PopButton
+      width={width}
+      title={title}
+      data={data}
+      triggerClassName={cx("inline-flex size-[28px] shrink-0 items-center justify-center rounded-[7px] outline-none transition-colors duration-150 hover:bg-hover hover:text-fg focus-visible:ring-1 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_75%,transparent)]", active ? "bg-press text-fg" : "text-dim")}
+      trigger={icon}
+    >
+      {children}
+    </PopButton>
+  );
+}
+
+/** A row in a popover menu: an optional check, the label, a hint on the right. */
+export function MenuRow({ children, onClick, checked, hint, disabled, data }: { children: ReactNode; onClick: () => void; checked?: boolean; hint?: string; disabled?: boolean; data?: string }) {
+  return (
+    <button type="button" role="menuitem" disabled={disabled} onClick={onClick} data-design-menu-item={data} className="relative flex h-7 w-full items-center gap-2 rounded-[7px] pl-6 pr-2 text-left text-[12px] text-fg hover:bg-hover disabled:opacity-40 disabled:hover:bg-transparent">
+      {checked && <ICheck size={12} className="absolute left-1.5 text-fg" />}
+      <span className="min-w-0 flex-1 truncate">{children}</span>
+      {hint && <span className="shrink-0 text-[10.5px] text-faint">{hint}</span>}
+    </button>
   );
 }
 
@@ -435,7 +458,7 @@ export function MiniButton({ title, onClick, children, active, disabled, data, c
       disabled={disabled}
       data-design-mini={data}
       onClick={onClick}
-      className={cx("inline-flex size-[24px] shrink-0 items-center justify-center rounded-[6px] text-dim outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-1 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_75%,transparent)] active:bg-press disabled:opacity-35 disabled:hover:bg-transparent", active && "bg-press text-fg", className)}
+      className={cx("inline-flex size-[28px] shrink-0 items-center justify-center rounded-[7px] text-dim outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-1 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_75%,transparent)] active:bg-press disabled:opacity-35 disabled:hover:bg-transparent", active && "bg-press text-fg", className)}
     >
       {children}
     </button>
@@ -444,14 +467,14 @@ export function MiniButton({ title, onClick, children, active, disabled, data, c
 
 export const AddButton = ({ title, onClick, data }: { title: string; onClick: () => void; data?: string }) => (
   <MiniButton title={title} onClick={onClick} data={data}>
-    <IPlus size={13} />
+    <IPlus size={16} />
   </MiniButton>
 );
 
 export const MinusButton = ({ title, onClick, data }: { title: string; onClick: () => void; data?: string }) => (
   <MiniButton title={title} onClick={onClick} data={data}>
-    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden>
-      <path d="M3.5 8h9" />
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden>
+      <path d="M3.25 8h9.5" />
     </svg>
   </MiniButton>
 );
@@ -459,7 +482,7 @@ export const MinusButton = ({ title, onClick, data }: { title: string; onClick: 
 /** A segmented row of icons / words (direction, alignment). */
 export function SegRow<T extends string>({ value, options, onChange, className, data }: { value: T | undefined; options: { value: T; label: ReactNode; title: string }[]; onChange: (v: T) => void; className?: string; data?: string }) {
   return (
-    <div className={cx("inline-flex h-[28px] rounded-[7px] bg-[color-mix(in_oklab,var(--text)_5.5%,transparent)] p-[2px]", className)} data-design-seg={data} role="group">
+    <div className={cx("inline-flex h-[32px] rounded-[8px] bg-[color-mix(in_oklab,var(--text)_5%,transparent)] p-[2px]", className)} data-design-seg={data} role="group">
       {options.map((o) => (
         <button
           key={o.value}
@@ -468,7 +491,7 @@ export function SegRow<T extends string>({ value, options, onChange, className, 
           aria-label={o.title}
           aria-pressed={o.value === value}
           onClick={() => onChange(o.value)}
-          className={cx("inline-flex min-w-[26px] flex-1 items-center justify-center rounded-[5px] px-1.5 text-[11.5px] font-medium outline-none transition-colors focus-visible:ring-1 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_75%,transparent)]", o.value === value ? "bg-[var(--raised)] text-fg shadow-card" : "text-dim hover:text-fg")}
+          className={cx("inline-flex min-w-[26px] flex-1 items-center justify-center rounded-[6px] px-1.5 text-[11.5px] font-medium outline-none transition-colors focus-visible:ring-1 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_75%,transparent)]", o.value === value ? "bg-[var(--raised)] text-fg shadow-card" : "text-dim hover:text-fg")}
         >
           {o.label}
         </button>
@@ -497,15 +520,15 @@ export function Switch({ checked, onChange, title, data }: { checked: boolean; o
 /** A label and its control on one 28px row. */
 export function FieldRow({ label, children, title }: { label: string; children: ReactNode; title?: string }) {
   return (
-    <div className="flex min-h-[28px] items-center gap-2" title={title}>
-      <span className="w-[68px] shrink-0 truncate text-[11.5px] text-dim">{label}</span>
+    <div className="flex min-h-[32px] items-center gap-2" title={title}>
+      <span className="w-[72px] shrink-0 truncate text-[11.5px] text-faint">{label}</span>
       <div className="flex min-w-0 flex-1 items-center gap-1.5">{children}</div>
     </div>
   );
 }
 
-/** A quiet line of help under a control. */
-export const Help = ({ children }: { children: ReactNode }) => <div className="text-[11px] leading-snug text-faint">{children}</div>;
+/** Retired: the inspector shows no help paragraphs (hints are tooltips). Kept so a stray use renders nothing. */
+export const Help = (_: { children?: ReactNode }) => null;
 
 /** A name chip for a colour style (@) or variable ($). */
 export function RefChip({ kind, name }: { kind: "style" | "variable"; name: string }) {

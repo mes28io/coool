@@ -5,35 +5,48 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { nameOf, relOf } from "../../lib/design/doc";
 import { zoomLabel } from "../../lib/design/panelRules";
 import { setUi, useCams } from "../../lib/design/store";
-import { toggleMinimap, toggleRulers, useView } from "../../lib/design/viewPrefs";
+import { toggleMinimap, togglePixelGrid, toggleRulers, usePixelGridOff, useView } from "../../lib/design/viewPrefs";
 import type { DocEntry, PanelUi, Tool } from "../../lib/design/store";
 import { PRESETS } from "../../lib/design/types";
 import type { DesignFile } from "../../lib/design/types";
-import { IArrowDown, ICaret, ICheck, IComment, IEllipse, IExport, IFile, IFit, IFrame, IHand, IImage, ILayers, ILine, IPen, IPencil, IPin, IPlus, IPointer, IPresent, IRect, IRedo, IScale, ISidebar, ISliders, ISlice, IText, IUndo, IZoomIn, IZoomOut } from "../icons";
+import { IArrowDown, ICaret, ICheck, IComment, IEllipse, IFile, IFit, IFrame, IHand, IImage, ILine, IPen, IPencil, IPin, IPlus, IPointer, IPresent, IRect, IRedo, IScale, ISidebar, ISliders, ISlice, IText, IUndo, IZoomIn, IZoomOut } from "../icons";
 import { cx, IconButton, Kbd, Popover } from "../primitives";
 import type { Actions } from "./actions";
 import { pageOf } from "./actions";
 import { fieldBox } from "./ui";
 
-/** `ready: false` tools have their id and key (in keys.ts) but no canvas behaviour yet: hidden until they have one (Comment is the Comments helper's). */
-const TOOLS: { tool: Tool; title: string; key: string; icon: typeof IRect; ready: boolean; gap?: boolean }[] = [
-  { tool: "move", title: "Move", key: "V", icon: IPointer, ready: true },
-  { tool: "scale", title: "Scale", key: "K", icon: IScale, ready: true },
-  { tool: "hand", title: "Hand", key: "H", icon: IHand, ready: true },
-  { tool: "frame", title: "Frame", key: "F", icon: IFrame, ready: true, gap: true },
-  { tool: "slice", title: "Slice", key: "S", icon: ISlice, ready: true },
-  { tool: "rect", title: "Rectangle", key: "R", icon: IRect, ready: true, gap: true },
-  { tool: "ellipse", title: "Ellipse", key: "O", icon: IEllipse, ready: true },
-  { tool: "line", title: "Line", key: "L", icon: ILine, ready: true },
-  { tool: "pen", title: "Pen", key: "P", icon: IPen, ready: true },
-  { tool: "pencil", title: "Pencil", key: "⇧P", icon: IPencil, ready: true },
-  { tool: "text", title: "Text", key: "T", icon: IText, ready: true, gap: true },
-  { tool: "image", title: "Picture", key: "⇧⌘K", icon: IImage, ready: true },
-  { tool: "comment", title: "Comment", key: "C", icon: IComment, ready: true },
-  { tool: "pin", title: "Pin a note for your agent", key: "I", icon: IPin, ready: true },
+type ToolDef = { tool: Tool; title: string; key: string; icon: typeof IRect };
+const T: Record<string, ToolDef> = {
+  move: { tool: "move", title: "Move", key: "V", icon: IPointer },
+  hand: { tool: "hand", title: "Hand", key: "H", icon: IHand },
+  scale: { tool: "scale", title: "Scale", key: "K", icon: IScale },
+  frame: { tool: "frame", title: "Frame", key: "F", icon: IFrame },
+  slice: { tool: "slice", title: "Slice", key: "S", icon: ISlice },
+  rect: { tool: "rect", title: "Rectangle", key: "R", icon: IRect },
+  ellipse: { tool: "ellipse", title: "Ellipse", key: "O", icon: IEllipse },
+  line: { tool: "line", title: "Line", key: "L", icon: ILine },
+  pen: { tool: "pen", title: "Pen", key: "P", icon: IPen },
+  pencil: { tool: "pencil", title: "Pencil", key: "⇧P", icon: IPencil },
+  text: { tool: "text", title: "Text", key: "T", icon: IText },
+  image: { tool: "image", title: "Picture", key: "⇧⌘K", icon: IImage },
+  pin: { tool: "pin", title: "Pin a note for your agent", key: "I", icon: IPin },
+  comment: { tool: "comment", title: "Comment", key: "C", icon: IComment },
+};
+/**
+ * The essentials, as one segmented strip: each slot shows its group's current tool, and the less used ones (hand,
+ * scale, slice, ellipse, line, pencil, comment) sit in the slot's small menu. `gap` starts a new cluster.
+ */
+const SLOTS: { id: string; tools: ToolDef[]; gap?: boolean }[] = [
+  { id: "move", tools: [T.move, T.hand, T.scale] },
+  { id: "frame", tools: [T.frame, T.slice], gap: true },
+  { id: "shape", tools: [T.rect, T.ellipse, T.line] },
+  { id: "pen", tools: [T.pen, T.pencil] },
+  { id: "text", tools: [T.text] },
+  { id: "image", tools: [T.image] },
+  { id: "pin", tools: [T.pin, T.comment], gap: true },
 ];
 
-export function MenuItem({ children, onClick, checked, hint, disabled, data }: { children: ReactNode; onClick: () => void; checked?: boolean; hint?: string; disabled?: boolean; data?: Record<string, string> }) {
+export function MenuItem({ children, onClick, checked, hint, disabled, data, icon }: { children: ReactNode; onClick: () => void; checked?: boolean; hint?: string; disabled?: boolean; data?: Record<string, string>; icon?: ReactNode }) {
   const attrs: Record<string, string> = {};
   for (const [k, v] of Object.entries(data ?? {})) attrs[k] = v;
   return (
@@ -42,11 +55,12 @@ export function MenuItem({ children, onClick, checked, hint, disabled, data }: {
       disabled={disabled}
       onClick={onClick}
       {...attrs}
-      className="flex h-7 w-full items-center gap-2 rounded-[7px] px-2 text-left text-[12px] text-fg hover:bg-hover disabled:opacity-40 disabled:hover:bg-transparent"
+      className="flex h-[30px] w-full items-center gap-2 rounded-[8px] px-2 text-left text-small text-fg transition-colors duration-100 hover:bg-hover disabled:opacity-40 disabled:hover:bg-transparent"
     >
-      <span className="inline-flex size-3.5 shrink-0 items-center justify-center text-dim">{checked && <ICheck size={13} />}</span>
+      <span className="inline-flex size-4 shrink-0 items-center justify-center text-dim">{icon ?? (checked && <ICheck size={13} />)}</span>
       <span className="min-w-0 flex-1 truncate">{children}</span>
-      {hint && <span className="shrink-0 font-mono text-[10.5px] text-faint">{hint}</span>}
+      {icon && checked && <ICheck size={13} className="shrink-0 text-dim" />}
+      {hint && <span className="shrink-0 text-micro text-faint tnum">{hint}</span>}
     </button>
   );
 }
@@ -67,92 +81,84 @@ export function TopBar({
   onPickFile: (rel: string) => void;
   exportName: string | null;
 }) {
-  const [menu, setMenu] = useState<null | "file" | "page" | "preset" | "zoom" | "export" | "combine">(null);
+  const [menu, setMenu] = useState<null | string>(null);
   const close = () => setMenu(null);
-  const toggle = (m: NonNullable<typeof menu>) => setMenu((c) => (c === m ? null : m));
+  const toggle = (m: string) => setMenu((c) => (c === m ? null : m));
   const doc = entry?.doc;
   const page = doc ? pageOf(doc, ui.page) : "";
   const pageName = doc?.pages.find((p) => p.id === page)?.name ?? "";
   const camKey = entry ? `${panelKey}|${entry.rel}#${page}` : "";
   const zoom = useCams((s) => s.cams[camKey]?.zoom ?? 1);
   const view = useView();
+  const gridOff = usePixelGridOff((s) => !!entry && !!s[entry.path]);
 
-  // Two or more shapes selected: Combine (union, subtract, intersect, exclude) and Flatten.
-  const combinable = doc ? ui.selection.filter((i) => doc.nodes[i] && !doc.nodes[i].master).length : 0;
-
+  const [last, setLast] = useState<Record<string, Tool>>({});
+  const pick = (t: ToolDef) => (t.tool === "image" ? void actions.addImage() : actions.setTool(t.tool));
   const tools = (
-    <div className="flex items-center gap-0.5" role="toolbar" aria-label="Design tools">
-      {TOOLS.filter((t) => t.ready).map((t) => (
-        <span key={t.tool} className={cx("relative inline-flex items-center", t.gap && "ml-1.5 border-l border-hairline pl-1.5")}>
-          <button
-            type="button"
-            title={`${t.title}${t.key ? ` (${t.key})` : ""}`}
-            aria-label={t.title}
-            aria-pressed={ui.tool === t.tool}
-            disabled={!entry}
-            data-design-tool={t.tool}
-            onClick={() => (t.tool === "image" ? void actions.addImage() : actions.setTool(t.tool))}
-            className={cx("inline-flex size-7 shrink-0 items-center justify-center rounded-[8px] text-dim outline-none transition-[background-color,color] duration-150 hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_60%,transparent)] active:bg-press disabled:opacity-40 disabled:hover:bg-transparent", ui.tool === t.tool && "bg-[color-mix(in_oklab,var(--status-running)_18%,transparent)] text-[var(--status-running)] hover:bg-[color-mix(in_oklab,var(--status-running)_22%,transparent)] hover:text-[var(--status-running)]")}
-          >
-            <t.icon size={16} />
-          </button>
-          {t.tool === "frame" && (
-            <span className="relative">
+    <div className="flex items-center gap-[3px] rounded-[10px] bg-[color-mix(in_oklab,var(--dim)_10%,transparent)] p-[2px]" role="toolbar" aria-label="Design tools" data-design-tools>
+      {SLOTS.map((slot) => {
+        const on = slot.tools.find((t) => t.tool === ui.tool);
+        const shown = on ?? slot.tools.find((t) => t.tool === last[slot.id]) ?? slot.tools[0];
+        const more = slot.tools.length > 1 || slot.id === "frame";
+        const menuId = `tools-${slot.id}` as const;
+        return (
+          <span key={slot.id} className={cx("relative inline-flex items-center", slot.gap && "ml-[5px] before:absolute before:-left-[4px] before:top-1/2 before:h-4 before:w-px before:-translate-y-1/2 before:bg-[color-mix(in_oklab,var(--dim)_22%,transparent)]")}>
+            <span className={cx("group/slot relative inline-flex h-7 items-center rounded-[8px] transition-[background-color,box-shadow] duration-150", on ? "bg-raised text-fg shadow-[0_1px_2px_rgb(0_0_0/0.12),0_0_0_0.5px_var(--border)]" : "text-dim")}>
               <button
                 type="button"
-                data-pop-anchor
-                data-design-preset-menu
-                title="Frame sizes: phone, tablet, desktop, watch"
-                aria-label="Frame sizes"
+                title={`${shown.title}${shown.key ? ` (${shown.key})` : ""}`}
+                aria-label={shown.title}
+                aria-pressed={!!on}
                 disabled={!entry}
-                onClick={() => toggle("preset")}
-                className="-ml-0.5 inline-flex h-7 w-4 items-center justify-center rounded-[6px] text-faint hover:bg-hover hover:text-fg disabled:opacity-40"
+                data-design-tool={shown.tool}
+                onClick={() => pick(shown)}
+                className={cx("inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_60%,transparent)] disabled:opacity-40", !on && "hover:bg-hover hover:text-fg active:bg-press", more && "w-[26px] rounded-r-none")}
               >
-                <ICaret size={11} />
+                <shown.icon size={16} />
               </button>
-              <Popover open={menu === "preset"} onClose={close} width={210}>
-                <div className="p-1" data-design-presets>
-                  {PRESETS.map((p) => (
-                    <MenuItem key={p.id} checked={ui.preset === p.id} hint={`${p.w} × ${p.h}`} data={{ "data-design-preset": p.id }} onClick={() => { setUi(panelKey, { preset: p.id, tool: "frame" }); close(); }}>
-                      {p.label}
+              {more && (
+                <button
+                  type="button"
+                  data-pop-anchor
+                  {...(slot.id === "frame" ? { "data-design-preset-menu": "" } : {})}
+                  data-design-tool-menu={slot.id}
+                  title={slot.id === "frame" ? "Frame sizes, and Slice" : `More: ${slot.tools.slice(1).map((t) => t.title).join(", ")}`}
+                  aria-label={`${slot.tools[0].title} tools`}
+                  disabled={!entry}
+                  onClick={() => toggle(menuId)}
+                  className={cx("-ml-[3px] inline-flex h-7 w-[13px] shrink-0 items-center justify-center rounded-r-[8px] text-faint outline-none transition-colors duration-150 hover:text-fg disabled:opacity-40", !on && "hover:bg-hover")}
+                >
+                  <ICaret size={9} />
+                </button>
+              )}
+            </span>
+            {more && (
+              <Popover open={menu === menuId} onClose={close} width={slot.id === "frame" ? 230 : 200}>
+                <div className="p-1" {...(slot.id === "frame" ? { "data-design-presets": "" } : {})}>
+                  {slot.tools.map((t) => (
+                    <MenuItem key={t.tool} icon={<t.icon size={16} />} checked={ui.tool === t.tool && !(t.tool === "frame" && slot.id === "frame")} hint={t.key} data={{ "data-design-tool": t.tool }} onClick={() => { setLast((l) => ({ ...l, [slot.id]: t.tool })); pick(t); close(); }}>
+                      {t.title}
                     </MenuItem>
                   ))}
-                  <div className="my-1 h-px bg-hairline" />
-                  <MenuItem checked={ui.preset === "custom"} hint="drag it out" data={{ "data-design-preset": "custom" }} onClick={() => { setUi(panelKey, { preset: "custom", tool: "frame" }); close(); }}>
-                    Custom size
-                  </MenuItem>
+                  {slot.id === "frame" && (
+                    <>
+                      <div className="mx-2 my-1 h-px bg-hairline" />
+                      {PRESETS.map((p) => (
+                        <MenuItem key={p.id} checked={ui.preset === p.id} hint={`${p.w} × ${p.h}`} data={{ "data-design-preset": p.id }} onClick={() => { setUi(panelKey, { preset: p.id, tool: "frame" }); close(); }}>
+                          {p.label}
+                        </MenuItem>
+                      ))}
+                      <MenuItem checked={ui.preset === "custom"} hint="drag" data={{ "data-design-preset": "custom" }} onClick={() => { setUi(panelKey, { preset: "custom", tool: "frame" }); close(); }}>
+                        Custom size
+                      </MenuItem>
+                    </>
+                  )}
                 </div>
               </Popover>
-            </span>
-          )}
-        </span>
-      ))}
-      {combinable >= 2 && (
-        <span className="relative ml-1.5 inline-flex items-center border-l border-hairline pl-1.5" data-design-combine>
-          <button
-            type="button"
-            data-pop-anchor
-            data-design-combine-menu
-            title="Combine the selected shapes (⌥⇧U union, ⌥⇧S subtract, ⌥⇧I intersect, ⌥⇧X exclude)"
-            onClick={() => toggle("combine")}
-            className="inline-flex h-7 items-center gap-1 rounded-[8px] px-2 text-small font-medium text-dim outline-none transition-colors duration-150 hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_60%,transparent)] active:bg-press"
-          >
-            <ILayers size={14} />
-            <span>Combine</span>
-            <ICaret size={11} className="text-faint" />
-          </button>
-          <Popover open={menu === "combine"} onClose={close} width={220}>
-            <div className="p-1">
-              <MenuItem hint="⌥⇧U" data={{ "data-design-combine-op": "union" }} onClick={() => { close(); actions.combine("union"); }}>Union selection</MenuItem>
-              <MenuItem hint="⌥⇧S" data={{ "data-design-combine-op": "subtract" }} onClick={() => { close(); actions.combine("subtract"); }}>Subtract selection</MenuItem>
-              <MenuItem hint="⌥⇧I" data={{ "data-design-combine-op": "intersect" }} onClick={() => { close(); actions.combine("intersect"); }}>Intersect selection</MenuItem>
-              <MenuItem hint="⌥⇧X" data={{ "data-design-combine-op": "exclude" }} onClick={() => { close(); actions.combine("exclude"); }}>Exclude selection</MenuItem>
-              <div className="my-1 h-px bg-hairline" />
-              <MenuItem hint="⌘E" data={{ "data-design-combine-op": "flatten" }} onClick={() => { close(); actions.flatten(); }}>Flatten</MenuItem>
-            </div>
-          </Popover>
-        </span>
-      )}
+            )}
+          </span>
+        );
+      })}
     </div>
   );
 
@@ -203,50 +209,42 @@ export function TopBar({
         </IconButton>
 
         <div className="relative">
-          <button type="button" data-pop-anchor data-design-zoom-menu disabled={!entry} onClick={() => toggle("zoom")} title="Zoom" className={cx(btn, "gap-1 font-mono text-[11.5px] text-dim tnum")}>
+          <button type="button" data-pop-anchor data-design-zoom-menu disabled={!entry} onClick={() => toggle("zoom")} title="Zoom" className={cx(btn, "gap-1 px-2 text-dim tnum")}>
             <span data-design-zoom-label>{zoomLabel(zoom)}</span>
             <ICaret size={11} className="text-faint" />
           </button>
           <Popover open={menu === "zoom"} onClose={close} width={210} align="end">
             <div className="p-1">
-              <MenuItem hint="⌘0 / ⇧1" onClick={() => { actions.fit(); close(); }}>
-                <span className="inline-flex items-center gap-2"><IFit size={13} /> Fit everything</span>
-              </MenuItem>
-              <MenuItem hint="⇧2" onClick={() => { actions.zoomSelection(); close(); }}>Zoom to selection</MenuItem>
-              <MenuItem hint="⌘1" onClick={() => { actions.zoom100(); close(); }}>Zoom to 100%</MenuItem>
-              <MenuItem hint="⌘=" onClick={() => actions.zoomBy(1)}>
-                <span className="inline-flex items-center gap-2"><IZoomIn size={13} /> Zoom in</span>
-              </MenuItem>
-              <MenuItem hint="⌘-" onClick={() => actions.zoomBy(-1)}>
-                <span className="inline-flex items-center gap-2"><IZoomOut size={13} /> Zoom out</span>
-              </MenuItem>
-              <div className="my-1 h-px bg-hairline" />
+              <MenuItem hint="⇧1" icon={<IFit size={14} />} onClick={() => { actions.fit(); close(); }}>Zoom to fit</MenuItem>
+              <MenuItem hint="⇧2" icon={<span />} onClick={() => { actions.zoomSelection(); close(); }}>Zoom to selection</MenuItem>
+              <MenuItem hint="⇧0" icon={<span />} onClick={() => { actions.zoom100(); close(); }}>Zoom to 100%</MenuItem>
+              <MenuItem hint="⌘=" icon={<IZoomIn size={14} />} onClick={() => actions.zoomBy(1)}>Zoom in</MenuItem>
+              <MenuItem hint="⌘-" icon={<IZoomOut size={14} />} onClick={() => actions.zoomBy(-1)}>Zoom out</MenuItem>
+              <div className="mx-2 my-1 h-px bg-hairline" />
               <MenuItem hint="⇧R" checked={view.rulers} data={{ "data-design-toggle-rulers": "" }} onClick={() => { toggleRulers(); close(); }}>Rulers and guides</MenuItem>
+              <MenuItem hint="⌘'" checked={!!entry && !gridOff} data={{ "data-design-toggle-pixel-grid": "" }} onClick={() => { if (entry) togglePixelGrid(entry.path); close(); }}>Pixel grid</MenuItem>
               <MenuItem hint="⌥M" checked={view.minimap} data={{ "data-design-toggle-minimap": "" }} onClick={() => { toggleMinimap(); close(); }}>Minimap</MenuItem>
             </div>
           </Popover>
         </div>
 
-        <button type="button" disabled={!entry} onClick={onPresent} title="Present this design (⌘↩)" data-design-present className={cx(btn, "font-medium text-dim")}>
-          <IPresent size={14} />
-          <span>Present</span>
+        <button type="button" disabled={!entry} onClick={onPresent} title="Present (⌘↩)" aria-label="Present" data-design-present className={cx(btn, "w-7 justify-center px-0 text-dim")}>
+          <IPresent size={16} />
         </button>
 
         <div className="relative">
-          <button type="button" data-pop-anchor data-design-export-menu disabled={!entry} onClick={() => toggle("export")} title="Export the selected layer, or the first frame" className={cx(btn, "font-medium text-dim")}>
-            <IExport size={14} />
+          <button type="button" data-pop-anchor data-design-export-menu disabled={!entry} onClick={() => toggle("export")} title="Export the selected layer, or the first frame" className="ml-1 inline-flex h-7 items-center rounded-[8px] bg-fg px-2.5 text-small font-medium text-bg outline-none transition-opacity duration-150 hover:opacity-85 focus-visible:ring-2 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_60%,transparent)] active:opacity-75 disabled:opacity-40">
             <span>Export</span>
           </button>
           <Popover open={menu === "export"} onClose={close} width={250} align="end">
             <div className="p-1" data-design-export-list>
-              <div className="px-2 pb-1 pt-1.5 text-[11px] leading-snug text-faint">{exportName ? <>Exports <span className="text-dim">{exportName}</span> into design/exports/ in this project.</> : "Add a frame to export."}</div>
+              <div className="truncate px-2 pb-1 pt-1.5 text-micro text-faint" title="Saved into design/exports/ in this project">{exportName ? <>Export <span className="text-dim">{exportName}</span></> : "Add a frame to export"}</div>
               <MenuItem disabled={!exportName} data={{ "data-design-export": "png" }} hint="2×" onClick={() => { close(); void actions.exportAs("png"); }}>PNG image</MenuItem>
               <MenuItem disabled={!exportName} data={{ "data-design-export": "jpg" }} hint="2×" onClick={() => { close(); void actions.exportAs("jpg"); }}>JPG image</MenuItem>
               <MenuItem disabled={!exportName} data={{ "data-design-export": "pdf" }} onClick={() => { close(); void actions.exportAs("pdf"); }}>PDF document</MenuItem>
               <MenuItem disabled={!exportName} data={{ "data-design-export": "svg" }} onClick={() => { close(); void actions.exportAs("svg"); }}>SVG drawing</MenuItem>
-              <MenuItem disabled={!exportName} data={{ "data-design-export": "react" }} hint=".tsx .css" onClick={() => { close(); void actions.exportAs("react"); }}>React component</MenuItem>
+              <MenuItem disabled={!exportName} data={{ "data-design-export": "react" }} hint=".tsx" onClick={() => { close(); void actions.exportAs("react"); }}>React component</MenuItem>
               <MenuItem disabled={!exportName} data={{ "data-design-export": "swiftui" }} hint=".swift" onClick={() => { close(); void actions.exportAs("swiftui"); }}>SwiftUI view</MenuItem>
-              <div className="px-2 pb-1.5 pt-1 text-[11px] leading-snug text-faint">Code exports are a starting point, not a finished component.</div>
             </div>
           </Popover>
         </div>

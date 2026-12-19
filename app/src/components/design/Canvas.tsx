@@ -16,7 +16,8 @@ import { measure } from "../../lib/design/measure";
 import type { MeasureLine } from "../../lib/design/measure";
 import { deletePoints, fitCurve, hitHandle, hitPoint, insertPoint, moveHandle, movePoints, nearestOnPath, penDown, penDrag, penFinish, penUp, toggleSmooth } from "../../lib/design/pathEdit";
 import type { PenState, PointRef } from "../../lib/design/pathEdit";
-import { useView } from "../../lib/design/viewPrefs";
+import { useRowHover } from "../../lib/design/rowHover";
+import { pixelGridAlpha, pixelGridOn, usePixelGridOff, useView } from "../../lib/design/viewPrefs";
 import { eyedropperActive, onEyedropperRequest } from "../../lib/design/color";
 import type { Box, Guide, Handle } from "../../lib/design/geometry";
 import {
@@ -25,7 +26,7 @@ import {
 } from "../../lib/design/panelRules";
 import type { Camera, DrawTool } from "../../lib/design/panelRules";
 import { drawOverlay, emptyOverlay, HANDLE_SIZE, type OverlayModel } from "../../lib/design/overlay";
-import { Assets, assetsFor, SceneRenderer, labelRect, themeColors, type Preview } from "../../lib/design/render";
+import { Assets, assetsFor, SceneRenderer, labelRect, pageColors, snapCam, type Preview } from "../../lib/design/render";
 import { camStoreKey, tintOf, useCams, useDesign, setUi } from "../../lib/design/store";
 import type { DocEntry, PanelUi } from "../../lib/design/store";
 import { PRESETS } from "../../lib/design/types";
@@ -178,6 +179,9 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
   /** What the canvas's own functions offer the rest of the component (tool changes, rulers, the vector editor). */
   const ctl = useRef({ finishPen: () => {}, exitEdit: () => {}, enterEdit: (_id: string) => {}, guide: (_p: GuidePhase, _a: "x" | "y", _x: number, _y: number) => {} });
   const view = useView();
+  const gridOff = usePixelGridOff((s) => !!s[entry.path]);
+  const rowHover = useRowHover((s) => s.id);
+  useEffect(() => request.current(), [gridOff, rowHover]);
   const [box, setBox] = useState({ w: 0, h: 0 });
 
   // ---- engine: sizes, drawing, pointer ----
@@ -202,7 +206,8 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
       const { w, h, dpr } = S.current.size;
       if (!w || !h) return;
       const p = P.current;
-      const cam = camOf();
+      // The camera on whole device pixels, so the scene, its tiles and the overlay share one pixel grid (crisp edges).
+      const cam = snapCam(camOf(), dpr);
       const size = { w, h, dpr };
       if (S.current.scene) {
         S.current.scene = false;
@@ -212,7 +217,7 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
         const running = liveAnims(p.entry.path, performance.now());
         const ov = running.length ? frameOverrides(running, performance.now(), cam.zoom) : null;
         const fade = ov?.live ? expandToSubtrees(items, ov.map) : null;
-        scene.draw(sctx, pd?.doc ?? p.doc, items, cam, size, (src) => assets.get(src), { preview: S.current.preview, skip: p.editing, fade });
+        scene.draw(sctx, pd?.doc ?? p.doc, items, cam, size, (src) => assets.get(src), { preview: S.current.preview, skip: p.editing, fade }, pageColors(p.doc, p.page));
         if (fade || running.length) request.current(true);
       }
       const touchAnim = drawOverlayFrame(octx, cam, size);
@@ -268,7 +273,8 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
       const resizable = !sel.some((i) => p.doc.nodes[i]?.master);
       const tool = p.ui.tool;
       m.handles = !!m.union && resizable && !st.vec && !st.pen && !["hand", "pen", "pencil", "slice"].includes(tool) && !(st.drag?.kind === "move" && st.drag.started) && st.drag?.kind !== "draw" && !p.editing && (!anyTurned || !!m.orient);
-      m.sizeLabel = !!m.union && (st.drag?.kind === "resize" || st.drag?.kind === "resizeRot" || (st.drag?.kind === "rotate" && st.drag.started) || (st.drag?.kind === "move" && st.drag.started && !st.drag.dup));
+      // W × H under the selection whenever it shows (as in Figma), and the live size, scale or angle while dragging.
+      m.sizeLabel = !!m.union && !st.vec && !st.pen && !p.editing && !(st.drag?.kind === "move" && st.drag.started && st.drag.dup);
       if (m.orient && geo) {
         const nn = dd.nodes[geo.ids[0]];
         if (nn) m.sizeText = `${Math.round(nn.w * 10) / 10} × ${Math.round(nn.h * 10) / 10}`;
@@ -279,7 +285,7 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
         m.sizeText = `${Math.round(a * 10) / 10}°`;
       }
       if (st.drag?.kind === "resize" && st.drag.scale) m.sizeText = factorLabel(scaleFactor(st.drag.start, st.drag.box));
-      const hover = st.hover ?? st.dropHi;
+      const hover = st.hover ?? st.dropHi ?? useRowHover.getState().id;
       if (hover && !sel.includes(hover)) {
         const b = absBox(hover);
         if (b) m.hover = b;
@@ -298,6 +304,7 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
       m.line = st.line;
       m.drawing = st.drawing;
       m.pins = p.ui.pins;
+      m.pixelGrid = pixelGridOn(p.entry.path) ? pixelGridAlpha(cam.zoom) : 0;
       m.pinActive = pinEditRef.current;
       m.measure = st.measure.lines;
       m.measureBoxes = st.measure.boxes;
@@ -351,7 +358,7 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
         if (!bs.length) continue;
         m.touches.push({ boxes: bs, label: touchLabel(t.author, t.label, ids.length), tint: tintOf(t.provider, t.author), alpha: age < 900 ? 1 : Math.max(0, 1 - (age - 900) / 300) });
       }
-      drawOverlay(ctx, m, cam, size, themeColors());
+      drawOverlay(ctx, m, cam, size, pageColors(p.doc, p.page));
       return anim;
     };
 
@@ -457,7 +464,7 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
       const lenH = Math.hypot(d[0] - a[0], d[1] - a[1]);
       const half = (HANDLE_SIZE + 6) / 2;
       for (let i = 0; i < 8; i++) {
-        if (i % 2 === 1 && (i === 1 || i === 5 ? lenW : lenH) < HANDLE_SIZE * 4) continue;
+        if (i % 2 === 1 && (i === 1 || i === 5 ? lenW : lenH) < HANDLE_SIZE * 3) continue;
         if (Math.abs(sx - pts[i][0]) <= half && Math.abs(sy - pts[i][1]) <= half) return HANDLE_NAMES[i];
       }
       return null;
@@ -1098,6 +1105,11 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
           dy += sdy;
           st.guides = shown;
         }
+        // Snap to the pixel grid: the moved box lands on whole page units (unless the box itself started between them).
+        if (!d.layout) {
+          if (Number.isInteger(d.union.x)) dx = Math.round(d.union.x + dx) - d.union.x;
+          if (Number.isInteger(d.union.y)) dy = Math.round(d.union.y + dy) - d.union.y;
+        }
         d.dx = dx;
         d.dy = dy;
         st.dropHi = drop !== frameParent(d.ids[0]) && drop !== p.page ? drop : null;
@@ -1139,6 +1151,14 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
         }
         void dx;
         void dy;
+        // Snap to the pixel grid: the dragged edges land on whole page units.
+        if (!d.scale) {
+          const L = Math.round(box.x);
+          const T = Math.round(box.y);
+          const R = Math.round(box.x + box.w);
+          const B = Math.round(box.y + box.h);
+          if (R - L >= 1 && B - T >= 1) box = { x: L, y: T, w: R - L, h: B - T };
+        }
         d.box = box;
         d.override = new Map();
         // Every box proportionally (groups bring their children; a scale brings everything inside).
