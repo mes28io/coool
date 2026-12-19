@@ -20,6 +20,10 @@ import { newChat } from "./lib/actions";
 import { api } from "./lib/backend";
 import { useStore } from "./store";
 import { useChats, type ChatItem } from "./lib/chat";
+import { stripPreamble } from "./lib/design/chatContext";
+
+/** A note as the person typed it: the store keeps the [Code mode] header coool adds. */
+const plain = (t: string) => stripPreamble(t);
 
 export interface SteerKit {
   dir: string;
@@ -100,7 +104,7 @@ export function steerScenarios(k: SteerKit): Record<string, () => Promise<void>>
   const bubbles = (id: number, text: string) => [...(timeline(id)?.querySelectorAll<HTMLElement>("[data-note]") ?? [])].filter((b) => b.textContent?.includes(text)).length;
   /** What the store and the screen hold for a note (for a failure's message). */
   const diag = (id: number, text: string) => {
-    const its = items(id).filter((i) => (i.kind === "note" || i.kind === "prompt") && i.text === text).map((i) => (i.kind === "note" ? `note:${i.state}` : "prompt"));
+    const its = items(id).filter((i) => (i.kind === "note" || i.kind === "prompt") && plain(i.text) === text).map((i) => (i.kind === "note" ? `note:${i.state}` : "prompt"));
     const tls = document.querySelectorAll(`[data-chat-timeline="${id}"]`).length;
     const shown = [...document.querySelectorAll("[data-note]")].map((b) => `${b.getAttribute("data-note")}:${(b.textContent ?? "").slice(0, 20)}`);
     return `items [${its.join(", ")}], ${tls} timeline(s), on screen [${shown.join(" | ")}]`;
@@ -108,7 +112,7 @@ export function steerScenarios(k: SteerKit): Record<string, () => Promise<void>>
   const strip = () => document.querySelector("[data-steer-queued]");
   const unusedStrip = () => document.querySelector<HTMLElement>("[data-steer-unused]");
   /** Delivered exactly once: one `user_message` echo for it, in the store. */
-  const echoes = (id: number, text: string) => items(id).filter((i) => (i.kind === "note" || i.kind === "prompt") && i.text === text).length;
+  const echoes = (id: number, text: string) => items(id).filter((i) => (i.kind === "note" || i.kind === "prompt") && plain(i.text) === text).length;
   const replyIdx = (id: number, re: RegExp) => texts(id).findIndex((t) => re.test(t.text));
   const settle = (id: number, ms = 20_000) => k.waitFor("the chat to be idle", () => idle(id) && !strip(), ms);
   const noUnused = () => {
@@ -148,7 +152,7 @@ export function steerScenarios(k: SteerKit): Record<string, () => Promise<void>>
         const nt = replyIdx(id, /The background task "Build in the background" finished/);
         if (nt < re) throw new Error(`the agent answered the background notification first (reply ${nt}) and the note after (reply ${re})`);
         await settle(id);
-        const n = useChats.getState().chats[id]?.notes.find((x) => x.text === N);
+        const n = useChats.getState().chats[id]?.notes.find((x) => plain(x.text) === N);
         if (n?.state !== "interrupted") throw new Error(`the note is ${n?.state ?? "gone from the store"}`);
         if (n.toolId !== step.id) throw new Error(`cut step ${n.toolId}, expected ${step.id}`);
         if (!(await shown(id, N, "interrupted"))) throw new Error(`the note is not on screen (${diag(id, N)})`);
@@ -187,7 +191,7 @@ export function steerScenarios(k: SteerKit): Record<string, () => Promise<void>>
         await k.waitFor("the queued strip", () => strip()?.textContent?.includes(N), 5_000);
         await k.waitFor("the reply that saw the note", () => texts(id).some((t) => t.text.includes(`Noted: ${N}`)), 20_000);
         await settle(id);
-        const n = chat(id)?.notes.find((x) => x.text === N);
+        const n = chat(id)?.notes.find((x) => plain(x.text) === N);
         if (n?.state !== "picked_up") throw new Error(`the note is ${n?.state}`);
         const agentStep = items(id).find((i) => i.kind === "tool" && i.name === "Agent" && i.id === n.toolId);
         if (!agentStep) throw new Error(`picked up after ${n.toolId}, not the subagent step`);
