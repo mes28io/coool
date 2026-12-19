@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { absOf, childrenOf, clips, drawList, isFramelike, subtree, within } from "../../lib/design/doc";
 import type { Item } from "../../lib/design/doc";
-import { handleAt, hitsAt, marquee, nudge as _nudge, resizeBox, snapMove, snapResize, union } from "../../lib/design/geometry";
+import { handleAt, hitsAt, marquee, nudge as _nudge, resizeBox, snapMove, snapResize, snapResizePixels, union } from "../../lib/design/geometry";
 import {
   constrain45, continueFrom, dominantAxis, endpointHit, factorLabel, gridEdges, guideXs, guideYs, handlesOfSelected, pointsIn, proportionalBoxes, resizeOps,
   rulerBand, scaleFactor, scaleOrigin, setGuide, shiftPaths, sliceOp, snapToLines, thinPoints, vectorCreateOp, vectorUpdateOp,
@@ -1151,14 +1151,8 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
         }
         void dx;
         void dy;
-        // Snap to the pixel grid: the dragged edges land on whole page units.
-        if (!d.scale) {
-          const L = Math.round(box.x);
-          const T = Math.round(box.y);
-          const R = Math.round(box.x + box.w);
-          const B = Math.round(box.y + box.h);
-          if (R - L >= 1 && B - T >= 1) box = { x: L, y: T, w: R - L, h: B - T };
-        }
+        // Snap to the pixel grid: only the dragged edges land on whole page units.
+        if (!d.scale) box = snapResizePixels(d.start, box);
         d.box = box;
         d.override = new Map();
         // Every box proportionally (groups bring their children; a scale brings everything inside).

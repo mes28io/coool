@@ -2,6 +2,7 @@
 // styles as non-overlapping runs, gradient stops, blend mode groups, component property lists, font style menus.
 
 import { mixColors } from "./color.ts";
+import { paint } from "./doc.ts";
 import type { BlendMode, DNode, Doc, Font, FontFamily, Paint, PaintObj, PropDef, Run, Stop } from "./types.ts";
 
 // ---------- numbers ----------
@@ -531,4 +532,17 @@ export function freeVariantName(doc: Doc, setId: string, base = "Property"): str
   let i = 2;
   while (taken.has(`${base} ${i}`)) i++;
   return `${base} ${i}`;
+}
+
+// ---------- page background ----------
+
+/**
+ * What the Page > Background picker sends as the page's `background` (the engine stores #RRGGBB only): a colour as itself, a
+ * colour style or variable resolved to its colour now, none as null. `undefined` means leave the page alone (a reference that
+ * resolves to nothing usable must not clear it).
+ */
+export function pageBackgroundValue(doc: Doc, v: string | null): string | null | undefined {
+  if (v === null || v === "") return null;
+  const c = v.startsWith("@") || v.startsWith("$") ? paint(doc, v) : v;
+  return c && /^#[0-9a-f]{6}/i.test(c) ? c.slice(0, 7) : undefined;
 }
