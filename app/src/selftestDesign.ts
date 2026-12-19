@@ -623,6 +623,38 @@ export function designScenarios(k: DesignKit): Record<string, () => Promise<void
         return `home (390x844) -> detail (${size() || "640x480"}) in ${ms} ms, closed with Escape`;
       });
 
+      await k.step("design: Present shows a phone frame and a desktop frame in device mockups, both themes", async () => {
+        const r = await tool("design_apply", {
+          file: "proto",
+          label: "A desktop frame",
+          ops: [{ op: "create", type: "frame", id: "desk", name: "Desktop", x: 0, y: 1000, w: 1280, h: 832, fill: "#FFFFFF", children: [{ type: "text", id: "dk", text: "Dashboard", fill: "#14161A", x: 40, y: 60, font: { size: 40, weight: 700 } }] }],
+        });
+        if (!r.startsWith("Applied")) throw new Error(r);
+        await openRel("proto");
+        const st = useStore.getState();
+        const was = st.theme;
+        const present = await k.waitFor("the Present button", () => (($("[data-design-present]") as HTMLButtonElement | null)?.disabled === false ? $("[data-design-present]") : null), 5_000);
+        present.click();
+        const pres = await k.waitFor("the Present overlay", () => $("[data-present]"), 5_000);
+        const thumb = (id: string) => $(`[data-present-thumb="${id}"]`) as HTMLButtonElement | null;
+        const seen: string[] = [];
+        for (const theme of ["light", "dark"] as const) {
+          st.setThemePref(theme);
+          for (const [id, want] of [["home", "phone"], ["desk", "laptop"]] as const) {
+            if (pres.dataset.presentFrame !== id) (await k.waitFor(`the ${id} thumbnail`, () => thumb(id), 5_000)).click();
+            await k.waitFor(`${id} playing`, () => pres.dataset.presentFrame === id, 3_000);
+            await k.waitFor(`${id} in a ${want}`, () => pres.dataset.presentDevice === want, 3_000);
+            await k.sleep(700);
+            await k.shot(`present-${want}-${theme}`, 300);
+            seen.push(`${want}/${theme}`);
+          }
+        }
+        st.setThemePref(was);
+        key(window, "Escape", "Escape");
+        await k.waitFor("Present closed", () => ($("[data-present]") ? null : true), 5_000);
+        return seen.join(", ");
+      });
+
       await k.step("design: comments: the Comment tool, a thread on the card, the agent reads and replies", async () => {
         await openRel("v2");
         setUi(panelKey(), { selection: [] });
