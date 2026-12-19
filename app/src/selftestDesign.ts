@@ -289,9 +289,20 @@ export function designScenarios(k: DesignKit): Record<string, () => Promise<void
 
       await k.step("design: the floating chat sends the selection and pin with the person's text, shows the reply, collapses to a pill", async () => {
         const kk = panelKey();
+        await k.waitFor("the chat card", () => $('[data-design-chat="card"]'), 5_000);
+        // The floating chat in its four states, in both themes (idle first, before the selection and pin exist).
+        const st0 = useStore.getState();
+        const was0 = st0.theme;
+        const both = async (name: string) => {
+          for (const th of ["light", "dark"] as const) {
+            st0.setThemePref(th);
+            await k.shot(`floatchat-${name}-${th}`, 450);
+          }
+          st0.setThemePref(was0);
+        };
+        await both("idle");
         setUi(kk, { selection: ["b2"] });
         addPin(kk, { x: 80, y: 240, node: "b1", note: "bigger please" });
-        await k.waitFor("the chat card", () => $('[data-design-chat="card"]'), 5_000);
         await k.waitFor("the selection chip", () => $("[data-design-chat-chips]"), 5_000);
         const field = await k.waitFor("the chat's field", () => {
           const f = $("[data-design-chat-input]") as HTMLTextAreaElement | null;
@@ -305,10 +316,12 @@ export function designScenarios(k: DesignKit): Record<string, () => Promise<void
         field.dispatchEvent(paste);
         await k.waitFor("the pasted picture's chip", () => Number($("[data-design-chat-attachments]")?.dataset.designChatAttachments ?? 0) >= 2, 8_000);
         const nAtt = Number($("[data-design-chat-attachments]")?.dataset.designChatAttachments ?? 0);
+        await both("chips");
         const before = items().length;
         setValue(field, "make this bigger");
         await k.waitFor("the send button enabled", () => ($("[data-design-chat-send]") as HTMLButtonElement | null)?.disabled === false, 3_000);
         key(field, "Enter", "Enter");
+        if (await k.waitFor("the working line", () => $("[data-design-chat-status]"), 1_500).catch(() => null)) await both("working");
         const sent = await k.waitFor("the user message with the preamble", () => {
           const it = items().slice(before).find((i) => i.kind === "prompt" && i.text.includes("make this bigger"));
           return it && it.kind === "prompt" ? it : null;
@@ -324,10 +337,12 @@ export function designScenarios(k: DesignKit): Record<string, () => Promise<void
           return visible(r) && (r.textContent ?? "").trim().length > 0 ? r : null;
         }, 10_000);
         const reply = ($("[data-design-chat-reply]")?.textContent ?? "").trim();
+        await both("reply");
         // Collapse to the pill, open it again.
         $("[data-design-chat-collapse]")?.click();
         const pill = await k.waitFor("the pill", () => $('[data-design-chat="pill"]'), 5_000);
-        if (!/Ask /.test(pill.textContent ?? "")) throw new Error(`the pill says "${pill.textContent}"`);
+        const pillName = pill.getAttribute("aria-label") ?? "";
+        if (!/^Ask /.test(pillName)) throw new Error(`the pill says "${pillName}"`);
         await k.shot("design-chat-pill", 300);
         press(pill);
         await k.waitFor("the card again", () => $('[data-design-chat="card"]'), 5_000);
