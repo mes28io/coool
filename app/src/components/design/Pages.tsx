@@ -29,14 +29,14 @@ export function Pages({ panelKey, actions, doc, page }: { panelKey: string; acti
     void actions.send([{ op: "page", id, delete: true }], `Delete ${p.name}`).then((ok) => ok && id === page && setUi(panelKey, { page: null, selection: [] }));
   };
   return (
-    <div className="shrink-0 border-b border-hairline pb-1.5" data-design-pages-list>
-      <div className="flex h-8 items-center justify-between pl-3 pr-1.5 text-[11px] font-medium text-dim">
+    <div className="shrink-0 border-b border-hairline pb-2" data-design-pages-list>
+      <div className="flex h-8 items-center justify-between pl-4 pr-2 text-small font-medium text-fg">
         <span>Pages</span>
-        <button type="button" title="Add a page" aria-label="Add a page" data-design-page-add onClick={add} className="inline-flex size-6 items-center justify-center rounded-[6px] text-dim outline-none transition-colors duration-150 hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_60%,transparent)] active:bg-press">
+        <button type="button" title="Add a page" aria-label="Add a page" data-design-page-add onClick={add} className="inline-flex size-6 items-center justify-center rounded-[7px] text-faint outline-none transition-colors duration-150 hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_60%,transparent)] active:bg-press">
           <IPlus size={13} />
         </button>
       </div>
-      <div className="max-h-[132px] overflow-y-auto px-1">
+      <div className="max-h-[132px] overflow-y-auto px-2">
         {doc.pages.map((p) => {
           const on = p.id === page;
           return renaming === p.id ? (
@@ -69,7 +69,7 @@ export function Pages({ panelKey, actions, doc, page }: { panelKey: string; acti
               data-selected={on ? "" : undefined}
               onClick={() => (setConfirm(null), setUi(panelKey, { page: p.id, selection: [] }))}
               onDoubleClick={() => setRenaming(p.id)}
-              className={cx("group flex h-[26px] cursor-default items-center gap-1 rounded-[6px] pl-2 pr-1 text-[12px] transition-colors duration-150", on ? "bg-[color-mix(in_oklab,var(--status-running)_16%,transparent)] text-fg" : "text-dim hover:bg-hover hover:text-fg")}
+              className={cx("group flex h-[28px] cursor-default items-center gap-1 rounded-[8px] pl-2 pr-1 text-small transition-colors duration-150", on ? "bg-hover font-medium text-fg" : "text-dim hover:bg-hover hover:text-fg")}
             >
               <span className="min-w-0 flex-1 truncate">{p.name}</span>
               {doc.pages.length > 1 &&

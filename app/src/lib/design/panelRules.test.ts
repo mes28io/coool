@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  addLabel, boxFromDrag, clickSelection, copyNodes, createOp, dropParent, enterTarget, escapeSelection, fitCamera, insertionLine, layerRows, layoutDropIndex,
+  addLabel, boxFromDrag, childSelection, clickSelection, parentSelection, siblingSelection, copyNodes, createOp, dropParent, enterTarget, escapeSelection, fitCamera, insertionLine, layerRows, layoutDropIndex,
   marqueeScope, marqueeTargets, newId, parseHex, parseNum, pasteOps, pasteParent, resolveTarget, rowDrop, shared, stackIndex, stepLabel, stepZoom, toPage,
   toScreen, topTarget, touchLabel, zoomAt, zoomLabel,
 } from "./panelRules.ts";
@@ -250,4 +250,14 @@ test("a pasted instance keeps its own fields and overrides", () => {
   assert.deepEqual(a.props, { label: "Stop" });
   assert.deepEqual(a.modes, { theme: "dark" });
   assert.deepEqual(a.overrides, { cl: { text: "Stop" } });
+});
+
+test("Enter, Shift+Enter and Tab walk the layer tree", () => {
+  assert.deepEqual(childSelection(doc, ["home"]), ["card", "title"]);
+  assert.deepEqual(childSelection(doc, ["badge"]), ["badge"], "a leaf has nothing to enter");
+  assert.deepEqual(parentSelection(doc, ["badge", "grp2"]), ["card"]);
+  assert.deepEqual(parentSelection(doc, ["home"]), ["home"], "a top-level layer stays");
+  assert.deepEqual(siblingSelection(doc, "page-1", ["card"], false), ["title"]);
+  assert.deepEqual(siblingSelection(doc, "page-1", ["card"], true), ["title"], "wraps around");
+  assert.deepEqual(siblingSelection(doc, "page-1", ["home"], false), ["loose"]);
 });

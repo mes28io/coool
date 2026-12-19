@@ -515,3 +515,33 @@ export function rowDrop(doc: Doc, moving: string, overId: string, where: "above"
   if (doc.nodes[moving]?.parent === over.parent && sibs.indexOf(moving) < index) index -= 1;
   return { parent: over.parent, index };
 }
+
+// ---------- keyboard selection (Enter, ⇧Enter, Tab, ⇧Tab), as in Figma ----------
+
+/** Enter: the selected containers' children (one level down); nothing to enter keeps the selection. */
+export function childSelection(doc: Doc, selection: string[]): string[] {
+  const kids = selection.flatMap((id) => (doc.nodes[id]?.master ? [] : (doc.nodes[id]?.children ?? []))).filter((k) => doc.nodes[k] && doc.nodes[k].visible !== false);
+  return kids.length ? kids : selection;
+}
+
+/** ⇧Enter: the parents of the selection (pages are not layers: a top-level layer stays selected). */
+export function parentSelection(doc: Doc, selection: string[]): string[] {
+  const out: string[] = [];
+  for (const id of selection) {
+    const p = doc.nodes[id]?.parent;
+    const to = p && doc.nodes[p] ? p : id;
+    if (!out.includes(to)) out.push(to);
+  }
+  return out;
+}
+
+/** Tab / ⇧Tab: the next or previous sibling of the (first) selected layer, wrapping around; `page` for top-level ones. */
+export function siblingSelection(doc: Doc, page: string, selection: string[], back: boolean): string[] {
+  const id = selection[0];
+  if (!id || !doc.nodes[id]) return selection;
+  const p = doc.nodes[id].parent;
+  const sibs = childrenOf(doc, p && doc.nodes[p] ? p : page).filter((s) => doc.nodes[s]);
+  const i = sibs.indexOf(id);
+  if (i < 0 || sibs.length < 2) return selection;
+  return [sibs[(i + (back ? -1 : 1) + sibs.length) % sibs.length]];
+}

@@ -21,7 +21,7 @@ import type { Item } from "./doc.ts";
 import { renderScale, type Box } from "./geometry.ts";
 import { visibleRect } from "./panelRules.ts";
 import type { Camera } from "./panelRules.ts";
-import type { DNode, Doc, Effect } from "./types.ts";
+import type { DNode, Doc, Effect, Stroke } from "./types.ts";
 
 export type { Env, Img, SceneColors } from "./layers.ts";
 export { boundsOf } from "./fx.ts";
@@ -321,13 +321,27 @@ function unionBounds(doc: Doc, items: Item[], from: number, to: number, pv: Prev
   return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
 }
 
-/** The artboard's soft shadow on the canvas (not part of the document). */
-function artboardShadow(env: Env, n: DNode, fx: Effect[]): Effect | null {
-  if (fx.some((e) => e.type === "drop-shadow")) return null;
-  const bottom = visiblePaints(n.fills)[0];
-  const solid = bottom && bottom.type === "solid" && (bottom.opacity ?? 1) >= 1 && bottom.color && bottom.color.length <= 7 && !bottom.color.startsWith("$") ? bottom : null;
-  // A hairline edge so a white board reads on a light canvas, not a floating card.
-  return solid ? { type: "drop-shadow", x: 0, y: 0, blur: 1.5, color: env.colors.dark ? "#00000059" : "#0000001F" } : null;
+/**
+ * Pixel snapping (as Figma draws): an upright box-shaped node has its edges moved to whole device pixels, and an
+ * inside or outside stroke is a whole number of device pixels wide (at least one), so 1px edges stay crisp at any
+ * zoom instead of smearing over two pixels. Text, lines, vectors and booleans keep their exact geometry.
+ */
+const SNAPS = new Set(["rect", "frame", "component", "instance", "image", "ellipse", "variants"]);
+function snapBox(env: Env, b: Rect): Rect {
+  const k = env.k;
+  const x0 = Math.round(b.x * k - env.cx);
+  const y0 = Math.round(b.y * k - env.cy);
+  const x1 = Math.round((b.x + b.w) * k - env.cx);
+  const y1 = Math.round((b.y + b.h) * k - env.cy);
+  // Never snap a visible box away to nothing.
+  if ((x1 <= x0 && b.w > 0) || (y1 <= y0 && b.h > 0)) return b;
+  return { x: (x0 + env.cx) / k, y: (y0 + env.cy) / k, w: (x1 - x0) / k, h: (y1 - y0) / k };
+}
+function snapStroke(env: Env, s: Stroke): Stroke {
+  if ((s.align ?? "inside") === "center") return s;
+  const px = Math.max(1, Math.round(s.width * env.k));
+  const w = px / env.k;
+  return w === s.width ? s : { ...s, width: w };
 }
 
 /** One node: its own layer when it blends or blurs (or is a boolean), else straight onto the canvas. */
@@ -336,10 +350,6 @@ function drawNode(env: Env, it: Item, box: Rect, alpha: number, fx: Effect[], o:
   if (n.type === "group") return;
   if (n.type !== "line" && (box.w <= 0 || box.h <= 0) && n.type !== "text") return;
   const shadows = fx.filter((e) => e.type === "drop-shadow");
-  if (o.chrome && isTop(it)) {
-    const a = artboardShadow(env, n, fx);
-    if (a) shadows.push(a);
-  }
   const own = o.iso === it.id;
   const blur = own ? undefined : fx.find((e) => e.type === "layer-blur");
   const op = own || isContainer(n) ? "source-over" : blendOp(n.blend);
@@ -370,10 +380,12 @@ function body(env: Env, it: Item, box: Rect, alpha: number, fx: Effect[], shadow
     paintText(c, pe, n, box.x, box.y, box, alpha);
     return;
   }
+  const snap = SNAPS.has(n.type);
+  if (snap) box = snapBox(env, box);
   const sh: Shape | null = n.type === "boolean" ? boolShape(env, it.id, n, box.x, box.y, box.w, box.h) : plainShape(n, box.x, box.y, box.w, box.h);
   if (!sh) return;
   const fills = n.type === "line" ? [] : visiblePaints(n.fills);
-  const strokes = (n.strokes ?? []).filter((s) => s.visible !== false && s.width > 0);
+  const strokes = (n.strokes ?? []).filter((s) => s.visible !== false && s.width > 0).map((s) => (snap ? snapStroke(env, s) : s));
   const paints = fills.length > 0 || n.type === "image";
 
   const backdrop = fx.find((e) => e.type === "background-blur");

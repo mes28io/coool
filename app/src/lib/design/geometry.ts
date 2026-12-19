@@ -263,7 +263,19 @@ export function handleAt(box: Box, x: number, y: number, size: number): Handle |
     ["nw", l, t], ["ne", r, t], ["se", r, b], ["sw", l, b],
     ["n", cx, t], ["e", r, cy], ["s", cx, b], ["w", l, cy],
   ];
-  return handles.find(([, hx, hy]) => Math.abs(x - hx) <= size / 2 && Math.abs(y - hy) <= size / 2)?.[0] ?? null;
+  const at = handles.find(([, hx, hy]) => Math.abs(x - hx) <= size / 2 && Math.abs(y - hy) <= size / 2)?.[0];
+  if (at) return at;
+  // The edges resize along their whole length (as in Figma, where the side handles are hidden): a band of `size` across
+  // each edge, on boxes big enough that the band still leaves room to grab the box itself.
+  if (box.w < size * 2 || box.h < size * 2) return null;
+  const h = size / 2;
+  const inX = x > l && x < r;
+  const inY = y > t && y < b;
+  if (inX && Math.abs(y - t) <= h) return "n";
+  if (inX && Math.abs(y - b) <= h) return "s";
+  if (inY && Math.abs(x - l) <= h) return "w";
+  if (inY && Math.abs(x - r) <= h) return "e";
+  return null;
 }
 
 export function nudge(key: "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown", big: boolean): { dx: number; dy: number } {

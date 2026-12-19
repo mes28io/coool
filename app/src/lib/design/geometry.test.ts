@@ -150,3 +150,13 @@ test("render scale: max wins over the scale and the floor, and the pixel total i
   const sq = renderScale(8000, 8000, 1, 1e9);
   assert.ok(8000 * sq * 8000 * sq <= 4096 * 4096 + 1e-6);
 });
+
+test("the whole edge resizes, not only its middle, on a box big enough to still grab", () => {
+  const big = { x: 0, y: 0, w: 200, h: 100 };
+  assert.equal(handleAt(big, 40, 2, 14), "n");
+  assert.equal(handleAt(big, 160, 98, 14), "s");
+  assert.equal(handleAt(big, -3, 70, 14), "w");
+  assert.equal(handleAt(big, 203, 30, 14), "e");
+  assert.equal(handleAt(big, 100, 50, 14), null, "the middle moves the box");
+  assert.equal(handleAt({ x: 0, y: 0, w: 40, h: 12 }, 12, 1, 8), null, "a small box keeps only its handles");
+});

@@ -1014,9 +1014,23 @@ impl Work {
                 return Err("guides.at is out of range".into());
             }
         }
+        let background = match op.get("background") {
+            Some(Value::Null) => Some(None),
+            Some(v) => {
+                let c = v.as_str().ok_or("page background is a colour like #F5F5F5 (or null)")?;
+                if !c.starts_with('#') || !model::valid_paint(c) {
+                    return Err(format!("page background {c:?}: #RRGGBB"));
+                }
+                Some(Some(c.to_string()))
+            }
+            None => None,
+        };
         let p = self.doc.pages.iter_mut().find(|p| p.id == id).unwrap();
         if let Some(n) = name {
             p.name = n.into();
+        }
+        if let Some(b) = background {
+            p.background = b;
         }
         if let Some(st) = start {
             p.start = st;

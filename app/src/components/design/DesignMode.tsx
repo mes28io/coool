@@ -3,7 +3,7 @@
 // the full-bleed canvas with the floating chat over it, and the inspector. It also opens the chat's design file,
 // tells the backend what the person sees (`design_sync`) and owns the keyboard (keys.ts). Rust owns the document.
 
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { api } from "../../lib/backend";
@@ -22,14 +22,12 @@ import { sessionKey } from "../../lib/types";
 import { leaves, resolveTarget, useStore } from "../../store";
 import { Spinner } from "../DevicePanel";
 import { IDesign, IFolder, IPlus } from "../icons";
-import { Button, cx, Segmented } from "../primitives";
+import { Button, cx } from "../primitives";
 import { goneText, NOTE_TEXT } from "../../lib/design/outside";
 import { Assets, COMPONENT_MIME, insertAsset } from "./Assets";
 import { AgentCursors, wirePresence } from "./AgentCursors";
 import { CommentsLayer } from "./CommentsLayer";
-import { LinkHandles } from "./LinkHandles";
 import { PresentView } from "./PresentView";
-import { PrototypePanel } from "./PrototypePanel";
 import { canvasSizes, makeActions, pageOf } from "./actions";
 import { DesignCanvas, type CanvasInput } from "./Canvas";
 import { FloatingChat } from "./FloatingChat";
@@ -80,7 +78,6 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
   const shell = useDesignShell();
   const [files, setFiles] = useState<DesignFile[] | null>(null);
   const [openErr, setOpenErr] = useState<string | null>(null);
-  const [tab, setTab] = useState<"design" | "prototype">("design");
   const [dropping, setDropping] = useState(false);
   const [presenting, setPresenting] = useState(false);
   const [sizing, setSizing] = useState(false);
@@ -200,7 +197,7 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
       e.stopPropagation();
       return present();
     }
-    handleDesignKey(e, { actions, doc, page, selection, tool: ui.tool, input });
+    handleDesignKey(e, { actions, doc, page, selection, tool: ui.tool, input, file: entry?.path, collapseAll: () => setUi(panelKey, { collapsed: Object.keys(doc.nodes).filter((id) => doc.nodes[id]?.children?.length) }) });
   };
 
   const createFile = async (name: string) => {
@@ -286,8 +283,21 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
         >
           {entry && doc && (
             <div className="flex h-full flex-col" style={{ width: shell.railWidth }}>
-              <div className="flex shrink-0 items-center px-2 pb-1.5 pt-2">
-                <Segmented<"layers" | "assets"> size="sm" value={shell.railTab} onChange={shell.setRailTab} options={[{ value: "layers", label: "Layers" }, { value: "assets", label: "Assets" }]} />
+              {/* The sidebar's own tabs (Recent / Projects): quiet words, the current one on a soft grey pill. */}
+              <div role="tablist" aria-label="Left panel" className="flex h-[40px] shrink-0 items-center gap-0.5 px-2.5" data-design-rail-tabs>
+                {(["layers", "assets"] as const).map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    role="tab"
+                    aria-selected={shell.railTab === v}
+                    onClick={() => shell.setRailTab(v)}
+                    data-design-rail-tab={v}
+                    className={cx("rounded-[6px] px-1.5 py-0.5 text-small capitalize transition-colors duration-150", shell.railTab === v ? "bg-hover font-medium text-fg" : "text-faint hover:text-dim")}
+                  >
+                    {v}
+                  </button>
+                ))}
               </div>
               <div className="min-h-0 flex-1">
                 {shell.railTab === "layers" ? (
@@ -305,7 +315,7 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
           )}
           {railShown && (
             <div onPointerDown={resize} onDoubleClick={() => shell.setRailWidth(RAIL_DEFAULT)} title="Drag to resize, double-click to reset" className="group absolute inset-y-0 right-0 z-10 w-[7px] cursor-col-resize" data-design-rail-edge>
-              <span className={cx("absolute inset-y-0 right-0 w-[2px] bg-[var(--status-running)] opacity-0 transition-opacity duration-150 group-hover:opacity-60", sizing && "opacity-90")} />
+              <span className={cx("mx-auto block h-full w-[2px] bg-fg opacity-0 transition-opacity duration-150 group-hover:opacity-40", sizing && "opacity-60")} />
             </div>
           )}
         </aside>
@@ -373,7 +383,6 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
           )}
           {entry && doc && (
             <div className="pointer-events-none absolute inset-0 z-[5] overflow-hidden" data-design-overlays>
-              {tab === "prototype" && <LinkHandles actions={actions} entry={entry} selection={selection} camKey={camStoreKey(panelKey, entry.rel, page)} page={page} />}
               <AgentCursors entry={entry} camKey={camStoreKey(panelKey, entry.rel, page)} page={page} chat={chat} />
               <CommentsLayer cwd={cwd} entry={entry} ui={ui} panelKey={panelKey} camKey={camStoreKey(panelKey, entry.rel, page)} page={page} />
             </div>
@@ -383,39 +392,14 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
 
         {inspectorShown && entry && doc && (
           <aside className="flex shrink-0 flex-col border-l border-hairline bg-panel" style={{ width: INSPECTOR_W }} data-design-inspector>
-            <InspectorTabs tab={tab} onTab={setTab} />
+            {/* Just the design properties: links stay in the file and the agent's tools, the person isn't shown them. */}
             <div className="min-h-0 flex-1">
-              {tab === "design" ? (
-                <Inspector panelKey={panelKey} actions={actions} doc={doc} selection={selection} />
-              ) : (
-                <PrototypePanel actions={actions} doc={doc} page={page} selection={selection} onPresent={present} />
-              )}
+              <Inspector panelKey={panelKey} actions={actions} doc={doc} selection={selection} />
             </div>
           </aside>
         )}
       </div>
       <AnimatePresence>{presenting && entry && doc && <PresentView key="present" entry={entry} cwd={cwd} page={page} selection={selection} onClose={() => setPresenting(false)} />}</AnimatePresence>
-    </div>
-  );
-}
-
-function InspectorTabs({ tab, onTab }: { tab: "design" | "prototype"; onTab: (t: "design" | "prototype") => void }) {
-  return (
-    <div role="tablist" className="relative flex h-9 shrink-0 items-end gap-4 border-b border-hairline px-3" data-design-inspector-tabs>
-      {(["design", "prototype"] as const).map((t) => (
-        <button
-          key={t}
-          type="button"
-          role="tab"
-          aria-selected={tab === t}
-          data-design-inspector-tab={t}
-          onClick={() => onTab(t)}
-          className={cx("relative h-full text-small font-medium capitalize outline-none transition-colors duration-150 focus-visible:text-fg", tab === t ? "text-fg" : "text-dim hover:text-fg")}
-        >
-          {t}
-          {tab === t && <motion.span layoutId="design-inspector-tab" className="absolute inset-x-0 -bottom-px h-[2px] rounded-full bg-fg" transition={{ type: "spring", stiffness: 520, damping: 40 }} />}
-        </button>
-      ))}
     </div>
   );
 }

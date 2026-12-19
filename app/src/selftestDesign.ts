@@ -756,6 +756,72 @@ export function designScenarios(k: DesignKit): Record<string, () => Promise<void
         st.setThemePref(was);
         return `layers: ${$$("[data-design-layer]").length}`;
       });
+
+      await k.step("design: the look, beside Code mode (themes, selection, inspector per layer type, zoom, pixel grid)", async () => {
+        const r = await tool("design_apply", {
+          file: "look",
+          label: "Look board",
+          ops: [
+            {
+              op: "create", type: "frame", id: "phone", name: "Phone", x: 0, y: 0, w: 390, h: 844, fill: "#FFFFFF",
+              children: [
+                { type: "text", id: "lk-title", name: "Title", x: 24, y: 64, text: "Good morning", fill: "#14161A", font: { size: 28, weight: 700 } },
+                { type: "rect", id: "lk-box", name: "Card", x: 24, y: 120, w: 200, h: 120, fill: "#FFFFFF", stroke: { color: "#000000", width: 1 } },
+                { type: "image", id: "lk-pic", name: "Photo", x: 24, y: 264, w: 342, h: 220, src: "design/exports/SignIn.png" },
+              ],
+            },
+            { op: "create", type: "frame", id: "tablet", name: "Tablet", x: 460, y: 0, w: 600, h: 440, fill: "#FFFFFF" },
+          ],
+        });
+        if (!r.startsWith("Applied")) throw new Error(r);
+        await openRel("look");
+        const st = useStore.getState();
+        const was = st.theme;
+        const e = cur();
+        if (!e) throw new Error("no look file");
+        const camKey = camStoreKey(panelKey(), e.rel, pageId());
+        const setCam = (x: number, y: number, zoom: number) => useCams.setState((c) => ({ cams: { ...c.cams, [camKey]: { x, y, zoom } } }));
+        const sel = (ids: string[]) => setUi(panelKey(), { selection: ids });
+        // The look on its own: no pins from the steps before.
+        setUi(panelKey(), { pins: [] });
+        for (const th of ["light", "dark"] as const) {
+          st.setThemePref(th);
+          st.setAppMode("code");
+          await k.shot(`look-code-${th}`, 700);
+          st.setAppMode("design");
+          await k.waitFor("Design mode", () => visible(panel()), 5_000);
+          setCam(-80, -60, 0.62);
+          sel([]);
+          await k.shot(`look-design-none-${th}`, 900);
+          sel(["phone"]);
+          await k.shot(`look-design-frame-${th}`, 700);
+        }
+        st.setThemePref("light");
+        for (const [id, name] of [["lk-box", "rect"], ["lk-pic", "image"], ["lk-title", "text"], ["phone", "frame"]] as const) {
+          sel([id]);
+          await k.shot(`look-inspector-${name}`, 600);
+        }
+        sel([]);
+        $('[data-design-rail-tab="assets"]')?.click();
+        await k.shot("look-assets", 500);
+        $('[data-design-rail-tab="layers"]')?.click();
+        // Crisp edges at 100 %, 200 % and 50 % (nothing selected, so only the scene shows), and the pixel grid at 1000 %.
+        sel([]);
+        setCam(0, 90, 1);
+        await k.shot("look-zoom-100", 900);
+        setCam(14, 110, 2);
+        await k.shot("look-zoom-200", 900);
+        setCam(-200, -40, 0.5);
+        await k.shot("look-zoom-50", 900);
+        sel(["lk-box"]);
+        setCam(0, 90, 1);
+        await k.shot("look-selected-100", 700);
+        sel([]);
+        setCam(18, 114, 10);
+        await k.shot("look-pixel-grid", 900);
+        st.setThemePref(was);
+        return "look shots";
+      });
     },
   };
 }

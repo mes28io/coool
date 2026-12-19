@@ -9,7 +9,7 @@ import type { DNode, PropDef } from "../../../lib/design/types";
 import { setUi } from "../../../lib/design/store";
 import { IComponent } from "../../icons";
 import { Button } from "../../primitives";
-import { AddButton, FieldRow, Help, MinusButton, PopButton, Section, Select, Switch, TextField } from "../ui";
+import { AddButton, FieldRow, MinusButton, PopButton, Section, Select, Switch, TextField } from "../ui";
 import type { Ctx } from "./shared";
 
 const comps = (c: Ctx) => Object.entries(c.doc.nodes).filter(([, n]) => n.type === "component" && !n.master);
@@ -19,31 +19,19 @@ export function ComponentSection({ c }: { c: Ctx }) {
   const id = c.ids[0];
   if (single?.type === "instance" && !single.master) return <InstanceBlock c={c} id={id} n={single} />;
   if (single?.master) {
+    if (!single.overrides?.length) return null;
     return (
-      <Section title="Component" data="component">
-        <Help>Part of an instance: what you change here is kept as an override of this instance.</Help>
-        {single.overrides?.length ? (
-          <Button variant="outline" className="!h-[28px] !px-2 !text-[12px]" onClick={() => void c.send([{ op: "reset", ids: [id] }], `Reset overrides of ${single.name || "layer"}`)}>
-            Reset overrides
-          </Button>
-        ) : null}
+      <Section title="Overrides" data="component" hint="Part of an instance: what you change here is kept as an override of this instance">
+        <Button variant="outline" className="!h-[32px] !rounded-[8px] !px-2 !text-[12px]" onClick={() => void c.send([{ op: "reset", ids: [id] }], `Reset overrides of ${single.name || "layer"}`)}>
+          Reset overrides
+        </Button>
       </Section>
     );
   }
   if (single && (single.type === "component" || single.type === "variants")) return <DefinitionBlock c={c} id={id} n={single} />;
   const bind = single && componentOf(doc, id) && single.type !== "component" ? <BindBlock c={c} id={id} n={single} /> : null;
-  if (bind) return bind;
-  if (c.nodes.every((n) => (n.type === "frame" || n.type === "group") && !n.master)) {
-    return (
-      <Section title="Component" data="component">
-        <Button variant="outline" className="!h-[28px] !px-2 !text-[12px]" title="Turn into a component other frames can reuse (⌥⌘K)" onClick={c.actions.makeComponent} data-design-make-component>
-          <IComponent size={14} /> Make component
-        </Button>
-        <Help>Reuse it as instances; change the component and every instance follows.</Help>
-      </Section>
-    );
-  }
-  return null;
+  // Making a component is the inspector header's component button (and ⌥⌘K).
+  return bind;
 }
 
 function InstanceBlock({ c, id, n }: { c: Ctx; id: string; n: DNode }) {
@@ -108,15 +96,13 @@ function InstanceBlock({ c, id, n }: { c: Ctx; id: string; n: DNode }) {
             </div>
           ))}
         </div>
-      ) : (
-        <Help>Same as the component. Changes you make here become overrides of this instance only.</Help>
-      )}
-      <div className="grid grid-cols-3 gap-1.5">
+      ) : null}
+      <div className="grid grid-cols-3 gap-2">
         <PopButton
           width={208}
           title="Swap this instance for another component"
           data="swap"
-          triggerClassName="inline-flex h-7 w-full items-center justify-center rounded-[8px] border border-line px-2 text-[12px] font-medium text-fg hover:bg-hover"
+          triggerClassName="inline-flex h-[32px] w-full items-center justify-center rounded-[8px] border border-line bg-raised px-2 text-[12px] font-medium text-fg shadow-card hover:border-[color-mix(in_oklab,var(--dim)_45%,var(--border))]"
           trigger={<span>Swap</span>}
         >
           {(close) => (
@@ -132,10 +118,10 @@ function InstanceBlock({ c, id, n }: { c: Ctx; id: string; n: DNode }) {
             </div>
           )}
         </PopButton>
-        <Button variant="outline" className="!h-[28px] !px-2 !text-[12px]" disabled={list.length === 0} onClick={() => void c.send([{ op: "reset", ids: [id] }], `Reset overrides of ${n.name || "instance"}`)} data-design-reset>
+        <Button variant="outline" className="!h-[32px] !rounded-[8px] !px-2 !text-[12px]" disabled={list.length === 0} onClick={() => void c.send([{ op: "reset", ids: [id] }], `Reset overrides of ${n.name || "instance"}`)} data-design-reset>
           Reset
         </Button>
-        <Button variant="outline" className="!h-[28px] !px-2 !text-[12px]" title="Turn this instance into a plain frame" onClick={() => void c.send([{ op: "detach", ids: [id] }], `Detach ${n.name || "instance"}`)} data-design-detach>
+        <Button variant="outline" className="!h-[32px] !rounded-[8px] !px-2 !text-[12px]" title="Turn this instance into a plain frame" onClick={() => void c.send([{ op: "detach", ids: [id] }], `Detach ${n.name || "instance"}`)} data-design-detach>
           Detach
         </Button>
       </div>
@@ -159,8 +145,7 @@ function DefinitionBlock({ c, id, n }: { c: Ctx; id: string; n: DNode }) {
   };
   const edit = (name: string, def: PropDef, newName = name) => c.set({ props: { ...(newName !== name ? { [name]: null } : {}), [newName]: def } }, `property ${newName}`);
   return (
-    <Section title={n.type === "variants" ? "Variant set" : "Component"} data="component" count={defs.length} action={<AddButton title="Add a property" onClick={add} data="prop-add" />}>
-      <Help>{n.type === "variants" ? "A set of variants: instances pick one by its property values." : "The main component: every instance follows it."}</Help>
+    <Section title={n.type === "variants" ? "Variant set" : "Component"} data="component" hint={n.type === "variants" ? "A set of variants: instances pick one by its property values" : "The main component: every instance follows it"} action={<AddButton title="Add a property" onClick={add} data="prop-add" />}>
       {setId && <VariantEditor c={c} setId={setId} memberId={n.type === "component" ? id : null} opts={opts} />}
       {members.length > 0 && (
         <div className="flex flex-col gap-0.5" data-design-variants>
@@ -188,11 +173,10 @@ function DefinitionBlock({ c, id, n }: { c: Ctx; id: string; n: DNode }) {
           </FieldRow>
         </div>
       ))}
-      {defs.length === 0 && <Help>Add a property (a switch, text or a swappable component) and bind layers inside to it.</Help>}
       {n.type === "component" && (
         <Button
           variant="outline"
-          className="!h-[28px] !px-2 !text-[12px]"
+          className="!h-[32px] !rounded-[8px] !px-2 !text-[12px]"
           onClick={() => {
             const p = doc.nodes[n.parent] ? { x: n.x, y: n.y + n.h + 40 } : { x: n.x + n.w + 40, y: n.y };
             const iid = `instance-${Math.floor(Math.random() * 36 ** 5).toString(36).padStart(5, "0")}`;
@@ -257,7 +241,7 @@ function BindBlock({ c, id, n }: { c: Ctx; id: string; n: DNode }) {
   const kinds: ("text" | "visible" | "component")[] = [...(n.type === "text" ? (["text"] as const) : []), "visible", ...(n.type === "instance" ? (["component"] as const) : [])];
   const label = { text: "Text", visible: "Visible", component: "Component" };
   return (
-    <Section title="Bind to property" data="component-bind" hint={null}>
+    <Section title="Bind to property" data="component-bind" hint="Instances set the property; this layer follows it">
       {kinds.map((k) => {
         const names = bindableProps(c.doc, id, k);
         const cur = n.bind?.[k];
@@ -274,7 +258,6 @@ function BindBlock({ c, id, n }: { c: Ctx; id: string; n: DNode }) {
           </FieldRow>
         );
       })}
-      <Help>Instances set the property; this layer follows it.</Help>
     </Section>
   );
 }

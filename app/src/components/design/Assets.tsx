@@ -1,6 +1,8 @@
 // The left rail's Assets tab: the document's components and variant sets (live thumbnails; click inserts an instance
-// at the middle of the view, drag drops one where you let go), then its colour, text, effect and grid styles and
-// variable collections with swatches and previews. Search filters every list by name.
+// at the middle of the view, drag drops one where you let go), then the Library: colour, text, effect and grid styles
+// and variable collections, each group only when the file has some; click a row to edit it. Styles and components are
+// made from a selected layer (Create style next to a fill, Create component in the inspector's header, ⌥⌘K).
+// Search filters every list by name.
 
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { css } from "../../lib/design/doc";
@@ -9,11 +11,12 @@ import type { Camera } from "../../lib/design/panelRules";
 import { assetsFor, renderNodePng } from "../../lib/design/render";
 import { camStoreKey, useCams } from "../../lib/design/store";
 import type { ColorStyle, Doc, EffectStyle, GridStyle, TextStyle } from "../../lib/design/types";
-import { IChevron, IComponent, ISearch } from "../icons";
+import { IComponent, ISearch } from "../icons";
+import { Collection, ColorStyleRow, StyleName, TextStyleRow, type Send } from "./inspector/DocInspector";
 import { cx } from "../primitives";
 import { canvasSizes } from "./actions";
 import type { Actions } from "./actions";
-import { fieldBox } from "./ui";
+import { fieldBox, PopButton } from "./ui";
 
 export const COMPONENT_MIME = "application/x-coool-component";
 
@@ -95,7 +98,6 @@ const Thumb = memo(function Thumb({ doc, id, cwd, version }: { doc: Doc; id: str
 
 export function Assets({ panelKey, actions, doc, cwd, version, selection }: { panelKey: string; actions: Actions; doc: Doc; cwd: string; version: number; selection: string[] }) {
   const [q, setQ] = useState("");
-  const [folded, setFolded] = useState<Record<string, boolean>>({});
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   const hit = (name: string) => words.every((w) => name.toLowerCase().includes(w));
 
@@ -116,46 +118,47 @@ export function Assets({ panelKey, actions, doc, cwd, version, selection }: { pa
   const total = comps.length + (doc.styles.colors?.length ?? 0) + (doc.styles.text?.length ?? 0) + (doc.styles.effects?.length ?? 0) + (doc.styles.grids?.length ?? 0) + (doc.variables?.length ?? 0);
   const found = compsShown.length + colors.length + texts.length + effects.length + grids.length + vars.length;
 
-  const fold = (k: string) => setFolded((f) => ({ ...f, [k]: !f[k] }));
-  const sec = (k: string, title: string, n: number, body: ReactNode) => (
-    <section key={k} data-design-assets-section={k} className="border-t border-hairline first:border-t-0">
-      <button type="button" onClick={() => fold(k)} aria-expanded={!folded[k]} className="flex h-8 w-full items-center gap-1.5 px-3 text-left text-[11px] font-medium text-dim outline-none transition-colors duration-150 hover:text-fg focus-visible:bg-hover">
-        <IChevron size={11} className={cx("shrink-0 text-faint transition-transform duration-150", !folded[k] && "rotate-90")} />
-        <span className="flex-1">{title}</span>
-        <span className="font-mono text-[10.5px] text-faint tnum">{n}</span>
-      </button>
-      {!folded[k] && <div className="px-2 pb-2.5">{body}</div>}
-    </section>
+  const send: Send = (ops, label) => void actions.send(ops.map((o) => ({ op: "style", ...o })) as never, label);
+  const sendVar = (ops: Record<string, unknown>[], label: string) => void actions.send(ops.map((o) => ({ op: "variable", ...o })) as never, label);
+  const allVars = (doc.variables ?? []).flatMap((c) => c.vars.map((v) => v.id));
+  const libraryShown = colors.length + texts.length + effects.length + grids.length + vars.length > 0;
+  const group = (k: string, title: string, body: ReactNode) => (
+    <div key={k} data-design-assets-section={k} className="pb-1">
+      <div className="flex h-7 items-center px-3 text-[11px] text-faint">{title}</div>
+      <div className="flex flex-col px-1.5">{body}</div>
+    </div>
+  );
+  const head = (title: string, n: number) => (
+    <div className="flex h-9 items-center justify-between px-3 text-[11px] font-medium text-dim">
+      <span>{title}</span>
+      <span className="font-mono text-[10.5px] text-faint tnum">{n}</span>
+    </div>
   );
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col" data-design-assets>
       <div className="shrink-0 px-2 pb-1.5 pt-0.5">
         <div className="relative">
-          <ISearch size={13} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-faint" />
-          <input value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Escape" && (setQ(""), e.stopPropagation())} placeholder="Search assets" aria-label="Search assets" data-design-assets-search className={cx(fieldBox, "w-full pl-7")} />
+          <ISearch size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-faint" />
+          <input value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Escape" && (setQ(""), e.stopPropagation())} placeholder="Search assets" aria-label="Search assets" data-design-assets-search className={cx(fieldBox, "w-full pl-8")} />
         </div>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden pb-2">
+      <div className="scroll min-h-0 flex-1 !overflow-x-hidden pb-2">
         {total === 0 ? (
-          <div className="flex flex-col items-start gap-2 px-3 pt-2 text-small text-faint" data-design-assets-empty>
-            <span className="text-dim">Nothing to reuse yet.</span>
-            <span className="leading-snug">Components, colour and text styles, effects, grids and variables of this design list here. Make a component from a frame to start.</span>
-            <button type="button" disabled={!selection.length} onClick={actions.makeComponent} className="inline-flex h-7 items-center gap-1.5 rounded-[7px] px-2 text-[12px] font-medium text-dim transition-colors duration-150 hover:bg-hover hover:text-fg disabled:opacity-40 disabled:hover:bg-transparent">
-              <IComponent size={13} /> Make component <span className="font-mono text-[10.5px] text-faint">⌥⌘K</span>
+          <div className="flex flex-col items-start gap-1 px-3 pt-2 text-small" data-design-assets-empty>
+            <span className="text-dim">No components or styles yet</span>
+            <button type="button" disabled={!selection.length} onClick={actions.makeComponent} title={selection.length ? "Make the selected frame a component" : "Select a frame first"} className="-ml-2 inline-flex h-7 items-center gap-1.5 rounded-[7px] px-2 text-[12px] text-faint transition-colors duration-150 hover:bg-hover hover:text-fg disabled:opacity-60 disabled:hover:bg-transparent disabled:hover:text-faint">
+              <IComponent size={14} /> Create component <span className="font-mono text-[10.5px]">⌥⌘K</span>
             </button>
-            {!selection.length && <span className="text-[11px]">Select a layer first.</span>}
           </div>
         ) : found === 0 ? (
           <div className="px-3 pt-2 text-small text-faint">Nothing matches “{q.trim()}”. <button type="button" className="text-dim underline-offset-2 hover:text-fg hover:underline" onClick={() => setQ("")}>Clear the search</button></div>
         ) : (
           <>
-            {comps.length > 0 && compsShown.length > 0 &&
-              sec(
-                "components",
-                "Components",
-                compsShown.length,
-                <div className="grid grid-cols-2 gap-1.5">
+            {compsShown.length > 0 && (
+              <section data-design-assets-section="components">
+                {head("Components", compsShown.length)}
+                <div className="grid grid-cols-2 gap-1.5 px-2 pb-2.5">
                   {compsShown.map((c) => (
                     <button
                       key={c.id}
@@ -177,13 +180,39 @@ export function Assets({ panelKey, actions, doc, cwd, version, selection }: { pa
                       {c.sub && <span className="-mt-1 truncate px-0.5 text-[10.5px] text-faint">{c.sub}</span>}
                     </button>
                   ))}
-                </div>,
-              )}
-            {colors.length > 0 && sec("colors", "Colour styles", colors.length, <div className="flex flex-col">{colors.map((s) => <ColorRow key={s.id} s={s} doc={doc} />)}</div>)}
-            {texts.length > 0 && sec("text", "Text styles", texts.length, <div className="flex flex-col">{texts.map((s) => <TextRow key={s.id} s={s} />)}</div>)}
-            {effects.length > 0 && sec("effects", "Effect styles", effects.length, <div className="flex flex-col">{effects.map((s) => <EffectRow key={s.id} s={s} />)}</div>)}
-            {grids.length > 0 && sec("grids", "Grid styles", grids.length, <div className="flex flex-col">{grids.map((s) => <GridRow key={s.id} s={s} />)}</div>)}
-            {vars.length > 0 && sec("variables", "Variables", vars.length, <div className="flex flex-col">{vars.map((c) => <VarRow key={c.id} c={c} doc={doc} />)}</div>)}
+                </div>
+              </section>
+            )}
+            {libraryShown && (
+              <section data-design-library className={cx(compsShown.length > 0 && "border-t border-hairline")}>
+                {head("Library", colors.length + texts.length + effects.length + grids.length + vars.length)}
+                {colors.length > 0 && group("colors", "Colour styles", colors.map((s) => (
+                  <Edit key={s.id} width={252} title={`Edit ${s.name}`} trigger={<ColorRow s={s} doc={doc} />}>
+                    <ColorStyleRow c={s} doc={doc} onSend={send} />
+                  </Edit>
+                )))}
+                {texts.length > 0 && group("text", "Text styles", texts.map((s) => (
+                  <Edit key={s.id} width={240} title={`Edit ${s.name}`} trigger={<TextRow s={s} />}>
+                    <TextStyleRow t={s} onSend={send} />
+                  </Edit>
+                )))}
+                {effects.length > 0 && group("effects", "Effect styles", effects.map((s) => (
+                  <Edit key={s.id} width={240} title={`Rename or delete ${s.name}`} trigger={<EffectRow s={s} />}>
+                    <StyleName kind="effect" id={s.id} name={s.name} note={`${s.effects.length} effect${s.effects.length === 1 ? "" : "s"}`} onSend={send} />
+                  </Edit>
+                )))}
+                {grids.length > 0 && group("grids", "Grid styles", grids.map((s) => (
+                  <Edit key={s.id} width={240} title={`Rename or delete ${s.name}`} trigger={<GridRow s={s} />}>
+                    <StyleName kind="grid" id={s.id} name={s.name} note={`${s.grids.length} grid${s.grids.length === 1 ? "" : "s"}`} onSend={send} />
+                  </Edit>
+                )))}
+                {vars.length > 0 && group("variables", "Variables", vars.map((c) => (
+                  <Edit key={c.id} width={320} title={`Edit ${c.name}`} trigger={<VarRow c={c} doc={doc} />}>
+                    <Collection doc={doc} col={c} send={sendVar} allVars={allVars} />
+                  </Edit>
+                )))}
+              </section>
+            )}
           </>
         )}
       </div>
@@ -191,7 +220,16 @@ export function Assets({ panelKey, actions, doc, cwd, version, selection }: { pa
   );
 }
 
-const row = "flex h-8 items-center gap-2 rounded-[6px] px-1.5 text-[12px] text-fg transition-colors duration-150 hover:bg-hover";
+/** A Library row that opens its editor in a popover. */
+function Edit({ trigger, children, width, title }: { trigger: ReactNode; children: ReactNode; width: number; title: string }) {
+  return (
+    <PopButton width={width} title={title} className="w-full" triggerClassName="block w-full rounded-[7px] text-left outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_60%,transparent)]" trigger={trigger}>
+      {() => <div className="flex flex-col gap-2 p-3">{children}</div>}
+    </PopButton>
+  );
+}
+
+const row = "flex h-[30px] items-center gap-2 rounded-[7px] px-1.5 text-[12px] text-fg transition-colors duration-150 hover:bg-hover";
 const sub = "ml-auto shrink-0 font-mono text-[10.5px] text-faint";
 
 function ColorRow({ s, doc }: { s: ColorStyle; doc: Doc }) {

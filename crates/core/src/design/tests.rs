@@ -945,3 +945,13 @@ fn layout_grids_are_bounded_on_apply_and_on_load() {
     let text = d.to_text().replace("\"count\": 12", "\"count\": 4000000000");
     assert!(Doc::parse(&text).is_err());
 }
+
+#[test]
+fn page_background_sets_and_clears() {
+    let d = sample();
+    let p = run(&d, json!([{ "op": "page", "id": "page-1", "background": "#F0F1F3" }]));
+    assert_eq!(p.doc.pages[0].background.as_deref(), Some("#F0F1F3"));
+    let q = run(&p.doc, json!([{ "op": "page", "id": "page-1", "background": null }]));
+    assert_eq!(q.doc.pages[0].background, None);
+    assert!(apply(&d, &[json!({ "op": "page", "id": "page-1", "background": "red" })], None).is_err());
+}

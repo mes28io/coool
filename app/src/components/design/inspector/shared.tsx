@@ -52,7 +52,7 @@ export function MixedList({ onUnify, children }: { onUnify: () => void; children
 /** The eye of a list row. */
 export const EyeButton = ({ visible, onChange, what }: { visible: boolean; onChange: (v: boolean) => void; what: string }) => (
   <MiniButton title={visible ? `Hide the ${what}` : `Show the ${what}`} onClick={() => onChange(!visible)} className={cx(!visible && "text-faint")}>
-    {visible ? <IEye size={14} /> : <IEyeOff size={14} />}
+    {visible ? <IEye size={16} /> : <IEyeOff size={16} />}
   </MiniButton>
 );
 
@@ -89,7 +89,7 @@ export function useReorder(count: number, move: (from: number, to: number) => vo
 /** The grip a list row is dragged by (hidden for a single row). */
 export const Grip = ({ show, ...p }: { show: boolean } & React.HTMLAttributes<HTMLSpanElement> & { draggable?: boolean }) =>
   show ? (
-    <span {...p} title="Drag to reorder" className="flex h-7 w-3 shrink-0 cursor-grab items-center justify-center text-faint opacity-0 transition-opacity group-hover/row:opacity-100 active:cursor-grabbing">
+    <span {...p} title="Drag to reorder" className="-ml-3 flex h-8 w-3 shrink-0 cursor-grab items-center justify-center text-faint opacity-0 transition-opacity group-hover/row:opacity-100 active:cursor-grabbing">
       <svg width="8" height="12" viewBox="0 0 8 12" fill="currentColor" aria-hidden>
         <circle cx="2" cy="2" r="1" />
         <circle cx="6" cy="2" r="1" />
@@ -101,4 +101,4 @@ export const Grip = ({ show, ...p }: { show: boolean } & React.HTMLAttributes<HT
     </span>
   ) : null;
 
-export const rowDrop = (over: boolean) => cx("group/row relative flex flex-col gap-1.5 rounded-[7px]", over && "before:absolute before:-top-1 before:left-0 before:right-0 before:h-0.5 before:rounded before:bg-[var(--status-running)]");
+export const rowDrop = (over: boolean) => cx("group/row relative flex flex-col gap-2 rounded-[7px]", over && "before:absolute before:-top-1 before:left-0 before:right-0 before:h-0.5 before:rounded before:bg-[var(--status-running)]");
