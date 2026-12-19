@@ -506,6 +506,7 @@ fn session(id: &str, e: &Entry) -> Session {
         background_tasks: e.live.as_ref().is_some_and(|r| r.shell),
         waiting_for: e.live.as_ref().and_then(|r| r.waiting_for.clone()),
         shells: Vec::new(),
+        internal: Vec::new(),
         lane: None,
         lanes: Vec::new(),
         title_facts: v.title_facts.clone(),

@@ -440,6 +440,10 @@ pub struct Session {
     /// filled by [`crate::hub::Hub::refresh`]. Left out of the JSON when empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub shells: Vec<crate::shells::Shell>,
+    /// The CLI's own processes (its git calls, …) that have run over a minute: not the agent's, so not in `shells`
+    /// and not counted as jobs; shown as "Claude Code itself" with a Stop (see [`crate::shells::INTERNAL_AFTER`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub internal: Vec<crate::shells::Shell>,
     /// A helper another session started from its shell (`codex exec`, `claude -p`): how it was started and how it
     /// stands (see [`crate::lanes`]); filled by [`crate::hub::Hub::refresh`].
     #[serde(skip_serializing_if = "Option::is_none")]

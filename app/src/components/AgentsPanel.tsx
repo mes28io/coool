@@ -22,6 +22,7 @@ import type { Shell } from "../lib/types";
 import { useStore } from "../store";
 import { rootOf, treeOrder } from "../lib/ladderHelpers";
 import { shellLaneText } from "../lib/laneHelpers";
+import { internalLine } from "../lib/internalRows";
 
 /** Finished cards shown before "Show N more". */
 const DONE_CAP = 6;
@@ -33,6 +34,7 @@ const SEGMENTS = 24;
 export function AgentsBody({
   cards,
   shells = [],
+  internal = [],
   onOpenCard,
   onStop,
   onStopShell,
@@ -43,6 +45,8 @@ export function AgentsBody({
   roles?: Record<string, string>;
   /** Background shells of the session (APP_SPEC "Background shells"): listed between running and finished agents. */
   shells?: Shell[];
+  /** The CLI's own processes running over a minute ("Claude Code itself"): not the agent's, not jobs. */
+  internal?: Shell[];
   onOpenCard: (c: AgentCardData) => void;
   onStop: (c: AgentCardData) => void;
   onStopShell?: (pid: number) => Promise<void>;
@@ -94,6 +98,7 @@ export function AgentsBody({
           ))}
         </AnimatePresence>
         <ShellsSection shells={shells} onStop={onStopShell} />
+        <InternalSection rows={internal} onStop={onStopShell} />
         <AnimatePresence initial={false}>
           {shownDone.map((c) => (
             <motion.div
@@ -380,6 +385,27 @@ function ShellsSection({ shells, onStop }: { shells: Shell[]; onStop?: (pid: num
         </motion.div>
       )}
     </AnimatePresence>
+  );
+}
+
+/** "Claude Code itself": the CLI's own hung processes (its git calls), one line each with the real command, folder and Stop. */
+function InternalSection({ rows, onStop }: { rows: Shell[]; onStop?: (pid: number) => Promise<void> }) {
+  if (rows.length === 0) return null;
+  return (
+    <div className="pb-2" data-internal-section>
+      <div className="px-1 pb-1.5 pt-1 font-mono text-micro font-semibold uppercase tracking-[0.06em] text-faint" title="Started by the CLI itself, not by the agent">
+        Claude Code itself
+      </div>
+      {rows.map((sh) => (
+        <div key={`${sh.pid}:${sh.started}`} className="flex items-center gap-2 rounded-[8px] bg-raised px-2.5 py-1.5" data-internal-row={sh.pid}>
+          <span className="min-w-0 flex-1 truncate font-mono text-mono-small text-dim" title={internalLine(sh)}>
+            {internalLine(sh)}
+          </span>
+          <ShellElapsed since={sh.started} />
+          <StopShell pid={sh.pid} onStop={onStop} />
+        </div>
+      ))}
+    </div>
   );
 }
 

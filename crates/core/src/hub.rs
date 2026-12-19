@@ -1149,10 +1149,11 @@ impl ShellPass {
             None => self.scanner.current(),
         };
         for s in all.iter_mut() {
-            s.shells = match (s.status, s.pid) {
+            let all_found = match (s.status, s.pid) {
                 (Status::Ended, _) | (_, None) => Vec::new(),
                 (_, Some(pid)) => found.get(&pid).cloned().unwrap_or_default(),
             };
+            (s.internal, s.shells) = all_found.into_iter().partition(|sh| sh.internal);
             for sh in &mut s.shells {
                 sh.lane = crate::lanes::shell_lane(&sh.command);
             }

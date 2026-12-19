@@ -47,6 +47,9 @@ pub const WALK_BUDGET: Duration = Duration::from_millis(250);
 pub const TAIL_BYTES: u64 = 4096;
 /// Output lines kept per shell.
 pub const TAIL_LINES: usize = 3;
+/// One of the CLI's own processes shows (as "Claude Code itself") only once it has run this long: they are normally
+/// over in milliseconds, so one that is still there is hung.
+pub const INTERNAL_AFTER: Duration = Duration::from_secs(60);
 /// A poll loop at ~0% CPU this long is tagged "idle loop".
 pub const IDLE_AFTER: Duration = Duration::from_secs(45);
 /// Descendants looked at under one shell (for its CPU), and depth walked.
@@ -87,6 +90,13 @@ pub struct Shell {
     /// panel shows them: provider, model and brief, the raw command behind a disclosure ([`crate::lanes::shell_lane`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lane: Option<crate::lanes::ShellLane>,
+    /// One of the CLI's own internal processes (its git status, …), not a command the agent ran: kept out of
+    /// `Session::shells` and listed in `Session::internal` once it has run [`INTERNAL_AFTER`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub internal: bool,
+    /// The process's folder (internal ones only: that is where a hung git is looking).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
 }
 
 /// A Bash tool call as the transcript records it (see `claude::ParseState`).
@@ -150,6 +160,9 @@ pub fn output_path_ok(p: &str) -> bool {
 pub enum Class {
     /// A command the agent runs; the real command inside the wrapper.
     Shell(String),
+    /// A process the CLI started for itself (its own git calls, wrapped or not), not the agent: the real command,
+    /// `-c key=value` flags stripped. Shown apart, after [`INTERNAL_AFTER`].
+    Internal(String),
     /// One of the CLI's own helpers; not a shell, not walked into.
     Helper,
     /// Something else: not listed, but walked into (e.g. Codex's native binary under its launcher).
@@ -200,6 +213,9 @@ const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "fish", "ksh"];
 pub fn classify(args: &[String], extra_helpers: &HashSet<String>) -> Class {
     let Some(prog) = args.first() else { return Class::Helper };
     let prog = base(prog).trim_start_matches('-');
+    if let Some(cmd) = internal_command(args) {
+        return Class::Internal(cmd);
+    }
     if SHELLS.contains(&prog) && args.len() >= 3 && matches!(args[1].as_str(), "-c" | "-lc" | "-ic" | "-cl") {
         let script = &args[2];
         if let Some(cmd) = wrapper_command(script) {
@@ -213,6 +229,56 @@ pub fn classify(args: &[String], extra_helpers: &HashSet<String>) -> Class {
         return Class::Shell(script.trim().to_string());
     }
     if is_helper(args, extra_helpers) { Class::Helper } else { Class::Other }
+}
+
+/// Claude Code's own supervisor around an internal call: `sh -c 'exec 3<&0; "$@" & watcher=$!; (read -r _ <&3; kill 0) &
+/// stopper=$!; wait $watcher; kill $stopper' sh <program> <args…>`. The real command is the words after the script.
+fn is_supervisor(script: &str) -> bool {
+    let s = script.trim_start();
+    s.starts_with("exec 3<&0;") && s.contains("\"$@\"")
+}
+
+/// `-c key=value` flags git is run with to harden it (`protocol.ext.allow=never`, `core.alternateRefsCommand=`,
+/// `core.fsmonitor=`, …): Claude Code puts them on its own git calls. Any `git -c <key>=<value>` carries this mark.
+fn hardened_git(args: &[String]) -> bool {
+    args.first().is_some_and(|a| base(a) == "git")
+        && args.windows(2).any(|w| {
+            w[0] == "-c" && ["protocol.ext.allow=", "core.alternateRefsCommand=", "core.fsmonitor=", "core.hooksPath=", "submodule.recurse="].iter().any(|k| w[1].starts_with(k))
+        })
+}
+
+/// The real command of a CLI-internal process, or None when `args` is not one: the supervisor wrapper (its inner
+/// argv), a hardened git started directly, or the ripgrep the CLI ships (`…/vendor/ripgrep/…/rg`).
+/// Reads like what a person would type: the program's base name, `git`'s `-c key=value` flags dropped.
+pub fn internal_command(args: &[String]) -> Option<String> {
+    let prog = base(args.first()?).trim_start_matches('-');
+    let inner: &[String] = if SHELLS.contains(&prog) && args.len() >= 3 && matches!(args[1].as_str(), "-c" | "-lc") && is_supervisor(&args[2]) {
+        // args[3] is `$0` (the shell's name); the command follows.
+        args.get(4..).filter(|a| !a.is_empty())?
+    } else if hardened_git(args) || args.first().is_some_and(|a| a.contains("/vendor/ripgrep/")) {
+        args
+    } else {
+        return None;
+    };
+    let mut words: Vec<String> = Vec::new();
+    let mut it = inner.iter().enumerate();
+    let is_git = base(&inner[0]) == "git";
+    while let Some((i, w)) = it.next() {
+        if i == 0 {
+            words.push(base(w).to_string());
+        } else if is_git && w == "-c" {
+            it.next();
+        } else {
+            words.push(quote_word(w));
+        }
+    }
+    Some(words.join(" "))
+}
+
+/// A word as a person would type it: bare when plain, else in single quotes.
+fn quote_word(w: &str) -> String {
+    let plain = !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:,@%+".contains(c));
+    if plain { w.to_string() } else { format!("'{}'", w.replace('\'', "'\\''")) }
 }
 
 /// The command inside Claude Code's Bash wrapper, or None if `script` isn't one:
@@ -461,6 +527,22 @@ pub mod sys {
         Some(ticks_to_ns(task.pti_total_user + task.pti_total_system))
     }
 
+    /// The folder `pid` runs in.
+    #[cfg(target_os = "macos")]
+    pub fn cwd_of(pid: u32) -> Option<String> {
+        let p = crate::util::valid_pid(pid)?;
+        // SAFETY: proc_pidinfo writes at most `size` bytes into the zeroed struct we own.
+        let info = unsafe {
+            let mut info: libc::proc_vnodepathinfo = std::mem::zeroed();
+            let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+            (libc::proc_pidinfo(p, libc::PROC_PIDVNODEPATHINFO, 0, &mut info as *mut _ as *mut libc::c_void, size) == size).then_some(info)?
+        };
+        // SAFETY: the path is a NUL-terminated C string inside the struct (a [[c_char; 32]; 32] array in libc).
+        let c = unsafe { std::ffi::CStr::from_ptr(info.pvi_cdir.vip_path.as_ptr() as *const libc::c_char) };
+        let s = c.to_string_lossy().into_owned();
+        (!s.is_empty()).then_some(s)
+    }
+
     /// argv of `pid` (empty when it can't be read).
     #[cfg(target_os = "macos")]
     pub fn args_of(pid: u32) -> Vec<String> {
@@ -575,6 +657,11 @@ pub mod sys {
     }
 
     #[cfg(target_os = "linux")]
+    pub fn cwd_of(pid: u32) -> Option<String> {
+        std::fs::read_link(format!("/proc/{pid}/cwd")).ok().map(|p| p.to_string_lossy().into_owned())
+    }
+
+    #[cfg(target_os = "linux")]
     pub fn args_of(pid: u32) -> Vec<String> {
         info(pid).map(|p| p.args).unwrap_or_default()
     }
@@ -590,6 +677,11 @@ pub mod sys {
                 Some((pid, super::Row { ppid: f.get(1)?.parse().ok()?, pgid: f.get(2)?.parse().ok()?, start_ms: crate::util::process_start_ms(pid)? }))
             })
             .collect()
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    pub fn cwd_of(_: u32) -> Option<String> {
+        None
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -709,7 +801,7 @@ fn subtree(pid: u32, stop: &HashSet<u32>, table: &ProcTable) -> Vec<u32> {
 
 /// The shell processes under one session process: its children (and, through
 /// unlisted intermediate processes, grandchildren), not inside other sessions.
-fn shells_under(root: u32, sessions: &HashSet<u32>, helpers: &HashSet<String>, table: &ProcTable) -> Vec<(Proc, String)> {
+fn shells_under(root: u32, sessions: &HashSet<u32>, helpers: &HashSet<String>, table: &ProcTable) -> Vec<(Proc, String, bool)> {
     let mut out = Vec::new();
     let mut frontier = vec![root];
     for _ in 0..3 {
@@ -721,7 +813,8 @@ fn shells_under(root: u32, sessions: &HashSet<u32>, helpers: &HashSet<String>, t
                 }
                 let Some(info) = table.proc(c) else { continue };
                 match classify(&info.args, helpers) {
-                    Class::Shell(cmd) => out.push((info, cmd)),
+                    Class::Shell(cmd) => out.push((info, cmd, false)),
+                    Class::Internal(cmd) => out.push((info, cmd, true)),
                     Class::Helper => {}
                     Class::Other => next.push(c),
                 }
@@ -886,19 +979,22 @@ impl Shells {
             };
             let session_pgid = table.get(t.pid).map(|r| r.pgid).unwrap_or(0);
             let procs = shells_under(t.pid, &session_pids, &helpers, &table);
-            let found: Vec<Found> = procs.iter().map(|(p, cmd)| Found { pid: p.pid, command: cmd.clone(), started: p.start_ms }).collect();
-            let matched = match_calls(&found, calls);
-            for ((p, cmd), m) in procs.into_iter().zip(matched) {
+            // Internal processes are never the agent's calls: they don't take part in matching.
+            let found: Vec<Found> = procs.iter().filter(|(_, _, internal)| !internal).map(|(p, cmd, _)| Found { pid: p.pid, command: cmd.clone(), started: p.start_ms }).collect();
+            let mut matched = match_calls(&found, calls).into_iter();
+            for (p, cmd, internal) in procs {
+                let m = if internal { None } else { matched.next().flatten() };
                 let call = m.map(|j| &calls[j]);
                 let background = call.is_some_and(|c| c.background);
                 let age = epoch_now.saturating_sub(p.start_ms);
-                if !background && age < MIN_AGE.as_millis() as u64 {
+                let min = if internal { INTERNAL_AFTER } else { MIN_AGE };
+                if !background && age < min.as_millis() as u64 {
                     continue;
                 }
                 let key = (p.pid, p.start_ms);
                 alive.insert(key);
                 let e = self.seen.entry(key).or_insert_with(|| Seen {
-                    shell: Shell { pid: p.pid, command: cmd.clone(), description: None, started: p.start_ms, cpu: 0, output: None, tail: Vec::new(), idle_loop: false, background: false, label: None, lane: None },
+                    shell: Shell { pid: p.pid, command: cmd.clone(), description: None, started: p.start_ms, cpu: 0, output: None, tail: Vec::new(), idle_loop: false, background: false, label: None, lane: None, internal, cwd: None },
                     session_pid: t.pid,
                     session_pgid,
                     pgid: p.pgid,
@@ -913,6 +1009,9 @@ impl Shells {
                 e.shell.description = call.and_then(|c| c.description.clone()).filter(|d| !d.trim().is_empty());
                 e.shell.output = call.and_then(|c| c.output.clone()).filter(|o| output_path_ok(o));
                 e.shell.background = background;
+                if internal && e.shell.cwd.is_none() {
+                    e.shell.cwd = sys::cwd_of(p.pid);
+                }
 
                 // CPU over the shell and everything under it, since the last walk.
                 let tree = subtree(p.pid, &session_pids, &table);
@@ -1162,6 +1261,36 @@ mod tests {
         assert_eq!(classify(&v(&["/bin/zsh", "-l"]), &none), Class::Other);
     }
 
+    /// Claude Code's own `git log` (what the owner saw hang for 18 min), as `ps` shows it.
+    fn supervised_git() -> Vec<String> {
+        v(&[
+            "/bin/sh", "-c", r#"exec 3<&0; "$@" & watcher=$!; (read -r _ <&3; kill 0) & stopper=$!; wait $watcher; kill $stopper"#, "sh",
+            "/opt/homebrew/bin/git", "-c", "protocol.ext.allow=never", "-c", "core.alternateRefsCommand=exit 1 #", "-c", "submodule.recurse=false",
+            "-c", "log.showSignature=false", "log", "--format=%H%n%s", "-n", "5",
+        ])
+    }
+
+    #[test]
+    fn claudes_own_git_is_internal_and_reads_plainly() {
+        let none = HashSet::new();
+        assert_eq!(classify(&supervised_git(), &none), Class::Internal("git log --format=%H%n%s -n 5".into()));
+        // Hardened git started directly.
+        let direct = v(&["git", "-c", "protocol.ext.allow=never", "-c", "core.fsmonitor=false", "status", "--porcelain"]);
+        assert_eq!(classify(&direct, &none), Class::Internal("git status --porcelain".into()));
+        // Another program under the same supervisor keeps its flags.
+        let other = v(&["sh", "-c", r#"exec 3<&0; "$@" & watcher=$!; wait $watcher"#, "sh", "/usr/bin/gh", "-c", "x", "pr", "view"]);
+        assert_eq!(internal_command(&other).as_deref(), Some("gh -c x pr view"));
+        // The agent's own git, even with -c flags, is its shell (a plain git is never internal either).
+        assert_eq!(classify(&v(&["/bin/zsh", "-c", "git -c protocol.ext.allow=never status"]), &none), Class::Shell("git -c protocol.ext.allow=never status".into()));
+        assert_eq!(classify(&v(&["git", "status"]), &none), Class::Other);
+        assert_eq!(classify(&v(&["git", "-c", "user.name=x", "commit"]), &none), Class::Other);
+        // The supervisor with nothing after it, or a script that only looks similar, is not internal.
+        assert_eq!(internal_command(&v(&["sh", "-c", r#"exec 3<&0; "$@""#, "sh"])), None);
+        assert_eq!(internal_command(&v(&["sh", "-c", "exec 3<&0; cat"])), None);
+        // Claude's bundled ripgrep.
+        assert_eq!(internal_command(&v(&["/u/claude/vendor/ripgrep/arm64-darwin/rg", "--files", "my dir"])).as_deref(), Some("rg --files 'my dir'"));
+    }
+
     #[test]
     fn poll_loops() {
         assert!(is_poll_loop("until [ -s /tmp/t1.time ]; do sleep 5; done; cat /tmp/t1.time"));
@@ -1254,7 +1383,7 @@ mod tests {
         assert!(s.hot("a", 10, false) && !s.hot("b", 11, false));
         assert!(s.wants("a", 10, false), "coming on screen: walked at once");
         assert!(!s.wants("b", 11, false), "cold and walked just now");
-        let shell = Shell { pid: 99, command: "sleep 9".into(), description: None, started: 1, cpu: 0, output: None, tail: Vec::new(), idle_loop: false, background: true, label: None, lane: None };
+        let shell = Shell { pid: 99, command: "sleep 9".into(), description: None, started: 1, cpu: 0, output: None, tail: Vec::new(), idle_loop: false, background: true, label: None, lane: None, internal: false, cwd: None };
         s.seen.insert((99, 1), Seen { shell, session_pid: 11, session_pgid: 0, pgid: 99, cpu: HashMap::new(), low_since: None, tail_key: None });
         assert!(s.hot("b", 11, false), "had a shell at the last walk");
         // A pass that walks nothing keeps the other sessions' shells.
@@ -1314,10 +1443,10 @@ mod tests {
         let mut helper = std::process::Command::new("/bin/sh").arg("-c").arg("exec sleep 30 # mcp-server").spawn().unwrap();
         std::thread::sleep(Duration::from_millis(300));
         let found = shells_under(me, &HashSet::new(), &HashSet::new(), &ProcTable::now());
-        let ours: Vec<_> = found.iter().filter(|(p, _)| p.pid == child.id()).collect();
+        let ours: Vec<_> = found.iter().filter(|(p, _, _)| p.pid == child.id()).collect();
         assert_eq!(ours.len(), 1, "{found:?}");
         assert_eq!(ours[0].1, "sleep 30");
-        assert!(!found.iter().any(|(p, _)| p.pid == helper.id()), "helper excluded");
+        assert!(!found.iter().any(|(p, _, _)| p.pid == helper.id()), "helper excluded");
         // The scanner lists it as background (matched call) right away, and Stop verifies it.
         let mut s = Shells::default();
         let calls = vec![BashCall { id: "t".into(), command: "sleep 30".into(), background: true, description: Some("wait".into()), at: 1, ..Default::default() }];

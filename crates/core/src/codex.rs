@@ -472,6 +472,7 @@ impl CodexSource {
             background_tasks: false,
             waiting_for: None,
             shells: Vec::new(),
+            internal: Vec::new(),
             lane: None,
             lanes: Vec::new(),
             title_facts,
