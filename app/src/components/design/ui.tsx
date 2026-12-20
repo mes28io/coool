@@ -35,10 +35,14 @@ export const selectOnClick = {
     const el = e.currentTarget as HTMLInputElement & { _fresh?: boolean };
     if (!el._fresh) return;
     el._fresh = false;
-    if (el.selectionStart === el.selectionEnd) {
-      e.preventDefault();
-      el.select();
-    }
+    const all = () => {
+      if (document.activeElement === el && el.selectionStart === el.selectionEnd) el.select();
+    };
+    e.preventDefault();
+    all();
+    // WebKit can still drop the caret where a quick click landed after mouseup: select again once it has.
+    setTimeout(all, 0);
+    requestAnimationFrame(all);
   },
 };
 

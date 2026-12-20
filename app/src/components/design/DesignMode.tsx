@@ -168,7 +168,8 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
       x1 = Math.max(x1, a.x + n.w);
       y1 = Math.max(y1, a.y + n.h);
     }
-    return { x: (x0 - cam.x) * cam.zoom, y: (y0 - cam.y) * cam.zoom, w: (x1 - x0) * cam.zoom, h: (y1 - y0) * cam.zoom };
+    // Room for the frame name above and the W × H pill below, which belong to the selection too.
+    return { x: (x0 - cam.x) * cam.zoom, y: (y0 - cam.y) * cam.zoom - 20, w: (x1 - x0) * cam.zoom, h: (y1 - y0) * cam.zoom + 50 };
   }, [doc, cam, selection]);
 
   // ---- tell the backend what the person sees (the agent's design_context) ----
