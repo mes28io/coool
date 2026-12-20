@@ -18,9 +18,19 @@ final class FeelTests: XCTestCase {
     input.tap()
     _ = app.keyboards.firstMatch.waitForExistence(timeout: 5)
     input.typeText("Add a retry with backoff to the upload client")
-    Thread.sleep(forTimeInterval: 0.8)
+    // The Simulator's keyboard can come up only after the text is typed (with a hardware keyboard attached it shows
+    // late), and the composer rides up with it: a tap aimed while it moves lands on the chat instead of Send. Wait
+    // until Send has stayed put for a moment.
+    let send = app.buttons["chat.send"]
+    var last = CGRect.null
+    XCTAssertTrue(wait("Send settles", timeout: 5) {
+      let f = send.frame
+      defer { last = f }
+      return send.isHittable && f == last
+    })
+    Thread.sleep(forTimeInterval: 0.6)
     print("FEEL send \(Date().timeIntervalSince1970)")
-    app.buttons["chat.send"].tap()
+    send.tap()
     // The bubble is there at once (sending or sent), before the Mac's copy.
     let out = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'chat.out|'")).firstMatch
     XCTAssertTrue(out.waitForExistence(timeout: 0.5), "no optimistic bubble")
