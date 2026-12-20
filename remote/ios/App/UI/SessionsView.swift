@@ -151,9 +151,9 @@ struct SessionsView: View {
       }
       VStack(spacing: 0) {
         ForEach(Array(store.needs.enumerated()), id: \.element.id) { i, n in
-          if i > 0 { Divider().overlay(Theme.border).padding(.leading, 58) }
+          if i > 0 { Divider().overlay(Theme.border).padding(.leading, 50) }
           NavigationLink(value: Route.need(n.id)) {
-            NeedRow(need: n, title: store.session(n.session)?.title, unseen: store.unseen.contains(n.id))
+            NeedRow(need: n, title: store.session(n.session)?.title, project: store.session(n.session)?.project, unseen: store.unseen.contains(n.id))
               .padding(.horizontal, 14).padding(.vertical, 12)
           }
           .buttonStyle(PressStyle())
@@ -303,15 +303,6 @@ struct ProjectCard: View {
       .accessibilityElement(children: .combine)
       .accessibilityAddTraits(.isHeader)
       VStack(alignment: .leading, spacing: 0) {
-        ForEach(Array(sessions.enumerated()), id: \.element.id) { i, s in
-          if i > 0 { Divider().overlay(Theme.border).padding(.leading, 44) }
-          NavigationLink(value: Route.session(s.id)) {
-            LiveSessionRow(session: s, status: store.status(of: s), agents: view?.agents?.first { $0.session == s.id }?.agents ?? [])
-              .padding(.vertical, 12).padding(.horizontal, 14)
-          }
-          .buttonStyle(PressStyle())
-          .accessibilityIdentifier("session|\(s.id)|\(s.project)")
-        }
         if let o = view?.overlaps, !o.isEmpty {
           ForEach(o, id: \.self) { x in
             HStack(alignment: .top, spacing: 8) {
@@ -324,10 +315,19 @@ struct ProjectCard: View {
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.needsSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .padding(.horizontal, 12).padding(.bottom, 12)
+            .padding(.horizontal, 12).padding(.top, 12)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("overlap|\(x.file)")
           }
+        }
+        ForEach(Array(sessions.enumerated()), id: \.element.id) { i, s in
+          if i > 0 { Divider().overlay(Theme.border).padding(.leading, 44) }
+          NavigationLink(value: Route.session(s.id)) {
+            LiveSessionRow(session: s, status: store.status(of: s), agents: view?.agents?.first { $0.session == s.id }?.agents ?? [])
+              .padding(.vertical, 12).padding(.horizontal, 14)
+          }
+          .buttonStyle(PressStyle())
+          .accessibilityIdentifier("session|\(s.id)|\(s.project)")
         }
         if let summary = activitySummary {
           Divider().overlay(Theme.border).padding(.leading, 14)
@@ -356,15 +356,21 @@ struct ProjectCard: View {
     }
   }
 
+  /// The Changes ledger without its commits when the commit trail below shows them.
+  private var ledger: [Overview.Change]? {
+    guard let cs = view?.changes else { return nil }
+    return view?.commits?.isEmpty == false ? cs.filter { $0.kind != "commit" } : cs
+  }
+
   private var activitySummary: String? {
-    let c = view?.changes?.count ?? 0, m = view?.commits?.count ?? 0
+    let c = ledger?.count ?? 0, m = view?.commits?.count ?? 0
     let parts = [c > 0 ? "\(c) change\(c == 1 ? "" : "s")" : nil, m > 0 ? "\(m) commit\(m == 1 ? "" : "s")" : nil].compactMap { $0 }
     return parts.isEmpty ? nil : parts.joined(separator: " · ")
   }
 
   @ViewBuilder private var activityList: some View {
     VStack(alignment: .leading, spacing: 14) {
-      if let cs = view?.changes, !cs.isEmpty {
+      if let cs = ledger, !cs.isEmpty {
         VStack(alignment: .leading, spacing: 8) {
           ForEach(cs.prefix(8), id: \.self) { c in ChangeRow(change: c) }
         }
@@ -549,17 +555,20 @@ struct SessionRow: View {
 struct NeedRow: View {
   let need: Need
   let title: String?
+  var project: String? = nil
   var unseen = false
 
   var body: some View {
     let line = need.line
+    let context = [project, title.flatMap { $0.isEmpty || $0 == line ? nil : $0 }].compactMap { $0 }.joined(separator: " · ")
     HStack(alignment: .top, spacing: 12) {
       Image(systemName: need.icon)
-        .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.needsInk)
-        .frame(width: 30, height: 30).background(Theme.needs, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .font(.body.weight(.medium)).foregroundStyle(Theme.needsText)
+        .frame(width: 24, height: 24)
         .overlay(alignment: .topTrailing) {
-          if unseen { Circle().fill(Theme.working).frame(width: 9, height: 9).overlay(Circle().strokeBorder(Theme.card, lineWidth: 1.5)).offset(x: 3, y: -3) }
+          if unseen { Circle().fill(Theme.working).frame(width: 8, height: 8).overlay(Circle().strokeBorder(Theme.card, lineWidth: 1.5)).offset(x: 4, y: -3) }
         }
+        .padding(.top, 1)
         .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 3) {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -569,7 +578,7 @@ struct NeedRow: View {
         }
         Text(line)
           .font(need.command != nil || need.diff != nil ? .footnote.monospaced() : .subheadline).foregroundStyle(Theme.dim).lineLimit(2).multilineTextAlignment(.leading)
-        if let title, !title.isEmpty, title != line { Text(title).font(.footnote).foregroundStyle(Theme.faint).lineLimit(1) }
+        if !context.isEmpty { Text(context).font(.footnote).foregroundStyle(Theme.faint).lineLimit(1) }
       }
       Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Theme.faint.opacity(0.7)).padding(.top, 8)
     }
@@ -599,9 +608,9 @@ extension Need {
   }
   var icon: String {
     switch kind {
-    case "question": "questionmark"
-    case "plan": "list.bullet.rectangle"
-    default: diff != nil ? "pencil" : tool == "Bash" ? "terminal" : "hand.raised"
+    case "question": "questionmark.bubble"
+    case "plan": "list.bullet.clipboard"
+    default: diff != nil ? "pencil.line" : tool == "Bash" ? "apple.terminal" : "hand.raised"
     }
   }
 }

@@ -42,10 +42,11 @@ final class ScreenshotTests: XCTestCase {
     save("04-home")
     app.swipeUp()
     save("05-home-projects")
-    let usage = any(app, "usage|claude")
+    // A usage row in clear view (not under the navigation bar).
+    let usage = elements(app, "usage|").allElementsBoundByIndex.first { $0.isHittable && $0.frame.minY > 140 } ?? any(app, "usage|claude")
     if usage.waitForExistence(timeout: 3) {
       usage.tap()
-      if any(app, "usage.detail").waitForExistence(timeout: 3) {
+      if app.navigationBars["Usage"].waitForExistence(timeout: 3) {
         save("05b-usage")
         app.buttons["Done"].tap()
       }

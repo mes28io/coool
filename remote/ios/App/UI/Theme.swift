@@ -21,7 +21,8 @@ enum Theme {
   static let border = Color(light: 0xE5E5E5, dark: 0x383838)
   static let text = Color(light: 0x0D0D0D, dark: 0xECECEC)
   static let dim = Color(light: 0x5D5D5D, dark: 0xB4B4B4)
-  static let faint = Color(light: 0x8F8F8F, dark: 0x8E8E8E)
+  /// Darker than the Mac's #8F8F8F in light: 4.5:1 on white, for the small grey lines a phone leans on.
+  static let faint = Color(light: 0x737373, dark: 0x8E8E8E)
   static let working = Color(light: 0x007AFF, dark: 0x0A84FF)
   static let needs = Color(light: 0xFEBC2E, dark: 0xFEBC2E)
   static let needsText = Color(light: 0x9A6700, dark: 0xFEBC2E)
@@ -113,8 +114,8 @@ extension Cli {
   var provider: String { self == .claude ? "claude" : "codex" }
 }
 
-/// A provider's mark, as on the Mac (app/src/assets/brands): Claude's in its orange, OpenAI's (Codex) in the text
-/// colour. Unknown providers get a neutral glyph.
+/// A provider's mark, as on the Mac (app/src/assets/brands): Claude's in its orange, OpenAI's (Codex) and OpenCode's
+/// in the text colour, Antigravity's arch in its blue. Unknown providers get a neutral glyph.
 struct ProviderMark: View {
   let provider: String
   var size: CGFloat = 15
@@ -123,6 +124,8 @@ struct ProviderMark: View {
       switch provider {
       case "claude": Image("ClaudeMark").resizable()
       case "codex": Image("OpenAIMark").resizable().renderingMode(.template).foregroundStyle(Theme.text)
+      case "opencode": Image("OpenCodeMark").resizable().renderingMode(.template).foregroundStyle(Theme.text)
+      case "antigravity": Image("AntigravityMark").resizable()
       default: Image(systemName: "circle.dashed").resizable().foregroundStyle(Theme.faint)
       }
     }
