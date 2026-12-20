@@ -34,13 +34,15 @@ import type { DNode, Doc, Op, Pin, SubPath } from "../../lib/design/types";
 import { isRotated, localDelta, normaliseAngle, placeWorld, resizeCursor, resizeRotated, rotateDrag, rotatePoint, rotateZone, snapAngle, worldAngle, worldBox, worldCentre, worldQuad } from "../../lib/design/rotate";
 import { useStore } from "../../store";
 import { IClose, IPin } from "../icons";
-import { Button, cx } from "../primitives";
+import { cx } from "../primitives";
 import { canvasSizes, pageOf, userMoved, type Actions } from "./actions";
+import { showMenu } from "../../lib/contextMenu";
+import { autoTextName } from "../../lib/design/textName";
+import { designMenu, openShortcuts, startRename } from "./menus";
 import { PinNote, TextEditor } from "./Editors";
 import { Minimap } from "./Minimap";
 import { RULER, Rulers, type GuidePhase } from "./Rulers";
 import type { KeyLike } from "./keys";
-import { IFrame } from "../icons";
 
 /** What the root's key handler tells the canvas (space held for panning) and the canvas tells the root (start editing). */
 export interface CanvasInput {
@@ -124,7 +126,7 @@ type Drag =
   | { kind: "marquee"; from: [number, number]; scope: string; base: string[]; sx: number; sy: number; started: boolean }
   | { kind: "draw"; tool: DrawTool; from: [number, number]; parent: string; origin: { x: number; y: number }; sx: number; sy: number; started: boolean; box: Box | null };
 
-export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFrame }: { panelKey: string; cwd: string; actions: Actions; entry: DocEntry; ui: PanelUi; input: React.RefObject<CanvasInput>; onAddFrame: () => void }) {
+export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input }: { panelKey: string; cwd: string; actions: Actions; entry: DocEntry; ui: PanelUi; input: React.RefObject<CanvasInput>; onAddFrame?: () => void }) {
   const doc = entry.doc;
   const page = pageOf(doc, ui.page);
   const items = useMemo(() => drawList(doc, page), [doc, page]);
@@ -260,7 +262,8 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
       const p = P.current;
       const st = S.current;
       const m: OverlayModel = emptyOverlay();
-      const boxes = shownBoxes();
+      // The text being edited draws its own outline (the editor's), so the canvas leaves it out.
+      const boxes = p.editing ? shownBoxes().filter((b) => b.id !== p.editing) : shownBoxes();
       m.selection = boxes.map((b) => b.box);
       m.union = union(m.selection);
       const sel = p.ui.selection;
@@ -388,7 +391,8 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
       const box = union(childrenOf(p.doc, p.page).filter((i) => p.doc.nodes[i]?.visible !== false).map((i) => absBox(i)).filter((b): b is Box => !!b));
       const { w, h } = S.current.size;
       if (!w || !h) return;
-      const next = box ? fitCamera(box, { w, h }) : { x: -w / 2, y: -h / 2, zoom: 1 };
+      // Following the content never zooms in past 100 %: a small first frame shows at its real size.
+      const next = box ? fitCamera(box, { w, h }, 56, 1) : { x: -w / 2, y: -h / 2, zoom: 1 };
       const cur = useCams.getState().cams[p.camKey];
       if (cur && cur.x === next.x && cur.y === next.y && cur.zoom === next.zoom) return;
       useCams.setState((s) => ({ cams: { ...s.cams, [p.camKey]: next } }));
@@ -690,6 +694,9 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
         return;
       }
       const p = P.current;
+      // The person is working on this page now: the camera stays where they put it (no following the content, so a
+      // frame they draw doesn't make the view jump).
+      if (useCams.getState().cams[p.camKey]) userMoved.add(p.camKey);
       const root = rootEl();
       if (root && document.activeElement !== root && !(document.activeElement instanceof HTMLTextAreaElement && document.activeElement.closest("[data-design-text-editor]"))) root.focus({ preventScroll: true });
       const { sx, sy, px, py } = pageAt(e);
@@ -1368,10 +1375,10 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
         const op = createOp(tool, id, parent, origin, { x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.w), h: Math.round(box.h) }, extra);
         if (tool === "text") pending.current = id;
         clear();
+        // Back to Move at once (not after the round trip), so the toolbar never lags the drawing.
+        p.actions.setTool("move");
         void p.actions.send([op], addLabel(tool), [id]).then((ok) => {
-          if (ok) {
-            p.actions.setTool("move");
-          } else pending.current = null;
+          if (!ok) pending.current = null;
           tryEdit();
         });
         return;
@@ -1517,6 +1524,20 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
     window.addEventListener("keyup", altKey);
     window.addEventListener("blur", blur);
 
+    // Right-click: the layer under the pointer joins (or becomes) the selection, then the Design menu (menus.ts).
+    const menu = (e: MouseEvent) => {
+      e.preventDefault();
+      const p = P.current;
+      if (S.current.drag) return;
+      const { sx, sy, px, py } = pageAt(e);
+      const lbl = labelAt(sx, sy);
+      const hits = lbl ? [lbl] : hitsFor(px, py);
+      const target = resolveTarget(p.doc, hits, p.ui.selection, e.metaKey);
+      const now = !target ? [] : p.ui.selection.includes(target) ? p.ui.selection : [target];
+      if (now !== p.ui.selection) setSel(now);
+      void showMenu(designMenu(p.actions, p.doc, now, { rename: now.length === 1 ? () => startRename(now[0]) : undefined, shortcuts: openShortcuts }));
+    };
+    overC.addEventListener("contextmenu", menu);
     overC.addEventListener("pointerdown", down);
     overC.addEventListener("pointermove", move);
     overC.addEventListener("pointerup", up);
@@ -1537,6 +1558,7 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
       unsubAnim();
       offAssets();
       scene.dispose();
+      overC.removeEventListener("contextmenu", menu);
       overC.removeEventListener("pointerdown", down);
       overC.removeEventListener("pointermove", move);
       overC.removeEventListener("pointerup", up);
@@ -1633,7 +1655,10 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
     const n = P.current.doc.nodes[id];
     if (!n || text === null) return;
     if (!text.trim()) return void actions.del([id]);
-    if (text !== (n.text ?? "")) void actions.update([id], { text }, stepLabel("Edit text of", [n.name || "Text"]));
+    if (text === (n.text ?? "")) return;
+    // The layer's name follows its words until the person names it (lib/design/textName.ts).
+    const name = autoTextName(n.name, n.text ?? "", text);
+    void actions.update([id], name ? { text, name } : { text }, stepLabel("Edit text of", [n.name || "Text"]));
   };
 
   const pins = ui.pins;
@@ -1664,31 +1689,12 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input, onAddFr
       {editing && P.current.doc.nodes[editing] && <TextEditor doc={doc} id={editing} cam={curCam} onDone={(t) => finishText(editing, t)} />}
       {activePin && <PinNote pin={activePin} cam={curCam} onDone={(note) => savePin(activePin.n, note)} />}
       {empty && !editing && (
+        // One quiet hint, no paragraphs: the frame key and the agent below (the layers list keeps "Add a frame").
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center" data-design-empty-page>
-          <div className="pointer-events-auto flex max-w-[320px] flex-col items-center gap-2 text-center">
-            <IFrame size={26} className="text-faint" />
-            <div className="text-[14px] font-semibold text-fg">This page is empty</div>
-            <div className="text-small text-dim">Start with a frame, or ask your agent to design something and watch it appear here.</div>
-            <Button variant="primary" onClick={onAddFrame} data-design-add-frame>
-              Add a frame
-            </Button>
-            <div className="mt-1 flex flex-wrap justify-center gap-x-3 gap-y-1 text-[11px] text-faint">
-              <span>
-                <b className="font-medium text-dim">F</b> Frame
-              </span>
-              <span>
-                <b className="font-medium text-dim">R</b> Rectangle
-              </span>
-              <span>
-                <b className="font-medium text-dim">O</b> Ellipse
-              </span>
-              <span>
-                <b className="font-medium text-dim">T</b> Text
-              </span>
-              <span>
-                <b className="font-medium text-dim">P</b> Pin
-              </span>
-            </div>
+          <div className="flex items-center gap-1.5 text-[12px] text-faint" data-design-empty-hint>
+            <span>Press</span>
+            <kbd className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-[5px] bg-[color-mix(in_oklab,var(--text)_7%,transparent)] px-1 font-sans text-[11px] text-dim">F</kbd>
+            <span>to draw a frame, or ask your agent below</span>
           </div>
         </div>
       )}

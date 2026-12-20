@@ -36,3 +36,9 @@ test("search finds a session by what it used to be called", () => {
   assert.equal(matchPrevious("", previous, 1, score), null);
   assert.equal(matchPrevious("zzz", previous, 0, score), null);
 });
+
+test("a title from a Design or Code mode message reads as typed, without coool's header", () => {
+  const pre = '[Design mode · design/app.coool-design.json · selected: [f1] "Frame"]\n\nSelection:\n- [f1] "Frame" frame 390×844 at 0,0\n\nMake the title bigger';
+  assert.equal(displayTitle({ title: pre, last_prompt: pre, cwd: "/Users/x/studio" }), "Make the title bigger");
+  assert.equal(displayTitle({ title: "", last_prompt: "[Code mode]\n\nFix the tests", cwd: "/Users/x/studio" }), "Fix the tests");
+});

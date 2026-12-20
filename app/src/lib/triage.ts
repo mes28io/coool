@@ -3,6 +3,7 @@
 // actions with their Undo toast and undo stack, the places of the store's sessions, and the keys (E settle, H snooze,
 // ⌘Z undo outside text fields). The rules themselves are pure: lib/triageRules.ts.
 
+import { offerMenuUndo } from "./menuUndo";
 import { useEffect, useMemo } from "react";
 import { create } from "zustand";
 import { leaves, useStore } from "../store";
@@ -389,12 +390,17 @@ export function useTriageKeys() {
     // (a text field's, in whichever webview has the focus).
     const off = api().onMenuUndo?.(() => {
       const el = document.activeElement as HTMLElement | null;
+      if (offerMenuUndo(false)) return;
       if (document.hasFocus() && useTriage.getState().undo.length && !isTyping(el) && !overlayUp()) undoLast();
       else void api().editUndo?.();
+    });
+    const offRedo = api().onMenuRedo?.(() => {
+      if (!offerMenuUndo(true)) void api().editRedo?.();
     });
     return () => {
       window.removeEventListener("keydown", on);
       off?.();
+      offRedo?.();
     };
   }, []);
 }

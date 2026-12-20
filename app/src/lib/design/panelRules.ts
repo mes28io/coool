@@ -361,7 +361,8 @@ export function specOf(nodes: Record<string, DNode>, id: string, parent: string,
 export function pasteParent(doc: Doc, clip: Clip, selection: string[], page: string): { parent: string; over: boolean } {
   if (selection.length === 1) {
     const n = doc.nodes[selection[0]];
-    if (n && !n.master && n.type !== "instance" && isFramelike(n)) return { parent: selection[0], over: clip.roots.some((r) => clip.parents[r] === selection[0]) };
+    // Into a selected frame, unless that frame is what was copied (⌘D, or ⌘C ⌘V on it): then beside it, as in Figma.
+    if (n && !n.master && n.type !== "instance" && isFramelike(n) && !clip.roots.includes(selection[0])) return { parent: selection[0], over: clip.roots.some((r) => clip.parents[r] === selection[0]) };
   }
   const from = clip.parents[clip.roots[0]];
   if (from && (doc.nodes[from] ? !doc.nodes[from].master && doc.nodes[from].type !== "instance" : isPageId(doc, from))) return { parent: from, over: true };
@@ -560,5 +561,20 @@ export function layerNavKey(doc: Doc, page: string, selection: string[], key: st
     return { select: shift ? parentSelection(doc, selection) : childSelection(doc, selection) };
   }
   if (key === "Tab") return { select: siblingSelection(doc, page, selection, shift) };
+  return null;
+}
+
+/** The innermost frame (or component) under a page point that can take a new child, with its top-left on the page. */
+export function frameAt(doc: Doc, parent: string, x: number, y: number, ox = 0, oy = 0, avoid?: string): { id: string; x: number; y: number } | null {
+  const kids = childrenOf(doc, parent);
+  for (let i = kids.length - 1; i >= 0; i--) {
+    const id = kids[i];
+    const n = doc.nodes[id];
+    if (!n || n.visible === false || n.master || id === avoid || (n.type !== "frame" && n.type !== "component") || n.rotation) continue;
+    const fx = ox + n.x;
+    const fy = oy + n.y;
+    if (x < fx || y < fy || x > fx + n.w || y > fy + n.h) continue;
+    return frameAt(doc, id, x, y, fx, fy, avoid) ?? { id, x: fx, y: fy };
+  }
   return null;
 }

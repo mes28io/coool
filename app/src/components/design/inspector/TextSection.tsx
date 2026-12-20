@@ -2,6 +2,7 @@
 // paragraph spacing, align, decoration, case, list, text styles. With a range selected in the inline editor the same
 // controls style that range by writing `runs` (applyRunStyle keeps them sorted and non-overlapping).
 
+import { GFontSize, GLetterSpacing, GLineHeight, GParagraph } from "../glyphs";
 import { fontOf } from "../../../lib/design/doc";
 import { applyRunStyle, cpLen, rangeFont, styleKey, styleOptions, uniqueId, type RunPatch } from "../../../lib/design/inspectorRules";
 import { shared } from "../../../lib/design/panelRules";
@@ -128,10 +129,10 @@ export function TextSection({ c }: { c: Ctx }) {
           title="Weight and style"
           data="font-weight"
         />
-        <NumField label="Sz" title="Size" value={f("size")} min={1} max={2000} onCommit={(v) => put({ size: v }, "text size")} data="font-size" />
-        <NumField label="LH" title="Line height (px)" value={f("lineHeight")} min={1} onCommit={(v) => c.set({ font: { lineHeight: v } }, "line height")} data="font-lh" />
-        <NumField label="LS" title="Letter spacing (px)" value={f("letterSpacing")} step={0.1} onCommit={(v) => put({ letterSpacing: v }, "letter spacing")} data="font-ls" />
-        <NumField label="¶" title="Space between paragraphs (px)" value={f("paragraphSpacing")} min={0} onCommit={(v) => c.set({ font: { paragraphSpacing: v } }, "paragraph spacing")} data="font-ps" />
+        <NumField label={<GFontSize size={14} />} title="Font size" value={f("size")} min={1} max={2000} onCommit={(v) => put({ size: v }, "text size")} data="font-size" />
+        <NumField label={<GLineHeight size={14} />} title="Line height (px)" value={f("lineHeight")} min={1} onCommit={(v) => c.set({ font: { lineHeight: v } }, "line height")} data="font-lh" />
+        <NumField label={<GLetterSpacing size={14} />} title="Letter spacing (px)" value={f("letterSpacing")} step={0.1} onCommit={(v) => put({ letterSpacing: v }, "letter spacing")} data="font-ls" />
+        <NumField label={<GParagraph size={14} />} title="Space between paragraphs (px)" value={f("paragraphSpacing")} min={0} onCommit={(v) => c.set({ font: { paragraphSpacing: v } }, "paragraph spacing")} data="font-ps" />
       </div>
       <SegRow value={f("align") as "left" | undefined} options={[...ALIGN]} onChange={(v) => c.set({ font: { align: v } }, "text alignment")} className="w-full" data="font-align" />
       <div className="grid grid-cols-2 gap-2">

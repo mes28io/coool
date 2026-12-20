@@ -51,7 +51,7 @@ export function ExportSection({ c }: { c: Ctx }) {
           </div>
         ))}
       {list.length > 0 && !mixed && (
-      <Button variant="outline" className="!h-[32px] !rounded-[8px] !px-2 !text-[12px]" onClick={() => void c.actions.exportAs(first?.format ?? "png")} disabled={c.nodes.length === 0} data-design-export-button title={`Export ${name} to the project's design folder`}>
+      <Button variant="outline" className="!h-[28px] !rounded-[8px] !px-2 !text-[12px]" onClick={() => void c.actions.exportAs(first?.format ?? "png")} disabled={c.nodes.length === 0} data-design-export-button title={`Export ${name} to the project's design folder`}>
         <IExport size={16} /> Export {name}
       </Button>
       )}

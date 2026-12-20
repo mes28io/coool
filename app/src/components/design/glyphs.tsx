@@ -63,3 +63,11 @@ export const GBoolean = mk(
     <path d="M9.75 6.25h2.5a1.5 1.5 0 011.5 1.5v4.5a1.5 1.5 0 01-1.5 1.5h-4.5a1.5 1.5 0 01-1.5-1.5v-2.5" />
   </>,
 );
+/** Font size (the field's label): a large T beside a small one. */
+export const GFontSize = mk(<path d="M2.25 3.75h6.5M5.5 3.75v9.5M9.75 7.75h4M11.75 7.75v5.5" />);
+/** Line height: two rules with a double arrow between them. */
+export const GLineHeight = mk(<path d="M2.25 2.75h11.5M2.25 13.25h11.5M8 5.75v4.5M6.5 7.25L8 5.75l1.5 1.5M6.5 8.75L8 10.25l1.5-1.5" />);
+/** Letter spacing: two walls with a double arrow between them. */
+export const GLetterSpacing = mk(<path d="M2.75 2.75v10.5M13.25 2.75v10.5M5.75 8h4.5M7.25 6.5L5.75 8l1.5 1.5M8.75 6.5L10.25 8l-1.5 1.5" />);
+/** Paragraph spacing: two short paragraphs with air between them. */
+export const GParagraph = mk(<path d="M2.25 2.75h11.5M2.25 5.75h7M2.25 10.25h11.5M2.25 13.25h7" />);

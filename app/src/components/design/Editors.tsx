@@ -1,6 +1,7 @@
 // The two things typed on the canvas: a text layer edited in place (a textarea laid over the canvas in the layer's own
 // font), and a pin's note (a small field next to the pin).
 
+import { autoTextName } from "../../lib/design/textName";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import { absOf, css, cssFont, fillColor, fontOf, paintObj } from "../../lib/design/doc";
@@ -21,6 +22,15 @@ export const useTextSel = create<{ id: string | null; start: number; end: number
 const inInspector = (t: EventTarget | null) => !!(t as HTMLElement | null)?.closest?.("[data-design-inspector], [data-floatpop]");
 
 /** Edits a text layer where it is. Enter is a new line; Escape, ⌘Enter or a click away keeps the text; emptied text removes the layer. Styled ranges (`runs`) are kept as the text changes and drawn behind the box (colour and decoration; sizes and weights show once the edit is done, so the caret never drifts). */
+let measurer: CanvasRenderingContext2D | null = null;
+/** The widest line of `text` in a CSS font, with letter spacing (screen px). */
+function measureLines(text: string, font: string, spacing: number): number {
+  measurer ??= document.createElement("canvas").getContext("2d");
+  if (!measurer) return text.length * 8;
+  measurer.font = font;
+  return text.split("\n").reduce((m, l) => Math.max(m, measurer!.measureText(l).width + spacing * [...l].length), 0);
+}
+
 export function TextEditor({ doc, id, cam, onDone }: { doc: Doc; id: string; cam: Camera; onDone: (text: string | null) => void }) {
   const n = doc.nodes[id];
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -41,7 +51,8 @@ export function TextEditor({ doc, id, cam, onDone }: { doc: Doc; id: string; cam
       const e = Object.values(useDesign.getState().docs).find((d) => d.doc.nodes[id] === cur) ?? null;
       const entry = e ?? null;
       if (entry && findDoc(entry.cwd, entry.rel)) {
-        void sendOps(entry.cwd, entry.rel, [{ op: "update", ids: [id], text: v, runs: normalizeRuns(cpLen(v), runsRef.current) }], `Edit text of ${cur.name || "Text"}`);
+        const name = autoTextName(cur.name, cur.text ?? "", v);
+        void sendOps(entry.cwd, entry.rel, [{ op: "update", ids: [id], text: v, runs: normalizeRuns(cpLen(v), runsRef.current), ...(name ? { name } : {}) }], `Edit text of ${cur.name || "Text"}`);
         return onDone(null);
       }
     }
@@ -81,13 +92,14 @@ export function TextEditor({ doc, id, cam, onDone }: { doc: Doc; id: string; cam
   const [sx, sy] = toScreen(cam, a.x, a.y);
   const z = cam.zoom;
   const auto = (n.textSize ?? "auto-width") === "auto-width";
-  const probe = value.split("\n").reduce((m, l) => Math.max(m, l.length), 1);
+  // The box hugs the words as typed (measured in the real font), so the outline sits on the text like the layer's.
+  const probe = auto ? measureLines(value, cssFont(f, z), f.letterSpacing * z) : 0;
   const fill = css(doc, fillColor(n)) ?? "#111";
   const box: React.CSSProperties = {
     position: "absolute",
     left: sx,
     top: sy,
-    width: auto ? `${Math.max(probe * f.size * 0.62 * z + 24, 40)}px` : n.w * z,
+    width: auto ? `${Math.ceil(Math.max(probe + 2 * z, 8))}px` : n.w * z,
     minHeight: f.lineHeight * z,
     font: cssFont(f, z),
     lineHeight: `${f.lineHeight * z}px`,

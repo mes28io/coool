@@ -22,7 +22,7 @@ export function ComponentSection({ c }: { c: Ctx }) {
     if (!single.overrides?.length) return null;
     return (
       <Section title="Overrides" data="component" hint="Part of an instance: what you change here is kept as an override of this instance">
-        <Button variant="outline" className="!h-[32px] !rounded-[8px] !px-2 !text-[12px]" onClick={() => void c.send([{ op: "reset", ids: [id] }], `Reset overrides of ${single.name || "layer"}`)}>
+        <Button variant="outline" className="!h-[28px] !rounded-[8px] !px-2 !text-[12px]" onClick={() => void c.send([{ op: "reset", ids: [id] }], `Reset overrides of ${single.name || "layer"}`)}>
           Reset overrides
         </Button>
       </Section>
@@ -102,7 +102,7 @@ function InstanceBlock({ c, id, n }: { c: Ctx; id: string; n: DNode }) {
           width={208}
           title="Swap this instance for another component"
           data="swap"
-          triggerClassName="inline-flex h-[32px] w-full items-center justify-center rounded-[8px] border border-line bg-raised px-2 text-[12px] font-medium text-fg shadow-card hover:border-[color-mix(in_oklab,var(--dim)_45%,var(--border))]"
+          triggerClassName="inline-flex h-[28px] w-full items-center justify-center rounded-[8px] border border-line bg-raised px-2 text-[12px] font-medium text-fg shadow-card hover:border-[color-mix(in_oklab,var(--dim)_45%,var(--border))]"
           trigger={<span>Swap</span>}
         >
           {(close) => (
@@ -118,10 +118,10 @@ function InstanceBlock({ c, id, n }: { c: Ctx; id: string; n: DNode }) {
             </div>
           )}
         </PopButton>
-        <Button variant="outline" className="!h-[32px] !rounded-[8px] !px-2 !text-[12px]" disabled={list.length === 0} onClick={() => void c.send([{ op: "reset", ids: [id] }], `Reset overrides of ${n.name || "instance"}`)} data-design-reset>
+        <Button variant="outline" className="!h-[28px] !rounded-[8px] !px-2 !text-[12px]" disabled={list.length === 0} onClick={() => void c.send([{ op: "reset", ids: [id] }], `Reset overrides of ${n.name || "instance"}`)} data-design-reset>
           Reset
         </Button>
-        <Button variant="outline" className="!h-[32px] !rounded-[8px] !px-2 !text-[12px]" title="Turn this instance into a plain frame" onClick={() => void c.send([{ op: "detach", ids: [id] }], `Detach ${n.name || "instance"}`)} data-design-detach>
+        <Button variant="outline" className="!h-[28px] !rounded-[8px] !px-2 !text-[12px]" title="Turn this instance into a plain frame" onClick={() => void c.send([{ op: "detach", ids: [id] }], `Detach ${n.name || "instance"}`)} data-design-detach>
           Detach
         </Button>
       </div>
@@ -176,7 +176,7 @@ function DefinitionBlock({ c, id, n }: { c: Ctx; id: string; n: DNode }) {
       {n.type === "component" && (
         <Button
           variant="outline"
-          className="!h-[32px] !rounded-[8px] !px-2 !text-[12px]"
+          className="!h-[28px] !rounded-[8px] !px-2 !text-[12px]"
           onClick={() => {
             const p = doc.nodes[n.parent] ? { x: n.x, y: n.y + n.h + 40 } : { x: n.x + n.w + 40, y: n.y };
             const iid = `instance-${Math.floor(Math.random() * 36 ** 5).toString(36).padStart(5, "0")}`;

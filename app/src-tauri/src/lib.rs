@@ -2310,8 +2310,10 @@ fn build_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     // sees it, so with the predefined Undo ⌘Z never reached the page's undo of a settle or snooze (lib/triage.ts). The
     // page gets `menu-undo` and either undoes that or hands it back (`edit_undo`: the same `undo:` the predefined item
     // sends, so text fields undo as before).
+    // Redo likewise (`menu-redo`, handed back with `edit_redo`), so Design mode's ⇧⌘Z reaches its own history.
     let undo = MenuItemBuilder::with_id("undo", "Undo").accelerator("CmdOrCtrl+Z").build(app)?;
-    let edit = SubmenuBuilder::new(app, "Edit").item(&undo).redo().separator().cut().copy().paste().select_all().build()?;
+    let redo = MenuItemBuilder::with_id("redo", "Redo").accelerator("CmdOrCtrl+Shift+Z").build(app)?;
+    let edit = SubmenuBuilder::new(app, "Edit").item(&undo).item(&redo).separator().cut().copy().paste().select_all().build()?;
     let window = SubmenuBuilder::new(app, "Window").minimize().maximize().separator().fullscreen().build()?;
     MenuBuilder::new(app).items(&[&app_menu, &edit, &window]).build()
 }
@@ -2320,22 +2322,33 @@ fn build_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
 /// field's undo, in whichever webview has the focus). The page calls it for a ⌘Z it doesn't take itself.
 #[tauri::command]
 fn edit_undo(app: AppHandle) {
+    send_edit_action(app, "undo:");
+}
+
+/// The Edit menu's Redo handed back: `redo:` up the responder chain, as `edit_undo` does for undo.
+#[tauri::command]
+fn edit_redo(app: AppHandle) {
+    send_edit_action(app, "redo:");
+}
+
+fn send_edit_action(app: AppHandle, action: &'static str) {
     #[cfg(target_os = "macos")]
-    let _ = app.run_on_main_thread(|| {
-        use objc2::runtime::{AnyClass, AnyObject};
-        use objc2::{msg_send, sel};
+    let _ = app.run_on_main_thread(move || {
+        use objc2::runtime::{AnyClass, AnyObject, Sel};
+        use objc2::msg_send;
         let Some(cls) = AnyClass::get(c"NSApplication") else { return };
         // SAFETY: on the main thread; `sharedApplication` returns the live NSApplication, and
         // `sendAction:to:from:` takes a selector and two (nil) objects and returns a BOOL.
         unsafe {
             let ns_app: *mut AnyObject = msg_send![cls, sharedApplication];
             if !ns_app.is_null() {
-                let _: bool = msg_send![ns_app, sendAction: sel!(undo:), to: std::ptr::null_mut::<AnyObject>(), from: std::ptr::null_mut::<AnyObject>()];
+                let sel = if action == "redo:" { Sel::register(c"redo:") } else { Sel::register(c"undo:") };
+                let _: bool = msg_send![ns_app, sendAction: sel, to: std::ptr::null_mut::<AnyObject>(), from: std::ptr::null_mut::<AnyObject>()];
             }
         }
     });
     #[cfg(not(target_os = "macos"))]
-    let _ = app;
+    let _ = (app, action);
 }
 
 /// The menu while the Mac panel takes every key: no key equivalents at all (Cmd+Q, Cmd+H, Cmd+C, Cmd+M, Ctrl+Cmd+F...
@@ -2933,6 +2946,7 @@ pub fn run() {
             device::vm::mac_input,
             mac_capture,
             edit_undo,
+            edit_redo,
             device::vm::mac_bind,
             device::vm::mac_network,
             device::gate::device_grants,
@@ -3097,6 +3111,8 @@ pub fn run() {
                 request_quit(app);
             } else if ev.id() == "undo" {
                 let _ = app.emit_to("main", "menu-undo", ());
+            } else if ev.id() == "redo" {
+                let _ = app.emit_to("main", "menu-redo", ());
             }
         })
         // A file dragged over a panel's own page (the browser, the 3D view: child webviews, which get the drag instead

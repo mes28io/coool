@@ -317,6 +317,23 @@ fn clean_cli(t: &str) -> String {
     if prompt_like(t) { short_title(t, TITLE_MAX) } else { t.to_string() }
 }
 
+/// A prompt without the "[Design mode · …]" / "[Code mode]" header coool puts before the person's
+/// words (and the design header's "Selection:" list), so titles come from what they asked.
+fn without_mode_header(t: &str) -> &str {
+    let s = t.trim_start();
+    let Some(rest) = s.strip_prefix("[Design mode").or_else(|| s.strip_prefix("[Code mode")) else { return t };
+    let Some(end) = rest.find("]\n\n") else { return t };
+    let mut body = &rest[end + 3..];
+    if let Some(sel) = body.strip_prefix("Selection:\n") {
+        let mut r = sel;
+        while let Some(l) = r.strip_prefix("- ") {
+            r = l.find('\n').map_or("", |i| &l[i + 1..]);
+        }
+        body = r.strip_prefix('\n').unwrap_or(r);
+    }
+    body
+}
+
 /// The first title: the CLI's own name, else the first prompt, else the latest, else the folder.
 fn seed(s: &Session) -> String {
     let t = s.title.trim();
@@ -325,7 +342,7 @@ fn seed(s: &Session) -> String {
     }
     let first = s.activity.iter().find(|a| a.kind == ActivityKind::Prompt && !is_compaction(&a.text) && !a.text.trim().is_empty());
     if let Some(p) = first.map(|a| a.full.as_deref().unwrap_or(&a.text)).or(s.last_prompt.as_deref()) {
-        let st = short_title(p, TITLE_MAX);
+        let st = short_title(without_mode_header(p), TITLE_MAX);
         if !st.is_empty() {
             return st;
         }
@@ -455,7 +472,7 @@ pub fn derive(s: &Session, compacted: bool) -> Option<String> {
         .activity
         .iter()
         .filter(|a| a.kind == ActivityKind::Prompt)
-        .map(|a| a.full.as_deref().unwrap_or(&a.text))
+        .map(|a| without_mode_header(a.full.as_deref().unwrap_or(&a.text)))
         .filter(|t| substantial(t))
         .collect();
     let recent = &prompts[prompts.len().saturating_sub(WINDOW)..];
@@ -587,6 +604,15 @@ mod tests {
     use super::*;
     use crate::model::Activity;
     use std::sync::Arc;
+
+    #[test]
+    fn titles_skip_the_mode_header() {
+        assert_eq!(without_mode_header("[Design mode · design/look.coool-design.json · page: \"Page 1\"]\n\nAdd a settings screen"), "Add a settings screen");
+        assert_eq!(without_mode_header("[Design mode · d.json · selected: [a]]\n\nSelection:\n- [a] \"Card\" frame 10×10 at 0,0\n- [b] \"B\" rect\n\nMake it blue"), "Make it blue");
+        assert_eq!(without_mode_header("[Code mode]\n\nFix the build"), "Fix the build");
+        assert_eq!(without_mode_header("Plain words"), "Plain words");
+        assert_eq!(seed(&sess("", &["[Design mode · design/look.coool-design.json]\n\nAdd a settings screen next to Phone"])), "Add a settings screen next to Phone");
+    }
 
     fn sess(title: &str, prompts: &[&str]) -> Session {
         let mut s = crate::wire::tests::session("abc", 0, 0);

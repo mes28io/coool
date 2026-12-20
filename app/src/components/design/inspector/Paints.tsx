@@ -23,14 +23,14 @@ function PaintRow({ c, paint, onChange, onRemove, grip, rowProps, over, what }: 
     <div className={rowDrop(over)} {...rowProps} data-design-paint-row={what}>
       <div className="flex items-center gap-1">
         {grip}
-        <div className="flex h-[32px] min-w-0 flex-1 items-center gap-1.5 rounded-[8px] bg-[color-mix(in_oklab,var(--text)_5%,transparent)] pl-[5px]">
+        <div className="flex h-[28px] min-w-0 flex-1 items-center gap-1 rounded-[8px] bg-[color-mix(in_oklab,var(--text)_5%,transparent)] pl-[5px]">
           <PaintSwatch doc={doc} paint={paint} cwd={c.cwd} onChange={onChange} />
           <div className="min-w-0 flex-1">
             {o.type === "solid" && !lab.chip ? (
               <TextField
                 value={(o.color ?? "").replace(/^#/, "").toUpperCase()}
                 mono
-                className="!h-[30px] !bg-transparent !px-1 !ring-0 tnum"
+                className="!h-[26px] !bg-transparent !px-1 !ring-0 tnum"
                 data={`${what}-hex`}
                 title="A colour like #2F6BFF, or a colour style's name"
                 onCommit={(t) => {
@@ -43,13 +43,13 @@ function PaintRow({ c, paint, onChange, onRemove, grip, rowProps, over, what }: 
                 }}
               />
             ) : (
-              <button type="button" className="flex h-[30px] w-full min-w-0 items-center rounded-[6px] px-1 text-left text-[12px]" title={lab.chip ? "Detach: use the colour itself" : "Edit"} onClick={() => lab.chip && o.color && onChange(tidyPaint({ ...o, color: colorLabelResolved(c, o.color) }))}>
+              <button type="button" className="flex h-[26px] w-full min-w-0 items-center rounded-[6px] px-1 text-left text-[12px]" title={lab.chip ? "Detach: use the colour itself" : "Edit"} onClick={() => lab.chip && o.color && onChange(tidyPaint({ ...o, color: colorLabelResolved(c, o.color) }))}>
                 {lab.chip ? <RefChip kind={lab.chip} name={lab.text} /> : <span className="truncate text-fg">{lab.text}</span>}
               </button>
             )}
           </div>
           <span className="h-[18px] w-px shrink-0 bg-[var(--panel)]" aria-hidden />
-          <NumField value={Math.round((o.opacity ?? 1) * 100)} min={0} max={100} suffix="%" className="w-[58px] shrink-0 [&_input]:!bg-transparent" title="Opacity of this paint" onCommit={(v) => set({ opacity: v === 100 ? undefined : v / 100 })} data={`${what}-opacity`} />
+          <NumField value={Math.round((o.opacity ?? 1) * 100)} min={0} max={100} suffix="%" className="w-[52px] shrink-0 [&_input]:!bg-transparent" title="Opacity of this paint" onCommit={(v) => set({ opacity: v === 100 ? undefined : v / 100 })} data={`${what}-opacity`} />
         </div>
         <EyeButton visible={o.visible !== false} what={what} onChange={(v) => set({ visible: v ? undefined : false })} />
         <MinusButton title={`Remove the ${what}`} onClick={onRemove} />
