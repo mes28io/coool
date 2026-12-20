@@ -8,7 +8,7 @@ import type { Row } from "../../lib/design/panelRules";
 import { setRowHover } from "../../lib/design/rowHover";
 import { setUi } from "../../lib/design/store";
 import type { DNode, Doc, Kind } from "../../lib/design/types";
-import { IChevron, IComponent, IEllipse, IEye, IEyeOff, IFrame, IGroup, IImage, IInstance, ILine, ILock, IOverlap, IPen, IRect, ISlice, IText, IUnlock, IPlus } from "../icons";
+import { IDisclosure, IComponent, IEllipse, IEye, IEyeOff, IFrame, IGroup, IImage, IInstance, ILine, ILock, IOverlap, IPen, IRect, ISlice, IText, IUnlock, IPlus } from "../icons";
 import { cx } from "../primitives";
 import { onContext } from "../../lib/contextMenu";
 import type { Actions } from "./actions";
@@ -256,9 +256,9 @@ const LayerRow = memo(function LayerRow({
         onClick={() => row.hasKids && onToggle(row.id)}
         className={cx("inline-flex size-4 shrink-0 items-center justify-center rounded-[5px] text-dim transition-colors hover:text-fg", !row.hasKids && "invisible")}
       >
-        <IChevron size={12} className={cx("transition-transform duration-150", !collapsed && "rotate-90")} />
+        <IDisclosure className={cx("transition-transform duration-150", !collapsed && "rotate-90")} />
       </button>
-      <Icon size={16} className={cx("shrink-0", n.type === "component" || n.type === "instance" || n.type === "variants" ? "text-[var(--presence-1)]" : selected ? "text-dim" : "text-faint")} />
+      <Icon size={14} className={cx("shrink-0", n.type === "component" || n.type === "instance" || n.type === "variants" ? "text-[var(--presence-1)]" : selected ? "text-dim" : "text-faint")} />
       {renaming ? (
         <input
           autoFocus

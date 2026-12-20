@@ -9,7 +9,7 @@ import { toggleMinimap, togglePixelGrid, toggleRulers, usePixelGridOff, useView 
 import type { DocEntry, PanelUi, Tool } from "../../lib/design/store";
 import { PRESETS } from "../../lib/design/types";
 import type { DesignFile } from "../../lib/design/types";
-import { IArrowDown, ICaret, ICheck, IComment, IEllipse, IFile, IFit, IFrame, IHand, IImage, ILine, IPen, IPencil, IPin, IPlus, IPointer, IPresent, IRect, IRedo, IScale, ISidebar, ISliders, ISlice, IText, IUndo, IZoomIn, IZoomOut } from "../icons";
+import { IArrowDown, ICaret, ICaretSmall, ICheck, IComment, IEllipse, IFile, IFit, IFrame, IHand, IImage, ILine, IPen, IPencil, IPin, IPlus, IPointerSolid, IPresent, IRect, IRedo, IScale, ISidebar, ISliders, ISlice, IText, IUndo, IZoomIn, IZoomOut } from "../icons";
 import { cx, IconButton, Kbd, Popover } from "../primitives";
 import type { Actions } from "./actions";
 import { pageOf } from "./actions";
@@ -20,7 +20,7 @@ const ACTIVE_TOOL = "bg-[color-mix(in_oklab,var(--status-running)_14%,transparen
 
 type ToolDef = { tool: Tool; title: string; key: string; icon: typeof IRect };
 const T: Record<string, ToolDef> = {
-  move: { tool: "move", title: "Move", key: "V", icon: IPointer },
+  move: { tool: "move", title: "Move", key: "V", icon: IPointerSolid },
   hand: { tool: "hand", title: "Hand", key: "H", icon: IHand },
   scale: { tool: "scale", title: "Scale", key: "K", icon: IScale },
   frame: { tool: "frame", title: "Frame", key: "F", icon: IFrame },
@@ -110,7 +110,7 @@ export function TopBar({
         const menuId = `tools-${slot.id}` as const;
         return (
           <span key={slot.id} className={cx("relative inline-flex items-center", slot.gap && "ml-1 before:absolute before:-left-[4px] before:top-1/2 before:h-4 before:w-px before:-translate-y-1/2 before:bg-hairline")}>
-            <span className={cx("group/slot relative inline-flex h-8 items-center rounded-[8px] transition-colors duration-150", on ? ACTIVE_TOOL : "text-dim")}>
+            <span className={cx("group/slot relative inline-flex h-8 items-center rounded-[8px] transition-colors duration-150", on ? ACTIVE_TOOL : "text-fg/85")}>
               <button
                 type="button"
                 title={`${shown.title}${shown.key ? ` (${shown.key})` : ""}`}
@@ -133,9 +133,9 @@ export function TopBar({
                   aria-label={`${slot.tools[0].title} tools`}
                   disabled={!entry}
                   onClick={() => toggle(menuId)}
-                  className={cx("inline-flex h-8 w-4 shrink-0 items-center justify-center rounded-r-[8px] outline-none transition-colors duration-150 hover:text-fg disabled:opacity-40", on ? "text-[var(--status-running-text)]" : "text-faint hover:bg-hover")}
+                  className={cx("inline-flex h-8 w-4 shrink-0 items-center justify-center rounded-r-[8px] outline-none transition-colors duration-150 hover:text-fg disabled:opacity-40", on ? "text-[var(--status-running-text)]" : "text-fg/60 hover:bg-hover")}
                 >
-                  <ICaret size={10} />
+                  <ICaretSmall />
                 </button>
               )}
             </span>
