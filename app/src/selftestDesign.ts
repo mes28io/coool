@@ -560,6 +560,9 @@ export function designScenarios(k: DesignKit): Record<string, () => Promise<void
         setMotionPref("auto");
         setUi(panelKey(), { selection: ["tilt"] });
         $('[data-design-inspector-tab="design"]')?.click();
+        // An unturned layer keeps Rotation behind Position's ⋯.
+        (await k.waitFor("Position's ⋯", () => $('[data-design-trigger="distribute"]'), 5_000)).click();
+        (await k.waitFor("the Rotation row", () => $('[data-design-menu-item="rotation-show"]'), 3_000)).click();
         const input = await k.waitFor("the rotation field", () => $('[data-design-field="rotation"] input') as HTMLInputElement | null, 5_000);
         input.focus();
         setValue(input, "30");

@@ -6,7 +6,7 @@
 
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { css } from "../../lib/design/doc";
-import { newId, toPage } from "../../lib/design/panelRules";
+import { frameAt, newId, toPage } from "../../lib/design/panelRules";
 import type { Camera } from "../../lib/design/panelRules";
 import { assetsFor, renderNodePng } from "../../lib/design/render";
 import { camStoreKey, useCams } from "../../lib/design/store";
@@ -18,8 +18,6 @@ import { canvasSizes } from "./actions";
 import type { Actions } from "./actions";
 import { fieldBox, PopButton } from "./ui";
 
-export const COMPONENT_MIME = "application/x-coool-component";
-
 /** The component an asset stands for: itself, or a variant set's first variant. */
 const masterOf = (doc: Doc, id: string): string | null => {
   const n = doc.nodes[id];
@@ -27,6 +25,64 @@ const masterOf = (doc: Doc, id: string): string | null => {
   if (n.type === "component") return id;
   return n.type === "variants" ? ((n.children ?? []).find((c) => doc.nodes[c]?.type === "component") ?? null) : null;
 };
+
+/** Where on the page a point of the window (client px) falls, when it is over the panel's canvas stage; else null. */
+export function stagePoint(stage: Element | null, actions: Actions, panelKey: string, clientX: number, clientY: number): { x: number; y: number } | null {
+  const c = actions.ctx();
+  if (!stage || !c) return null;
+  const r = stage.getBoundingClientRect();
+  if (clientX < r.left || clientX > r.right || clientY < r.top || clientY > r.bottom) return null;
+  const cam: Camera = useCams.getState().cams[camStoreKey(panelKey, c.e.rel, c.page)] ?? { x: 0, y: 0, zoom: 1 };
+  const [x, y] = toPage(cam, clientX - r.left, clientY - r.top);
+  return { x, y };
+}
+
+/**
+ * Drags an asset tile onto the canvas with plain pointer events. HTML5 drag and drop never reaches the page in coool's
+ * window (Tauri takes drags for file drops), so the tile follows the pointer as a small ghost and lands where it is let
+ * go over the canvas. A press that doesn't move past 4 px stays a click (insert in the middle of the view).
+ */
+function dragAsset(e: React.PointerEvent<HTMLElement>, actions: Actions, panelKey: string, asset: string, dragged: { current: boolean }) {
+  if (e.button !== 0) return;
+  const tile = e.currentTarget;
+  const stage = tile.closest("[data-design-panel]")?.querySelector("[data-design-stage]") ?? null;
+  const x0 = e.clientX;
+  const y0 = e.clientY;
+  let ghost: HTMLElement | null = null;
+  dragged.current = false;
+  const move = (m: PointerEvent) => {
+    if (!ghost) {
+      if (Math.hypot(m.clientX - x0, m.clientY - y0) < 4) return;
+      dragged.current = true;
+      const thumb = tile.querySelector("[data-design-asset-thumb]");
+      ghost = document.createElement("div");
+      ghost.dataset.designAssetGhost = asset;
+      ghost.style.cssText = "position:fixed;z-index:60;pointer-events:none;width:72px;height:56px;border-radius:8px;opacity:.85;transform:translate(-50%,-50%);display:flex;align-items:center;justify-content:center;overflow:hidden;background:var(--raised);box-shadow:var(--shadow-float);border:1px solid var(--line)";
+      if (thumb) ghost.appendChild(thumb.cloneNode(true));
+      document.body.appendChild(ghost);
+    }
+    ghost.style.left = `${m.clientX}px`;
+    ghost.style.top = `${m.clientY}px`;
+    const over = !!stagePoint(stage, actions, panelKey, m.clientX, m.clientY);
+    if (stage instanceof HTMLElement) {
+      if (over) stage.dataset.designDropping = "";
+      else delete stage.dataset.designDropping;
+    }
+  };
+  const end = (u: PointerEvent) => {
+    window.removeEventListener("pointermove", move, true);
+    window.removeEventListener("pointerup", end, true);
+    window.removeEventListener("pointercancel", end, true);
+    if (stage instanceof HTMLElement) delete stage.dataset.designDropping;
+    if (!ghost) return;
+    ghost.remove();
+    const at = u.type === "pointerup" ? stagePoint(stage, actions, panelKey, u.clientX, u.clientY) : null;
+    if (at) void insertAsset(actions, panelKey, asset, at);
+  };
+  window.addEventListener("pointermove", move, true);
+  window.addEventListener("pointerup", end, true);
+  window.addEventListener("pointercancel", end, true);
+}
 
 /** Puts an instance of `asset` on the page: centred on `at` (page coordinates), else on the middle of the view. */
 export function insertAsset(actions: Actions, panelKey: string, asset: string, at?: { x: number; y: number }) {
@@ -44,7 +100,11 @@ export function insertAsset(actions: Actions, panelKey: string, asset: string, a
   }
   const id = newId(c.doc, "instance");
   const name = c.doc.nodes[asset]?.name || comp;
-  return actions.send([{ op: "instance", component: comp, id, parent: c.page, x: Math.round(p.x - n.w / 2), y: Math.round(p.y - n.h / 2) }], `Insert ${name}`, [id]);
+  // Dropped on a frame: it goes inside it (never inside the component itself), as in Figma.
+  const into = at ? frameAt(c.doc, c.page, p.x, p.y, 0, 0, comp) : null;
+  const ox = into?.x ?? 0;
+  const oy = into?.y ?? 0;
+  return actions.send([{ op: "instance", component: comp, id, parent: into?.id ?? c.page, x: Math.round(p.x - n.w / 2 - ox), y: Math.round(p.y - n.h / 2 - oy) }], `Insert ${name}`, [id]);
 }
 
 // ---------- thumbnails ----------
@@ -98,6 +158,7 @@ const Thumb = memo(function Thumb({ doc, id, cwd, version }: { doc: Doc; id: str
 
 export function Assets({ panelKey, actions, doc, cwd, version, selection }: { panelKey: string; actions: Actions; doc: Doc; cwd: string; version: number; selection: string[] }) {
   const [q, setQ] = useState("");
+  const dragged = useRef(false);
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   const hit = (name: string) => words.every((w) => name.toLowerCase().includes(w));
 
@@ -129,7 +190,7 @@ export function Assets({ panelKey, actions, doc, cwd, version, selection }: { pa
     </div>
   );
   const head = (title: string, n: number) => (
-    <div className="flex h-9 items-center justify-between px-3 text-[11px] font-medium text-dim">
+    <div className="flex h-9 items-center justify-between pl-4 pr-3 text-[11px] font-medium text-dim">
       <span>{title}</span>
       <span className="font-mono text-[10.5px] text-faint tnum">{n}</span>
     </div>
@@ -145,14 +206,14 @@ export function Assets({ panelKey, actions, doc, cwd, version, selection }: { pa
       </div>
       <div className="scroll min-h-0 flex-1 !overflow-x-hidden pb-2">
         {total === 0 ? (
-          <div className="flex flex-col items-start gap-1 px-3 pt-2 text-small" data-design-assets-empty>
+          <div className="flex flex-col items-start gap-0.5 pl-4 pr-3 pt-2 text-small" data-design-assets-empty>
             <span className="text-dim">No components or styles yet</span>
-            <button type="button" disabled={!selection.length} onClick={actions.makeComponent} title={selection.length ? "Make the selected frame a component" : "Select a frame first"} className="-ml-2 inline-flex h-7 items-center gap-1.5 rounded-[7px] px-2 text-[12px] text-faint transition-colors duration-150 hover:bg-hover hover:text-fg disabled:opacity-60 disabled:hover:bg-transparent disabled:hover:text-faint">
+            <button type="button" disabled={!selection.length} onClick={actions.makeComponent} title={selection.length ? "Make the selection a component" : "Select a layer first"} className="-ml-2 inline-flex h-7 items-center gap-1.5 rounded-[7px] px-2 text-[12px] text-faint transition-colors duration-150 hover:bg-hover hover:text-fg disabled:opacity-60 disabled:hover:bg-transparent disabled:hover:text-faint">
               <IComponent size={14} /> Create component <span className="font-mono text-[10.5px]">⌥⌘K</span>
             </button>
           </div>
         ) : found === 0 ? (
-          <div className="px-3 pt-2 text-small text-faint">Nothing matches “{q.trim()}”. <button type="button" className="text-dim underline-offset-2 hover:text-fg hover:underline" onClick={() => setQ("")}>Clear the search</button></div>
+          <div className="pl-4 pr-3 pt-2 text-small text-faint">Nothing matches “{q.trim()}”. <button type="button" className="text-dim underline-offset-2 hover:text-fg hover:underline" onClick={() => setQ("")}>Clear the search</button></div>
         ) : (
           <>
             {compsShown.length > 0 && (
@@ -163,17 +224,17 @@ export function Assets({ panelKey, actions, doc, cwd, version, selection }: { pa
                     <button
                       key={c.id}
                       type="button"
-                      draggable
+                      draggable={false}
                       data-design-asset={c.id}
                       title={`${c.name}: click to insert, or drag onto the canvas`}
-                      onDragStart={(e) => {
-                        e.dataTransfer.setData(COMPONENT_MIME, c.id);
-                        e.dataTransfer.effectAllowed = "copy";
+                      onPointerDown={(e) => dragAsset(e, actions, panelKey, c.id, dragged)}
+                      onClick={() => {
+                        if (dragged.current) return void (dragged.current = false);
+                        void insertAsset(actions, panelKey, c.id);
                       }}
-                      onClick={() => void insertAsset(actions, panelKey, c.id)}
                       className="group flex min-w-0 flex-col gap-1 rounded-[8px] p-1 text-left outline-none transition-colors duration-150 hover:bg-hover focus-visible:ring-2 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_60%,transparent)] active:bg-press"
                     >
-                      <span className="flex h-[64px] items-center justify-center overflow-hidden rounded-[6px] bg-[color-mix(in_oklab,var(--text)_4.5%,transparent)] p-1.5 ring-1 ring-inset ring-[var(--hairline)]">
+                      <span data-design-asset-thumb className="flex h-[64px] items-center justify-center overflow-hidden rounded-[6px] bg-[color-mix(in_oklab,var(--text)_4.5%,transparent)] p-1.5 ring-1 ring-inset ring-[var(--hairline)]">
                         <Thumb doc={doc} id={c.id} cwd={cwd} version={version} />
                       </span>
                       <span className="min-w-0 truncate px-0.5 text-[11.5px] text-fg">{c.name}</span>

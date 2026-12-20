@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   addLabel, boxFromDrag, childSelection, clickSelection, parentSelection, siblingSelection, copyNodes, createOp, dropParent, enterTarget, escapeSelection, fitCamera, insertionLine, layerRows, layoutDropIndex,
-  marqueeScope, marqueeTargets, newId, parseHex, parseNum, pasteOps, pasteParent, resolveTarget, rowDrop, shared, stackIndex, stepLabel, stepZoom, toPage,
+  frameAt, marqueeScope, marqueeTargets, newId, parseHex, parseNum, pasteOps, pasteParent, resolveTarget, rowDrop, shared, stackIndex, stepLabel, stepZoom, toPage,
   toScreen, topTarget, touchLabel, zoomAt, zoomLabel,
 } from "./panelRules.ts";
 import type { Doc } from "./types.ts";
@@ -276,4 +276,11 @@ test("layer keys: Enter and Tab yield to focused buttons; ⇧Enter on a text lay
   assert.deepEqual(layerNavKey(d, "p", ["t"], "Enter", false, false), { edit: "t" });
   assert.deepEqual(layerNavKey(d, "p", ["t"], "Enter", true, false), { select: ["f"] });
   assert.equal(layerNavKey(d, "p", ["t"], "Enter", false, true), null);
+});
+
+test("a component dropped from Assets goes into the innermost frame under the pointer, never into its own component", () => {
+  assert.deepEqual(frameAt(doc, "page-1", 50, 150), { id: "card", x: 20, y: 100 });
+  assert.deepEqual(frameAt(doc, "page-1", 390, 700), { id: "home", x: 0, y: 0 });
+  assert.equal(frameAt(doc, "page-1", 900, 900), null, "the empty page");
+  assert.deepEqual(frameAt(doc, "page-1", 50, 150, 0, 0, "card"), { id: "home", x: 0, y: 0 }, "not inside the component it instances");
 });

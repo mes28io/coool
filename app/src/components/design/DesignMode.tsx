@@ -12,7 +12,7 @@ import { useChats } from "../../lib/chat";
 import { absOf, childrenOf } from "../../lib/design/doc";
 import { topFrames } from "../../lib/design/protoRules";
 import { designLeaf, RAIL_DEFAULT } from "../../lib/design/modeRules";
-import { toPage, visibleRect } from "../../lib/design/panelRules";
+import { visibleRect } from "../../lib/design/panelRules";
 import { camStoreKey, clearUnseen, DEFAULT_UI, loadDoc, panelCwds, setUi, useCams, useDesign, watchDesignFile } from "../../lib/design/store";
 import { useDesignShell } from "../../lib/design/shell";
 import type { DesignFile } from "../../lib/design/types";
@@ -25,7 +25,7 @@ import { Spinner } from "../DevicePanel";
 import { IDesign, IFolder, IPlus } from "../icons";
 import { Button, cx } from "../primitives";
 import { goneText, NOTE_TEXT } from "../../lib/design/outside";
-import { Assets, COMPONENT_MIME, insertAsset } from "./Assets";
+import { Assets } from "./Assets";
 import { AgentCursors, wirePresence } from "./AgentCursors";
 import { CommentsLayer } from "./CommentsLayer";
 import { PresentView } from "./PresentView";
@@ -81,7 +81,6 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
   const shell = useDesignShell();
   const [files, setFiles] = useState<DesignFile[] | null>(null);
   const [openErr, setOpenErr] = useState<string | null>(null);
-  const [dropping, setDropping] = useState(false);
   const [presenting, setPresenting] = useState(false);
   const [sizing, setSizing] = useState(false);
   const [shortcuts, setShortcuts] = useState(false);
@@ -268,18 +267,6 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
     window.addEventListener("pointerup", up);
   };
 
-  // ---- a component dragged from Assets lands where it is let go ----
-  const onDrop = (e: React.DragEvent) => {
-    setDropping(false);
-    const id = e.dataTransfer.getData(COMPONENT_MIME);
-    if (!id || !entry) return;
-    e.preventDefault();
-    const r = e.currentTarget.getBoundingClientRect();
-    const cam = useCams.getState().cams[camStoreKey(panelKey, entry.rel, page)] ?? { x: 0, y: 0, zoom: 1 };
-    const [x, y] = toPage(cam, e.clientX - r.left, e.clientY - r.top);
-    void insertAsset(actions, panelKey, id, { x, y });
-  };
-
   const railShown = shell.railOpen && !!entry;
   const inspectorShown = ui.inspectorOpen !== false && !!entry;
 
@@ -363,15 +350,8 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
 
         <div
           data-design-stage
-          className={cx("relative flex min-w-0 flex-1 flex-col transition-shadow duration-150", dropping && "shadow-[inset_0_0_0_2px_color-mix(in_oklab,var(--status-running)_55%,transparent)]")}
-          onDragOver={(e) => {
-            if (!entry || !e.dataTransfer.types.includes(COMPONENT_MIME)) return;
-            e.preventDefault();
-            e.dataTransfer.dropEffect = "copy";
-            setDropping(true);
-          }}
-          onDragLeave={(e) => e.currentTarget.contains(e.relatedTarget as Node | null) || setDropping(false)}
-          onDrop={onDrop}
+          // A component dragged from Assets (Assets.tsx, pointer events) marks the stage while it is over it.
+          className="relative flex min-w-0 flex-1 flex-col transition-shadow duration-150 data-[design-dropping]:shadow-[inset_0_0_0_2px_color-mix(in_oklab,var(--status-running)_55%,transparent)]"
         >
           {entry && doc ? (
             <>

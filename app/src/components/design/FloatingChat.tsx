@@ -354,7 +354,7 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
               <div className="flex flex-wrap gap-1 px-0.5" data-design-chat-chips data-design-chat-attachments={nAtt}>
                 {nSel > 0 && <Chip label={layerChip(nSel)} title={selNodes.map((n) => n.name || n.id).join(", ")} onRemove={() => setSkip((s) => ({ ...s, selection: true }))} />}
                 {nPins > 0 && <Chip label={pinChip(nPins)} title="The pins you dropped go with the message" onRemove={() => setSkip((s) => ({ ...s, pins: true }))} />}
-                {snapNode && <Chip label="Snapshot" title={`A picture of ${snapNode.name || snapNode.id} goes with the message`} snapshot icon={<IImage size={11} />} onRemove={() => setSnapOff(selKey)} />}
+                {snapNode && <Chip label="Snapshot" title={`A picture of ${snapNode.name || snapNode.id} goes with the message`} snapshot icon={doc ? <SnapThumb doc={doc} id={snapNode.id} cwd={chat?.cwd ?? ""} /> : <IImage size={11} />} onRemove={() => setSnapOff(selKey)} />}
                 {files.map((d) => (
                   <FileChip key={d.id} d={d} onRemove={() => useAttach.getState().remove(chatId, d.id)} />
                 ))}
@@ -446,6 +446,36 @@ function FileChip({ d, onRemove }: { d: Draft; onRemove: () => void }) {
       <button type="button" aria-label={`Remove ${d.name}`} title="Remove" onClick={onRemove} className={X_BTN}>
         <IClose size={9} />
       </button>
+    </span>
+  );
+}
+
+/** The snapshot chip's picture: the selected layer as it will be sent, redrawn a moment after it changes. */
+function SnapThumb({ doc, id, cwd }: { doc: Doc; id: string; cwd: string }) {
+  const [src, setSrc] = useState<string | null>(null);
+  const n = doc.nodes[id];
+  const [shownId, setShownId] = useState(id);
+  if (shownId !== id) {
+    // Another layer: never keep the last one's picture while this one draws.
+    setShownId(id);
+    setSrc(null);
+  }
+  useEffect(() => {
+    let live = true;
+    const t = setTimeout(() => {
+      renderNodePng(doc, id, 1, 96, (s) => assetsFor(cwd).load(s))
+        .then((b64) => live && setSrc(`data:image/png;base64,${b64}`))
+        .catch(() => live && setSrc(null));
+    }, 150);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+    // The node object changes with every edit of it; the rest of the document rarely changes its picture.
+  }, [n, id, cwd]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <span className="-ml-1 inline-flex size-[18px] shrink-0 items-center justify-center overflow-hidden rounded-[5px] bg-[color-mix(in_oklab,var(--text)_8%,transparent)] ring-1 ring-inset ring-[var(--hairline)]" data-design-chat-snapshot-thumb>
+      {src ? <img src={src} alt="" draggable={false} className="max-h-full max-w-full object-contain" /> : <IImage size={11} />}
     </span>
   );
 }

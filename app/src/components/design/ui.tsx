@@ -10,7 +10,7 @@ import { ICaret, ICheck, IPlus } from "../icons";
 import { cx } from "../primitives";
 
 export const fieldBox =
-  "h-[32px] min-w-0 rounded-[8px] bg-[color-mix(in_oklab,var(--text)_5%,transparent)] px-2.5 !text-[12px] text-fg outline-none ring-1 ring-inset ring-transparent transition-shadow placeholder:text-faint hover:bg-[color-mix(in_oklab,var(--text)_8%,transparent)] focus:ring-[color-mix(in_oklab,var(--status-running)_75%,transparent)]";
+  "h-[28px] min-w-0 rounded-[8px] bg-[color-mix(in_oklab,var(--text)_5%,transparent)] px-2.5 !text-[12px] text-fg outline-none ring-1 ring-inset ring-transparent transition-shadow placeholder:text-faint hover:bg-[color-mix(in_oklab,var(--text)_8%,transparent)] focus:ring-[color-mix(in_oklab,var(--status-running)_75%,transparent)]";
 
 export const MIXED = "Mixed";
 
@@ -129,7 +129,7 @@ export function NumField({
         <span
           onPointerDown={down}
           className={cx(
-            "absolute left-0 z-10 flex h-[32px] min-w-[28px] select-none items-center justify-center pl-1.5 pr-0.5 text-[11px] font-medium text-faint transition-colors",
+            "absolute left-0 z-10 flex h-[28px] min-w-[28px] select-none items-center justify-center pl-1.5 pr-0.5 text-[11px] font-medium text-faint transition-colors",
             disabled ? "" : "cursor-ew-resize hover:text-fg",
           )}
         >
@@ -418,13 +418,13 @@ export function Section({ title, action, children, data, hint }: { title: ReactN
   const hasBody = Children.toArray(children).length > 0;
   return (
     <section className="shrink-0 border-t border-hairline first:border-t-0" data-design-section={key} data-open={hasBody ? "true" : "false"}>
-      <div className={cx("flex items-center justify-between gap-2 pl-4 pr-3", hasBody ? "h-[42px]" : "h-[44px]")}>
+      <div className={cx("flex items-center justify-between gap-2 pl-4 pr-3", hasBody ? "h-[38px]" : "h-[40px]")}>
         <span className={cx("min-w-0 truncate text-[12.5px] font-medium", hasBody ? "text-fg" : "text-dim")} title={typeof hint === "string" ? hint : undefined}>
           {title}
         </span>
         <div className="flex shrink-0 items-center gap-0.5">{action}</div>
       </div>
-      {hasBody && <div className="flex flex-col gap-2 px-4 pb-4">{children}</div>}
+      {hasBody && <div className="flex flex-col gap-2 px-4 pb-3">{children}</div>}
     </section>
   );
 }
@@ -435,7 +435,7 @@ export const SubLabel = ({ children, className }: { children: ReactNode; classNa
 /** A grouped strip of icon buttons on one filled rounded rect, split by hairline gaps (alignment, rotate and flip). */
 export function Strip({ items, className, data }: { items: { key: string; title: string; icon: ReactNode; onClick: () => void; active?: boolean; disabled?: boolean; data?: string }[]; className?: string; data?: string }) {
   return (
-    <div className={cx("inline-flex h-[32px] gap-px overflow-hidden rounded-[8px]", className)} role="group" data-design-strip={data}>
+    <div className={cx("inline-flex h-[28px] gap-px overflow-hidden rounded-[8px]", className)} role="group" data-design-strip={data}>
       {items.map((it) => (
         <button
           key={it.key}
@@ -521,7 +521,7 @@ export const MinusButton = ({ title, onClick, data }: { title: string; onClick: 
 /** A segmented row of icons / words (direction, alignment). */
 export function SegRow<T extends string>({ value, options, onChange, className, data }: { value: T | undefined; options: { value: T; label: ReactNode; title: string }[]; onChange: (v: T) => void; className?: string; data?: string }) {
   return (
-    <div className={cx("inline-flex h-[32px] rounded-[8px] bg-[color-mix(in_oklab,var(--text)_5%,transparent)] p-[2px]", className)} data-design-seg={data} role="group">
+    <div className={cx("inline-flex h-[28px] rounded-[8px] bg-[color-mix(in_oklab,var(--text)_5%,transparent)] p-[2px]", className)} data-design-seg={data} role="group">
       {options.map((o) => (
         <button
           key={o.value}
@@ -559,7 +559,7 @@ export function Switch({ checked, onChange, title, data }: { checked: boolean; o
 /** A label and its control on one 28px row. */
 export function FieldRow({ label, children, title }: { label: string; children: ReactNode; title?: string }) {
   return (
-    <div className="flex min-h-[32px] items-center gap-2" title={title}>
+    <div className="flex min-h-[28px] items-center gap-2" title={title}>
       <span className="w-[72px] shrink-0 truncate text-[11.5px] text-faint">{label}</span>
       <div className="flex min-w-0 flex-1 items-center gap-1.5">{children}</div>
     </div>
