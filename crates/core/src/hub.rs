@@ -512,7 +512,7 @@ impl Hub {
         for (li, (pi, l)) in lanes.iter().enumerate() {
             // A background shell died with the process that ran it: a later process means it is over.
             let since = *started.entry(*pi).or_insert_with(|| all[*pi].pid.and_then(crate::util::process_start_ms));
-            let parent_live = all[*pi].status != Status::Ended && !crate::lanes::outlived(l, since) && !crate::lanes::stranded(l, all[*pi].status == Status::Busy);
+            let parent_live = all[*pi].status != Status::Ended && !crate::lanes::outlived(l, since);
             let pid = all[*pi].id.clone();
             let info = match matched.get(&li) {
                 Some(&ci) => {
