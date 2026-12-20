@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clampFloat, clampRail, defaultFloat, designLeaf, nextPage } from "./modeRules.ts";
+import { clampFloat, clampRail, clampSaved, defaultFloat, designLeaf, homeFloat, nextPage } from "./modeRules.ts";
 
 test("Design mode works on the focused pane's chat", () => {
   const ls = [{ id: "a", chat: 4 }, { id: "b", chat: 9 }];
@@ -68,4 +68,18 @@ test("the floating chat stays where it sits while that spot is clear of the sele
   assert.deepEqual(defaultFloat(card, canvas, undefined, null, left), left);
   // A selection right where it sits: it moves.
   assert.notDeepEqual(defaultFloat(card, canvas, undefined, { x: 0, y: 380, w: 300, h: 200 }, left), left);
+});
+
+test("the collapsed pill's home is bottom centre, 16 px above the canvas bottom", () => {
+  const pill = { w: 100, h: 36 };
+  assert.deepEqual(homeFloat(pill, { w: 1000, h: 700 }), { x: 450, y: 648 });
+  // A canvas smaller than the pill still keeps it on screen.
+  const tiny = homeFloat(pill, { w: 80, h: 30 });
+  assert.ok(tiny.x >= 0 && tiny.y >= 0);
+});
+
+test("a position saved in a larger window is pulled back inside a smaller one", () => {
+  const p = clampSaved({ x: 2400, y: 1500 }, { w: 1200, h: 800 });
+  assert.ok(p.x + 48 <= 1200 && p.y + 36 <= 800);
+  assert.deepEqual(clampSaved({ x: 300, y: 200 }, { w: 1200, h: 800 }), { x: 300, y: 200 });
 });

@@ -14,7 +14,7 @@ import { api } from "../../lib/backend";
 import { pendingPermission, pendingQuestion, useChatShell, type Chat, type ChatItem } from "../../lib/chat";
 import { attachmentCount, fileChip, layerChip, pinChip, snapshotName, snapshotTarget, stripPreamble, withDesignContext, type CtxNode } from "../../lib/design/chatContext";
 import { assetsFor, renderNodePng } from "../../lib/design/render";
-import { clampFloat, defaultFloat, type Size } from "../../lib/design/modeRules";
+import { clampFloat, defaultFloat, homeFloat, type Size } from "../../lib/design/modeRules";
 import { useDesignShell } from "../../lib/design/shell";
 import type { Doc, Pin } from "../../lib/design/types";
 type Box = { x: number; y: number; w: number; h: number };
@@ -110,7 +110,22 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
   const lastAuto = useRef<{ x: number; y: number } | null>(null);
   const auto = defaultFloat(cardSize, canvas, undefined, avoid, lastAuto.current);
   lastAuto.current = auto;
-  const pos = drag ?? clampFloat(shell.chatPos ?? auto, cardSize, canvas);
+  // The collapsed pill has a stable home (bottom centre, 16 px up) and its own saved spot; both are clamped, so it is never off-screen.
+  const pos = drag ?? (collapsed ? (shell.pillPos ? clampFloat(shell.pillPos, cardSize, canvas) : homeFloat(cardSize, canvas)) : clampFloat(shell.chatPos ?? auto, cardSize, canvas));
+  const measured = canvas.w > 0 && canvas.h > 0;
+
+  // A window resize pulls saved spots back inside (a spot saved in a larger window is rewritten, not just hidden).
+  useEffect(() => {
+    const el = card.current;
+    if (!el || !(canvas.w > 0) || !(canvas.h > 0)) return;
+    const size = { w: el.offsetWidth, h: el.offsetHeight };
+    const saved = collapsed ? shell.pillPos : shell.chatPos;
+    if (!saved) return;
+    const c = clampFloat(saved, size, canvas);
+    if (c.x === saved.x && c.y === saved.y) return;
+    if (collapsed) shell.setPillPos(c);
+    else shell.setChatPos(c);
+  }, [canvas.w, canvas.h, collapsed]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- state ----
   const name = chat ? PROVIDER_SHORT[chat.provider] : "the agent";
@@ -197,6 +212,7 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
   const interrupt = () => void chatCall(chatId, () => api().chatInterrupt(chatId));
 
   // ---- dragging by the grip (or the pill) ----
+  const collapsedNow = () => useDesignShell.getState().chatCollapsed;
   const startDrag = (e: React.PointerEvent, onClick?: () => void) => {
     if (e.button !== 0) return;
     const start = { x: e.clientX, y: e.clientY, px: pos.x, py: pos.y, moved: false };
@@ -210,7 +226,8 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
       window.removeEventListener("pointerup", up);
       if (start.moved) {
         const p = clampFloat({ x: start.px + m.clientX - start.x, y: start.py + m.clientY - start.y }, { w: card.current?.offsetWidth ?? W, h: card.current?.offsetHeight ?? 0 }, { w: wrap.current?.clientWidth ?? 0, h: wrap.current?.clientHeight ?? 0 });
-        shell.setChatPos(p);
+        if (collapsedNow()) shell.setPillPos(p);
+        else shell.setChatPos(p);
         setDrag(null);
       } else onClick?.();
     };
@@ -234,7 +251,7 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
   return (
     <div ref={wrap} className="pointer-events-none absolute inset-0 z-20 overflow-hidden" data-design-chat-layer>
       <AnimatePresence initial={false} mode="popLayout">
-        {collapsed ? (
+        {!measured ? null : collapsed ? (
           <motion.button
             key="pill"
             type="button"
@@ -244,14 +261,15 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.9, transition: { duration: 0.12 } }}
             transition={{ duration: 0.16, ease }}
-            className={cx("pointer-events-auto absolute flex size-10 cursor-grab items-center justify-center rounded-full border border-line bg-raised text-fg shadow-float transition-[background-color,border-color] duration-150 hover:bg-[color-mix(in_oklab,var(--raised)_92%,var(--text))] active:cursor-grabbing", ring)}
+            className={cx("pointer-events-auto absolute flex h-9 cursor-grab items-center gap-2 whitespace-nowrap rounded-full border border-line bg-raised px-3 text-[13px] font-medium leading-none text-fg shadow-float transition-[background-color,border-color] duration-150 hover:bg-[color-mix(in_oklab,var(--raised)_92%,var(--text))] active:cursor-grabbing", ring)}
             data-design-chat="pill"
             data-design-chat-state={status}
             aria-label={`Ask ${name}`}
             onPointerDown={(e) => startDrag(e, () => shell.setChatCollapsed(false))}
             title={`Ask ${name} (drag to move)`}
           >
-            <ProviderMark provider={chat?.provider ?? "claude"} size={18} />
+            <ProviderMark provider={chat?.provider ?? "claude"} size={16} />
+            <span>Ask {name}</span>
             {status === "busy" && (
               <motion.span
                 aria-hidden
@@ -261,18 +279,18 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
                 data-design-chat-working
               />
             )}
-            {status === "needs" && <span className="absolute right-[3px] top-[3px] size-[9px] rounded-full bg-[var(--status-running)] ring-2 ring-[var(--raised)]" data-design-chat-unseen />}
+            {status === "needs" && <span className="absolute right-[2px] top-[2px] size-[9px] rounded-full bg-[var(--status-running)] ring-2 ring-[var(--raised)]" data-design-chat-unseen />}
           </motion.button>
         ) : (
           <motion.div
             key="card"
             ref={card}
-            style={{ ...place, width: W }}
+            style={{ ...place, width: `min(${W}px, calc(100% - 32px))`, maxHeight: "calc(100% - 32px)" }}
             initial={{ opacity: 0, scale: 0.97 }}
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.97, transition: { duration: 0.12 } }}
             transition={{ duration: 0.16, ease }}
-            className="group pointer-events-auto absolute flex flex-col gap-2 rounded-[16px] border border-line bg-raised p-2.5 shadow-float"
+            className="group pointer-events-auto absolute flex min-h-0 flex-col gap-2 rounded-[16px] border border-line bg-raised p-2.5 shadow-float"
             data-design-chat="card"
             data-chat-drop={chatId}
             {...htmlDrop(chatId)}
@@ -298,6 +316,7 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
               </button>
             </div>
 
+            <div className="scroll flex min-h-0 flex-col gap-2 overflow-y-auto" data-design-chat-body>
             {showReply && (
               <div className="relative px-1 pt-0.5">
                 {more ? (
@@ -347,6 +366,8 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
                 </button>
               </div>
             )}
+
+            </div>
 
             {over && (
               <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[16px] border border-dashed border-[var(--status-running)] bg-[color-mix(in_oklab,var(--status-running)_10%,var(--raised))] text-small font-medium text-fg" data-design-chat-veil>

@@ -8,7 +8,7 @@ import type { Box, Guide } from "./geometry.ts";
 import type { MeasureLine } from "./measure.ts";
 import { crispRect, snapLine } from "./canvasTools.ts";
 import type { Camera } from "./panelRules.ts";
-import { HANDLE_SIZE, labelRect, themeColors } from "./render.ts";
+import { HANDLE_SIZE, LABEL_FONT, labelRect, themeColors } from "./render.ts";
 import type { Colors } from "./render.ts";
 import type { SceneSize } from "./scene.ts";
 import type { Pin, SubPath } from "./types.ts";
@@ -75,7 +75,7 @@ export const emptyOverlay = (): OverlayModel => ({
   sizeLabel: false, sizeText: null, measure: [], measureBoxes: [], pageGuides: [], slices: [], ghosts: [], edit: null, pen: null, pencil: null, eyedrop: null, pixelGrid: 0,
 });
 
-const UI_FONT = `500 11px Geist, system-ui, -apple-system, "Helvetica Neue", sans-serif`;
+const UI_FONT = LABEL_FONT;
 const MEASURE = "#F5424D";
 
 function pill(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, bg: string, fg: string, anchor: "center" | "left" | "right" = "center", maxW = Infinity, weight = 500) {
@@ -177,7 +177,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, m: OverlayModel, cam:
 
   // Artboard names, again in the accent where selected or hovered (over a patch of the canvas colour).
   for (const l of m.highlightLabels) {
-    const r = labelRect(l.it, cam, ctx);
+    const r = labelRect(l.it, cam, ctx, dpr);
     if (!r) continue;
     ctx.fillStyle = colors.canvas;
     ctx.fillRect(r.x - 2, r.y, r.w + 4, r.h);

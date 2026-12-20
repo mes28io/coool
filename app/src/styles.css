@@ -1049,3 +1049,29 @@ html.page-hidden *::after {
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
+/* Design mode's type roles (scoped to the mode; the rest of the app keeps its scale). Each follows Settings > Text size.
+   size and weight only (colour stays with the element's own state: text-fg, text-dim, text-[var(--d-meta)]).
+   primary: 13/500 for controls and top-level names; secondary: 12/400 for values and children; meta: 11/500 for counts and hints. */
+[data-design-panel] {
+  --d-meta: #6b6b6b;
+}
+:root[data-theme="dark"] [data-design-panel],
+[data-theme="dark"] [data-design-panel] {
+  --d-meta: #9a9a9a;
+}
+[data-design-panel] .d-primary {
+  font-size: calc(13px * var(--text-scale, 1));
+  line-height: calc(18px * var(--text-scale, 1));
+  font-weight: 500;
+}
+[data-design-panel] .d-secondary {
+  font-size: calc(12px * var(--text-scale, 1));
+  line-height: calc(16px * var(--text-scale, 1));
+  font-weight: 400;
+}
+[data-design-panel] .d-meta {
+  font-size: calc(11px * var(--text-scale, 1));
+  line-height: calc(16px * var(--text-scale, 1));
+  font-weight: 500;
+}

@@ -153,9 +153,8 @@ export function Layers({ panelKey, actions, doc, page, selection, collapsed, onA
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col" data-design-layers>
-      <div className="flex h-9 shrink-0 items-center justify-between pl-4 pr-3 pt-1 text-small font-medium text-fg">
+      <div className="flex h-8 shrink-0 items-center pl-4 pr-3 text-[12px] font-semibold leading-4 text-dim">
         <span>Layers</span>
-        <span className="text-micro font-normal text-faint tnum">{rows.length}</span>
       </div>
       <div ref={box} className="scroll relative min-h-0 flex-1 !overflow-x-hidden pb-2" onPointerDown={(e) => e.target === e.currentTarget && actions.select([])}>
         {rows.length === 0 ? (
@@ -236,10 +235,10 @@ const LayerRow = memo(function LayerRow({
       onDoubleClick={() => own && onRenameStart(row.id)}
       style={{ top, height: ROW, paddingLeft: 4 + row.depth * 16 }}
       className={cx(
-        "group absolute inset-x-2 flex items-center gap-1.5 rounded-[8px] pr-1 text-small transition-colors duration-150",
+        "d-primary group absolute inset-x-2 flex items-center gap-1.5 rounded-[8px] pr-1 transition-colors duration-150",
         // coool's sidebar rows: a soft grey pill for the selection, a lighter one on hover; top-level rows a touch stronger.
         selected ? "bg-press text-fg" : cx("hover:bg-hover hover:text-fg", row.depth === 0 ? "text-fg" : "text-dim"),
-        row.depth === 0 && "font-medium",
+        row.depth > 0 && "!font-normal",
         (joined & 1) !== 0 && "rounded-t-none",
         (joined & 2) !== 0 && "rounded-b-none",
         (hidden || row.dim) && "opacity-55",
@@ -255,9 +254,9 @@ const LayerRow = memo(function LayerRow({
         aria-label={collapsed ? "Expand" : "Collapse"}
         onPointerDown={(e) => e.stopPropagation()}
         onClick={() => row.hasKids && onToggle(row.id)}
-        className={cx("-mr-1 inline-flex size-4 shrink-0 items-center justify-center rounded-[5px] text-faint opacity-60 transition-opacity hover:text-fg group-hover:opacity-100", !row.hasKids && "invisible")}
+        className={cx("inline-flex size-4 shrink-0 items-center justify-center rounded-[5px] text-dim transition-colors hover:text-fg", !row.hasKids && "invisible")}
       >
-        <IChevron size={11} className={cx("transition-transform duration-150", !collapsed && "rotate-90")} />
+        <IChevron size={12} className={cx("transition-transform duration-150", !collapsed && "rotate-90")} />
       </button>
       <Icon size={16} className={cx("shrink-0", n.type === "component" || n.type === "instance" || n.type === "variants" ? "text-[var(--presence-1)]" : selected ? "text-dim" : "text-faint")} />
       {renaming ? (

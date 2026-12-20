@@ -10,7 +10,7 @@ import { IPlus, ITrash } from "../../icons";
 import { cx } from "../../primitives";
 import type { Actions } from "../actions";
 import { ColorBody, ColorField, Swatch } from "../ColorPicker";
-import { IconMenu, MenuRow, MiniButton, NumField, PopButton, Section, Select, Switch, TextField } from "../ui";
+import { MenuRow, MiniButton, NumField, PopButton, Section, Select, Switch, TextField } from "../ui";
 
 export type Send = (ops: Record<string, unknown>[], label: string) => void;
 
@@ -19,43 +19,69 @@ export function DocInspector({ panelKey, actions, doc }: { panelKey: string; act
   const page = pageOf(doc, want);
   const pg = doc.pages.find((p) => p.id === page);
   const target = actions.ctx() ? childrenOfPage(doc, page) : null;
+  const pageLabel = pg?.name ?? "Page";
+  const setBackground = (v: string | null) => {
+    const bg = pageBackgroundValue(doc, v);
+    if (bg !== undefined) void actions.send([{ op: "page", id: page, background: bg }], v ? `Change the background of ${pageLabel}` : `Reset the background of ${pageLabel}`);
+  };
   return (
     <div className="scroll flex h-full min-h-0 flex-col !overflow-x-hidden" data-design-inspector-body="document">
-      <div className="flex h-[48px] shrink-0 items-center pl-4 pr-3" data-design-inspector-header>
-        <span className="min-w-0 truncate text-[13px] font-medium text-fg" title={pg?.name}>
-          Page
+      <div className="flex h-10 shrink-0 items-center pl-4 pr-3" data-design-inspector-header>
+        <span className="min-w-0 truncate text-[13px] font-semibold leading-[18px] text-fg" title={pageLabel}>
+          {pageLabel}
         </span>
       </div>
-      <Section title="Background" data="page" hint="The canvas colour behind this page's frames; none follows the app's theme">
-        <ColorField
-          doc={doc}
-          value={pg?.background ?? null}
-          allowNone
-          data="page-background"
-          onCommit={(v) => {
-            const bg = pageBackgroundValue(doc, v);
-            if (bg !== undefined) void actions.send([{ op: "page", id: page, background: bg }], v ? `Change the background of ${pg?.name ?? "the page"}` : `Reset the background of ${pg?.name ?? "the page"}`);
-          }}
-        />
+      <Section title="Background" data="page" hint="The canvas colour behind this page's frames; the default follows the app's theme">
+        {pg?.background ? (
+          <ColorField doc={doc} value={pg.background} allowNone data="page-background" onCommit={setBackground} />
+        ) : (
+          <div data-design-color="page-background">
+            <PopButton
+              width={252}
+              side="left"
+              title="Pick a background colour"
+              data="color"
+              className="w-full"
+              triggerClassName="d-secondary flex h-8 w-full items-center gap-2 rounded-[8px] px-2 text-left text-fg outline-none transition-colors duration-150 hover:bg-hover focus-visible:ring-2 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_75%,transparent)]"
+              trigger={
+                <>
+                  <Swatch bg={null} size={16} round={4} />
+                  <span className="min-w-0 flex-1 truncate">Use canvas default</span>
+                </>
+              }
+            >
+              {() => <ColorBody doc={doc} value={null} onCommit={(c) => setBackground(c)} />}
+            </PopButton>
+          </div>
+        )}
       </Section>
-      <Section
-        title="Export"
-        data="export"
-        hint={target ? `Exports ${target} into design/exports/` : "Add a frame to export"}
-        action={
-          <IconMenu title="Export" icon={<IPlus size={16} />} data="page-export" width={200}>
-            {(close) => (
-              <div className="p-1" role="menu">
-                {(["png", "jpg", "pdf", "svg"] as const).map((f) => (
-                  <MenuRow key={f} disabled={!target} hint={f === "png" || f === "jpg" ? "2×" : undefined} onClick={() => (close(), void actions.exportAs(f))} data={`export-${f}`}>
-                    {{ png: "PNG image", jpg: "JPG image", pdf: "PDF document", svg: "SVG drawing" }[f]}
-                  </MenuRow>
-                ))}
+      <Section title="Export" data="export" hint={target ? `Exports ${target} into design/exports/` : "Add a frame to export"}>
+        <PopButton
+          width={220}
+          side="left"
+          title={target ? `Export ${target} into design/exports/` : "Add a frame to export"}
+          data="page-export"
+          className="w-full"
+          triggerClassName="d-primary inline-flex h-7 w-full items-center justify-center rounded-[8px] border border-line px-3 text-fg outline-none transition-colors duration-150 hover:bg-hover focus-visible:ring-2 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_75%,transparent)] active:bg-press"
+          trigger="Export frame…"
+        >
+          {(close) => (
+            <div className="p-1" role="menu">
+              <div className="truncate px-2 pb-1 pt-1.5 text-[11px] font-medium text-faint" title="Saved into design/exports/ in this project">
+                {target ? <>Export <span className="text-dim">{target}</span></> : "Add a frame to export"}
               </div>
-            )}
-          </IconMenu>
-        }
-      />
+              {(["png", "jpg", "pdf", "svg"] as const).map((f) => (
+                <MenuRow key={f} disabled={!target} hint={f === "png" || f === "jpg" ? "2×" : undefined} onClick={() => (close(), void actions.exportAs(f))} data={`export-${f}`}>
+                  {{ png: "PNG image", jpg: "JPG image", pdf: "PDF document", svg: "SVG drawing" }[f]}
+                </MenuRow>
+              ))}
+            </div>
+          )}
+        </PopButton>
+      </Section>
+      <p className="d-secondary px-4 pt-3" data-design-inspector-hint>
+        Select a layer to edit its properties.
+      </p>
     </div>
   );
 }

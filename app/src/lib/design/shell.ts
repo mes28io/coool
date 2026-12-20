@@ -2,7 +2,7 @@
 // floating chat (place, collapsed). Not the document's: that is lib/design/store.ts.
 
 import { create } from "zustand";
-import { clampRail, RAIL_DEFAULT, type Pos } from "./modeRules.ts";
+import { clampRail, clampSaved, RAIL_DEFAULT, type Pos } from "./modeRules.ts";
 
 export type RailTab = "layers" | "assets";
 
@@ -19,10 +19,12 @@ const write = (k: string, v: string) => {
   } catch {}
 };
 
-function readPos(): Pos | null {
+function readPos(key = "coool.design.chatPos"): Pos | null {
   try {
-    const v = JSON.parse(read("coool.design.chatPos") ?? "null");
-    return v && Number.isFinite(v.x) && Number.isFinite(v.y) ? { x: v.x, y: v.y } : null;
+    const v = JSON.parse(read(key) ?? "null");
+    if (!v || !Number.isFinite(v.x) || !Number.isFinite(v.y)) return null;
+    // Saved in a larger window: pulled back inside this one.
+    return typeof window === "undefined" ? { x: v.x, y: v.y } : clampSaved({ x: v.x, y: v.y }, { w: window.innerWidth, h: window.innerHeight });
   } catch {
     return null;
   }
@@ -34,7 +36,10 @@ interface Shell {
   railTab: RailTab;
   /** null: the default place (bottom centre). */
   chatPos: Pos | null;
+  /** The collapsed pill's own spot; null: its home (bottom centre). */
+  pillPos: Pos | null;
   chatCollapsed: boolean;
+  setPillPos(p: Pos | null): void;
   setRailOpen(v: boolean): void;
   setRailWidth(w: number, save?: boolean): void;
   setRailTab(t: RailTab): void;
@@ -47,7 +52,12 @@ export const useDesignShell = create<Shell>((set) => ({
   railWidth: clampRail(Number(read("coool.design.railWidth") ?? RAIL_DEFAULT)),
   railTab: read("coool.design.railTab") === "assets" ? "assets" : "layers",
   chatPos: readPos(),
+  pillPos: readPos("coool.design.pillPos"),
   chatCollapsed: read("coool.design.chatCollapsed") === "1",
+  setPillPos: (p) => {
+    write("coool.design.pillPos", JSON.stringify(p));
+    set({ pillPos: p });
+  },
   setRailOpen: (v) => {
     write("coool.design.rail", v ? "1" : "0");
     set({ railOpen: v });

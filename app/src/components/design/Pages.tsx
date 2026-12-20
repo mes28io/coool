@@ -30,17 +30,17 @@ export function Pages({ panelKey, actions, doc, page }: { panelKey: string; acti
   };
   return (
     <div className="shrink-0 border-b border-hairline pb-2" data-design-pages-list>
-      <div className="flex h-8 items-center justify-between pl-4 pr-2 text-small font-medium text-fg">
+      <div className="flex h-8 items-center justify-between pl-4 pr-3 text-[12px] font-semibold leading-4 text-dim">
         <span>Pages</span>
         <button type="button" title="Add a page" aria-label="Add a page" data-design-page-add onClick={add} className="inline-flex size-6 items-center justify-center rounded-[7px] text-faint outline-none transition-colors duration-150 hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_60%,transparent)] active:bg-press">
           <IPlus size={13} />
         </button>
       </div>
-      <div className="max-h-[132px] overflow-y-auto px-2">
+      <div className="max-h-[132px] overflow-y-auto">
         {doc.pages.map((p) => {
           const on = p.id === page;
           return renaming === p.id ? (
-            <div key={p.id} className="px-1 py-0.5">
+            <div key={p.id} className="px-3 py-0.5">
               <input
                 autoFocus
                 defaultValue={p.name}
@@ -69,10 +69,12 @@ export function Pages({ panelKey, actions, doc, page }: { panelKey: string; acti
               data-selected={on ? "" : undefined}
               onClick={() => (setConfirm(null), setUi(panelKey, { page: p.id, selection: [] }))}
               onDoubleClick={() => setRenaming(p.id)}
-              className={cx("group flex h-[28px] cursor-default items-center gap-1 rounded-[8px] pl-2 pr-1 text-small transition-colors duration-150", on ? "font-medium text-fg hover:bg-hover" : "text-dim hover:bg-hover hover:text-fg")}
+              className={cx("d-primary group flex h-[28px] cursor-default items-center gap-1.5 pl-4 pr-3 transition-colors duration-150", on ? "bg-hover text-fg" : "!font-normal text-dim hover:bg-hover hover:text-fg")}
             >
-              {/* The current page is marked, not filled: the filled pill belongs to the selected layer below. */}
-              <ICheck size={12} className={cx("shrink-0", on ? "text-fg" : "invisible")} />
+              {/* The current page fills its whole row; the 16 px column keeps every name aligned. */}
+              <span className="inline-flex size-4 shrink-0 items-center justify-center">
+                <ICheck size={12} className={cx(on ? "text-fg" : "invisible")} />
+              </span>
               <span className="min-w-0 flex-1 truncate">{p.name}</span>
               {doc.pages.length > 1 &&
                 (confirm === p.id ? (

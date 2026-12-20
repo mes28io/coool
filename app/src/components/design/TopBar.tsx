@@ -15,6 +15,9 @@ import type { Actions } from "./actions";
 import { pageOf } from "./actions";
 import { fieldBox } from "./ui";
 
+/** The active tool: a persistent accent-tinted surface and an accent glyph (theme tokens, so dark works too). */
+const ACTIVE_TOOL = "bg-[color-mix(in_oklab,var(--status-running)_14%,transparent)] text-[var(--status-running-text)]";
+
 type ToolDef = { tool: Tool; title: string; key: string; icon: typeof IRect };
 const T: Record<string, ToolDef> = {
   move: { tool: "move", title: "Move", key: "V", icon: IPointer },
@@ -66,7 +69,7 @@ export function MenuItem({ children, onClick, checked, hint, disabled, data, ico
 }
 
 export function TopBar({
-  panelKey, actions, entry, ui, files, railShown, inspectorShown, onRail, onPresent, onCreateFile, onPickFile, exportName, onShortcuts,
+  panelKey, actions, entry, ui, files, railShown, railWidth = 0, inspectorWidth = 0, inspectorShown, onRail, onPresent, onCreateFile, onPickFile, exportName, onShortcuts,
 }: {
   panelKey: string;
   actions: Actions;
@@ -74,6 +77,9 @@ export function TopBar({
   ui: PanelUi;
   files: DesignFile[];
   railShown: boolean;
+  /** The left panel's and the inspector's widths (0 when hidden): the tools centre over what is left between them. */
+  railWidth?: number;
+  inspectorWidth?: number;
   inspectorShown: boolean;
   onRail: () => void;
   onPresent: () => void;
@@ -96,15 +102,15 @@ export function TopBar({
   const [last, setLast] = useState<Record<string, Tool>>({});
   const pick = (t: ToolDef) => (t.tool === "image" ? void actions.addImage() : actions.setTool(t.tool));
   const tools = (
-    <div className="flex items-center gap-[3px] rounded-[10px] bg-[color-mix(in_oklab,var(--dim)_10%,transparent)] p-[2px]" role="toolbar" aria-label="Design tools" data-design-tools>
+    <div className="flex items-center gap-1" role="toolbar" aria-label="Design tools" data-design-tools>
       {SLOTS.map((slot) => {
         const on = slot.tools.find((t) => t.tool === ui.tool);
         const shown = on ?? slot.tools.find((t) => t.tool === last[slot.id]) ?? slot.tools[0];
         const more = slot.tools.length > 1 || slot.id === "frame";
         const menuId = `tools-${slot.id}` as const;
         return (
-          <span key={slot.id} className={cx("relative inline-flex items-center", slot.gap && "ml-[5px] before:absolute before:-left-[4px] before:top-1/2 before:h-4 before:w-px before:-translate-y-1/2 before:bg-[color-mix(in_oklab,var(--dim)_22%,transparent)]")}>
-            <span className={cx("group/slot relative inline-flex h-7 items-center rounded-[8px] transition-[background-color,box-shadow] duration-150", on ? "bg-raised text-fg shadow-[0_1px_2px_rgb(0_0_0/0.12),0_0_0_0.5px_var(--border)]" : "text-dim")}>
+          <span key={slot.id} className={cx("relative inline-flex items-center", slot.gap && "ml-1 before:absolute before:-left-[4px] before:top-1/2 before:h-4 before:w-px before:-translate-y-1/2 before:bg-hairline")}>
+            <span className={cx("group/slot relative inline-flex h-8 items-center rounded-[8px] transition-colors duration-150", on ? ACTIVE_TOOL : "text-dim")}>
               <button
                 type="button"
                 title={`${shown.title}${shown.key ? ` (${shown.key})` : ""}`}
@@ -113,7 +119,7 @@ export function TopBar({
                 disabled={!entry}
                 data-design-tool={shown.tool}
                 onClick={() => pick(shown)}
-                className={cx("inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_60%,transparent)] disabled:opacity-40", !on && "hover:bg-hover hover:text-fg active:bg-press", more && "w-[26px] rounded-r-none")}
+                className={cx("inline-flex size-8 shrink-0 items-center justify-center rounded-[8px] outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_60%,transparent)] disabled:opacity-40", !on && "hover:bg-hover hover:text-fg active:bg-press", more && "rounded-r-none")}
               >
                 <shown.icon size={16} />
               </button>
@@ -127,7 +133,7 @@ export function TopBar({
                   aria-label={`${slot.tools[0].title} tools`}
                   disabled={!entry}
                   onClick={() => toggle(menuId)}
-                  className={cx("-ml-[3px] inline-flex h-7 w-[15px] shrink-0 items-center justify-center rounded-r-[8px] text-faint outline-none transition-colors duration-150 hover:text-fg disabled:opacity-40", !on && "hover:bg-hover")}
+                  className={cx("inline-flex h-8 w-4 shrink-0 items-center justify-center rounded-r-[8px] outline-none transition-colors duration-150 hover:text-fg disabled:opacity-40", on ? "text-[var(--status-running-text)]" : "text-faint hover:bg-hover")}
                 >
                   <ICaret size={10} />
                 </button>
@@ -167,7 +173,8 @@ export function TopBar({
 
   return (
     <div className="relative shrink-0 border-b border-hairline" data-design-topbar>
-      <div className="flex h-[44px] items-center gap-1 pl-2 pr-2">
+      <div className="grid h-[44px] grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 pl-2 pr-2">
+        <div className="flex min-w-0 items-center gap-1 justify-self-start">
         <IconButton title={railShown ? "Hide the left panel (⌘\\)" : "Show the left panel (⌘\\)"} active={railShown} onClick={onRail}>
           <ISidebar size={16} />
         </IconButton>
@@ -195,8 +202,12 @@ export function TopBar({
           </div>
         )}
 
-        {/* The tools sit in the middle of the bar, whatever the sides hold; they scroll sideways in a very narrow window. */}
-        <div className="mx-2 flex min-w-0 flex-1 justify-center overflow-x-auto">{tools}</div>
+        </div>
+
+        {/* The tools sit over the canvas (the bar's middle, shifted by how much wider the left panel is than the inspector), whatever the sides hold; they scroll sideways in a very narrow window. */}
+        <div className="flex min-w-0 max-w-full justify-center overflow-x-auto" style={{ transform: `translateX(${Math.round((railWidth - inspectorWidth) / 2)}px)` }}>{tools}</div>
+
+        <div className="flex min-w-0 items-center gap-1 justify-self-end">
 
         <IconButton title="Undo (⌘Z)" disabled={!entry?.canUndo} onClick={() => void actions.undo()}>
           <span className="contents" data-design-undo={entry?.canUndo ? "on" : "off"}>
@@ -236,7 +247,7 @@ export function TopBar({
         </button>
 
         <div className="relative">
-          <button type="button" data-pop-anchor data-design-export-menu disabled={!entry} onClick={() => toggle("export")} title="Export the selected layer, or the first frame" className="ml-1 inline-flex h-7 items-center rounded-[8px] bg-fg px-2.5 text-small font-medium text-bg outline-none transition-opacity duration-150 hover:opacity-85 focus-visible:ring-2 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_60%,transparent)] active:opacity-75 disabled:opacity-40">
+          <button type="button" data-pop-anchor data-design-export-menu disabled={!entry} onClick={() => toggle("export")} title="Export the selected layer, or the first frame" className="ml-1 inline-flex h-7 items-center rounded-[8px] border border-line bg-transparent px-3 text-small font-medium text-fg outline-none transition-colors duration-150 hover:bg-hover focus-visible:ring-2 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_60%,transparent)] active:bg-press disabled:opacity-40">
             <span>Export</span>
           </button>
           <Popover open={menu === "export"} onClose={close} width={250} align="end">
@@ -255,6 +266,7 @@ export function TopBar({
         <IconButton title={inspectorShown ? "Hide the inspector" : "Show the inspector"} active={inspectorShown} onClick={() => setUi(panelKey, { inspectorOpen: !inspectorShown })}>
           <ISliders size={16} />
         </IconButton>
+        </div>
       </div>
     </div>
   );

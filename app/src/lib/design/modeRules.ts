@@ -32,6 +32,20 @@ export function clampFloat(p: Pos, card: Size, canvas: Size, margin = FLOAT_MARG
   return { x: Math.round(Math.min(maxX, Math.max(margin, p.x))), y: Math.round(Math.min(maxY, Math.max(margin, p.y))) };
 }
 
+/** The collapsed chat: a 36 px pill, 16 px above the canvas bottom, centred. */
+export const PILL_H = 36;
+export const PILL_GAP = 16;
+
+/** The pill's stable home: bottom centre, `PILL_GAP` above the canvas bottom; never outside the canvas. */
+export function homeFloat(card: Size, canvas: Size, gap = PILL_GAP): Pos {
+  return clampFloat({ x: (canvas.w - card.w) / 2, y: canvas.h - card.h - gap }, card, canvas, Math.min(FLOAT_MARGIN, gap));
+}
+
+/** A saved position read before the canvas is measured: keeps at least a 48 x 36 grab inside the window, so one saved in a larger window is never off-screen. */
+export function clampSaved(p: Pos, win: Size): Pos {
+  return clampFloat(p, { w: 48, h: PILL_H }, win);
+}
+
 /**
  * Where the card sits until the person drags it: bottom centre, unless that covers `avoid` (the selection on screen);
  * then the first of bottom left, bottom right, top centre that doesn't, else the one that covers least of it. `stay`

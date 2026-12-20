@@ -292,6 +292,8 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
         ui={ui}
         files={files ?? []}
         railShown={railShown}
+        railWidth={railShown ? shell.railWidth : 0}
+        inspectorWidth={inspectorShown ? INSPECTOR_W : 0}
         inspectorShown={inspectorShown}
         onRail={() => shell.setRailOpen(!shell.railOpen)}
         onPresent={present}
@@ -312,7 +314,7 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
           {entry && doc && (
             <div className="flex h-full flex-col" style={{ width: shell.railWidth }}>
               {/* The sidebar's own tabs (Recent / Projects): quiet words, the current one on a soft grey pill. */}
-              <div role="tablist" aria-label="Left panel" className="flex h-[40px] shrink-0 items-center gap-0.5 px-2.5" data-design-rail-tabs>
+              <div role="tablist" aria-label="Left panel" className="flex h-9 shrink-0 items-center gap-1 px-4" data-design-rail-tabs>
                 {(["layers", "assets"] as const).map((v) => (
                   <button
                     key={v}
@@ -321,7 +323,7 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
                     aria-selected={shell.railTab === v}
                     onClick={() => shell.setRailTab(v)}
                     data-design-rail-tab={v}
-                    className={cx("rounded-[6px] px-1.5 py-0.5 text-small capitalize transition-colors duration-150", shell.railTab === v ? "bg-hover font-medium text-fg" : "text-faint hover:text-dim")}
+                    className={cx("d-primary h-7 rounded-[6px] px-2 capitalize transition-colors duration-150", shell.railTab === v ? "bg-hover text-fg" : "text-dim hover:bg-hover hover:text-fg")}
                   >
                     {v}
                   </button>

@@ -43,7 +43,7 @@ export function themeColors(): Colors {
     dark,
     // Dark: a step above the panels (#171717), so the canvas and the rails read as two surfaces.
     canvas: dark ? "#1F1F1F" : "#EFEFF0",
-    label: dark ? "#B8B8B8" : "#5E5E5E",
+    label: dark ? "#B8B8B8" : "#595959",
     accent,
     guide: "#FF3B7F",
     placeholder: dark ? "#2c2c2e" : "#DADADD",
@@ -222,10 +222,15 @@ export class SceneRenderer {
 
 // ---------- artboard names ----------
 
-const UI_FONT = `500 11px Geist, system-ui, -apple-system, "Helvetica Neue", sans-serif`;
+/** One spec for artboard names, shared with the overlay (which redraws selected and hovered ones in the accent): 12 px / 500, a 16 px line box, 4 px clear of the frame. */
+export const LABEL_FONT = `500 12px Geist, system-ui, -apple-system, "Helvetica Neue", sans-serif`;
+export const LABEL_H = 16;
+export const LABEL_GAP = 4;
+const UI_FONT = LABEL_FONT;
+const snapPx = (v: number, dpr = (globalThis as { devicePixelRatio?: number }).devicePixelRatio || 1) => Math.round(v * dpr) / dpr;
 
 /** An artboard's name label in screen px (above its top-left, constant size), or null when it is too small to show. */
-export function labelRect(it: Item, cam: Camera, ctx?: CanvasRenderingContext2D): { x: number; y: number; w: number; h: number; text: string } | null {
+export function labelRect(it: Item, cam: Camera, ctx?: CanvasRenderingContext2D, dpr?: number): { x: number; y: number; w: number; h: number; text: string } | null {
   const sw = it.w * cam.zoom;
   if (sw < 28) return null;
   const c = ctx ?? mctx();
@@ -236,7 +241,7 @@ export function labelRect(it: Item, cam: Camera, ctx?: CanvasRenderingContext2D)
     while (text.length > 1 && c.measureText(`${text}…`).width > max) text = text.slice(0, -1);
     text += "…";
   }
-  return { x: (it.x - cam.x) * cam.zoom, y: (it.y - cam.y) * cam.zoom - 20, w: Math.min(max, c.measureText(text).width), h: 16, text };
+  return { x: snapPx((it.x - cam.x) * cam.zoom, dpr), y: snapPx((it.y - cam.y) * cam.zoom - LABEL_H - LABEL_GAP, dpr), w: Math.min(max, c.measureText(text).width), h: LABEL_H, text };
 }
 
 function drawFrameLabels(ctx: CanvasRenderingContext2D, labels: Item[], cam: Camera, dpr: number, colors: Colors, pv: Preview | null) {
@@ -246,7 +251,7 @@ function drawFrameLabels(ctx: CanvasRenderingContext2D, labels: Item[], cam: Cam
   ctx.textBaseline = "middle";
   for (const it of labels) {
     const moved = pv?.moved.has(it.id);
-    const r = labelRect(moved ? { ...it, x: it.x + pv!.dx, y: it.y + pv!.dy } : it, cam, ctx);
+    const r = labelRect(moved ? { ...it, x: it.x + pv!.dx, y: it.y + pv!.dy } : it, cam, ctx, dpr);
     if (!r) continue;
     ctx.fillStyle = it.n.type === "component" ? colors.presence[1] : colors.label;
     ctx.fillText(r.text, r.x, r.y + r.h / 2);
