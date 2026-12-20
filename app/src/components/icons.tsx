@@ -88,7 +88,6 @@ export const IFolder = mk(<path d="M1.75 3.75a1 1 0 011-1h3.69l1.5 1.5h5.31a1 1 
 export const IFile = mk(<path d="M2.75 1.75h6l4.5 4.5v8H2.75zM8.75 1.75v4.5h4.5" />);
 /** What a chat starts with (the Context panel): a sheet of instructions behind another. */
 export const IContext = mk(<path d="M4.75 1.75h7.5a1 1 0 011 1v8.5M2.75 4.75a1 1 0 011-1h6.5a1 1 0 011 1v8.5a1 1 0 01-1 1h-6.5a1 1 0 01-1-1zM5.25 7.25h3.5M5.25 9.75h3.5M5.25 12.25h2" />);
-export const IPencil = mk(<path d="M10.5 2.25l3.25 3.25-8.25 8.25H2.25V10.5zM8.75 4l3.25 3.25" />);
 export const IGlobe = mk(
   <>
     <circle cx="8" cy="8" r="6.25" />
@@ -172,12 +171,6 @@ export const IHome = mk(<path d="M2.25 6.75L8 2l5.75 4.75v6.5a1 1 0 01-1 1H3.25a
 export const IBell = mk(<path d="M3.25 11.25V6.5a4.75 4.75 0 019.5 0v4.75l1.5 1.5H1.75zM6.25 14.75h3.5" />);
 export const ICompose = mk(<path d="M7.25 2.75h-4a1.5 1.5 0 00-1.5 1.5v8.5a1.5 1.5 0 001.5 1.5h8.5a1.5 1.5 0 001.5-1.5v-4M11.75 1.75l2.5 2.5L8.5 10H6V7.5z" />);
 export const IFolderOpen = mk(<path d="M1.75 13.25v-9.5a1 1 0 011-1h3.69l1.5 1.5h4.31a1 1 0 011 1v2M1.75 13.25l1.75-6h10.75l-1.75 6z" />);
-export const ISidebar = mk(
-  <>
-    <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5" />
-    <path d="M6.25 2.75v10.5" />
-  </>,
-);
 
 export const IGauge = mk(<path d="M2.59 12.63a6.25 6.25 0 1110.82 0M8 9.5l2.75-3" />);
 export const IBack = mk(<path d="M14.25 8H3M6.75 3.75L2.5 8l4.25 4.25" />);
@@ -235,12 +228,6 @@ export const IList = mk(
     {dot(2.5, 3.75)}
     {dot(2.5, 8)}
     {dot(2.5, 12.25)}
-  </>,
-);
-export const ILock = mk(
-  <>
-    <rect x="2.75" y="7.25" width="10.5" height="7" rx="1.25" />
-    <path d="M5 7.25V5a3 3 0 016 0v2.25" />
   </>,
 );
 export const IBolt = mk(<path d="M9.25 1.75l-6 7.5h4.5l-1 5 6-7.5h-4.5z" strokeLinejoin="round" />);
@@ -308,28 +295,8 @@ export const IClock = mk(
 /** Attach: a paper clip (the composer's attach button). */
 export const IClip = mk(<path d="M13.25 7.5l-5.5 5.5a3.18 3.18 0 01-4.5-4.5l5.75-5.75a2.12 2.12 0 013 3l-5.5 5.5a1.06 1.06 0 01-1.5-1.5l5-5" />);
 /** A picture: a frame with a sun and a hill. */
-export const IImage = mk(
-  <>
-    <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5" />
-    <circle cx="5.75" cy="6.25" r="1.25" />
-    <path d="M1.75 11.25l3.5-3 3 2.5 2.25-1.75 3.75 3" />
-  </>,
-);
 /** Zoom in / out: a lens with a plus or a minus. */
-export const IZoomIn = mk(
-  <>
-    <circle cx="6.75" cy="6.75" r="5" />
-    <path d="M10.5 10.5l3.75 3.75M4.75 6.75h4M6.75 4.75v4" />
-  </>,
-);
-export const IZoomOut = mk(
-  <>
-    <circle cx="6.75" cy="6.75" r="5" />
-    <path d="M10.5 10.5l3.75 3.75M4.75 6.75h4" />
-  </>,
-);
 /** Fit to the window: four corners pointing out. */
-export const IFit = mk(<path d="M2.25 6V2.25H6M10 2.25h3.75V6M13.75 10v3.75H10M6 13.75H2.25V10" />);
 /** Copy: two overlapping sheets. */
 export const ICopy = mk(
   <>
@@ -371,95 +338,192 @@ export const IPause = mk(<path d="M5.5 3.25v9.5M10.5 3.25v9.5" />);
 // ---- Design panel (APP_SPEC "Design panel"): the header button, the tools, the layer types and the inspector ----
 /** Design (the panel's button): a square frame open at its corner, a pen nib laid over the gap. */
 /** Design (the mode switch, Design mode's empty states): a frame with its four corner handles, as a selected board. */
-export const IDesign = mk(
-  <>
-    <path d="M4.75 3.25h6.5M4.75 12.75h6.5M3.25 4.75v6.5M12.75 4.75v6.5" />
-    <rect x="1.75" y="1.75" width="3" height="3" rx=".5" />
-    <rect x="11.25" y="1.75" width="3" height="3" rx=".5" />
-    <rect x="1.75" y="11.25" width="3" height="3" rx=".5" />
-    <rect x="11.25" y="11.25" width="3" height="3" rx=".5" />
-  </>,
-);
 /** Move tool: a cursor arrow with its tail. */
-export const IPointer = mk(<path d="M3.25 2.25l9.25 5.25-4.25.75 2.5 4.5-1.5.75-2.5-4.5-3 3z" />);
 /** Frame (tool and layer): two vertical and two horizontal lines crossing, like crop marks (on the .75 lines: crisp at 2x). */
-export const IFrame = mk(<path d="M4.75 2.25v11.5M11.25 2.25v11.5M2.25 4.75h11.5M2.25 11.25h11.5" />);
-export const IRect = mk(<rect x="2.25" y="2.25" width="11.5" height="11.5" rx="1.5" />);
 /** A circle a little larger than IRect's square, so both read the same size. */
-export const IEllipse = mk(<circle cx="8" cy="8" r="6.25" />);
-export const ILine = mk(<path d="M2.75 13.25L13.25 2.75" />);
 /** Text (tool and layer): a plain capital T. */
-export const IText = mk(<path d="M2.75 2.75h10.5M8 2.75v10.5" />);
 /** Pin (the Design panel's note tool): a map pin with a hole. */
-export const IPin = mk(
-  <>
-    <path d="M8 14.25s4.75-4.1 4.75-7.5a4.75 4.75 0 00-9.5 0c0 3.4 4.75 7.5 4.75 7.5z" />
-    <circle cx="8" cy="6.75" r="1.75" />
-  </>,
-);
 /** A group of layers: four rounded corner marks around the box. */
-export const IGroup = mk(<path d="M2.25 5.25v-1.5a1.5 1.5 0 011.5-1.5h1.5M10.75 2.25h1.5a1.5 1.5 0 011.5 1.5v1.5M13.75 10.75v1.5a1.5 1.5 0 01-1.5 1.5h-1.5M5.25 13.75h-1.5a1.5 1.5 0 01-1.5-1.5v-1.5" />);
 /** A component: four small diamonds in a square. */
-export const IComponent = mk(<path d="M8 1.75l2.25 2.25L8 6.25 5.75 4zM8 9.75L10.25 12 8 14.25 5.75 12zM4 5.75L6.25 8 4 10.25 1.75 8zM12 5.75L14.25 8 12 10.25 9.75 8z" />);
 /** An instance of a component: one diamond. */
-export const IInstance = mk(<path d="M8 2.25L13.75 8 8 13.75 2.25 8z" />);
-export const IEye = mk(
-  <>
-    <path d="M1.75 8S4 3.75 8 3.75 14.25 8 14.25 8 12 12.25 8 12.25 1.75 8 1.75 8z" />
-    <circle cx="8" cy="8" r="1.75" />
-  </>,
-);
-export const IEyeOff = mk(<path d="M2.4 5.1C1.95 5.9 1.75 8 1.75 8S4 12.25 8 12.25c1 0 1.9-.27 2.7-.7M6.25 3.95c.55-.13 1.15-.2 1.75-.2 4 0 6.25 4.25 6.25 4.25s-.45.85-1.25 1.7M2.25 2.25l11.5 11.5M6.7 6.7a1.75 1.75 0 002.6 2.6" />);
-export const IUnlock = mk(
-  <>
-    <rect x="2.75" y="7.25" width="10.5" height="7" rx="1.25" />
-    <path d="M5 7.25V5a3 3 0 015.75-1.2" />
-  </>,
-);
-export const IUndo = mk(<path d="M2.75 6.25h6.5a3.75 3.75 0 010 7.5H5.5M5.75 3.25l-3 3 3 3" />);
-export const IRedo = mk(<path d="M13.25 6.25h-6.5a3.75 3.75 0 000 7.5h3.75M10.25 3.25l3 3-3 3" />);
 /** Export: a tray with an arrow leaving upward. */
 export const IExport = mk(<path d="M8 10V1.75M5 4.5l3-2.75 3 2.75M2.75 9v4.25h10.5V9" />);
-export const IAlignLeft = mk(<path d="M2.25 1.75v12.5M5.25 4.75h8.5M5.25 10.25h5" />);
-export const IAlignHCenter = mk(<path d="M8 1.75v12.5M3.25 4.75h9.5M5.25 10.25h5.5" />);
-export const IAlignRight = mk(<path d="M13.75 1.75v12.5M2.25 4.75h8.5M5.75 10.25h5" />);
-export const IAlignTop = mk(<path d="M1.75 2.25h12.5M4.75 5.25v8.5M10.25 5.25v5" />);
-export const IAlignVCenter = mk(<path d="M1.75 8h12.5M4.75 3.25v9.5M10.25 5.25v5.5" />);
-export const IAlignBottom = mk(<path d="M1.75 13.75h12.5M4.75 2.25v8.5M10.25 5.75v5" />);
-export const IDistH = mk(<path d="M2.25 1.75v12.5M13.75 1.75v12.5M6.75 4.5h2.5v7h-2.5z" />);
-export const IDistV = mk(<path d="M1.75 2.25h12.5M1.75 13.75h12.5M4.5 6.75h7v2.5h-7z" />);
 /** Layers (the Design panel's list toggle): three stacked sheets. */
 export const ILayers = mk(<path d="M8 2l6 3.25-6 3.25-6-3.25zM2 8.25l6 3.25 6-3.25M2 11.25L8 14.5l6-3.25" />);
 /** Sliders: the inspector's toggle. */
-export const ISliders = mk(<path d="M2.25 4.75h6.5M11.75 4.75h2M2.25 11.25h2M7.25 11.25h6.5M10.25 3v3.5M5.75 9.5v3.5" />);
 
 // ---- Design mode (APP_SPEC "Design mode"): the mode switch and the tools whose canvas work comes later ----
 /** Code (the mode switch): angle brackets around a slash. */
 export const ICode = mk(<path d="M5.25 4.5L1.75 8l3.5 3.5M10.75 4.5L14.25 8l-3.5 3.5M9.25 2.75l-2.5 10.5" />);
 /** Pen (vector paths): a nib, point down, with its breather hole and the holder's edge above. */
-export const IPen = mk(
-  <>
-    <path d="M8 14.25L3.75 9 5.5 4.25h5L12.25 9zM5.25 1.75h5.5" />
-    {dot(8, 9.25, 1)}
-  </>,
-);
 /** Scale (resizing scales what is inside): a small square with an arrow growing out of its corner. */
-export const IScale = mk(
-  <>
-    <rect x="1.75" y="7.75" width="6.5" height="6.5" rx="1.25" />
-    <path d="M6.25 9.75l8-8M10 1.75h4.25V6" />
-  </>,
-);
 /** Slice (an export region): a knife. */
-export const ISlice = mk(<path d="M1.75 14.25L11.5 4.5a1.77 1.77 0 012.5 2.5L7.25 13.75M5.25 10.75l3 3" />);
 /** Comment: a round bubble with a tail at the lower left. */
-export const IComment = mk(<path d="M8 14.25A6.25 6.25 0 101.75 8c0 1.1.3 2.15.8 3.05l-.8 3.2 3.2-.8c.9.5 1.95.8 3.05.8z" />);
 /** Hand (pan): three fingers and a thumb. */
-export const IHand = mk(<path d="M4.75 8.75V4.5a1.5 1.5 0 013 0v3M7.75 7.5V3.25a1.5 1.5 0 013 0V7.5M10.75 7.5V5.25a1.5 1.5 0 013 0V9.5a4.75 4.75 0 01-4.75 4.75H8.6a3.75 3.75 0 01-2.9-1.4L2.45 8.8a1.25 1.25 0 011.9-1.6l.4.45" />);
 /** Present: a screen with a play triangle. */
-export const IPresent = mk(
+
+// ---- Design mode's icon set (Figma UI3 style): Lucide path data on a 24 grid, rendered at 16 (14 in the layer rows) ----
+/*
+ * Lucide (https://lucide.dev), ISC License. Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022
+ * as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2022.
+ * Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby
+ * granted, provided that the above copyright notice and this permission notice appear in all copies.
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE.
+ * Glyphs marked "own" below are drawn on the same grid in Lucide's style (no Lucide match).
+ * Rule: viewBox 0 0 24 24, stroke currentColor 1.75, round caps and joins, no fills unless the meaning needs one.
+ */
+const base24 = (size = 16, p: P) => ({
+  width: size,
+  height: size,
+  viewBox: "0 0 24 24",
+  fill: "none",
+  stroke: "currentColor",
+  strokeWidth: 1.75,
+  strokeLinecap: "round" as const,
+  strokeLinejoin: "round" as const,
+  "aria-hidden": true as const,
+  ...p,
+});
+const mk24 = (d: React.ReactNode) =>
+  function Icon({ size, ...p }: P) {
+    return <svg {...base24(size, p)}>{d}</svg>;
+  };
+
+/** Design (the mode switch): a pen nib, point down, with its breather hole and slit (own). */
+export const IDesign = mk24(
   <>
-    <rect x="1.75" y="2.75" width="12.5" height="8.5" rx="1.5" />
-    <path d="M7 5.25v3.5l3-1.75zM5.5 14h5" />
+    <path d="M5.5 14L8.5 3.5h7L18.5 14 12 21.5z" />
+    <path d="M12 12.5v9" />
+    <circle cx="12" cy="9.5" r="1.5" />
   </>,
 );
+/** Move: Lucide mouse-pointer-2. */
+export const IPointer = mk24(<path d="M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435l-1.579 6.126a.5.5 0 0 1-.947.063z" />);
+/** Move, solid silhouette (a filled cursor with a hairline outline, the Move tool's own look). */
+export const IPointerSolid = (p: P) => (
+  <svg {...base24(p.size, { ...p, fill: "currentColor", strokeWidth: 1.25 })}>
+    <path d="M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435l-1.579 6.126a.5.5 0 0 1-.947.063z" />
+  </svg>
+);
+/** Hand (pan): Lucide hand. */
+export const IHand = mk24(<path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" />);
+/** Scale: Lucide scaling. */
+export const IScale = mk24(<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7M14 15H9v-5M16 3h5v5M21 3L9 15" />);
+/** Frame: Lucide frame, the '#'. */
+export const IFrame = mk24(<path d="M22 6H2M22 18H2M6 2v20M18 2v20" />);
+/** Slice: Lucide crop. */
+export const ISlice = mk24(<path d="M6 2v14a2 2 0 0 0 2 2h14M18 22V8a2 2 0 0 0-2-2H2" />);
+/** Rectangle: Lucide square. */
+export const IRect = mk24(<rect x="3" y="3" width="18" height="18" rx="2" />);
+/** Ellipse: Lucide circle. */
+export const IEllipse = mk24(<circle cx="12" cy="12" r="9" />);
+/** Line: a diagonal (own). */
+export const ILine = mk24(<path d="M5 19L19 5" />);
+/** Pen (vector): Lucide pen-tool. */
+export const IPen = mk24(
+  <>
+    <path d="M15.707 21.293a1 1 0 0 1-1.414 0l-1.586-1.586a1 1 0 0 1 0-1.414l5.586-5.586a1 1 0 0 1 1.414 0l1.586 1.586a1 1 0 0 1 0 1.414z" />
+    <path d="m18 13-1.375-6.874a1 1 0 0 0-.746-.776L3.235 2.028a1 1 0 0 0-1.207 1.207L5.35 15.879a1 1 0 0 0 .776.746L13 18" />
+    <path d="m2.3 2.3 7.286 7.286" />
+    <circle cx="11" cy="11" r="2" />
+  </>,
+);
+/** Pencil: Lucide pencil. */
+export const IPencil = mk24(<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497zM15 5l4 4" />);
+/** Text: Lucide type. */
+export const IText = mk24(<path d="M12 4v16M4 7V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2M9 20h6" />);
+/** Picture: Lucide image. */
+export const IImage = mk24(
+  <>
+    <rect x="3" y="3" width="18" height="18" rx="2" />
+    <circle cx="9" cy="9" r="2" />
+    <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
+  </>,
+);
+/** Pin a note: Lucide map-pin. */
+export const IPin = mk24(
+  <>
+    <path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0" />
+    <circle cx="12" cy="10" r="3" />
+  </>,
+);
+/** Comment: Lucide message-circle. */
+export const IComment = mk24(<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22z" />);
+/** Group: Lucide group. */
+export const IGroup = mk24(
+  <>
+    <path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2" />
+    <rect x="7" y="7" width="7" height="5" rx="1" />
+    <rect x="10" y="12" width="7" height="5" rx="1" />
+  </>,
+);
+/** Component: four diamonds (own, after Lucide component). */
+export const IComponent = mk24(<path d="M12 2.5l3 3-3 3-3-3zM12 15.5l3 3-3 3-3-3zM5.5 9l3 3-3 3-3-3zM18.5 9l3 3-3 3-3-3z" />);
+/** Instance: one diamond outline (own). */
+export const IInstance = mk24(<path d="M12 3l9 9-9 9-9-9z" />);
+/** Eye / eye off: Lucide eye, eye-off. */
+export const IEye = mk24(
+  <>
+    <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" />
+    <circle cx="12" cy="12" r="3" />
+  </>,
+);
+export const IEyeOff = mk24(<path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49M14.084 14.158a3 3 0 0 1-4.242-4.242M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143M2 2l20 20" />);
+/** Lock / unlock: Lucide lock, lock-open. */
+export const ILock = mk24(
+  <>
+    <rect x="3" y="11" width="18" height="11" rx="2" />
+    <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+  </>,
+);
+export const IUnlock = mk24(
+  <>
+    <rect x="3" y="11" width="18" height="11" rx="2" />
+    <path d="M7 11V7a5 5 0 0 1 9.9-1" />
+  </>,
+);
+/** Undo / redo: Lucide undo-2, redo-2. */
+export const IUndo = mk24(<path d="M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11" />);
+export const IRedo = mk24(<path d="m15 14 5-5-5-5M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13" />);
+/** Present: Lucide presentation. */
+export const IPresent = mk24(<path d="M2 3h20M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3M7 21l5-5 5 5" />);
+/** Sliders: Lucide sliders-horizontal. */
+export const ISliders = mk24(<path d="M10 5H3M12 19H3M14 3v4M16 17v4M21 12h-9M21 19h-5M21 5h-7M8 10v4M8 12H3" />);
+/** Sidebar: Lucide panel-left. */
+export const ISidebar = mk24(
+  <>
+    <rect x="3" y="3" width="18" height="18" rx="2" />
+    <path d="M9 3v18" />
+  </>,
+);
+/** Fit: Lucide maximize. */
+export const IFit = mk24(<path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3" />);
+/** Zoom: Lucide zoom-in, zoom-out. */
+export const IZoomIn = mk24(<path d="M11 3a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM21 21l-4.3-4.3M11 8v6M8 11h6" />);
+export const IZoomOut = mk24(<path d="M11 3a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM21 21l-4.3-4.3M8 11h6" />);
+/** Align and distribute (own, in Lucide's align-* style). */
+export const IAlignLeft = mk24(<><path d="M4 3v18" /><rect x="8" y="6" width="12" height="4" rx="1" /><rect x="8" y="14" width="7" height="4" rx="1" /></>);
+export const IAlignHCenter = mk24(<><path d="M12 3v18" /><rect x="5" y="6" width="14" height="4" rx="1" /><rect x="8" y="14" width="8" height="4" rx="1" /></>);
+export const IAlignRight = mk24(<><path d="M20 3v18" /><rect x="4" y="6" width="12" height="4" rx="1" /><rect x="9" y="14" width="7" height="4" rx="1" /></>);
+export const IAlignTop = mk24(<><path d="M3 4h18" /><rect x="6" y="8" width="4" height="12" rx="1" /><rect x="14" y="8" width="4" height="7" rx="1" /></>);
+export const IAlignVCenter = mk24(<><path d="M3 12h18" /><rect x="6" y="5" width="4" height="14" rx="1" /><rect x="14" y="8" width="4" height="8" rx="1" /></>);
+export const IAlignBottom = mk24(<><path d="M3 20h18" /><rect x="6" y="4" width="4" height="12" rx="1" /><rect x="14" y="9" width="4" height="7" rx="1" /></>);
+export const IDistH = mk24(<><path d="M4 3v18M20 3v18" /><rect x="9" y="7" width="6" height="10" rx="1" /></>);
+export const IDistV = mk24(<><path d="M3 4h18M3 20h18" /><rect x="7" y="9" width="10" height="6" rx="1" /></>);
+
+/** A dedicated 8 x 8 caret for split-tool menus: 1.25 stroke, pointing down. */
+export function ICaretSmall({ size = 8, ...p }: P) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth={1.25} strokeLinecap="round" strokeLinejoin="round" aria-hidden {...p}>
+      <path d="M1.5 3 4 5.5 6.5 3" />
+    </svg>
+  );
+}
+/** A 12px disclosure chevron (layer rows, sections): 1.5 stroke, pointing right; rotate it to open. */
+export function IDisclosure({ size = 12, ...p }: P) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden {...p}>
+      <path d="M4.5 2.5 8 6 4.5 9.5" />
+    </svg>
+  );
+}
