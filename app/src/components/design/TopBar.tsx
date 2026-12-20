@@ -66,7 +66,7 @@ export function MenuItem({ children, onClick, checked, hint, disabled, data, ico
 }
 
 export function TopBar({
-  panelKey, actions, entry, ui, files, railShown, inspectorShown, onRail, onPresent, onCreateFile, onPickFile, exportName,
+  panelKey, actions, entry, ui, files, railShown, inspectorShown, onRail, onPresent, onCreateFile, onPickFile, exportName, onShortcuts,
 }: {
   panelKey: string;
   actions: Actions;
@@ -80,6 +80,7 @@ export function TopBar({
   onCreateFile: (name: string) => Promise<boolean>;
   onPickFile: (rel: string) => void;
   exportName: string | null;
+  onShortcuts?: () => void;
 }) {
   const [menu, setMenu] = useState<null | string>(null);
   const close = () => setMenu(null);
@@ -224,6 +225,8 @@ export function TopBar({
               <MenuItem hint="⇧R" checked={view.rulers} data={{ "data-design-toggle-rulers": "" }} onClick={() => { toggleRulers(); close(); }}>Rulers and guides</MenuItem>
               <MenuItem hint="⌘'" checked={!!entry && !gridOff} data={{ "data-design-toggle-pixel-grid": "" }} onClick={() => { if (entry) togglePixelGrid(entry.path); close(); }}>Pixel grid</MenuItem>
               <MenuItem hint="⌥M" checked={view.minimap} data={{ "data-design-toggle-minimap": "" }} onClick={() => { toggleMinimap(); close(); }}>Minimap</MenuItem>
+              <div className="mx-2 my-1 h-px bg-hairline" />
+              <MenuItem hint="?" icon={<span />} data={{ "data-design-shortcuts-open": "" }} onClick={() => { onShortcuts?.(); close(); }}>Keyboard shortcuts</MenuItem>
             </div>
           </Popover>
         </div>

@@ -41,7 +41,8 @@ export function themeColors(): Colors {
   if (cached?.key === key) return cached.colors;
   const colors: Colors = {
     dark,
-    canvas: dark ? "#161616" : "#EFEFF0",
+    // Dark: a step above the panels (#171717), so the canvas and the rails read as two surfaces.
+    canvas: dark ? "#1F1F1F" : "#EFEFF0",
     label: dark ? "#9a9a9a" : "#7a7a7a",
     accent,
     guide: "#FF3B7F",

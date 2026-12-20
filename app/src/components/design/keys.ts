@@ -11,6 +11,7 @@ import type { Doc } from "../../lib/design/types";
 import type { Tool } from "../../lib/design/store";
 import type { Actions } from "./actions";
 import type { CanvasInput } from "./Canvas";
+import { startRename } from "./menus";
 
 export interface KeyLike {
   key: string;
@@ -35,6 +36,8 @@ export interface KeyCtx {
   file?: string;
   /** Fold every layer row (⌥L). */
   collapseAll?: () => void;
+  /** Show or hide the keyboard shortcut sheet (?). */
+  shortcuts?: () => void;
 }
 
 /** Plain letters that pick a tool (APP_SPEC "Tools"). */
@@ -77,6 +80,8 @@ export function handleDesignKey(e: KeyLike, c: KeyCtx): boolean {
       return void actions.update(selection, { locked: unlock ? null : true }, unlock ? "Unlock layers" : "Lock layers"), took();
     }
     const lk = k.toLowerCase();
+    // ⌘R renames the selected layer (in the layers list), as in other design tools; never the page reload.
+    if (lk === "r" && !e.shiftKey && !e.altKey) return (selection.length === 1 && startRename(selection[0])), took();
     if (lk === "k" && e.shiftKey && !e.altKey) return void actions.addImage(), took();
     if (lk === "z") return (e.shiftKey ? void actions.redo() : void actions.undo()), took();
     if (lk === "c") return actions.copy(), took();
@@ -94,6 +99,7 @@ export function handleDesignKey(e: KeyLike, c: KeyCtx): boolean {
     return false;
   }
   if (e.altKey) return false;
+  if (k === "?" && c.shortcuts) return c.shortcuts(), took();
   if (e.shiftKey && (k === "1" || k === "!")) return actions.fit(), took();
   if (e.shiftKey && (e.code === "Digit2" || k === "@")) return actions.zoomSelection(), took();
   if (e.shiftKey && (e.code === "Digit0" || k === ")")) return actions.zoom100(), took();

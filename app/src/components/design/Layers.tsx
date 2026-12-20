@@ -10,7 +10,9 @@ import { setUi } from "../../lib/design/store";
 import type { DNode, Doc, Kind } from "../../lib/design/types";
 import { IChevron, IComponent, IEllipse, IEye, IEyeOff, IFrame, IGroup, IImage, IInstance, ILine, ILock, IOverlap, IPen, IRect, ISlice, IText, IUnlock, IPlus } from "../icons";
 import { cx } from "../primitives";
+import { onContext } from "../../lib/contextMenu";
 import type { Actions } from "./actions";
+import { designMenu, RENAME_EVENT } from "./menus";
 
 const ROW = 28;
 
@@ -70,6 +72,25 @@ export function Layers({ panelKey, actions, doc, page, selection, collapsed, onA
     if (y < el.scrollTop) el.scrollTop = Math.max(0, y - ROW);
     else if (y + ROW > el.scrollTop + el.clientHeight) el.scrollTop = y + ROW * 2 - el.clientHeight;
   }, [selection, index]);
+
+  // ⌘R (keys.ts) and the menus' Rename start the inline rename of the selected row.
+  useEffect(() => {
+    const on = (e: Event) => {
+      const id = (e as CustomEvent<string>).detail;
+      if (doc.nodes[id] && !doc.nodes[id].master) setRenaming(id);
+    };
+    window.addEventListener(RENAME_EVENT, on);
+    return () => window.removeEventListener(RENAME_EVENT, on);
+  }, [doc]);
+
+  const rowMenu = (row: Row) =>
+    onContext<HTMLDivElement>(() => {
+      const n = doc.nodes[row.id];
+      if (!n) return null;
+      const now = sel.has(row.id) ? selection : [row.id];
+      if (!sel.has(row.id)) actions.select(now);
+      return designMenu(actions, doc, now, { rename: n.master ? undefined : () => setRenaming(row.id) });
+    });
 
   const toggleCollapse = (id: string) => setUi(panelKey, (u) => ({ collapsed: u.collapsed.includes(id) ? u.collapsed.filter((c) => c !== id) : [...u.collapsed, id] }));
 
@@ -157,6 +178,7 @@ export function Layers({ panelKey, actions, doc, page, selection, collapsed, onA
                 dropWhere={drag?.drop?.over === r.id ? drag.drop.where : null}
                 dragging={!!drag?.ids.includes(r.id)}
                 onDown={onRowDown}
+                onMenu={rowMenu(r)}
                 onToggle={toggleCollapse}
                 onRenameStart={setRenaming}
                 onRename={(id, name) => {
@@ -175,8 +197,9 @@ export function Layers({ panelKey, actions, doc, page, selection, collapsed, onA
 }
 
 const LayerRow = memo(function LayerRow({
-  row, n, top, selected, collapsed, renaming, dropWhere, dragging, onDown, onToggle, onRenameStart, onRename, onVisible, onLock,
+  row, n, top, selected, collapsed, renaming, dropWhere, dragging, onDown, onMenu, onToggle, onRenameStart, onRename, onVisible, onLock,
 }: {
+  onMenu: (e: React.MouseEvent<HTMLDivElement>) => void;
   row: Row;
   n: DNode | undefined;
   top: number;
@@ -204,6 +227,7 @@ const LayerRow = memo(function LayerRow({
       data-selected={selected ? "" : undefined}
       data-design-layer-type={n.type}
       onPointerDown={(e) => onDown(e, row)}
+      onContextMenu={onMenu}
       onPointerEnter={() => setRowHover(row.id)}
       onPointerLeave={() => setRowHover(null)}
       onDoubleClick={() => own && onRenameStart(row.id)}

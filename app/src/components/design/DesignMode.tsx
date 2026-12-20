@@ -7,6 +7,7 @@ import { AnimatePresence } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { api } from "../../lib/backend";
+import { claimMenuUndo } from "../../lib/menuUndo";
 import { useChats } from "../../lib/chat";
 import { absOf, childrenOf } from "../../lib/design/doc";
 import { topFrames } from "../../lib/design/protoRules";
@@ -35,6 +36,8 @@ import { Inspector } from "./Inspector";
 import { handleDesignKey, handleDesignKeyUp } from "./keys";
 import { Layers } from "./Layers";
 import { Pages } from "./Pages";
+import { SHORTCUTS_EVENT } from "./menus";
+import { ShortcutSheet } from "./ShortcutSheet";
 import { TopBar } from "./TopBar";
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -81,6 +84,7 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
   const [dropping, setDropping] = useState(false);
   const [presenting, setPresenting] = useState(false);
   const [sizing, setSizing] = useState(false);
+  const [shortcuts, setShortcuts] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const input = useRef<CanvasInput>({ space: false, edit: null });
   const actions = useMemo(() => makeActions(panelKey, cwd), [panelKey, cwd]);
@@ -121,6 +125,25 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
   // The keyboard works as soon as the mode opens.
   useEffect(() => {
     if (active && (!document.activeElement || document.activeElement === document.body)) root.current?.focus({ preventScroll: true });
+  }, [active]);
+
+  // ⌘Z / ⇧⌘Z are the Edit menu's (lib/menuUndo.ts): while the mode shows, they are this file's undo and redo, except
+  // in a text field (its own undo) or under a dialog.
+  const hasDoc = !!entry;
+  useEffect(() => {
+    if (!active || !hasDoc) return;
+    return claimMenuUndo((redo) => {
+      const el = document.activeElement as HTMLElement | null;
+      if (!document.hasFocus() || el?.closest?.("input, textarea, [contenteditable='true'], [role='dialog']")) return false;
+      void (redo ? actions.redo() : actions.undo());
+      return true;
+    });
+  }, [active, hasDoc, actions]);
+
+  useEffect(() => {
+    const on = () => active && setShortcuts(true);
+    window.addEventListener(SHORTCUTS_EVENT, on);
+    return () => window.removeEventListener(SHORTCUTS_EVENT, on);
   }, [active]);
 
   useEffect(() => wirePresence(), []);
@@ -197,8 +220,24 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
       e.stopPropagation();
       return present();
     }
-    handleDesignKey(e, { actions, doc, page, selection, tool: ui.tool, input, file: entry?.path, collapseAll: () => setUi(panelKey, { collapsed: Object.keys(doc.nodes).filter((id) => doc.nodes[id]?.children?.length) }) });
+    handleDesignKey(e, { actions, doc, page, selection, tool: ui.tool, input, file: entry?.path, shortcuts: () => setShortcuts((v) => !v), collapseAll: () => setUi(panelKey, { collapsed: Object.keys(doc.nodes).filter((id) => doc.nodes[id]?.children?.length) }) });
   };
+
+  // Focus that fell to the page (a closed menu, a removed field) still drives the canvas: keys typed at <body> go to
+  // the same handler, so V, R, T and ⌫ never silently stop working.
+  const keyRef = useRef(onKeyDown);
+  keyRef.current = onKeyDown;
+  useEffect(() => {
+    if (!active) return;
+    const on = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || (document.activeElement && document.activeElement !== document.body)) return;
+      if (document.querySelector("[role='dialog'][aria-modal='true']")) return;
+      root.current?.focus({ preventScroll: true });
+      keyRef.current(e as unknown as React.KeyboardEvent);
+    };
+    window.addEventListener("keydown", on);
+    return () => window.removeEventListener("keydown", on);
+  }, [active]);
 
   const createFile = async (name: string) => {
     const ok = await actions.createFile(name);
@@ -271,6 +310,7 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
         onCreateFile={createFile}
         onPickFile={(rel) => setUi(panelKey, { rel, page: null, selection: [] })}
         exportName={exportName}
+        onShortcuts={() => setShortcuts(true)}
       />
       <div className="flex min-h-0 flex-1">
         {/* The rail keeps its inner width while the outer one animates, so nothing reflows mid-slide. */}
@@ -387,6 +427,7 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
               <CommentsLayer cwd={cwd} entry={entry} ui={ui} panelKey={panelKey} camKey={camStoreKey(panelKey, entry.rel, page)} page={page} />
             </div>
           )}
+          <ShortcutSheet open={shortcuts} onClose={() => { setShortcuts(false); root.current?.focus({ preventScroll: true }); }} />
           <FloatingChat chatId={chat} rel={entry?.rel ?? null} doc={doc} page={page} selection={selection} pins={ui.pins} onOpenCode={() => useStore.getState().setAppMode("code")} avoid={chatAvoid} />
         </div>
 

@@ -14,6 +14,34 @@ export const fieldBox =
 
 export const MIXED = "Mixed";
 
+/**
+ * A click into a field selects all of it, as design tools do (the mouse-up of the focusing click would otherwise put
+ * the caret where it landed and undo the select-all of onFocus, so typing "28" made "1628"). A second click, with the
+ * field already focused, places the caret as usual.
+ */
+/** Gives the keyboard back to the canvas (the mode's root takes the shortcuts) after a field is done: Enter, Escape, a
+ * menu pick. The field blurs first, so it commits as on any blur. */
+export function backToCanvas(el: HTMLElement | null) {
+  const root = (el?.closest("[data-design-panel]") ?? document.querySelector("[data-design-panel]")) as HTMLElement | null;
+  el?.blur();
+  root?.focus({ preventScroll: true });
+}
+
+export const selectOnClick = {
+  onMouseDown: (e: React.MouseEvent<HTMLInputElement>) => {
+    (e.currentTarget as HTMLInputElement & { _fresh?: boolean })._fresh = document.activeElement !== e.currentTarget;
+  },
+  onMouseUp: (e: React.MouseEvent<HTMLInputElement>) => {
+    const el = e.currentTarget as HTMLInputElement & { _fresh?: boolean };
+    if (!el._fresh) return;
+    el._fresh = false;
+    if (el.selectionStart === el.selectionEnd) {
+      e.preventDefault();
+      el.select();
+    }
+  },
+};
+
 // ---------- number field ----------
 
 /**
@@ -110,6 +138,7 @@ export function NumField({
         placeholder={placeholder ?? (value === undefined ? MIXED : "")}
         inputMode="decimal"
         spellCheck={false}
+        {...selectOnClick}
         onFocus={(e) => {
           cancel.current = false;
           setText(value === undefined ? "" : fmtNum(value));
@@ -120,10 +149,10 @@ export function NumField({
         onKeyDown={(e) => {
           e.stopPropagation();
           if (e.key === "Enter") {
-            e.currentTarget.blur();
+            backToCanvas(e.currentTarget);
           } else if (e.key === "Escape") {
             cancel.current = true;
-            e.currentTarget.blur();
+            backToCanvas(e.currentTarget);
           } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
             e.preventDefault();
             const base = evalNumber(e.currentTarget.value, value ?? 0) ?? value ?? 0;
@@ -157,6 +186,7 @@ export function TextField({ value, onCommit, placeholder, className, mono, error
       disabled={disabled}
       title={title}
       data-design-field={data}
+      {...selectOnClick}
       onFocus={(e) => {
         cancel.current = false;
         setText(value ?? "");
@@ -174,10 +204,10 @@ export function TextField({ value, onCommit, placeholder, className, mono, error
       }}
       onKeyDown={(e) => {
         e.stopPropagation();
-        if (e.key === "Enter") e.currentTarget.blur();
+        if (e.key === "Enter") backToCanvas(e.currentTarget);
         else if (e.key === "Escape") {
           cancel.current = true;
-          e.currentTarget.blur();
+          backToCanvas(e.currentTarget);
         }
       }}
       className={cx(fieldBox, "w-full disabled:opacity-40", mono && "font-mono text-[11.5px]", error && "ring-[var(--error)] focus:ring-[var(--error)]", className)}
@@ -193,7 +223,10 @@ export function Select<T extends string>({ value, options, onChange, className, 
         value={value ?? ""}
         disabled={disabled}
         data-design-field={data}
-        onChange={(e) => onChange(e.target.value as T)}
+        onChange={(e) => {
+          onChange(e.target.value as T);
+          backToCanvas(e.target);
+        }}
         onKeyDown={(e) => e.stopPropagation()}
         className={cx(fieldBox, "w-full cursor-default appearance-none pr-6 disabled:opacity-40")}
       >
@@ -457,6 +490,8 @@ export function MiniButton({ title, onClick, children, active, disabled, data, c
       aria-pressed={active}
       disabled={disabled}
       data-design-mini={data}
+      // Tab walks the fields (W → H, X → Y) as in design tools; the small icon buttons are for the pointer.
+      tabIndex={-1}
       onClick={onClick}
       className={cx("inline-flex size-[28px] shrink-0 items-center justify-center rounded-[7px] text-dim outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-1 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_75%,transparent)] active:bg-press disabled:opacity-35 disabled:hover:bg-transparent", active && "bg-press text-fg", className)}
     >

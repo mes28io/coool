@@ -95,15 +95,17 @@ function NodeInspector({ panelKey, actions, doc, ids }: { panelKey: string; acti
       <Header c={c} title={title} tip={single ? single.name || undefined : names.join(", ")} />
       <PositionSection c={c} />
       <LayoutSection c={c} />
-      <ConstraintsSection c={c} />
-      <AppearanceSection c={c} roundable={roundable} />
+      {/* Text first among the looks for text layers: it is what a text is selected for. */}
       {allText && <TextSection c={c} />}
+      {!allText && <ConstraintsSection c={c} />}
+      <AppearanceSection c={c} roundable={roundable} />
       {allImage && (
         <Section title="Image" data="picture">
           <Select value={val(c, (n) => n.fit ?? "cover")} options={[{ value: "cover", label: "Fill the box (crop)" }, { value: "contain", label: "Fit inside" }, { value: "stretch", label: "Stretch" }]} onChange={(v) => c.set({ fit: v }, "picture fit")} data="fit" title={single?.src} />
         </Section>
       )}
       {!allGroup && !allLine && <FillsSection c={c} />}
+      {allText && <ConstraintsSection c={c} />}
       {!allText && !allGroup && <StrokesSection c={c} line={allLine} />}
       {!allGroup && <EffectsSection c={c} />}
       {hasGrids && <GridsSection c={c} />}
