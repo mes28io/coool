@@ -215,7 +215,15 @@ export function makeActions(panelKey: string, cwd: string) {
     const c = ctx();
     if (!c) return;
     const ids = c.selection.filter((i) => c.doc.nodes[i] && (c.doc.nodes[i].type === "frame" || c.doc.nodes[i].type === "group"));
-    if (!ids.length) return toast("Select a frame or a group to make it a component", "info");
+    if (!ids.length) {
+      // A shape or text on its own: wrap it (or them) in a component of its own name, as in Figma.
+      const loose = removable(c, c.selection);
+      if (!loose.length) return toast("Select layers to make a component", "info");
+      if (new Set(loose.map((i) => c.doc.nodes[i].parent)).size > 1) return toast("Make a component from layers that share a parent", "info");
+      const id = newId(c.doc, "group");
+      const name = loose.length === 1 ? c.doc.nodes[loose[0]].name : "Component";
+      return void send([{ op: "group", ids: loose, id, name }, { op: "component", ids: [id] }], stepLabel("Make component:", namesOf(c.doc, loose)), [id]);
+    }
     void send([{ op: "component", ids }], stepLabel("Make component:", namesOf(c.doc, ids)));
   };
 

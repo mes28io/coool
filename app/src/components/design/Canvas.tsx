@@ -1375,10 +1375,10 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input }: { pan
         const op = createOp(tool, id, parent, origin, { x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.w), h: Math.round(box.h) }, extra);
         if (tool === "text") pending.current = id;
         clear();
+        // Back to Move at once (not after the round trip), so the toolbar never lags the drawing.
+        p.actions.setTool("move");
         void p.actions.send([op], addLabel(tool), [id]).then((ok) => {
-          if (ok) {
-            p.actions.setTool("move");
-          } else pending.current = null;
+          if (!ok) pending.current = null;
           tryEdit();
         });
         return;

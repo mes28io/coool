@@ -54,4 +54,8 @@ test("the floating chat's default spot keeps clear of the selection when it can"
   assert.ok(moved.x < centre.x && moved.y === centre.y);
   // Covering the whole canvas: nothing is clear, so bottom centre.
   assert.deepEqual(defaultFloat(card, canvas, undefined, { x: 0, y: 0, w: 900, h: 600 }), centre);
+  // A tall phone frame in the middle that every spot touches: the spot that covers least of it (a bottom corner).
+  const tall = defaultFloat(card, canvas, undefined, { x: 300, y: 20, w: 300, h: 560 });
+  assert.equal(tall.y, centre.y);
+  assert.ok(tall.x !== centre.x);
 });

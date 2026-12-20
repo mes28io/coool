@@ -127,9 +127,9 @@ export function TopBar({
                   aria-label={`${slot.tools[0].title} tools`}
                   disabled={!entry}
                   onClick={() => toggle(menuId)}
-                  className={cx("-ml-[3px] inline-flex h-7 w-[13px] shrink-0 items-center justify-center rounded-r-[8px] text-faint outline-none transition-colors duration-150 hover:text-fg disabled:opacity-40", !on && "hover:bg-hover")}
+                  className={cx("-ml-[3px] inline-flex h-7 w-[15px] shrink-0 items-center justify-center rounded-r-[8px] text-faint outline-none transition-colors duration-150 hover:text-fg disabled:opacity-40", !on && "hover:bg-hover")}
                 >
-                  <ICaret size={9} />
+                  <ICaret size={10} />
                 </button>
               )}
             </span>

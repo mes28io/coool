@@ -109,6 +109,7 @@ test("copy and paste build create ops with nested children and no stray ids", ()
   assert.ok(clip.nodes.dot && clip.nodes.grp2);
   const { parent, over } = pasteParent(doc, clip, [], "page-1");
   assert.deepEqual({ parent, over }, { parent: "home", over: true });
+  assert.deepEqual(pasteParent(doc, clip, ["card"], "page-1"), { parent: "home", over: true }, "duplicating a selected frame puts the copy beside it, not inside");
   const { ops, ids } = pasteOps(doc, clip, parent, over, 16, () => 0.5);
   assert.equal(ops.length, 1);
   const op = ops[0] as Record<string, any>;

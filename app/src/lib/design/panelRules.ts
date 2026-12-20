@@ -361,7 +361,8 @@ export function specOf(nodes: Record<string, DNode>, id: string, parent: string,
 export function pasteParent(doc: Doc, clip: Clip, selection: string[], page: string): { parent: string; over: boolean } {
   if (selection.length === 1) {
     const n = doc.nodes[selection[0]];
-    if (n && !n.master && n.type !== "instance" && isFramelike(n)) return { parent: selection[0], over: clip.roots.some((r) => clip.parents[r] === selection[0]) };
+    // Into a selected frame, unless that frame is what was copied (⌘D, or ⌘C ⌘V on it): then beside it, as in Figma.
+    if (n && !n.master && n.type !== "instance" && isFramelike(n) && !clip.roots.includes(selection[0])) return { parent: selection[0], over: clip.roots.some((r) => clip.parents[r] === selection[0]) };
   }
   const from = clip.parents[clip.roots[0]];
   if (from && (doc.nodes[from] ? !doc.nodes[from].master && doc.nodes[from].type !== "instance" : isPageId(doc, from))) return { parent: from, over: true };

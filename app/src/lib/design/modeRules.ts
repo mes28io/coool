@@ -34,7 +34,7 @@ export function clampFloat(p: Pos, card: Size, canvas: Size, margin = FLOAT_MARG
 
 /**
  * Where the card sits until the person drags it: bottom centre, unless that covers `avoid` (the selection on screen);
- * then the first of bottom left, bottom right, top centre that doesn't, else bottom centre after all.
+ * then the first of bottom left, bottom right, top centre that doesn't, else the one that covers least of it.
  */
 export function defaultFloat(card: Size, canvas: Size, margin = FLOAT_MARGIN, avoid?: { x: number; y: number; w: number; h: number } | null): Pos {
   const bottom = canvas.h - card.h - margin * 1.5;
@@ -42,7 +42,10 @@ export function defaultFloat(card: Size, canvas: Size, margin = FLOAT_MARGIN, av
   if (!avoid || !(avoid.w > 0) || !(avoid.h > 0)) return centre;
   const hits = (p: Pos) => p.x < avoid.x + avoid.w + 8 && p.x + card.w > avoid.x - 8 && p.y < avoid.y + avoid.h + 8 && p.y + card.h > avoid.y - 8;
   const spots = [centre, { x: margin, y: bottom }, { x: canvas.w - card.w - margin, y: bottom }, { x: (canvas.w - card.w) / 2, y: margin * 1.5 }].map((p) => clampFloat(p, card, canvas, margin));
-  return spots.find((p) => !hits(p)) ?? centre;
+  const free = spots.find((p) => !hits(p));
+  if (free) return free;
+  const cover = (p: Pos) => Math.max(0, Math.min(p.x + card.w, avoid.x + avoid.w) - Math.max(p.x, avoid.x)) * Math.max(0, Math.min(p.y + card.h, avoid.y + avoid.h) - Math.max(p.y, avoid.y));
+  return spots.reduce((best, p) => (cover(p) < cover(best) - 1 ? p : best), centre);
 }
 
 /** The left rail's width, within 200..360. */

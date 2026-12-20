@@ -627,9 +627,12 @@ export function PresentView({ entry, cwd, page, selection, onClose }: { entry: D
             onPointerEnter={() => (hold.current = true)}
             onPointerLeave={() => ((hold.current = false), wake())}
           >
-            <button type="button" className={barBtn} disabled={hist.current.length < 2 || moving} onClick={() => void go({ trigger: "click", to: "back", transition: "dissolve", duration: 160, easing: "ease-out" })} title="Back (Backspace)" aria-label="Back to the previous frame" data-present-back>
-              <IBack size={14} />
-            </button>
+            {/* Back (the prototype's history) shows once there is somewhere to go back to, so it never sits greyed beside Previous. */}
+            {hist.current.length >= 2 && (
+              <button type="button" className={barBtn} disabled={moving} onClick={() => void go({ trigger: "click", to: "back", transition: "dissolve", duration: 160, easing: "ease-out" })} title="Back (Backspace)" aria-label="Back to the previous frame" data-present-back>
+                <IBack size={14} />
+              </button>
+            )}
             <button type="button" className={barBtn} disabled={index <= 0 || moving} onClick={() => stepBy(-1)} title="Previous frame (Left)" aria-label="Previous frame">
               <IChevron size={14} className="rotate-180" />
             </button>

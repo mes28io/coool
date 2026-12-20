@@ -240,7 +240,7 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.9, transition: { duration: 0.12 } }}
             transition={{ duration: 0.16, ease }}
-            className={cx("pointer-events-auto absolute flex size-10 cursor-grab items-center justify-center rounded-full border border-line bg-raised text-fg shadow-pop transition-[background-color,border-color] duration-150 hover:bg-[color-mix(in_oklab,var(--raised)_92%,var(--text))] active:cursor-grabbing", ring)}
+            className={cx("pointer-events-auto absolute flex size-10 cursor-grab items-center justify-center rounded-full border border-line bg-raised text-fg shadow-float transition-[background-color,border-color] duration-150 hover:bg-[color-mix(in_oklab,var(--raised)_92%,var(--text))] active:cursor-grabbing", ring)}
             data-design-chat="pill"
             data-design-chat-state={status}
             aria-label={`Ask ${name}`}
@@ -268,7 +268,7 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.97, transition: { duration: 0.12 } }}
             transition={{ duration: 0.16, ease }}
-            className="group pointer-events-auto absolute flex flex-col gap-2 rounded-[16px] border border-line bg-raised p-2.5 shadow-pop"
+            className="group pointer-events-auto absolute flex flex-col gap-2 rounded-[16px] border border-line bg-raised p-2.5 shadow-float"
             data-design-chat="card"
             data-chat-drop={chatId}
             {...htmlDrop(chatId)}

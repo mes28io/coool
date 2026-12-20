@@ -173,6 +173,7 @@ export function Layers({ panelKey, actions, doc, page, selection, collapsed, onA
                 n={doc.nodes[r.id]}
                 top={(first + k) * ROW}
                 selected={sel.has(r.id)}
+                joined={sel.has(r.id) ? ((sel.has(rows[first + k - 1]?.id) ? 1 : 0) | (sel.has(rows[first + k + 1]?.id) ? 2 : 0)) : 0}
                 collapsed={collapsed.includes(r.id)}
                 renaming={renaming === r.id}
                 dropWhere={drag?.drop?.over === r.id ? drag.drop.where : null}
@@ -197,13 +198,15 @@ export function Layers({ panelKey, actions, doc, page, selection, collapsed, onA
 }
 
 const LayerRow = memo(function LayerRow({
-  row, n, top, selected, collapsed, renaming, dropWhere, dragging, onDown, onMenu, onToggle, onRenameStart, onRename, onVisible, onLock,
+  row, n, top, selected, joined, collapsed, renaming, dropWhere, dragging, onDown, onMenu, onToggle, onRenameStart, onRename, onVisible, onLock,
 }: {
   onMenu: (e: React.MouseEvent<HTMLDivElement>) => void;
   row: Row;
   n: DNode | undefined;
   top: number;
   selected: boolean;
+  /** Selected neighbours (1 above, 2 below): a run of selected rows reads as one block, as in Figma. */
+  joined: number;
   collapsed: boolean;
   renaming: boolean;
   dropWhere: "above" | "inside" | "below" | null;
@@ -236,6 +239,8 @@ const LayerRow = memo(function LayerRow({
         "group absolute inset-x-2 flex items-center gap-1.5 rounded-[8px] pr-1 text-small transition-colors duration-150",
         // coool's sidebar rows: a soft grey pill for the selection, a lighter one on hover; top-level rows a touch stronger.
         selected ? "bg-press text-fg" : cx("hover:bg-hover hover:text-fg", row.depth === 0 ? "text-fg" : "text-dim"),
+        (joined & 1) !== 0 && "rounded-t-none",
+        (joined & 2) !== 0 && "rounded-b-none",
         (hidden || row.dim) && "opacity-55",
         dragging && "opacity-40",
         dropWhere === "inside" && "ring-1 ring-inset ring-[var(--status-running)]",
