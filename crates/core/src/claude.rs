@@ -331,9 +331,18 @@ impl ClaudeSource {
     /// Helpers a session (or one of its subagents) started from the shell, oldest first (see [`crate::lanes`]).
     pub(crate) fn lanes(&self, id: &str) -> Vec<crate::lanes::Lane> {
         let Some(e) = self.entries.get(id) else { return Vec::new() };
-        let mut out = e.slot.view().lanes.clone();
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+        // A foreground call whose transcript went silent without its result is over: it ends there.
+        let strand = |v: &View| {
+            let mut ls = v.lanes.clone();
+            for l in ls.iter_mut().filter(|l| crate::lanes::stranded(l, v.last_event, now)) {
+                l.end = Some((v.last_event.unwrap_or(l.at).max(l.at), AgentState::Stopped));
+            }
+            ls
+        };
+        let mut out = strand(&e.slot.view());
         for a in &e.agents {
-            out.extend(a.slot.view().lanes.clone());
+            out.extend(strand(&a.slot.view()));
         }
         out.sort_by_key(|l| (l.at, l.index));
         out
@@ -747,7 +756,8 @@ fn parse_line(
                                 if st.lanes.iter().any(|l| l.tool == id) {
                                     let r = &v["toolUseResult"];
                                     let at = v["timestamp"].as_str().and_then(parse_rfc3339_ms).unwrap_or(0);
-                                    let task = r["backgroundTaskId"].as_str();
+                                    // A subagent's (sidechain) result has no `toolUseResult`: the id is only in the result's text.
+                                    let task = r["backgroundTaskId"].as_str().or_else(|| result_text_ref(&item["content"]).and_then(crate::lanes::task_in_result));
                                     crate::lanes::call_result(&mut st.lanes, id, at, item["is_error"].as_bool() != Some(true), r["interrupted"].as_bool() == Some(true), task);
                                 }
                                 if item["is_error"].as_bool() != Some(true) {
@@ -967,6 +977,10 @@ fn user_text(s: &str, ts: String, st: &mut ParseState, current: &mut Option<Stri
 }
 
 /// tool_result content is either a string or a list of content blocks.
+fn result_text_ref(c: &Value) -> Option<&str> {
+    c.as_str().or_else(|| c.as_array()?.iter().find_map(|b| b["text"].as_str()))
+}
+
 fn result_text(c: &Value) -> Option<String> {
     if let Some(s) = c.as_str() {
         return Some(s.to_string());
@@ -1387,6 +1401,24 @@ mod tests {
         assert_eq!(b[0].at, 1_794_733_052_000);
         assert!(b[1].done && !b[1].background && b[1].output.is_none());
         assert!(!b[2].done, "still running");
+    }
+
+    /// A subagent's sidechain, as recorded for a real run: a `timeout 900 codex exec …` Bash call started in the
+    /// background, a result with no `toolUseResult` (the task id only in its text), and the task's end as a
+    /// `queued_command` notification. The lane must take that id and be ended by the notification.
+    #[test]
+    fn sidechain_helper_lane_ends_with_its_task_notification() {
+        let mut o = Out::default();
+        let use_ = r#"{"isSidechain":true,"agentId":"aedcfc86520f2833d","type":"assistant","timestamp":"2026-12-20T00:08:25.628Z","cwd":"/w/agent","message":{"id":"m1","model":"claude-opus-5-5","content":[{"type":"tool_use","id":"toolu_01N","name":"Bash","input":{"command":"cd /tmp/cdn-review1 && timeout 900 codex exec -m gpt-6.2-astra -s read-only -C /tmp/cdn-review1 -o /tmp/cdn-review1-out.md \"These are screenshots of the Design mode\" < /dev/null > /tmp/cdn-review1-log.txt 2>&1; tail -3 /tmp/cdn-review1-log.txt","description":"Ask GPT for a critique","run_in_background":true}}]}}"#;
+        let res = r#"{"isSidechain":true,"agentId":"aedcfc86520f2833d","type":"user","timestamp":"2026-12-20T00:08:25.788Z","message":{"role":"user","content":[{"tool_use_id":"toolu_01N","type":"tool_result","content":"Command running in background with ID: bgtmx8hf7. Output is being written to: /private/tmp/claude-501/-w/s/tasks/bgtmx8hf7.output. You will be notified when it completes.","is_error":false}]}}"#;
+        let note = r#"{"isSidechain":true,"agentId":"aedcfc86520f2833d","attachment":{"type":"queued_command","prompt":"<task-notification>\n<task-id>bgtmx8hf7</task-id>\n<tool-use-id>toolu_01N</tool-use-id>\n<status>failed</status>\n<summary>Background command failed with exit code 1</summary>\n</task-notification>","commandMode":"task-notification"},"type":"attachment","timestamp":"2026-12-20T00:08:41.000Z"}"#;
+        feed(&mut o, use_);
+        feed(&mut o, res);
+        assert_eq!(o.st.lanes.len(), 1);
+        assert_eq!((o.st.lanes[0].background, o.st.lanes[0].task.as_deref()), (true, Some("bgtmx8hf7")));
+        feed(&mut o, note);
+        let end = o.st.agents.get("bgtmx8hf7").and_then(|m| m.end);
+        assert_eq!(end.map(|e| e.1), Some(AgentState::Failed), "the notification ends the task the lane waits on");
     }
 
     #[test]

@@ -17,6 +17,7 @@
 //! - **State.** [`state`]: the helper session's own end (`task_complete`, `turn_aborted`, an error) decides; else
 //!   how the call ended; else running while its session is in a turn, or while its call / shell runs. A
 //!   background shell's lane whose parent process has been replaced since ([`outlived`]) is not running.
+//!   A foreground call with no end whose transcript has been silent longer than a call can run ([`stranded`]) is not running.
 //!
 //! Nothing is run to find them: only transcripts and session files are read.
 
@@ -967,6 +968,23 @@ pub fn outlived(l: &Lane, parent_started: Option<u64>) -> bool {
     l.background && !l.detached && l.end.is_none() && parent_started.is_some_and(|s| s > l.at + EARLY_MS)
 }
 
+/// The longest a foreground call can run (Claude's Bash tool stops at 10 minutes; some slack on top).
+pub const MAX_CALL_MS: u64 = 15 * 60_000;
+
+/// A foreground call with no end on record, whose transcript has been silent for longer than a call can run, is
+/// over: its result was never written (cut off, a restart). Nothing will ever close the lane. `last`: the newest
+/// event of the transcript that holds the call (a subagent's own file for a sidechain's call).
+pub fn stranded(l: &Lane, last: Option<u64>, now: u64) -> bool {
+    !l.background && !l.detached && l.end.is_none() && last.is_some_and(|t| now.saturating_sub(t) > MAX_CALL_MS)
+}
+
+/// The background task id in a Bash result such as "Command running in background with ID: bgtmx8hf7. Output is …".
+/// A subagent's (sidechain) result records no `toolUseResult.backgroundTaskId`, only this text.
+pub fn task_in_result(text: &str) -> Option<&str> {
+    let id = text.split("Command running in background with ID:").nth(1)?.split_whitespace().next()?.trim_end_matches(['.', ',', ';']);
+    (!id.is_empty()).then_some(id)
+}
+
 /// How a lane stands, from its session (if one was found), its call and its parent.
 pub fn state(l: &Lane, child: Option<&Child>, parent_live: bool, now: u64) -> AgentState {
     if let Some(c) = child {
@@ -1228,6 +1246,15 @@ mod tests {
         assert!(!outlived(&bg, Some(T0 + 3_600_000)), "a detached one is not the shell's own");
         assert!(!outlived(&fg, Some(T0 + 3_600_000)));
         assert_eq!(state(&own, None, false, now), Quiet);
+        // A foreground call with no end, its transcript silent for longer than a call can run: over.
+        let late = T0 + 12 * 3_600_000;
+        assert!(stranded(&fg, Some(T0 + 1_000), late) && !stranded(&fg, Some(late - 1_000), late) && !stranded(&fg, None, late));
+        assert!(!stranded(&bg, Some(T0), late) && !stranded(&own, Some(T0), late), "background and detached lanes are judged by their own signs");
+        assert!(!stranded(&Lane { end: Some((T0 + 9, Done)), ..fg.clone() }, Some(T0), late));
+        // A task id from the result's own text.
+        let r = "Command running in background with ID: bgtmx8hf7. Output is being written to: /private/tmp/x/tasks/bgtmx8hf7.output.";
+        assert_eq!(task_in_result(r), Some("bgtmx8hf7"));
+        assert_eq!(task_in_result("a\nb"), None);
         // The shell's end decides for a lane it ran itself.
         let mut v = vec![Lane { background: true, ..fg.clone() }];
         call_result(&mut v, "t", T0 + 10, true, false, Some("b9"));
