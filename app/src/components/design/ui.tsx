@@ -10,9 +10,41 @@ import { ICaret, ICheck, IPlus } from "../icons";
 import { cx } from "../primitives";
 
 export const fieldBox =
-  "h-[32px] min-w-0 rounded-[8px] bg-[color-mix(in_oklab,var(--text)_5%,transparent)] px-2.5 !text-[12px] text-fg outline-none ring-1 ring-inset ring-transparent transition-shadow placeholder:text-faint hover:bg-[color-mix(in_oklab,var(--text)_8%,transparent)] focus:ring-[color-mix(in_oklab,var(--status-running)_75%,transparent)]";
+  "h-[28px] min-w-0 rounded-[8px] bg-[color-mix(in_oklab,var(--text)_5%,transparent)] px-2.5 !text-[12px] text-fg outline-none ring-1 ring-inset ring-transparent transition-shadow placeholder:text-faint hover:bg-[color-mix(in_oklab,var(--text)_8%,transparent)] focus:ring-[color-mix(in_oklab,var(--status-running)_75%,transparent)]";
 
 export const MIXED = "Mixed";
+
+/**
+ * A click into a field selects all of it, as design tools do (the mouse-up of the focusing click would otherwise put
+ * the caret where it landed and undo the select-all of onFocus, so typing "28" made "1628"). A second click, with the
+ * field already focused, places the caret as usual.
+ */
+/** Gives the keyboard back to the canvas (the mode's root takes the shortcuts) after a field is done: Enter, Escape, a
+ * menu pick. The field blurs first, so it commits as on any blur. */
+export function backToCanvas(el: HTMLElement | null) {
+  const root = (el?.closest("[data-design-panel]") ?? document.querySelector("[data-design-panel]")) as HTMLElement | null;
+  el?.blur();
+  root?.focus({ preventScroll: true });
+}
+
+export const selectOnClick = {
+  onMouseDown: (e: React.MouseEvent<HTMLInputElement>) => {
+    (e.currentTarget as HTMLInputElement & { _fresh?: boolean })._fresh = document.activeElement !== e.currentTarget;
+  },
+  onMouseUp: (e: React.MouseEvent<HTMLInputElement>) => {
+    const el = e.currentTarget as HTMLInputElement & { _fresh?: boolean };
+    if (!el._fresh) return;
+    el._fresh = false;
+    const all = () => {
+      if (document.activeElement === el && el.selectionStart === el.selectionEnd) el.select();
+    };
+    e.preventDefault();
+    all();
+    // WebKit can still drop the caret where a quick click landed after mouseup: select again once it has.
+    setTimeout(all, 0);
+    requestAnimationFrame(all);
+  },
+};
 
 // ---------- number field ----------
 
@@ -97,7 +129,7 @@ export function NumField({
         <span
           onPointerDown={down}
           className={cx(
-            "absolute left-0 z-10 flex h-[32px] min-w-[28px] select-none items-center justify-center pl-1.5 pr-0.5 text-[11px] font-medium text-faint transition-colors",
+            "absolute left-0 z-10 flex h-[28px] min-w-[28px] select-none items-center justify-center pl-1.5 pr-0.5 text-[11px] font-medium text-faint transition-colors",
             disabled ? "" : "cursor-ew-resize hover:text-fg",
           )}
         >
@@ -110,6 +142,7 @@ export function NumField({
         placeholder={placeholder ?? (value === undefined ? MIXED : "")}
         inputMode="decimal"
         spellCheck={false}
+        {...selectOnClick}
         onFocus={(e) => {
           cancel.current = false;
           setText(value === undefined ? "" : fmtNum(value));
@@ -120,10 +153,10 @@ export function NumField({
         onKeyDown={(e) => {
           e.stopPropagation();
           if (e.key === "Enter") {
-            e.currentTarget.blur();
+            backToCanvas(e.currentTarget);
           } else if (e.key === "Escape") {
             cancel.current = true;
-            e.currentTarget.blur();
+            backToCanvas(e.currentTarget);
           } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
             e.preventDefault();
             const base = evalNumber(e.currentTarget.value, value ?? 0) ?? value ?? 0;
@@ -157,6 +190,7 @@ export function TextField({ value, onCommit, placeholder, className, mono, error
       disabled={disabled}
       title={title}
       data-design-field={data}
+      {...selectOnClick}
       onFocus={(e) => {
         cancel.current = false;
         setText(value ?? "");
@@ -174,10 +208,10 @@ export function TextField({ value, onCommit, placeholder, className, mono, error
       }}
       onKeyDown={(e) => {
         e.stopPropagation();
-        if (e.key === "Enter") e.currentTarget.blur();
+        if (e.key === "Enter") backToCanvas(e.currentTarget);
         else if (e.key === "Escape") {
           cancel.current = true;
-          e.currentTarget.blur();
+          backToCanvas(e.currentTarget);
         }
       }}
       className={cx(fieldBox, "w-full disabled:opacity-40", mono && "font-mono text-[11.5px]", error && "ring-[var(--error)] focus:ring-[var(--error)]", className)}
@@ -193,7 +227,10 @@ export function Select<T extends string>({ value, options, onChange, className, 
         value={value ?? ""}
         disabled={disabled}
         data-design-field={data}
-        onChange={(e) => onChange(e.target.value as T)}
+        onChange={(e) => {
+          onChange(e.target.value as T);
+          backToCanvas(e.target);
+        }}
         onKeyDown={(e) => e.stopPropagation()}
         className={cx(fieldBox, "w-full cursor-default appearance-none pr-6 disabled:opacity-40")}
       >
@@ -381,13 +418,13 @@ export function Section({ title, action, children, data, hint }: { title: ReactN
   const hasBody = Children.toArray(children).length > 0;
   return (
     <section className="shrink-0 border-t border-hairline first:border-t-0" data-design-section={key} data-open={hasBody ? "true" : "false"}>
-      <div className={cx("flex items-center justify-between gap-2 pl-4 pr-3", hasBody ? "h-[42px]" : "h-[44px]")}>
+      <div className={cx("flex items-center justify-between gap-2 pl-4 pr-3", hasBody ? "h-[38px]" : "h-[40px]")}>
         <span className={cx("min-w-0 truncate text-[12.5px] font-medium", hasBody ? "text-fg" : "text-dim")} title={typeof hint === "string" ? hint : undefined}>
           {title}
         </span>
         <div className="flex shrink-0 items-center gap-0.5">{action}</div>
       </div>
-      {hasBody && <div className="flex flex-col gap-2 px-4 pb-4">{children}</div>}
+      {hasBody && <div className="flex flex-col gap-2 px-4 pb-3">{children}</div>}
     </section>
   );
 }
@@ -398,7 +435,7 @@ export const SubLabel = ({ children, className }: { children: ReactNode; classNa
 /** A grouped strip of icon buttons on one filled rounded rect, split by hairline gaps (alignment, rotate and flip). */
 export function Strip({ items, className, data }: { items: { key: string; title: string; icon: ReactNode; onClick: () => void; active?: boolean; disabled?: boolean; data?: string }[]; className?: string; data?: string }) {
   return (
-    <div className={cx("inline-flex h-[32px] gap-px overflow-hidden rounded-[8px]", className)} role="group" data-design-strip={data}>
+    <div className={cx("inline-flex h-[28px] gap-px overflow-hidden rounded-[8px]", className)} role="group" data-design-strip={data}>
       {items.map((it) => (
         <button
           key={it.key}
@@ -457,6 +494,8 @@ export function MiniButton({ title, onClick, children, active, disabled, data, c
       aria-pressed={active}
       disabled={disabled}
       data-design-mini={data}
+      // Tab walks the fields (W → H, X → Y) as in design tools; the small icon buttons are for the pointer.
+      tabIndex={-1}
       onClick={onClick}
       className={cx("inline-flex size-[28px] shrink-0 items-center justify-center rounded-[7px] text-dim outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-1 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_75%,transparent)] active:bg-press disabled:opacity-35 disabled:hover:bg-transparent", active && "bg-press text-fg", className)}
     >
@@ -482,7 +521,7 @@ export const MinusButton = ({ title, onClick, data }: { title: string; onClick: 
 /** A segmented row of icons / words (direction, alignment). */
 export function SegRow<T extends string>({ value, options, onChange, className, data }: { value: T | undefined; options: { value: T; label: ReactNode; title: string }[]; onChange: (v: T) => void; className?: string; data?: string }) {
   return (
-    <div className={cx("inline-flex h-[32px] rounded-[8px] bg-[color-mix(in_oklab,var(--text)_5%,transparent)] p-[2px]", className)} data-design-seg={data} role="group">
+    <div className={cx("inline-flex h-[28px] rounded-[8px] bg-[color-mix(in_oklab,var(--text)_5%,transparent)] p-[2px]", className)} data-design-seg={data} role="group">
       {options.map((o) => (
         <button
           key={o.value}
@@ -520,7 +559,7 @@ export function Switch({ checked, onChange, title, data }: { checked: boolean; o
 /** A label and its control on one 28px row. */
 export function FieldRow({ label, children, title }: { label: string; children: ReactNode; title?: string }) {
   return (
-    <div className="flex min-h-[32px] items-center gap-2" title={title}>
+    <div className="flex min-h-[28px] items-center gap-2" title={title}>
       <span className="w-[72px] shrink-0 truncate text-[11.5px] text-faint">{label}</span>
       <div className="flex min-w-0 flex-1 items-center gap-1.5">{children}</div>
     </div>

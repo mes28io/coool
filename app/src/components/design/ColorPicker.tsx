@@ -108,10 +108,14 @@ type Mode = "rgb" | "hsb";
 /**
  * Edits one colour string. `value` is `#RRGGBB[AA]`, `@style` or `$variable`; `onCommit` gets the new one once per
  * edit (a drag commits on release). Below the controls: the document's colours, colour styles and variables.
+ * An empty `value` (no paint yet) starts the square at a neutral grey with an empty hex field ("None"); nothing is
+ * committed until the person picks something.
  */
-export function ColorBody({ doc, value, onCommit, refs = true }: { doc: Doc; value: string; onCommit: (c: string) => void; refs?: boolean }) {
-  const resolved = colorAt(doc, null, value) ?? "#000000";
+export function ColorBody({ doc, value: given, onCommit, refs = true }: { doc: Doc; value: string | null | undefined; onCommit: (c: string) => void; refs?: boolean }) {
+  const value = given ?? "";
+  const resolved = (value ? colorAt(doc, null, value) : null) ?? (value ? "#000000" : "#808080");
   const parsed = parseColor(resolved) ?? { r: 0, g: 0, b: 0, a: 1 };
+  const [picked, setPicked] = useState(false);
   const [hsv, setHsv] = useState<Hsva>(() => rgbToHsv(parsed));
   const live = useRef(hsv);
   live.current = hsv;
@@ -129,12 +133,13 @@ export function ColorBody({ doc, value, onCommit, refs = true }: { doc: Doc; val
   const rgb = hsvToRgb(hsv);
   const hex = formatColor(rgb);
   const hue = formatColor(hsvToRgb({ h: hsv.h, s: 1, v: 1, a: 1 }));
-  const begin = () => (dragging.current = true);
+  const begin = () => ((dragging.current = true), setPicked(true));
   const end = () => {
     dragging.current = false;
     onCommit(formatColor(hsvToRgb(live.current)));
   };
   const setAndCommit = (h: Hsva) => {
+    setPicked(true);
     setHsv(h);
     live.current = h;
     onCommit(formatColor(hsvToRgb(h)));
@@ -153,8 +158,9 @@ export function ColorBody({ doc, value, onCommit, refs = true }: { doc: Doc; val
     if (!ok) useStore.getState().toast("The eyedropper isn't available here yet", "info");
   };
   const isRef = value.startsWith("@") || value.startsWith("$");
+  const none = !value && !picked;
   return (
-    <div className="flex flex-col gap-2.5 p-3" data-design-color-body>
+    <div className="flex flex-col gap-2 p-3" data-design-color-body>
       <div
         className="relative h-[132px] w-full cursor-crosshair touch-none overflow-hidden rounded-[8px] ring-1 ring-inset ring-[color-mix(in_oklab,var(--text)_14%,transparent)]"
         style={{ background: `linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, ${hue})` }}
@@ -191,10 +197,10 @@ export function ColorBody({ doc, value, onCommit, refs = true }: { doc: Doc; val
         <SegRow<Mode> value={mode} onChange={setMode} options={[{ value: "rgb", label: "RGB", title: "Red, green, blue" }, { value: "hsb", label: "HSB", title: "Hue, saturation, brightness" }]} className="w-[84px] shrink-0" />
         <div className="min-w-0 flex-1">
           <TextField
-            value={isRef ? value : hex.toUpperCase()}
+            value={isRef ? value : none ? "" : hex.toUpperCase()}
             mono
             data="hex"
-            placeholder="#RRGGBB"
+            placeholder={none ? "None" : "#RRGGBB"}
             onCommit={(t) => {
               const s = t.trim();
               const style = styles.find((x) => x.name.toLowerCase() === s.toLowerCase() || `@${x.id}` === s);
@@ -205,25 +211,29 @@ export function ColorBody({ doc, value, onCommit, refs = true }: { doc: Doc; val
           />
         </div>
       </div>
-      <div className="grid grid-cols-4 gap-1.5">
-        {mode === "rgb" ? (
-          <>
-            <NumField label="R" value={rgb.r} min={0} max={255} onCommit={(v) => fromRgb({ r: v })} data="r" />
-            <NumField label="G" value={rgb.g} min={0} max={255} onCommit={(v) => fromRgb({ g: v })} data="g" />
-            <NumField label="B" value={rgb.b} min={0} max={255} onCommit={(v) => fromRgb({ b: v })} data="b" />
-          </>
-        ) : (
-          <>
-            <NumField label="H" value={Math.round(hsv.h)} min={0} max={360} onCommit={(v) => setAndCommit({ ...hsv, h: v % 360 })} data="h" />
-            <NumField label="S" value={Math.round(hsv.s * 100)} min={0} max={100} onCommit={(v) => setAndCommit({ ...hsv, s: v / 100 })} data="s" />
-            <NumField label="B" value={Math.round(hsv.v * 100)} min={0} max={100} onCommit={(v) => setAndCommit({ ...hsv, v: v / 100 })} data="v" />
-          </>
-        )}
-        <NumField label="A" value={Math.round(hsv.a * 100)} min={0} max={100} suffix="%" onCommit={(v) => setAndCommit({ ...hsv, a: v / 100 })} data="a" />
+      <div className="grid grid-cols-[1fr_1fr_1fr_1.25fr] gap-x-1.5 gap-y-1" data-design-color-values>
+        {(mode === "rgb"
+          ? [
+              { k: "R", v: rgb.r, max: 255, d: "r", on: (v: number) => fromRgb({ r: v }) },
+              { k: "G", v: rgb.g, max: 255, d: "g", on: (v: number) => fromRgb({ g: v }) },
+              { k: "B", v: rgb.b, max: 255, d: "b", on: (v: number) => fromRgb({ b: v }) },
+            ]
+          : [
+              { k: "H", v: Math.round(hsv.h), max: 360, d: "h", on: (v: number) => setAndCommit({ ...hsv, h: v % 360 }) },
+              { k: "S", v: Math.round(hsv.s * 100), max: 100, d: "s", on: (v: number) => setAndCommit({ ...hsv, s: v / 100 }) },
+              { k: "B", v: Math.round(hsv.v * 100), max: 100, d: "v", on: (v: number) => setAndCommit({ ...hsv, v: v / 100 }) },
+            ]
+        ).map((f) => (
+          <NumField key={f.d} title={f.k} value={f.v} min={0} max={f.max} onCommit={f.on} data={f.d} />
+        ))}
+        <NumField title="Opacity" value={Math.round(hsv.a * 100)} min={0} max={100} suffix="%" onCommit={(v) => setAndCommit({ ...hsv, a: v / 100 })} data="a" />
+        {(mode === "rgb" ? ["R", "G", "B", "A"] : ["H", "S", "B", "A"]).map((k, i) => (
+          <span key={i} className="text-center text-[11px] font-medium text-faint">{k}</span>
+        ))}
       </div>
       {tabs.length > 0 && (
-        <div className="flex flex-col gap-1.5 border-t border-hairline pt-2.5">
-          {tabs.length > 1 ? <SegRow value={tab} onChange={setTab} options={tabs.map((t) => ({ value: t.value, label: t.label, title: t.label }))} /> : <div className="text-[11px] font-medium text-dim">Document colours</div>}
+        <div className="flex flex-col gap-2 border-t border-hairline pt-2">
+          {tabs.length > 1 ? <SegRow value={tab} onChange={setTab} options={tabs.map((t) => ({ value: t.value, label: t.label, title: t.label }))} /> : <div className="text-[11px] font-medium text-faint">Document colours</div>}
           {tab === "doc" &&
             (used.length ? (
               <div className="grid grid-cols-8 gap-1.5" data-design-doc-colors>
@@ -504,7 +514,7 @@ export function ColorField({ doc, value, onCommit, allowNone = true, data, opaci
         triggerClassName="block rounded-[5px] outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_oklab,var(--status-running)_75%,transparent)]"
         trigger={<Swatch bg={value ? css(doc, value) : null} size={22} round={5}>{value === null && <span className="absolute left-0 top-1/2 h-px w-full -rotate-45 bg-[var(--error)]" />}</Swatch>}
       >
-        {() => <ColorBody doc={doc} value={value ?? "#000000"} onCommit={(c) => onCommit(c)} />}
+        {() => <ColorBody doc={doc} value={value} onCommit={(c) => onCommit(c)} />}
       </PopButton>
       <div className="min-w-0 flex-1">
         {lab.chip ? (

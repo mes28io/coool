@@ -27,6 +27,9 @@ export const canvasSizes = new Map<string, { w: number; h: number }>();
 
 let clipboard: Clip | null = null;
 const anims = new Map<string, number>();
+/** The glide each panel is on (a stopped or finished glide drops its entry). */
+const glides = new Map<string, number>();
+let glideSeq = 0;
 /** Cameras the person moved (the others follow the content until they do). */
 export const userMoved = new Set<string>();
 
@@ -83,6 +86,7 @@ export function makeActions(panelKey: string, cwd: string) {
     const a = anims.get(panelKey);
     if (a !== undefined) cancelAnimationFrame(a);
     anims.delete(panelKey);
+    glides.delete(panelKey);
   };
   /** The camera the person set (panning, pinching): ends any glide in progress. */
   const setCamera = (cam: Camera) => {
@@ -97,13 +101,25 @@ export function makeActions(panelKey: string, cwd: string) {
     const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (!size || reduced || from.zoom === target.zoom && from.x === target.x && from.y === target.y) return applyCamera(target);
     const t0 = performance.now();
+    const gen = ++glideSeq;
+    glides.set(panelKey, gen);
     const step = (now: number) => {
       const t = Math.min(1, (now - t0) / ms);
       applyCamera(t >= 1 ? target : lerpCamera(from, target, easeOut(t), size));
       if (t < 1) anims.set(panelKey, requestAnimationFrame(step));
-      else anims.delete(panelKey);
+      else {
+        anims.delete(panelKey);
+        glides.delete(panelKey);
+      }
     };
     anims.set(panelKey, requestAnimationFrame(step));
+    // WebKit can hold animation frames back (a window being re-keyed, a busy frame): the glide still ends where it
+    // was going, so ⇧1 / ⇧2 never leave the view halfway.
+    setTimeout(() => {
+      if (glides.get(panelKey) !== gen) return;
+      stopAnim();
+      applyCamera(target);
+    }, ms + 120);
   };
 
   /** The box of everything on the page (or of the ids). */
@@ -215,7 +231,15 @@ export function makeActions(panelKey: string, cwd: string) {
     const c = ctx();
     if (!c) return;
     const ids = c.selection.filter((i) => c.doc.nodes[i] && (c.doc.nodes[i].type === "frame" || c.doc.nodes[i].type === "group"));
-    if (!ids.length) return toast("Select a frame or a group to make it a component", "info");
+    if (!ids.length) {
+      // A shape or text on its own: wrap it (or them) in a component of its own name, as in Figma.
+      const loose = removable(c, c.selection);
+      if (!loose.length) return toast("Select layers to make a component", "info");
+      if (new Set(loose.map((i) => c.doc.nodes[i].parent)).size > 1) return toast("Make a component from layers that share a parent", "info");
+      const id = newId(c.doc, "group");
+      const name = loose.length === 1 ? c.doc.nodes[loose[0]].name : "Component";
+      return void send([{ op: "group", ids: loose, id, name }, { op: "component", ids: [id] }], stepLabel("Make component:", namesOf(c.doc, loose)), [id]);
+    }
     void send([{ op: "component", ids }], stepLabel("Make component:", namesOf(c.doc, ids)));
   };
 

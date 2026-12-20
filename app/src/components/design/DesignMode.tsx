@@ -7,11 +7,12 @@ import { AnimatePresence } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { api } from "../../lib/backend";
+import { claimMenuUndo } from "../../lib/menuUndo";
 import { useChats } from "../../lib/chat";
 import { absOf, childrenOf } from "../../lib/design/doc";
 import { topFrames } from "../../lib/design/protoRules";
 import { designLeaf, RAIL_DEFAULT } from "../../lib/design/modeRules";
-import { toPage, visibleRect } from "../../lib/design/panelRules";
+import { visibleRect } from "../../lib/design/panelRules";
 import { camStoreKey, clearUnseen, DEFAULT_UI, loadDoc, panelCwds, setUi, useCams, useDesign, watchDesignFile } from "../../lib/design/store";
 import { useDesignShell } from "../../lib/design/shell";
 import type { DesignFile } from "../../lib/design/types";
@@ -24,7 +25,7 @@ import { Spinner } from "../DevicePanel";
 import { IDesign, IFolder, IPlus } from "../icons";
 import { Button, cx } from "../primitives";
 import { goneText, NOTE_TEXT } from "../../lib/design/outside";
-import { Assets, COMPONENT_MIME, insertAsset } from "./Assets";
+import { Assets } from "./Assets";
 import { AgentCursors, wirePresence } from "./AgentCursors";
 import { CommentsLayer } from "./CommentsLayer";
 import { PresentView } from "./PresentView";
@@ -35,6 +36,8 @@ import { Inspector } from "./Inspector";
 import { handleDesignKey, handleDesignKeyUp } from "./keys";
 import { Layers } from "./Layers";
 import { Pages } from "./Pages";
+import { SHORTCUTS_EVENT } from "./menus";
+import { ShortcutSheet } from "./ShortcutSheet";
 import { TopBar } from "./TopBar";
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -78,9 +81,9 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
   const shell = useDesignShell();
   const [files, setFiles] = useState<DesignFile[] | null>(null);
   const [openErr, setOpenErr] = useState<string | null>(null);
-  const [dropping, setDropping] = useState(false);
   const [presenting, setPresenting] = useState(false);
   const [sizing, setSizing] = useState(false);
+  const [shortcuts, setShortcuts] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const input = useRef<CanvasInput>({ space: false, edit: null });
   const actions = useMemo(() => makeActions(panelKey, cwd), [panelKey, cwd]);
@@ -123,6 +126,25 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
     if (active && (!document.activeElement || document.activeElement === document.body)) root.current?.focus({ preventScroll: true });
   }, [active]);
 
+  // ⌘Z / ⇧⌘Z are the Edit menu's (lib/menuUndo.ts): while the mode shows, they are this file's undo and redo, except
+  // in a text field (its own undo) or under a dialog.
+  const hasDoc = !!entry;
+  useEffect(() => {
+    if (!active || !hasDoc) return;
+    return claimMenuUndo((redo) => {
+      const el = document.activeElement as HTMLElement | null;
+      if (!document.hasFocus() || el?.closest?.("input, textarea, [contenteditable='true'], [role='dialog']")) return false;
+      void (redo ? actions.redo() : actions.undo());
+      return true;
+    });
+  }, [active, hasDoc, actions]);
+
+  useEffect(() => {
+    const on = () => active && setShortcuts(true);
+    window.addEventListener(SHORTCUTS_EVENT, on);
+    return () => window.removeEventListener(SHORTCUTS_EVENT, on);
+  }, [active]);
+
   useEffect(() => wirePresence(), []);
   // The open file is watched while this panel shows it: an outside edit reloads it live.
   const watchRel = entry?.rel;
@@ -145,7 +167,8 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
       x1 = Math.max(x1, a.x + n.w);
       y1 = Math.max(y1, a.y + n.h);
     }
-    return { x: (x0 - cam.x) * cam.zoom, y: (y0 - cam.y) * cam.zoom, w: (x1 - x0) * cam.zoom, h: (y1 - y0) * cam.zoom };
+    // Room for the frame name above and the W × H pill below, which belong to the selection too.
+    return { x: (x0 - cam.x) * cam.zoom, y: (y0 - cam.y) * cam.zoom - 20, w: (x1 - x0) * cam.zoom, h: (y1 - y0) * cam.zoom + 50 };
   }, [doc, cam, selection]);
 
   // ---- tell the backend what the person sees (the agent's design_context) ----
@@ -197,8 +220,24 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
       e.stopPropagation();
       return present();
     }
-    handleDesignKey(e, { actions, doc, page, selection, tool: ui.tool, input, file: entry?.path, collapseAll: () => setUi(panelKey, { collapsed: Object.keys(doc.nodes).filter((id) => doc.nodes[id]?.children?.length) }) });
+    handleDesignKey(e, { actions, doc, page, selection, tool: ui.tool, input, file: entry?.path, shortcuts: () => setShortcuts((v) => !v), collapseAll: () => setUi(panelKey, { collapsed: Object.keys(doc.nodes).filter((id) => doc.nodes[id]?.children?.length) }) });
   };
+
+  // Focus that fell to the page (a closed menu, a removed field) still drives the canvas: keys typed at <body> go to
+  // the same handler, so V, R, T and ⌫ never silently stop working.
+  const keyRef = useRef(onKeyDown);
+  keyRef.current = onKeyDown;
+  useEffect(() => {
+    if (!active) return;
+    const on = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || (document.activeElement && document.activeElement !== document.body)) return;
+      if (document.querySelector("[role='dialog'][aria-modal='true']")) return;
+      root.current?.focus({ preventScroll: true });
+      keyRef.current(e as unknown as React.KeyboardEvent);
+    };
+    window.addEventListener("keydown", on);
+    return () => window.removeEventListener("keydown", on);
+  }, [active]);
 
   const createFile = async (name: string) => {
     const ok = await actions.createFile(name);
@@ -226,18 +265,6 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
-  };
-
-  // ---- a component dragged from Assets lands where it is let go ----
-  const onDrop = (e: React.DragEvent) => {
-    setDropping(false);
-    const id = e.dataTransfer.getData(COMPONENT_MIME);
-    if (!id || !entry) return;
-    e.preventDefault();
-    const r = e.currentTarget.getBoundingClientRect();
-    const cam = useCams.getState().cams[camStoreKey(panelKey, entry.rel, page)] ?? { x: 0, y: 0, zoom: 1 };
-    const [x, y] = toPage(cam, e.clientX - r.left, e.clientY - r.top);
-    void insertAsset(actions, panelKey, id, { x, y });
   };
 
   const railShown = shell.railOpen && !!entry;
@@ -271,6 +298,7 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
         onCreateFile={createFile}
         onPickFile={(rel) => setUi(panelKey, { rel, page: null, selection: [] })}
         exportName={exportName}
+        onShortcuts={() => setShortcuts(true)}
       />
       <div className="flex min-h-0 flex-1">
         {/* The rail keeps its inner width while the outer one animates, so nothing reflows mid-slide. */}
@@ -322,15 +350,8 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
 
         <div
           data-design-stage
-          className={cx("relative flex min-w-0 flex-1 flex-col transition-shadow duration-150", dropping && "shadow-[inset_0_0_0_2px_color-mix(in_oklab,var(--status-running)_55%,transparent)]")}
-          onDragOver={(e) => {
-            if (!entry || !e.dataTransfer.types.includes(COMPONENT_MIME)) return;
-            e.preventDefault();
-            e.dataTransfer.dropEffect = "copy";
-            setDropping(true);
-          }}
-          onDragLeave={(e) => e.currentTarget.contains(e.relatedTarget as Node | null) || setDropping(false)}
-          onDrop={onDrop}
+          // A component dragged from Assets (Assets.tsx, pointer events) marks the stage while it is over it.
+          className="relative flex min-w-0 flex-1 flex-col transition-shadow duration-150 data-[design-dropping]:shadow-[inset_0_0_0_2px_color-mix(in_oklab,var(--status-running)_55%,transparent)]"
         >
           {entry && doc ? (
             <>
@@ -387,6 +408,7 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
               <CommentsLayer cwd={cwd} entry={entry} ui={ui} panelKey={panelKey} camKey={camStoreKey(panelKey, entry.rel, page)} page={page} />
             </div>
           )}
+          <ShortcutSheet open={shortcuts} onClose={() => { setShortcuts(false); root.current?.focus({ preventScroll: true }); }} />
           <FloatingChat chatId={chat} rel={entry?.rel ?? null} doc={doc} page={page} selection={selection} pins={ui.pins} onOpenCode={() => useStore.getState().setAppMode("code")} avoid={chatAvoid} />
         </div>
 

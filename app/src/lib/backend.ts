@@ -186,6 +186,10 @@ export interface Backend extends SettingsBackend, FoldersBackend, HistoryBackend
   onMenuUndo?(cb: () => void): Unlisten;
   /** The native undo (`undo:` up the responder chain), as the Edit menu's predefined Undo does it. */
   editUndo?(): Promise<void>;
+  /** The Edit menu's Redo (⇧⌘Z): the page redoes itself (Design mode) or hands it back with `editRedo`. */
+  onMenuRedo?(cb: () => void): Unlisten;
+  /** The native redo (`redo:` up the responder chain). */
+  editRedo?(): Promise<void>;
   /** Ask for a plan-usage reading now; the result arrives with a later `sessions` payload. */
   usageRefresh(provider: Provider): Promise<void>;
   /**
@@ -983,6 +987,8 @@ async function tauriBackend(): Promise<Backend> {
     onConfirmQuit: (cb) => sub<null>("confirm-quit", () => cb()),
     onMenuUndo: (cb) => sub<null>("menu-undo", () => cb()),
     editUndo: () => soft<void>("edit_undo"),
+    onMenuRedo: (cb) => sub<null>("menu-redo", () => cb()),
+    editRedo: () => soft<void>("edit_redo"),
     motionHints: () => soft<MotionHints>("motion_hints").catch(() => null),
     ladderStatus: () => soft<import("./ladder").LadderStatus>("ladder_status").catch(() => null),
     ladderUsageOpened: () => soft<void>("ladder_usage_opened"),

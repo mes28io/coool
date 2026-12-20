@@ -5,7 +5,7 @@ import { useState } from "react";
 import { nextPage } from "../../lib/design/modeRules";
 import { setUi } from "../../lib/design/store";
 import type { Doc } from "../../lib/design/types";
-import { IClose, IPlus } from "../icons";
+import { ICheck, IClose, IPlus } from "../icons";
 import { cx } from "../primitives";
 import type { Actions } from "./actions";
 import { fieldBox } from "./ui";
@@ -69,8 +69,10 @@ export function Pages({ panelKey, actions, doc, page }: { panelKey: string; acti
               data-selected={on ? "" : undefined}
               onClick={() => (setConfirm(null), setUi(panelKey, { page: p.id, selection: [] }))}
               onDoubleClick={() => setRenaming(p.id)}
-              className={cx("group flex h-[28px] cursor-default items-center gap-1 rounded-[8px] pl-2 pr-1 text-small transition-colors duration-150", on ? "bg-hover font-medium text-fg" : "text-dim hover:bg-hover hover:text-fg")}
+              className={cx("group flex h-[28px] cursor-default items-center gap-1 rounded-[8px] pl-2 pr-1 text-small transition-colors duration-150", on ? "font-medium text-fg hover:bg-hover" : "text-dim hover:bg-hover hover:text-fg")}
             >
+              {/* The current page is marked, not filled: the filled pill belongs to the selected layer below. */}
+              <ICheck size={12} className={cx("shrink-0", on ? "text-fg" : "invisible")} />
               <span className="min-w-0 flex-1 truncate">{p.name}</span>
               {doc.pages.length > 1 &&
                 (confirm === p.id ? (

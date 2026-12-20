@@ -106,7 +106,11 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
   }, [shell.chatCollapsed]);
 
   const collapsed = shell.chatCollapsed;
-  const pos = drag ?? clampFloat(shell.chatPos ?? defaultFloat(cardSize, canvas, undefined, avoid), cardSize, canvas);
+  // Its own spot (not dragged anywhere) stays where it is until the selection needs the room; then it moves once.
+  const lastAuto = useRef<{ x: number; y: number } | null>(null);
+  const auto = defaultFloat(cardSize, canvas, undefined, avoid, lastAuto.current);
+  lastAuto.current = auto;
+  const pos = drag ?? clampFloat(shell.chatPos ?? auto, cardSize, canvas);
 
   // ---- state ----
   const name = chat ? PROVIDER_SHORT[chat.provider] : "the agent";
@@ -240,7 +244,7 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.9, transition: { duration: 0.12 } }}
             transition={{ duration: 0.16, ease }}
-            className={cx("pointer-events-auto absolute flex size-10 cursor-grab items-center justify-center rounded-full border border-line bg-raised text-fg shadow-pop transition-[background-color,border-color] duration-150 hover:bg-[color-mix(in_oklab,var(--raised)_92%,var(--text))] active:cursor-grabbing", ring)}
+            className={cx("pointer-events-auto absolute flex size-10 cursor-grab items-center justify-center rounded-full border border-line bg-raised text-fg shadow-float transition-[background-color,border-color] duration-150 hover:bg-[color-mix(in_oklab,var(--raised)_92%,var(--text))] active:cursor-grabbing", ring)}
             data-design-chat="pill"
             data-design-chat-state={status}
             aria-label={`Ask ${name}`}
@@ -268,7 +272,7 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.97, transition: { duration: 0.12 } }}
             transition={{ duration: 0.16, ease }}
-            className="group pointer-events-auto absolute flex flex-col gap-2 rounded-[16px] border border-line bg-raised p-2.5 shadow-pop"
+            className="group pointer-events-auto absolute flex flex-col gap-2 rounded-[16px] border border-line bg-raised p-2.5 shadow-float"
             data-design-chat="card"
             data-chat-drop={chatId}
             {...htmlDrop(chatId)}
@@ -354,7 +358,7 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
               <div className="flex flex-wrap gap-1 px-0.5" data-design-chat-chips data-design-chat-attachments={nAtt}>
                 {nSel > 0 && <Chip label={layerChip(nSel)} title={selNodes.map((n) => n.name || n.id).join(", ")} onRemove={() => setSkip((s) => ({ ...s, selection: true }))} />}
                 {nPins > 0 && <Chip label={pinChip(nPins)} title="The pins you dropped go with the message" onRemove={() => setSkip((s) => ({ ...s, pins: true }))} />}
-                {snapNode && <Chip label="Snapshot" title={`A picture of ${snapNode.name || snapNode.id} goes with the message`} snapshot icon={<IImage size={11} />} onRemove={() => setSnapOff(selKey)} />}
+                {snapNode && <Chip label="Snapshot" title={`A picture of ${snapNode.name || snapNode.id} goes with the message`} snapshot icon={doc ? <SnapThumb doc={doc} id={snapNode.id} cwd={chat?.cwd ?? ""} /> : <IImage size={11} />} onRemove={() => setSnapOff(selKey)} />}
                 {files.map((d) => (
                   <FileChip key={d.id} d={d} onRemove={() => useAttach.getState().remove(chatId, d.id)} />
                 ))}
@@ -446,6 +450,36 @@ function FileChip({ d, onRemove }: { d: Draft; onRemove: () => void }) {
       <button type="button" aria-label={`Remove ${d.name}`} title="Remove" onClick={onRemove} className={X_BTN}>
         <IClose size={9} />
       </button>
+    </span>
+  );
+}
+
+/** The snapshot chip's picture: the selected layer as it will be sent, redrawn a moment after it changes. */
+function SnapThumb({ doc, id, cwd }: { doc: Doc; id: string; cwd: string }) {
+  const [src, setSrc] = useState<string | null>(null);
+  const n = doc.nodes[id];
+  const [shownId, setShownId] = useState(id);
+  if (shownId !== id) {
+    // Another layer: never keep the last one's picture while this one draws.
+    setShownId(id);
+    setSrc(null);
+  }
+  useEffect(() => {
+    let live = true;
+    const t = setTimeout(() => {
+      renderNodePng(doc, id, 1, 96, (s) => assetsFor(cwd).load(s))
+        .then((b64) => live && setSrc(`data:image/png;base64,${b64}`))
+        .catch(() => live && setSrc(null));
+    }, 150);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+    // The node object changes with every edit of it; the rest of the document rarely changes its picture.
+  }, [n, id, cwd]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <span className="-ml-1 inline-flex size-[18px] shrink-0 items-center justify-center overflow-hidden rounded-[5px] bg-[color-mix(in_oklab,var(--text)_8%,transparent)] ring-1 ring-inset ring-[var(--hairline)]" data-design-chat-snapshot-thumb>
+      {src ? <img src={src} alt="" draggable={false} className="max-h-full max-w-full object-contain" /> : <IImage size={11} />}
     </span>
   );
 }
