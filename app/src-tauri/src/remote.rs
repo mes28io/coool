@@ -1104,7 +1104,14 @@ fn overview_of(core: &Core) -> Value {
     let usage = if core.selftest.is_some() {
         json!({"claude": {"plan": "Invented", "windows": [{"label": "Current session", "kind": "session", "percent": 42.0, "resets": now + 7_200_000}, {"label": "Weekly", "kind": "weekly", "percent": 18.0, "resets": now + 3 * 86_400_000}]}})
     } else {
-        json!({"claude": usage(coool_core::model::Provider::Claude), "codex": usage(coool_core::model::Provider::Codex)})
+        // The helper-only plans beside them, as Settings > Usage shows them (the cached CLI status: no probe here).
+        let st = core.ladder.status(false);
+        let windows = |ws: Option<&Vec<coool_core::usage::UsageWindow>>| -> Vec<coool_remote::overview::UsageWindow> {
+            ws.map(|ws| ws.iter().map(|w| coool_remote::overview::UsageWindow { label: w.label.clone(), kind: w.kind.clone(), percent: w.used_percent, resets: w.resets_ms }).collect()).unwrap_or_default()
+        };
+        let opencode = coool_remote::overview::extra_usage(st.opencode.installed, st.opencode.logged_in, Some(st.opencode.plan.as_deref().unwrap_or("OpenCode Go")), &windows(st.opencode_usage.as_ref()), now);
+        let antigravity = coool_remote::overview::extra_usage(st.antigravity.installed, st.antigravity.logged_in, st.antigravity.plan.as_deref(), &windows(st.antigravity_usage.as_ref()), now);
+        json!({"claude": usage(coool_core::model::Provider::Claude), "codex": usage(coool_core::model::Provider::Codex), "opencode": opencode, "antigravity": antigravity})
     };
     json!({"projects": projects, "usage": usage})
 }

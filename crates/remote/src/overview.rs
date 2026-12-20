@@ -221,6 +221,29 @@ pub fn overlaps(all: &[Change], window_ms: u64) -> Vec<Overlap> {
     out
 }
 
+/// One limit window as the phone gets it (`overview.usage.<provider>.windows`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct UsageWindow {
+    pub label: String,
+    pub kind: String,
+    pub percent: Option<f64>,
+    pub resets: Option<u64>,
+}
+
+/// A helper-only CLI's plan (OpenCode Go, Antigravity) for the phone's Usage, as Settings > Usage shows it: only a
+/// CLI that is installed and signed in, and only windows with a number (a window past its reset has none). None
+/// when there is nothing to show, so the phone shows no row rather than an empty one.
+pub fn extra_usage(installed: bool, logged_in: Option<bool>, plan: Option<&str>, windows: &[UsageWindow], now_ms: u64) -> Option<serde_json::Value> {
+    if !installed || logged_in != Some(true) {
+        return None;
+    }
+    let ws: Vec<&UsageWindow> = windows.iter().filter(|w| w.percent.is_some() && !w.resets.is_some_and(|r| r <= now_ms)).take(4).collect();
+    if ws.is_empty() {
+        return None;
+    }
+    Some(serde_json::json!({ "plan": plan, "windows": ws }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,5 +295,23 @@ mod tests {
         assert_eq!(o.len(), 1);
         assert_eq!((o[0].file.as_str(), o[0].sessions.len()), ("src/a.rs", 2));
         assert!(overlaps(&all, 1_000).is_empty());
+    }
+
+    #[test]
+    fn extra_usage_only_for_a_signed_in_cli_with_numbers() {
+        let w = |label: &str, kind: &str, percent: Option<f64>, resets: Option<u64>| UsageWindow { label: label.into(), kind: kind.into(), percent, resets };
+        let ws = vec![w("5 hours", "session", Some(12.0), Some(2_000)), w("Weekly", "weekly", Some(40.0), Some(500)), w("Monthly", "monthly", None, None)];
+        let v = extra_usage(true, Some(true), Some("OpenCode Go"), &ws, 1_000).unwrap();
+        assert_eq!(v["plan"], "OpenCode Go");
+        // The weekly window is past its reset (no number any more), the monthly one has none.
+        assert_eq!(v["windows"].as_array().unwrap().len(), 1);
+        assert_eq!(v["windows"][0]["label"], "5 hours");
+        assert_eq!(v["windows"][0]["percent"], 12.0);
+        assert_eq!(v["windows"][0]["resets"], 2_000);
+        assert!(extra_usage(true, Some(false), None, &ws, 1_000).is_none(), "signed out");
+        assert!(extra_usage(true, None, None, &ws, 1_000).is_none(), "sign-in unknown");
+        assert!(extra_usage(false, Some(true), None, &ws, 1_000).is_none(), "not installed");
+        assert!(extra_usage(true, Some(true), None, &ws[2..], 1_000).is_none(), "no numbers");
+        assert_eq!(extra_usage(true, Some(true), None, &ws[..1], 1_000).unwrap()["plan"], serde_json::Value::Null);
     }
 }
