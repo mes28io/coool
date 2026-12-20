@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { matchShortcut, searchShortcuts, SHORTCUTS, type KeyEventLike } from "./shortcuts.ts";
+import { designOwnsKey, matchShortcut, searchShortcuts, SHORTCUTS, type KeyEventLike } from "./shortcuts.ts";
 
 const ev = (key: string, o: Partial<KeyEventLike> = {}): KeyEventLike => ({ key, metaKey: true, ctrlKey: false, shiftKey: false, ...o });
 
@@ -64,4 +64,23 @@ test("search", () => {
   );
   assert.equal(searchShortcuts("").length, SHORTCUTS.length);
   assert.equal(searchShortcuts("nothing like this").length, 0);
+});
+
+test("the palette takes no Alt (⌥⌘K is Design's create component)", () => {
+  assert.equal(matchShortcut(ev("k", { altKey: true })), null);
+  assert.equal(matchShortcut(ev("˚", { altKey: true, code: "KeyK" })), null);
+  assert.equal(matchShortcut(ev("k"))?.id, "palette");
+});
+
+test("Design owns ⌘⇧L with a selection, ⌘0 and ⌘1, only inside its panel", () => {
+  const on = { design: true, inPanel: true, hasSelection: true };
+  assert.equal(designOwnsKey(ev("L", { shiftKey: true }), on), true);
+  assert.equal(designOwnsKey(ev("L", { shiftKey: true }), { ...on, hasSelection: false }), false);
+  assert.equal(designOwnsKey(ev("L", { shiftKey: true }), { ...on, inPanel: false }), false);
+  assert.equal(designOwnsKey(ev("L", { shiftKey: true }), { ...on, design: false }), false);
+  assert.equal(designOwnsKey(ev("0"), on), true);
+  assert.equal(designOwnsKey(ev("1"), on), true);
+  assert.equal(designOwnsKey(ev("2"), on), false);
+  assert.equal(designOwnsKey(ev("D", { shiftKey: true }), on), false);
+  assert.equal(designOwnsKey(ev("0", { altKey: true }), on), false);
 });
