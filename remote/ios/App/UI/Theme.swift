@@ -1,5 +1,6 @@
-// coool's look on iOS: near-black and warm off-white, the three state colours (blue working, yellow needs you,
-// green done), calm motion. Tokens follow app/src/styles.css; type is the system font, so Dynamic Type works.
+// coool's look on iOS: the Mac's neutral greys (near-black, off-white), the three state colours (blue working,
+// yellow needs you, green done), the provider marks, calm motion. Tokens follow app/src/styles.css; type is the
+// system font, so Dynamic Type works.
 
 import RemoteProtocol
 import SwiftUI
@@ -14,13 +15,14 @@ extension Color {
 }
 
 enum Theme {
-  static let bg = Color(light: 0xF7F6F3, dark: 0x171717)
+  static let bg = Color(light: 0xF4F4F4, dark: 0x171717)
   static let card = Color(light: 0xFFFFFF, dark: 0x212121)
-  static let raised = Color(light: 0xF1F0EC, dark: 0x2F2F2F)
-  static let border = Color(light: 0xE5E4DF, dark: 0x383838)
+  static let raised = Color(light: 0xEFEFEF, dark: 0x2F2F2F)
+  static let border = Color(light: 0xE5E5E5, dark: 0x383838)
   static let text = Color(light: 0x0D0D0D, dark: 0xECECEC)
   static let dim = Color(light: 0x5D5D5D, dark: 0xB4B4B4)
-  static let faint = Color(light: 0x8F8F8F, dark: 0x8E8E8E)
+  /// Darker than the Mac's #8F8F8F in light: 4.5:1 on white, for the small grey lines a phone leans on.
+  static let faint = Color(light: 0x737373, dark: 0x8E8E8E)
   static let working = Color(light: 0x007AFF, dark: 0x0A84FF)
   static let needs = Color(light: 0xFEBC2E, dark: 0xFEBC2E)
   static let needsText = Color(light: 0x9A6700, dark: 0xFEBC2E)
@@ -106,10 +108,41 @@ struct StatusDot: View {
   }
 }
 
-/// Neutral glyphs for the two CLIs (no product logos).
 extension Cli {
   var label: String { self == .claude ? "Claude Code" : "Codex" }
-  var glyph: String { self == .claude ? "terminal" : "curlybraces" }
+  /// The usage map's key for this CLI's account.
+  var provider: String { self == .claude ? "claude" : "codex" }
+}
+
+/// A provider's mark, as on the Mac (app/src/assets/brands): Claude's in its orange, OpenAI's (Codex) and OpenCode's
+/// in the text colour, Antigravity's arch in its blue. Unknown providers get a neutral glyph.
+struct ProviderMark: View {
+  let provider: String
+  var size: CGFloat = 15
+  var body: some View {
+    Group {
+      switch provider {
+      case "claude": Image("ClaudeMark").resizable()
+      case "codex": Image("OpenAIMark").resizable().renderingMode(.template).foregroundStyle(Theme.text)
+      case "opencode": Image("OpenCodeMark").resizable().renderingMode(.template).foregroundStyle(Theme.text)
+      case "antigravity": Image("AntigravityMark").resizable()
+      default: Image(systemName: "circle.dashed").resizable().foregroundStyle(Theme.faint)
+      }
+    }
+    .scaledToFit()
+    .frame(width: size, height: size)
+    .accessibilityLabel(providerName(provider))
+  }
+}
+
+func providerName(_ p: String) -> String {
+  switch p {
+  case "claude": "Claude"
+  case "codex": "Codex"
+  case "opencode": "OpenCode"
+  case "antigravity": "Antigravity"
+  default: p.prefix(1).uppercased() + p.dropFirst()
+  }
 }
 
 struct PrimaryButtonStyle: ButtonStyle {

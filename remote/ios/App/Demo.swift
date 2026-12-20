@@ -129,6 +129,8 @@
       ], usage: [
         "claude": .init(plan: "Max", windows: [.init(label: "Current session", kind: "session", percent: 64, resets: now + 2 * 3_600_000), .init(label: "Weekly", kind: "weekly", percent: 31, resets: now + 3 * 86_400_000)]),
         "codex": .init(plan: "Plus", windows: [.init(label: "5 h", kind: "session", percent: 12, resets: now + 4 * 3_600_000), .init(label: "Weekly", kind: "weekly", percent: 48, resets: now + 5 * 86_400_000)]),
+        "opencode": .init(plan: "OpenCode Go", windows: [.init(label: "5 hours", kind: "session", percent: 8, resets: now + 3 * 3_600_000), .init(label: "Weekly", kind: "weekly", percent: 22, resets: now + 4 * 86_400_000), .init(label: "Monthly", kind: "monthly", percent: 81, resets: now + 12 * 86_400_000)]),
+        "antigravity": .init(windows: [.init(label: "Gemini Pro", kind: "model", percent: 35, resets: now + 5 * 3_600_000)]),
       ])
       var log = LiveLog()
       log.apply(ChatUpdate(session: "chat:2", items: [
