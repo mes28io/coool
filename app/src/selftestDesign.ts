@@ -44,6 +44,8 @@ import { camStoreKey, addPin, getUi, openFile, setUi, useCams, useDesign } from 
 import { renderNodePng } from "./lib/design/scene";
 import { reducedMotion, setMotionPref } from "./lib/motion";
 import { useStore } from "./store";
+import { absOf } from "./lib/design/doc";
+import { canvasSizes } from "./components/design/actions";
 
 export interface DesignKit {
   dir: string;
@@ -856,6 +858,32 @@ export function designScenarios(k: DesignKit): Record<string, () => Promise<void
         await k.shot("look-pixel-grid", 900);
         st.setThemePref(was);
         return "look shots";
+      });
+
+      await k.step("design: ⇧2 frames the selection in the middle of the canvas, whole", async () => {
+        const e = cur();
+        if (!e) throw new Error("no look file");
+        const camKey = camStoreKey(panelKey(), e.rel, pageId());
+        const stage = $("[data-design-panel] [data-design-stage] canvas");
+        if (!stage) throw new Error("no canvas");
+        const out: string[] = [];
+        for (const id of ["tablet", "lk-box"]) {
+          setUi(panelKey(), { selection: [id] });
+          useCams.setState((c) => ({ cams: { ...c.cams, [camKey]: { x: -300, y: -200, zoom: 0.3 } } }));
+          await new Promise((r) => setTimeout(r, 150));
+          key(panel()!, "@", "Digit2", { shift: true });
+          await new Promise((r) => setTimeout(r, 500));
+          const cam = useCams.getState().cams[camKey];
+          const r = stage.getBoundingClientRect();
+          const a = absOf(e.doc, id);
+          const n = e.doc.nodes[id];
+          const sx = (a.x - cam.x) * cam.zoom, sy = (a.y - cam.y) * cam.zoom, sw = n.w * cam.zoom, sh = n.h * cam.zoom;
+          const line = `${id}: canvas ${Math.round(r.width)}x${Math.round(r.height)} sizes ${JSON.stringify(canvasSizes.get(panelKey()))} zoom ${cam.zoom.toFixed(3)} box ${Math.round(sx)},${Math.round(sy)} ${Math.round(sw)}x${Math.round(sh)}`;
+          out.push(line);
+          const cx = sx + sw / 2 - r.width / 2, cy = sy + sh / 2 - r.height / 2;
+          if (Math.abs(cx) > 2 || Math.abs(cy) > 2 || sx < 0 || sy < 0 || sx + sw > r.width || sy + sh > r.height) throw new Error(`off: ${line}`);
+        }
+        return out.join("; ");
       });
     },
   };

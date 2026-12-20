@@ -208,8 +208,10 @@ export function Assets({ panelKey, actions, doc, cwd, version, selection }: { pa
         {total === 0 ? (
           <div className="flex flex-col items-start gap-0.5 pl-4 pr-3 pt-2 text-small" data-design-assets-empty>
             <span className="text-dim">No components or styles yet</span>
-            <button type="button" disabled={!selection.length} onClick={actions.makeComponent} title={selection.length ? "Make the selection a component" : "Select a layer first"} className="-ml-2 inline-flex h-7 items-center gap-1.5 rounded-[7px] px-2 text-[12px] text-faint transition-colors duration-150 hover:bg-hover hover:text-fg disabled:opacity-60 disabled:hover:bg-transparent disabled:hover:text-faint">
-              <IComponent size={14} /> Create component <span className="font-mono text-[10.5px]">⌥⌘K</span>
+            <button type="button" disabled={!selection.length} onClick={actions.makeComponent} title={selection.length === 1 && doc.nodes[selection[0]] ? `Make ${doc.nodes[selection[0]].name || "the layer"} a component` : selection.length ? "Make the selection a component" : "Select a layer first"} className="-ml-2 inline-flex h-7 w-[calc(100%+8px)] items-center gap-1.5 rounded-[7px] px-2 text-[12px] text-fg transition-colors duration-150 hover:bg-hover disabled:text-faint disabled:hover:bg-transparent">
+              <IComponent size={14} className="shrink-0" />
+              <span className="min-w-0 flex-1 truncate text-left">Create component</span>
+              <span className="shrink-0 font-mono text-[10.5px] text-faint">⌥⌘K</span>
             </button>
           </div>
         ) : found === 0 ? (

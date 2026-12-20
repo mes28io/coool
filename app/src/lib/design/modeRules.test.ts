@@ -59,3 +59,13 @@ test("the floating chat's default spot keeps clear of the selection when it can"
   assert.equal(tall.y, centre.y);
   assert.ok(tall.x !== centre.x);
 });
+
+test("the floating chat stays where it sits while that spot is clear of the selection", () => {
+  const card = { w: 320, h: 160 }, canvas = { w: 900, h: 600 };
+  const left = defaultFloat(card, canvas, undefined, { x: 350, y: 380, w: 200, h: 120 });
+  // A selection elsewhere, or none: it stays at the bottom left instead of hopping back to the middle.
+  assert.deepEqual(defaultFloat(card, canvas, undefined, { x: 600, y: 40, w: 100, h: 100 }, left), left);
+  assert.deepEqual(defaultFloat(card, canvas, undefined, null, left), left);
+  // A selection right where it sits: it moves.
+  assert.notDeepEqual(defaultFloat(card, canvas, undefined, { x: 0, y: 380, w: 300, h: 200 }, left), left);
+});

@@ -106,7 +106,11 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
   }, [shell.chatCollapsed]);
 
   const collapsed = shell.chatCollapsed;
-  const pos = drag ?? clampFloat(shell.chatPos ?? defaultFloat(cardSize, canvas, undefined, avoid), cardSize, canvas);
+  // Its own spot (not dragged anywhere) stays where it is until the selection needs the room; then it moves once.
+  const lastAuto = useRef<{ x: number; y: number } | null>(null);
+  const auto = defaultFloat(cardSize, canvas, undefined, avoid, lastAuto.current);
+  lastAuto.current = auto;
+  const pos = drag ?? clampFloat(shell.chatPos ?? auto, cardSize, canvas);
 
   // ---- state ----
   const name = chat ? PROVIDER_SHORT[chat.provider] : "the agent";

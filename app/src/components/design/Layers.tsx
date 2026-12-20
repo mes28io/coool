@@ -239,6 +239,7 @@ const LayerRow = memo(function LayerRow({
         "group absolute inset-x-2 flex items-center gap-1.5 rounded-[8px] pr-1 text-small transition-colors duration-150",
         // coool's sidebar rows: a soft grey pill for the selection, a lighter one on hover; top-level rows a touch stronger.
         selected ? "bg-press text-fg" : cx("hover:bg-hover hover:text-fg", row.depth === 0 ? "text-fg" : "text-dim"),
+        row.depth === 0 && "font-medium",
         (joined & 1) !== 0 && "rounded-t-none",
         (joined & 2) !== 0 && "rounded-b-none",
         (hidden || row.dim) && "opacity-55",
