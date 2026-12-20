@@ -259,7 +259,10 @@ struct ChatView: View {
           }
           Spacer(minLength: 0)
           let model = log?.meta?.model ?? s.model
-          Text("\(s.cli.label)\(model.isEmpty ? "" : " · \(modelName(model))")").font(.caption).foregroundStyle(Theme.faint).lineLimit(1)
+          HStack(spacing: 5) {
+            ProviderMark(provider: s.cli.provider, size: 12)
+            Text(model.isEmpty ? s.cli.label : modelName(model)).font(.caption).foregroundStyle(Theme.faint).lineLimit(1)
+          }
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("chat.tally")

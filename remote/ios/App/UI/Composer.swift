@@ -169,7 +169,7 @@ struct Composer: View {
   }
 
   private var placeholder: String {
-    if blocked { return "Answer the request above first" }
+    if blocked { return "Answer the request first" }
     if working { return "Add a note for the agent…" }
     return "Message \(info?.cli == .codex ? "Codex" : "Claude")"
   }
@@ -501,8 +501,11 @@ struct MetaRow: View {
         }
       }
       .padding(.horizontal, 2)
+      .padding(.trailing, 16)
     }
     .frame(height: 30)
+    // The row scrolls: its far end fades out instead of cutting a chip in half.
+    .mask(HStack(spacing: 0) { Color.black; LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: 20) })
   }
 
   @ViewBuilder private var modelChip: some View {
@@ -511,7 +514,7 @@ struct MetaRow: View {
     if !current.isEmpty || !list.isEmpty {
       if let locked = meta?.modelLocked, !locked.isEmpty {
         chip(action: {}) {
-          Image(systemName: "cpu").imageScale(.small)
+          ProviderMark(provider: meta?.cli ?? info?.cli.provider ?? "", size: 12)
           Text(label(current, list))
         }
         .disabled(true)
@@ -527,7 +530,7 @@ struct MetaRow: View {
           }
         } label: {
           chipLabel {
-            Image(systemName: "cpu").imageScale(.small)
+            ProviderMark(provider: meta?.cli ?? info?.cli.provider ?? "", size: 12)
             Text(label(current, list))
             if switching != nil { ProgressView().controlSize(.mini) }
             Image(systemName: "chevron.up.chevron.down").imageScale(.small).foregroundStyle(Theme.faint)

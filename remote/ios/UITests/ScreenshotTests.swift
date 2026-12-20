@@ -42,7 +42,17 @@ final class ScreenshotTests: XCTestCase {
     save("04-home")
     app.swipeUp()
     save("05-home-projects")
+    let usage = any(app, "usage|claude")
+    if usage.waitForExistence(timeout: 3) {
+      usage.tap()
+      if any(app, "usage.detail").waitForExistence(timeout: 3) {
+        save("05b-usage")
+        app.buttons["Done"].tap()
+      }
+    }
     app.swipeUp()
+    let activity = any(app, "activity|atlas-api")
+    if activity.waitForExistence(timeout: 3) { activity.tap() }
     save("06-home-ledger")
     app.swipeDown()
     app.swipeDown()
@@ -103,7 +113,7 @@ final class ScreenshotTests: XCTestCase {
     XCTAssertTrue(any(app, "home.offline").waitForExistence(timeout: 10))
     save("18-offline")
     app = launch("empty")
-    XCTAssertTrue(any(app, "home.pulse").waitForExistence(timeout: 10))
+    XCTAssertTrue(any(app, "mac.status").waitForExistence(timeout: 10))
     save("19-empty")
   }
 

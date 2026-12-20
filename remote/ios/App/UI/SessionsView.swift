@@ -1,6 +1,7 @@
-// Home: reads at a glance. How many agents work, need you, are done; what needs you; plan usage; per project, the
-// sessions with the step each is on, the Changes ledger, files two sessions edit, the commit trail; then earlier
-// sessions. Mission control on the Mac is the model, in a phone's form: one column, the urgent first.
+// Home: reads at a glance. The Mac's state; filters that also count (working, needs you, done); what needs you;
+// plan usage, one meter per account; per project the sessions with the step each is on, files two sessions edit,
+// and the Changes ledger and commits folded under one line; then earlier sessions. Mission control on the Mac is
+// the model, in a phone's form: one column, the urgent first.
 
 import RemoteProtocol
 import SwiftUI
@@ -46,20 +47,22 @@ struct SessionsView: View {
   @State private var filter: Filter = .all
   @State private var project: String?
   @State private var query = ""
-  @State private var duplicate: RemoteStore.Recent?
 
   var body: some View {
     NavigationStack(path: $path) {
       ScrollView {
-        VStack(alignment: .leading, spacing: 18) {
-          MacStatusRow()
-          if store.phase == .paired, !store.macOnline(), store.macLastSeen != nil {
-            OfflineNote()
+        VStack(alignment: .leading, spacing: 22) {
+          VStack(alignment: .leading, spacing: 12) {
+            MacStatusRow()
+            if store.phase == .paired, !store.macOnline(), store.macLastSeen != nil {
+              OfflineNote()
+            }
+            if store.sessions.values.contains(where: { $0.state != "ended" }) || filter != .all || project != nil {
+              FilterBar(filter: $filter, project: $project)
+            }
           }
-          PulseStrip(filter: $filter)
           if !store.needs.isEmpty && (filter == .all || filter == .needs) { needs }
-          if let u = store.overview?.usage, !u.isEmpty, filter == .all, query.isEmpty { UsageStrip(usage: u) }
-          FilterBar(filter: $filter, project: $project, projects: projectNames)
+          if let u = store.overview?.usage, !u.isEmpty, filter == .all, project == nil, query.isEmpty { UsageCard(usage: u) }
           projectsList
           if !earlier.isEmpty && (filter == .all || filter == .done) { earlierList }
           if store.sessions.isEmpty && store.live {
@@ -67,7 +70,6 @@ struct SessionsView: View {
           } else if store.sessions.isEmpty {
             EmptyState(icon: "antenna.radiowaves.left.and.right", title: "Reaching your Mac", hint: "Sessions appear here as soon as your Mac answers.")
           }
-          if !store.recents.isEmpty && query.isEmpty && filter == .all { recentPrompts }
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 32)
@@ -82,6 +84,20 @@ struct SessionsView: View {
         ToolbarItem(placement: .topBarLeading) {
           Button { settings = true } label: { Image(systemName: "gearshape") }
             .accessibilityLabel("Settings").accessibilityIdentifier("toolbar.settings")
+        }
+        if projectNames.count > 1 {
+          ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+              Picker("Project", selection: $project) {
+                Text("All projects").tag(String?.none)
+                ForEach(projectNames, id: \.self) { p in Text(p).tag(String?.some(p)) }
+              }
+            } label: {
+              Image(systemName: project == nil ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
+            }
+            .accessibilityLabel("Project")
+            .accessibilityIdentifier("filter.project")
+          }
         }
         ToolbarItem(placement: .topBarTrailing) {
           Button { newChat = true } label: { Image(systemName: "square.and.pencil") }
@@ -102,12 +118,6 @@ struct SessionsView: View {
       .sheet(isPresented: $newChat) {
         NewChatView(seed: nil) { session in
           newChat = false
-          path = [.session(session)]
-        }
-      }
-      .sheet(item: $duplicate) { r in
-        NewChatView(seed: r) { session in
-          duplicate = nil
           path = [.session(session)]
         }
       }
@@ -134,22 +144,25 @@ struct SessionsView: View {
       SectionTitle(text: "Needs you") {
         if !store.unseen.isEmpty {
           Text("\(store.unseen.count) new")
-            .font(.caption2.weight(.bold)).foregroundStyle(Theme.needsInk)
-            .padding(.horizontal, 7).padding(.vertical, 3)
-            .background(Theme.needs, in: Capsule())
+            .font(.footnote.weight(.medium)).foregroundStyle(Theme.working)
             .accessibilityLabel("\(store.unseen.count) new")
             .accessibilityIdentifier("needs.badge")
         }
       }
-      ForEach(store.needs) { n in
-        NavigationLink(value: Route.need(n.id)) {
-          NeedRow(need: n, title: store.session(n.session)?.title)
-            .tile(stroke: Theme.needs.opacity(0.7))
+      VStack(spacing: 0) {
+        ForEach(Array(store.needs.enumerated()), id: \.element.id) { i, n in
+          if i > 0 { Divider().overlay(Theme.border).padding(.leading, 58) }
+          NavigationLink(value: Route.need(n.id)) {
+            NeedRow(need: n, title: store.session(n.session)?.title, unseen: store.unseen.contains(n.id))
+              .padding(.horizontal, 14).padding(.vertical, 12)
+          }
+          .buttonStyle(PressStyle())
+          .accessibilityIdentifier("need|\(n.id)|\(n.session)|\(n.tool)")
+          .transition(.move(edge: .top).combined(with: .opacity))
         }
-        .buttonStyle(PressStyle())
-        .accessibilityIdentifier("need|\(n.id)|\(n.session)|\(n.tool)")
-        .transition(.move(edge: .top).combined(with: .opacity))
       }
+      .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+      .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Theme.border, lineWidth: 0.5))
     }
   }
 
@@ -176,37 +189,9 @@ struct SessionsView: View {
       VStack(spacing: 0) {
         ForEach(Array(earlier.enumerated()), id: \.element.id) { i, s in
           if i > 0 { Divider().overlay(Theme.border).padding(.leading, 40) }
-          NavigationLink(value: Route.session(s.id)) { SessionRow(session: s, status: store.status(of: s)).padding(.vertical, 10).padding(.horizontal, 14) }
+          NavigationLink(value: Route.session(s.id)) { SessionRow(session: s, status: store.status(of: s)).padding(.vertical, 12).padding(.horizontal, 14) }
             .buttonStyle(PressStyle())
             .accessibilityIdentifier("session|\(s.id)|\(s.project)")
-        }
-      }
-      .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-      .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Theme.border, lineWidth: 0.5))
-    }
-  }
-
-  private var recentPrompts: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      SectionTitle("Started from this iPhone")
-      VStack(spacing: 0) {
-        ForEach(Array(store.recents.prefix(4).enumerated()), id: \.element.id) { i, r in
-          if i > 0 { Divider().overlay(Theme.border).padding(.leading, 14) }
-          Button { duplicate = r } label: {
-            HStack(spacing: 12) {
-              VStack(alignment: .leading, spacing: 3) {
-                Text(r.text).font(.callout).foregroundStyle(Theme.text).lineLimit(2).multilineTextAlignment(.leading)
-                Text("\(r.projectName) · \(r.cli.label)\(r.model.map { " · \($0)" } ?? "")").font(.caption).foregroundStyle(Theme.faint)
-              }
-              Spacer(minLength: 8)
-              Image(systemName: "plus.square.on.square").foregroundStyle(Theme.dim)
-            }
-            .padding(.vertical, 10).padding(.horizontal, 14)
-            .contentShape(Rectangle())
-          }
-          .buttonStyle(PressStyle())
-          .accessibilityLabel("Start again: \(r.text)")
-          .accessibilityIdentifier("recent|\(i)")
         }
       }
       .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -225,9 +210,11 @@ struct PressStyle: ButtonStyle {
   }
 }
 
-/// Three numbers that answer "what's going on": working, needs you, done. Each filters the page.
-struct PulseStrip: View {
+/// What's going on, as filters that count: working, needs you, done (a tap filters the page, a second tap clears it),
+/// and the project chosen in the toolbar, which a tap clears.
+struct FilterBar: View {
   @Binding var filter: Filter
+  @Binding var project: String?
   @Environment(RemoteStore.self) private var store
 
   var body: some View {
@@ -235,214 +222,166 @@ struct PulseStrip: View {
     let working = all.filter { store.status(of: $0) == .working }.count
     let needs = Set(store.needs.map(\.session)).union(all.filter { $0.state == "waiting" }.map(\.id)).count
     let done = all.filter { store.status(of: $0) == .waiting }.count
-    HStack(spacing: 10) {
-      tile(.working, working, "Working", Theme.working)
-      tile(.needs, needs, "Need you", Theme.needs)
-      tile(.done, done, "Done", Theme.done)
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 8) {
+        chip(.working, working, Theme.working)
+        chip(.needs, needs, Theme.needs)
+        chip(.done, done, Theme.done)
+        if let p = project {
+          Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            project = nil
+          } label: {
+            HStack(spacing: 6) {
+              Image(systemName: "folder.fill").imageScale(.small)
+              Text(p).lineLimit(1)
+              Image(systemName: "xmark").font(.caption2.weight(.bold))
+            }
+            .font(.subheadline.weight(.medium))
+            .padding(.horizontal, 12).frame(minHeight: 34)
+            .foregroundStyle(Theme.onPrimary)
+            .background(Theme.primary, in: Capsule())
+          }
+          .buttonStyle(PressStyle())
+          .accessibilityLabel("Project \(p), clear")
+          .accessibilityIdentifier("filter.project.clear")
+        }
+      }
+      .padding(.horizontal, 1)
     }
+    .scrollClipDisabled()
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("home.pulse")
   }
 
-  private func tile(_ f: Filter, _ n: Int, _ label: String, _ c: Color) -> some View {
+  private func chip(_ f: Filter, _ n: Int, _ c: Color) -> some View {
     let on = filter == f
     return Button {
       UISelectionFeedbackGenerator().selectionChanged()
       filter = on ? .all : f
     } label: {
-      VStack(alignment: .leading, spacing: 6) {
-        HStack(spacing: 6) {
-          if f == .working && n > 0 { Pulse(color: c, size: 7) } else { Circle().fill(n > 0 ? c : Theme.faint.opacity(0.4)).frame(width: 7, height: 7).frame(width: 15, height: 15) }
-          Spacer(minLength: 0)
+      HStack(spacing: 7) {
+        if f == .working && n > 0 && !on { Pulse(color: c, size: 6).frame(width: 8, height: 8) } else {
+          Circle().fill(on ? Theme.onPrimary : n > 0 ? c : Theme.faint.opacity(0.45)).frame(width: 7, height: 7)
         }
-        Text("\(n)").font(.system(.largeTitle, design: .rounded).weight(.semibold)).foregroundStyle(Theme.text).contentTransition(.numericText()).monospacedDigit()
-        Text(label).font(.footnote.weight(.medium)).foregroundStyle(n > 0 ? (f == .needs ? Theme.needsText : f == .done ? Theme.doneText : Theme.working) : Theme.faint).lineLimit(1).minimumScaleFactor(0.8)
+        Text("\(n)").monospacedDigit().contentTransition(.numericText())
+        Text(f.label).foregroundStyle(on ? Theme.onPrimary : n > 0 ? Theme.text : Theme.faint)
       }
-      .padding(12)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .background(on ? c.opacity(0.16) : Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-      .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(on ? c.opacity(0.8) : Theme.border, lineWidth: on ? 1.2 : 0.5))
+      .font(.subheadline.weight(.medium))
+      .foregroundStyle(on ? Theme.onPrimary : Theme.text)
+      .padding(.horizontal, 12).frame(minHeight: 34)
+      .background(on ? Theme.primary : Theme.card, in: Capsule())
+      .overlay(Capsule().strokeBorder(on ? .clear : Theme.border, lineWidth: 0.5))
       .animation(Theme.spring, value: n)
     }
     .buttonStyle(PressStyle())
-    .accessibilityLabel("\(n) \(label)")
+    .accessibilityLabel("\(n) \(f.label)")
     .accessibilityAddTraits(on ? .isSelected : [])
-    .accessibilityIdentifier("pulse.\(f.rawValue)")
+    .accessibilityIdentifier("filter.\(f.rawValue)")
   }
 }
 
-struct FilterBar: View {
-  @Binding var filter: Filter
-  @Binding var project: String?
-  let projects: [String]
-
-  var body: some View {
-    ScrollView(.horizontal, showsIndicators: false) {
-      HStack(spacing: 8) {
-        ForEach(Filter.allCases) { f in
-          Button {
-            UISelectionFeedbackGenerator().selectionChanged()
-            filter = f
-          } label: {
-            Text(f.label).font(.footnote.weight(.medium))
-              .padding(.horizontal, 12).padding(.vertical, 7)
-              .foregroundStyle(filter == f ? Theme.onPrimary : Theme.text)
-              .background(filter == f ? Theme.primary : Theme.card, in: Capsule())
-              .overlay(Capsule().strokeBorder(filter == f ? .clear : Theme.border, lineWidth: 0.5))
-          }
-          .buttonStyle(PressStyle())
-          .accessibilityAddTraits(filter == f ? .isSelected : [])
-          .accessibilityIdentifier("filter.\(f.rawValue)")
-        }
-        if projects.count > 1 {
-          Menu {
-            Button("All projects") { project = nil }
-            ForEach(projects, id: \.self) { p in Button(p) { project = p } }
-          } label: {
-            HStack(spacing: 4) {
-              Image(systemName: "folder").imageScale(.small)
-              Text(project ?? "Project").lineLimit(1)
-              Image(systemName: "chevron.down").imageScale(.small)
-            }
-            .font(.footnote.weight(.medium))
-            .padding(.horizontal, 12).padding(.vertical, 7)
-            .foregroundStyle(project == nil ? Theme.text : Theme.onPrimary)
-            .background(project == nil ? Theme.card : Theme.primary, in: Capsule())
-            .overlay(Capsule().strokeBorder(project == nil ? Theme.border : .clear, lineWidth: 0.5))
-          }
-          .accessibilityIdentifier("filter.project")
-        }
-      }
-      .padding(.horizontal, 2)
-    }
-  }
-}
-
-/// Plan usage as rings: the Mac's usage ring, per window.
-struct UsageStrip: View {
-  let usage: [String: Overview.Usage]
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      SectionTitle("Usage")
-      VStack(spacing: 0) {
-        ForEach(Array(usage.keys.sorted().enumerated()), id: \.element) { i, k in
-          if let u = usage[k] {
-            if i > 0 { Divider().overlay(Theme.border) }
-            HStack(alignment: .center, spacing: 10) {
-              VStack(alignment: .leading, spacing: 1) {
-                Text(k == "claude" ? "Claude" : "Codex").font(.footnote.weight(.semibold)).foregroundStyle(Theme.text)
-                if let p = u.plan { Text(p).font(.caption).foregroundStyle(Theme.faint).lineLimit(1) }
-              }
-              .frame(minWidth: 56, alignment: .leading)
-              Spacer(minLength: 0)
-              HStack(spacing: 14) {
-                ForEach(u.windows.prefix(2), id: \.self) { w in
-                  let pct = (w.percent ?? 0) / 100
-                  HStack(spacing: 8) {
-                    ZStack {
-                      Ring(value: pct, color: pct >= 0.9 ? Theme.error : pct >= 0.7 ? Theme.needs : Theme.text.opacity(0.75), width: 4)
-                      Text("\(Int((w.percent ?? 0).rounded()))").font(.caption2.weight(.semibold).monospacedDigit()).foregroundStyle(Theme.text)
-                    }
-                    .frame(width: 34, height: 34)
-                    VStack(alignment: .leading, spacing: 1) {
-                      Text(short(w.label)).font(.caption.weight(.medium)).foregroundStyle(Theme.dim).lineLimit(1).fixedSize()
-                      if let r = until(w.resets) { Text(r).font(.caption2).foregroundStyle(Theme.faint).lineLimit(1).fixedSize() }
-                    }
-                  }
-                  .accessibilityElement(children: .ignore)
-                  .accessibilityLabel("\(k == "claude" ? "Claude" : "Codex") \(w.label): \(Int((w.percent ?? 0).rounded())) percent used")
-                }
-              }
-            }
-            .padding(.vertical, 10)
-          }
-        }
-      }
-      .padding(.horizontal, 14)
-      .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-      .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Theme.border, lineWidth: 0.5))
-    }
-    .accessibilityIdentifier("home.usage")
-  }
-
-  private func short(_ l: String) -> String {
-    let t = l.replacingOccurrences(of: "Current ", with: "")
-    return t.prefix(1).uppercased() + t.dropFirst()
-  }
-}
-
-/// One project: its live sessions with what each does now, files two sessions edit, the Changes ledger, commits.
+/// One project: its live sessions with what each does now and files two sessions edit; the Changes ledger and the
+/// commits fold under one "Activity" line.
 struct ProjectCard: View {
   let name: String
   let sessions: [SessionInfo]
   let view: Overview.ProjectView?
   @Environment(RemoteStore.self) private var store
-  @State private var allChanges = false
+  @State private var activity = false
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      HStack(spacing: 8) {
-        Image(systemName: "folder.fill").foregroundStyle(Theme.faint).imageScale(.small).accessibilityHidden(true)
-        Text(name).font(.headline).foregroundStyle(Theme.text).lineLimit(1)
-        if let b = view?.branch { Chip(text: b, icon: "arrow.triangle.branch") }
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        Text(name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.dim).lineLimit(1)
+        if let b = view?.branch {
+          Label(b, systemImage: "arrow.triangle.branch").labelStyle(TightLabel()).font(.footnote).foregroundStyle(Theme.faint).lineLimit(1)
+        }
         Spacer(minLength: 0)
       }
+      .padding(.horizontal, 4)
+      .accessibilityElement(children: .combine)
       .accessibilityAddTraits(.isHeader)
-      VStack(spacing: 0) {
+      VStack(alignment: .leading, spacing: 0) {
         ForEach(Array(sessions.enumerated()), id: \.element.id) { i, s in
-          if i > 0 { Divider().overlay(Theme.border).padding(.leading, 30) }
+          if i > 0 { Divider().overlay(Theme.border).padding(.leading, 44) }
           NavigationLink(value: Route.session(s.id)) {
             LiveSessionRow(session: s, status: store.status(of: s), agents: view?.agents?.first { $0.session == s.id }?.agents ?? [])
-              .padding(.vertical, 10)
+              .padding(.vertical, 12).padding(.horizontal, 14)
           }
           .buttonStyle(PressStyle())
           .accessibilityIdentifier("session|\(s.id)|\(s.project)")
         }
-      }
-      if let o = view?.overlaps, !o.isEmpty {
-        ForEach(o, id: \.self) { x in
-          HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.needs).imageScale(.small)
-            VStack(alignment: .leading, spacing: 2) {
-              Text("\(x.sessions.count) sessions edit ").font(.footnote).foregroundStyle(Theme.text) + Text(x.file).font(Theme.mono).foregroundStyle(Theme.text)
-              if let t = x.titles, !t.isEmpty { Text(t.joined(separator: " · ")).font(.caption).foregroundStyle(Theme.faint).lineLimit(2) }
+        if let o = view?.overlaps, !o.isEmpty {
+          ForEach(o, id: \.self) { x in
+            HStack(alignment: .top, spacing: 8) {
+              Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.needs).imageScale(.small)
+              VStack(alignment: .leading, spacing: 2) {
+                Text("\(x.sessions.count) sessions edit ").font(.footnote).foregroundStyle(Theme.text) + Text(x.file).font(Theme.mono).foregroundStyle(Theme.text)
+                if let t = x.titles, !t.isEmpty { Text(t.joined(separator: " · ")).font(.caption).foregroundStyle(Theme.faint).lineLimit(2) }
+              }
             }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.needsSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding(.horizontal, 12).padding(.bottom, 12)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("overlap|\(x.file)")
           }
-          .padding(10)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .background(Theme.needsSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-          .accessibilityElement(children: .combine)
-          .accessibilityIdentifier("overlap|\(x.file)")
+        }
+        if let summary = activitySummary {
+          Divider().overlay(Theme.border).padding(.leading, 14)
+          Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            withAnimation(Theme.spring) { activity.toggle() }
+          } label: {
+            HStack(spacing: 8) {
+              Text("Activity").foregroundStyle(Theme.text)
+              Text(summary).foregroundStyle(Theme.faint).lineLimit(1)
+              Spacer(minLength: 4)
+              Image(systemName: "chevron.down").font(.caption.weight(.semibold)).foregroundStyle(Theme.faint).rotationEffect(.degrees(activity ? 180 : 0))
+            }
+            .font(.subheadline)
+            .padding(.horizontal, 14).frame(minHeight: 44)
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(PressStyle())
+          .accessibilityValue(activity ? "Open" : "Closed")
+          .accessibilityIdentifier("activity|\(name)")
+          if activity { activityList.padding(.horizontal, 14).padding(.bottom, 12).transition(.opacity) }
         }
       }
+      .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+      .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Theme.border, lineWidth: 0.5))
+    }
+  }
+
+  private var activitySummary: String? {
+    let c = view?.changes?.count ?? 0, m = view?.commits?.count ?? 0
+    let parts = [c > 0 ? "\(c) change\(c == 1 ? "" : "s")" : nil, m > 0 ? "\(m) commit\(m == 1 ? "" : "s")" : nil].compactMap { $0 }
+    return parts.isEmpty ? nil : parts.joined(separator: " · ")
+  }
+
+  @ViewBuilder private var activityList: some View {
+    VStack(alignment: .leading, spacing: 14) {
       if let cs = view?.changes, !cs.isEmpty {
-        VStack(alignment: .leading, spacing: 6) {
-          HStack {
-            Text("Changes").font(.footnote.weight(.semibold)).foregroundStyle(Theme.dim)
-            Spacer()
-            if cs.count > 4 {
-              Button(allChanges ? "Less" : "All \(cs.count)") { withAnimation(Theme.spring) { allChanges.toggle() } }
-                .font(.footnote.weight(.medium)).foregroundStyle(Theme.dim)
-            }
-          }
-          ForEach(cs.prefix(allChanges ? cs.count : 4), id: \.self) { c in ChangeRow(change: c) }
+        VStack(alignment: .leading, spacing: 8) {
+          ForEach(cs.prefix(8), id: \.self) { c in ChangeRow(change: c) }
         }
         .accessibilityIdentifier("ledger|\(name)")
       }
       if let cm = view?.commits, !cm.isEmpty {
         VStack(alignment: .leading, spacing: 0) {
-          Text("Commits").font(.footnote.weight(.semibold)).foregroundStyle(Theme.dim).padding(.bottom, 6)
           ForEach(Array(cm.prefix(4).enumerated()), id: \.element) { i, c in
             HStack(alignment: .top, spacing: 10) {
               VStack(spacing: 0) {
                 Circle().fill(i == 0 ? Theme.text : Theme.faint).frame(width: 7, height: 7).padding(.top, 5)
                 if i < min(cm.count, 4) - 1 { Rectangle().fill(Theme.border).frame(width: 1.5).frame(maxHeight: .infinity) }
               }
-              .frame(width: 8)
+              .frame(width: 18)
               VStack(alignment: .leading, spacing: 1) {
                 Text(c.subject).font(.footnote).foregroundStyle(Theme.text).lineLimit(2)
-                Text("\(c.short) · \(ago(Int64(c.ts)))\(c.files.map { " · \($0) file\($0 == 1 ? "" : "s")" } ?? "")").font(.caption2.monospaced()).foregroundStyle(Theme.faint)
+                Text("\(c.short) · \(ago(Int64(c.ts)))").font(.caption2.monospaced()).foregroundStyle(Theme.faint)
               }
               .padding(.bottom, 8)
             }
@@ -452,7 +391,6 @@ struct ProjectCard: View {
         .accessibilityIdentifier("commits|\(name)")
       }
     }
-    .tile()
   }
 }
 
@@ -482,7 +420,7 @@ struct LiveSessionRow: View {
       Group {
         if status == .working { Pulse(color: Theme.working, size: 7) } else { StatusDot(status: status) }
       }
-      .frame(width: 18, height: 18)
+      .frame(width: 18, height: 22)
       VStack(alignment: .leading, spacing: 4) {
         Text(session.title.isEmpty ? "Untitled" : session.title)
           .font(.body).foregroundStyle(Theme.text).lineLimit(2).multilineTextAlignment(.leading)
@@ -504,8 +442,10 @@ struct LiveSessionRow: View {
             Text("·").foregroundStyle(Theme.faint)
             Text("\(n) step\(n == 1 ? "" : "s")").foregroundStyle(Theme.faint)
           }
-          Text("·").foregroundStyle(Theme.faint)
-          Text(session.cli.label).foregroundStyle(Theme.faint)
+          if status != .working, session.lastActivity > 0 {
+            Text("·").foregroundStyle(Theme.faint)
+            Text(ago(Int64(session.lastActivity))).foregroundStyle(Theme.faint)
+          }
         }
         .font(.footnote).lineLimit(1)
         if !agents.isEmpty {
@@ -524,7 +464,7 @@ struct LiveSessionRow: View {
         }
       }
       Spacer(minLength: 0)
-      Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Theme.faint.opacity(0.7)).padding(.top, 4)
+      ProviderMark(provider: session.cli.provider, size: 14).padding(.top, 4)
     }
     .contentShape(Rectangle())
     .accessibilityElement(children: .ignore)
@@ -537,7 +477,7 @@ struct OfflineNote: View {
   var body: some View {
     HStack(spacing: 10) {
       Image(systemName: "moon.zzz").foregroundStyle(Theme.dim)
-      Text("Your Mac is asleep or coool is closed. What you see is from \(ago(store.macLastSeen)); nothing you send runs until it's back.")
+      Text("Your Mac is asleep or coool is closed. Nothing you send runs until it's back.")
         .font(.footnote).foregroundStyle(Theme.dim)
     }
     .tile(padding: 12)
@@ -570,7 +510,7 @@ struct MacStatusRow: View {
 
   private func detail(_ online: Bool, _ now: Date) -> String {
     if let e = store.connError, !store.live { return e }
-    if online { return "· live" }
+    if online { return "" }
     return "· seen \(ago(store.macLastSeen, now: now))"
   }
 }
@@ -598,6 +538,7 @@ struct SessionRow: View {
         .lineLimit(1)
       }
       Spacer(minLength: 0)
+      ProviderMark(provider: session.cli.provider, size: 14).opacity(0.8)
     }
     .contentShape(Rectangle())
     .accessibilityElement(children: .ignore)
@@ -608,28 +549,33 @@ struct SessionRow: View {
 struct NeedRow: View {
   let need: Need
   let title: String?
+  var unseen = false
 
   var body: some View {
+    let line = need.line
     HStack(alignment: .top, spacing: 12) {
       Image(systemName: need.icon)
-        .font(.body.weight(.semibold)).foregroundStyle(Theme.needsInk)
-        .frame(width: 32, height: 32).background(Theme.needs, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 4) {
-        HStack(alignment: .firstTextBaseline) {
-          Text(need.headline).font(.body.weight(.semibold)).foregroundStyle(Theme.text)
-          Spacer(minLength: 4)
-          if need.risk != nil { Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(Theme.error).accessibilityLabel("Risky") }
+        .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.needsInk)
+        .frame(width: 30, height: 30).background(Theme.needs, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(alignment: .topTrailing) {
+          if unseen { Circle().fill(Theme.working).frame(width: 9, height: 9).overlay(Circle().strokeBorder(Theme.card, lineWidth: 1.5)).offset(x: 3, y: -3) }
         }
-        Text(need.line)
-          .font(need.command != nil || need.diff != nil ? .footnote.monospaced() : .footnote).foregroundStyle(Theme.dim).lineLimit(2).multilineTextAlignment(.leading)
-        if let title { Text(title).font(.caption).foregroundStyle(Theme.faint).lineLimit(1) }
+        .accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 3) {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+          Text(need.headline).font(.body.weight(.semibold)).foregroundStyle(Theme.text)
+          if need.risk != nil { Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(Theme.error).accessibilityLabel("Risky") }
+          Spacer(minLength: 4)
+        }
+        Text(line)
+          .font(need.command != nil || need.diff != nil ? .footnote.monospaced() : .subheadline).foregroundStyle(Theme.dim).lineLimit(2).multilineTextAlignment(.leading)
+        if let title, !title.isEmpty, title != line { Text(title).font(.footnote).foregroundStyle(Theme.faint).lineLimit(1) }
       }
-      Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Theme.faint.opacity(0.7)).padding(.top, 6)
+      Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Theme.faint.opacity(0.7)).padding(.top, 8)
     }
     .contentShape(Rectangle())
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel("Needs you: \(need.headline). \(need.line)\(need.risk.map { ". Risk: \($0)" } ?? "")")
+    .accessibilityLabel("Needs you: \(need.headline). \(line)\(need.risk.map { ". Risk: \($0)" } ?? "")")
   }
 }
 

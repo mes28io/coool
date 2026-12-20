@@ -16,14 +16,12 @@ struct SettingsView: View {
             row("Status", store.macOnline() ? "Online" : "Offline, last seen \(ago(store.macLastSeen))")
             row("This iPhone's name", m.name)
             row("Paired", Date(timeIntervalSince1970: TimeInterval(m.pairedAt) / 1000).formatted(date: .abbreviated, time: .shortened))
-            row("Relay", URL(string: m.relay)?.host() ?? m.relay)
-            row("Mac id", String(m.macId.prefix(8)))
           } header: { Text("This Mac") }
             .listRowBackground(Theme.card)
         }
 
         Section {
-          Toggle("Haptic", isOn: $haptics).tint(Theme.done).accessibilityIdentifier("settings.haptics")
+          Toggle("Haptics", isOn: $haptics).tint(Theme.done).accessibilityIdentifier("settings.haptics")
           Toggle("Sound", isOn: $sound).tint(Theme.done).accessibilityIdentifier("settings.sound")
         } header: { Text("When an agent needs you") } footer: {
           Text("Only while the app is open. coool Remote sends no push notifications.")
@@ -47,6 +45,9 @@ struct SettingsView: View {
           }
           Text("Messages between this iPhone and your Mac are end to end encrypted: the relay stores and forwards sealed messages it can't read. No account, no analytics, no other network calls.")
             .font(.footnote).foregroundStyle(Theme.dim)
+          if let m = store.mac {
+            Text("Relay \(URL(string: m.relay)?.host() ?? m.relay) · Mac \(String(m.macId.prefix(8)))").font(.footnote.monospaced()).foregroundStyle(Theme.faint).lineLimit(1).truncationMode(.middle)
+          }
           Text("Open source: github.com/mes28io/coool").font(.footnote).foregroundStyle(Theme.faint)
         } header: { Text("About") }
           .listRowBackground(Theme.card)

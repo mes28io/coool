@@ -97,13 +97,10 @@ struct NewChatView: View {
                   } label: {
                     HStack(spacing: 12) {
                       Image(systemName: on ? "largecircle.fill.circle" : "circle").foregroundStyle(on ? Theme.text : Theme.faint)
-                      VStack(alignment: .leading, spacing: 1) {
-                        Text(m.label).font(.callout).foregroundStyle(Theme.text).multilineTextAlignment(.leading)
-                        Text(m.id).font(.caption.monospaced()).foregroundStyle(Theme.faint)
-                      }
+                      Text(m.label).font(.callout).foregroundStyle(Theme.text).multilineTextAlignment(.leading)
                       Spacer(minLength: 0)
                     }
-                    .padding(.vertical, 11).padding(.horizontal, 14)
+                    .padding(.horizontal, 14).frame(minHeight: 48)
                     .contentShape(Rectangle())
                   }
                   .buttonStyle(PressStyle())

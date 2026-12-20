@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		0550276A7D44EA9EA549E543 /* Composer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6325C918B9FD167C019411D6 /* Composer.swift */; };
 		06DACF4B78EDABE5069D3733 /* ChatParts.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1344D9BFC8F06994842F895 /* ChatParts.swift */; };
+		126C65564ECD9B8F132CC6FF /* Usage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A6786D7870DD07917F7C77D /* Usage.swift */; };
 		1A544A9C267BAB1BF448FFD3 /* NeedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4545CA28D6F10D143424A97C /* NeedView.swift */; };
 		357869C0DD1E36C04426C082 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 262C01CE32887B029EC8C2E5 /* Assets.xcassets */; };
 		3595ED7088A223DA2A30A8E6 /* Vault.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89AF8AAE849B281A3A26742D /* Vault.swift */; };
@@ -57,6 +58,7 @@
 		4948DE94D96C69B4605E35C3 /* EndToEndTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EndToEndTests.swift; sourceTree = "<group>"; };
 		52F0B5DFF66BDEF0840FB507 /* Kit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Kit.swift; sourceTree = "<group>"; };
 		6325C918B9FD167C019411D6 /* Composer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Composer.swift; sourceTree = "<group>"; };
+		6A6786D7870DD07917F7C77D /* Usage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Usage.swift; sourceTree = "<group>"; };
 		6BE85E8726B027F7D4B47394 /* RemoteStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteStore.swift; sourceTree = "<group>"; };
 		77829BD2160DA5F0146FBD92 /* SessionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionsView.swift; sourceTree = "<group>"; };
 		84ED76EDCED12A6CF224E009 /* RelayClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayClient.swift; sourceTree = "<group>"; };
@@ -154,6 +156,7 @@
 				77829BD2160DA5F0146FBD92 /* SessionsView.swift */,
 				C9FE3E20237DF3A754DCA478 /* SettingsView.swift */,
 				ECE5CC68413B6A858C619BB8 /* Theme.swift */,
+				6A6786D7870DD07917F7C77D /* Usage.swift */,
 				4917E9995405E15E63EA8242 /* Voice.swift */,
 				31B6C5B8EE12E98EC03933F1 /* Widgets.swift */,
 			);
@@ -296,6 +299,7 @@
 				B033FA2F5A4D7FA866533E70 /* SessionsView.swift in Sources */,
 				A05DC9C5CEEE8F673E052F83 /* SettingsView.swift in Sources */,
 				400D6D2137211CEF2E7755E9 /* Theme.swift in Sources */,
+				126C65564ECD9B8F132CC6FF /* Usage.swift in Sources */,
 				3595ED7088A223DA2A30A8E6 /* Vault.swift in Sources */,
 				7DA612FF78FB0CC563515AE1 /* Voice.swift in Sources */,
 				4BAC5C5A4BBDC4286CEA8030 /* Widgets.swift in Sources */,
