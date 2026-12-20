@@ -17,6 +17,7 @@
 //! - **State.** [`state`]: the helper session's own end (`task_complete`, `turn_aborted`, an error) decides; else
 //!   how the call ended; else running while its session is in a turn, or while its call / shell runs. A
 //!   background shell's lane whose parent process has been replaced since ([`outlived`]) is not running.
+//!   A foreground call with no end on record while its parent is out of its turn ([`stranded`]) is not running.
 //!
 //! Nothing is run to find them: only transcripts and session files are read.
 
@@ -967,6 +968,13 @@ pub fn outlived(l: &Lane, parent_started: Option<u64>) -> bool {
     l.background && !l.detached && l.end.is_none() && parent_started.is_some_and(|s| s > l.at + EARLY_MS)
 }
 
+/// A foreground call (not a background shell's, not detached) holds its parent's turn open while it runs. So a
+/// lane of one with no end on record, seen while its parent is not in a turn, is over: the call was cut off
+/// (interrupted, a result never written, a restart) and nothing will ever close the lane.
+pub fn stranded(l: &Lane, parent_busy: bool) -> bool {
+    !l.background && !l.detached && l.end.is_none() && !parent_busy
+}
+
 /// How a lane stands, from its session (if one was found), its call and its parent.
 pub fn state(l: &Lane, child: Option<&Child>, parent_live: bool, now: u64) -> AgentState {
     if let Some(c) = child {
@@ -1228,6 +1236,12 @@ mod tests {
         assert!(!outlived(&bg, Some(T0 + 3_600_000)), "a detached one is not the shell's own");
         assert!(!outlived(&fg, Some(T0 + 3_600_000)));
         assert_eq!(state(&own, None, false, now), Quiet);
+        // A foreground call with no end while its parent is idle: the call is long over (no process, no result).
+        assert!(stranded(&fg, false) && !stranded(&fg, true));
+        assert!(!stranded(&bg, false) && !stranded(&own, false), "background and detached lanes are judged by their own signs");
+        assert!(!stranded(&Lane { end: Some((T0 + 9, Done)), ..fg.clone() }, false));
+        assert_eq!(state(&fg, None, !stranded(&fg, false), T0 + 12 * 3_600_000), Quiet, "12 hours later it is not running");
+        assert_eq!(state(&fg, None, !stranded(&fg, true), now), Running, "a real running lane is untouched");
         // The shell's end decides for a lane it ran itself.
         let mut v = vec![Lane { background: true, ..fg.clone() }];
         call_result(&mut v, "t", T0 + 10, true, false, Some("b9"));
