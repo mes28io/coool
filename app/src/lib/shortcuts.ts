@@ -36,7 +36,7 @@ const plain = (k: string) => (e: KeyEventLike) => mod(e) && !e.shiftKey && key(e
 const backslash = (e: KeyEventLike) => key(e) === "\\" || e.code === "Backslash";
 
 export const SHORTCUTS: Shortcut[] = [
-  { id: "palette", group: "General", label: "Search and commands", keys: ["⌘", "K"], terms: "palette jump find", match: (e) => mod(e) && key(e) === "k" },
+  { id: "palette", group: "General", label: "Search and commands", keys: ["⌘", "K"], terms: "palette jump find", match: (e) => mod(e) && !e.altKey && key(e) === "k" },
   { id: "new", group: "General", label: "New session", keys: ["⌘", "T"], terms: "chat start", match: plain("t") },
   { id: "sessions-history", group: "General", label: "History: every past session", keys: ["⌘", "Y"], terms: "search past sessions transcripts old terminal", match: plain("y") },
   { id: "settings", group: "General", label: "Settings", keys: ["⌘", ","], terms: "preferences", match: plain(",") },
@@ -73,6 +73,17 @@ export const SHORTCUTS: Shortcut[] = [
 export function matchShortcut(e: KeyEventLike): Shortcut | null {
   if (!mod(e)) return null;
   return SHORTCUTS.find((s) => s.match?.(e)) ?? null;
+}
+
+/**
+ * Whether Design mode's own keyboard (design/keys.ts) owns this combo, so the global handler stands aside.
+ * Only when Design mode is up with focus inside its panel: ⌘⇧L locks the selection (the theme toggle still
+ * works with nothing selected or focus elsewhere), ⌘0 fits and ⌘1 is 100% zoom (Home and tab 1 elsewhere).
+ */
+export function designOwnsKey(e: KeyEventLike, ctx: { design: boolean; inPanel: boolean; hasSelection: boolean }): boolean {
+  if (!ctx.design || !ctx.inPanel || !mod(e) || e.altKey) return false;
+  if (e.shiftKey) return key(e) === "l" && ctx.hasSelection;
+  return e.key === "0" || e.key === "1";
 }
 
 /** Rows whose label, keys or terms contain every word of `q`. */

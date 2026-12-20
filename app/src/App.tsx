@@ -15,7 +15,7 @@ import { coverOf, useUpdates, watchUpdates } from "./lib/update";
 import { watchLife } from "./lib/life";
 import { LifeNotice } from "./components/LifeNotice";
 import { UpdateScreen } from "./components/UpdateScreen";
-import { matchShortcut } from "./lib/shortcuts";
+import { designOwnsKey, matchShortcut } from "./lib/shortcuts";
 import { useFlowKeys } from "./lib/flow";
 import { syncWindow } from "./lib/boot";
 import { glassActive, useGlassHoles } from "./lib/glass";
@@ -99,6 +99,9 @@ function useShortcuts() {
       if (!sc) return;
       // ⇧⌘K is the canvas's "Picture" in Design mode (not the palette): let it through.
       if (sc.id === "palette" && e.shiftKey && useStore.getState().appMode === "design") return;
+      // Design's own keys win inside its panel (⌘⇧L lock with a selection, ⌘0 fit, ⌘1 100%).
+      const panel = (e.target as HTMLElement | null)?.closest?.("[data-design-panel]");
+      if (designOwnsKey(e, { design: useStore.getState().appMode === "design", inPanel: !!panel, hasSelection: !!panel?.getAttribute("data-design-selection") })) return;
       e.preventDefault();
       e.stopPropagation();
       const st = useStore.getState();

@@ -5,6 +5,7 @@
 // Search filters every list by name.
 
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { dragEndKind } from "../../lib/design/assetDrag";
 import { css } from "../../lib/design/doc";
 import { frameAt, newId, toPage } from "../../lib/design/panelRules";
 import type { Camera } from "../../lib/design/panelRules";
@@ -51,6 +52,8 @@ function dragAsset(e: React.PointerEvent<HTMLElement>, actions: Actions, panelKe
   let ghost: HTMLElement | null = null;
   dragged.current = false;
   const move = (m: PointerEvent) => {
+    // A move with no button held means the release happened outside the window: the drag is over.
+    if (dragEndKind(m) === "cancel") return end(m);
     if (!ghost) {
       if (Math.hypot(m.clientX - x0, m.clientY - y0) < 4) return;
       dragged.current = true;
@@ -69,19 +72,28 @@ function dragAsset(e: React.PointerEvent<HTMLElement>, actions: Actions, panelKe
       else delete stage.dataset.designDropping;
     }
   };
-  const end = (u: PointerEvent) => {
+  const end = (u: Event) => {
+    if (!dragEndKind(u)) return;
     window.removeEventListener("pointermove", move, true);
     window.removeEventListener("pointerup", end, true);
     window.removeEventListener("pointercancel", end, true);
+    window.removeEventListener("lostpointercapture", end, true);
+    window.removeEventListener("blur", end, true);
+    window.removeEventListener("keydown", end, true);
+    if (u.type === "keydown" && ghost) u.stopPropagation();
     if (stage instanceof HTMLElement) delete stage.dataset.designDropping;
     if (!ghost) return;
     ghost.remove();
-    const at = u.type === "pointerup" ? stagePoint(stage, actions, panelKey, u.clientX, u.clientY) : null;
+    const up = u as PointerEvent;
+    const at = dragEndKind(u) === "drop" ? stagePoint(stage, actions, panelKey, up.clientX, up.clientY) : null;
     if (at) void insertAsset(actions, panelKey, asset, at);
   };
   window.addEventListener("pointermove", move, true);
   window.addEventListener("pointerup", end, true);
   window.addEventListener("pointercancel", end, true);
+  window.addEventListener("lostpointercapture", end, true);
+  window.addEventListener("blur", end, true);
+  window.addEventListener("keydown", end, true);
 }
 
 /** Puts an instance of `asset` on the page: centred on `at` (page coordinates), else on the middle of the view. */
