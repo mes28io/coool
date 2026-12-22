@@ -301,6 +301,17 @@ pub struct Status {
     pub actions: Vec<Action>,
 }
 
+/// A picture a phone asked for, to be read and scaled off the engine's thread ([`Engine::take_images`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageJob {
+    pub session: String,
+    pub key: String,
+    device: String,
+    /// When that phone was paired: one paired again under the same id is another.
+    added: u64,
+    of: String,
+}
+
 struct Watch {
     session: String,
     until: u64,
@@ -352,8 +363,11 @@ pub struct Engine {
     /// Why the state in memory isn't on disk (retried every tick, and shown).
     unsaved: Option<String>,
     planner: Planner,
-    /// Devices the relay holds a push token for (`macDevices`).
+    /// Devices the relay holds a push token for (`macDevices`, so it can be a minute behind the phone).
     push_on: std::collections::HashSet<String>,
+    /// A phone that may just have turned notifications on was heard from: `macDevices` is due now.
+    ask_devices: bool,
+    images: Vec<ImageJob>,
     /// A tick has seen everything there was when the app started ([`Host::ready`]): what it saw isn't news.
     primed: bool,
     first_tick: Option<u64>,
@@ -380,7 +394,7 @@ impl Engine {
         if saved.mac_id.is_none() {
             saved.mac_id = Some(proto::random_id());
         }
-        Engine { saved, minor: HashMap::new(), uploads: Uploads::default(), uploaded: HashMap::new(), recordings: HashMap::new(), watches: HashMap::new(), frames: HashMap::new(), overview: (String::new(), 0), dir, identity, pairing: None, keys: HashMap::new(), limiter: Limiter::default(), last_sessions: HashMap::new(), last_needs: HashMap::new(), seen: HashMap::new(), nonces: HashMap::new(), resend: Vec::new(), challenges: HashMap::new(), requests: HashMap::new(), unsaved: None, planner: Planner::default(), push_on: Default::default(), primed: false, first_tick: None, actions: Vec::new(), connected: false, error: None, access: None }
+        Engine { saved, minor: HashMap::new(), uploads: Uploads::default(), uploaded: HashMap::new(), recordings: HashMap::new(), watches: HashMap::new(), frames: HashMap::new(), overview: (String::new(), 0), dir, identity, pairing: None, keys: HashMap::new(), limiter: Limiter::default(), last_sessions: HashMap::new(), last_needs: HashMap::new(), seen: HashMap::new(), nonces: HashMap::new(), resend: Vec::new(), challenges: HashMap::new(), requests: HashMap::new(), unsaved: None, planner: Planner::default(), push_on: Default::default(), ask_devices: false, images: Vec::new(), primed: false, first_tick: None, actions: Vec::new(), connected: false, error: None, access: None }
     }
 
     pub fn load_saved(dir: &std::path::Path) -> Saved {
@@ -610,6 +624,7 @@ impl Engine {
         self.recordings.retain(|(d, _), _| d != device_id);
         self.planner.forget(device_id);
         self.push_on.remove(device_id);
+        self.images.retain(|j| j.device != device_id);
         let revoked = relay.map(|r| self.revoke_at_relay(r, device_id, now).is_ok()).unwrap_or(false);
         if !revoked && !self.saved.pending_revokes.iter().any(|x| x == device_id) {
             self.saved.pending_revokes.push(device_id.to_string());
@@ -628,8 +643,18 @@ impl Engine {
         self.requests.get(device_id).filter(|r| now.saturating_sub(r.at) < ENROL_MS)
     }
 
+    /// One request at a time: the one waiting for the click is never replaced under it. It goes when it is refused
+    /// here, cancelled on the phone (`unenrol_always`) or lapses.
+    fn none_waits(&self, device_id: &str, now: u64) -> Result<(), String> {
+        match self.request(device_id, now) {
+            Some(_) => Err("a request is already waiting on your Mac: answer it there, or cancel it first".into()),
+            None => Ok(()),
+        }
+    }
+
     /// `enrol_always`: the phone commits to a key without showing it, and gets a nonce to sign with it.
     fn enrol(&mut self, device_id: &str, b: &Value, now: u64) -> Result<Value, String> {
+        self.none_waits(device_id, now)?;
         let commit = b.get("commit").and_then(Value::as_str).filter(|c| c.len() == 64 && c.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).ok_or("missing commitment (update coool on the iPhone)")?;
         let nonce = proto::random_id();
         self.challenges.insert(device_id.into(), Challenge { commit: commit.into(), nonce: nonce.clone(), at: now });
@@ -639,6 +664,7 @@ impl Engine {
     /// `enrol_always_key`: the key it committed to, signed by itself over the nonce. It waits for the click on this
     /// Mac; a key already confirmed stays in force until then. The nonce is spent whatever comes of it.
     fn enrol_key(&mut self, device_id: &str, b: &Value, now: u64) -> Result<(), String> {
+        self.none_waits(device_id, now)?;
         let c = self.challenges.remove(device_id).filter(|c| now.saturating_sub(c.at) < CHALLENGE_MS).ok_or("expired: ask again on the iPhone")?;
         let s = |k: &str| b.get(k).and_then(Value::as_str).unwrap_or("");
         let at = b.get("at").and_then(Value::as_u64).ok_or("missing time")?;
@@ -768,7 +794,8 @@ impl Engine {
 
     /// What the tick saw, to the phones that want it, as docs/REMOTE.md "Push notifications" says.
     fn tick_push(&mut self, relay: &dyn RelayApi, host: &dyn Host, sessions: &HashMap<String, SessionInfo>, needs: &HashMap<String, Need>, ready: bool, now: u64) {
-        let to: Vec<(String, bool, bool)> = self.saved.devices.iter().filter(|d| self.push_on.contains(&d.device_id)).map(|d| (d.device_id.clone(), d.push_needs, d.push_done)).collect();
+        // Also for a phone the relay has no token for, as far as the Mac knows: it may have given it one since.
+        let to: Vec<(String, bool, bool)> = self.saved.devices.iter().map(|d| (d.device_id.clone(), d.push_needs, d.push_done)).collect();
         if self.primed && !to.is_empty() {
             let live = |s: &SessionInfo| matches!(s.state.as_str(), "working" | "waiting");
             let ended: Vec<&String> = sessions.iter().filter(|(id, s)| s.chat && !live(s) && self.last_sessions.get(*id).is_some_and(live)).map(|(id, _)| id).collect();
@@ -786,7 +813,9 @@ impl Engine {
                         self.planner.add(d, push::Kind::Done, id, id, now);
                     }
                 }
-                if let Some(x) = self.planner.due(d, &pending, &busy, at_mac, now) {
+                if let Some(x) = self.planner.due(d, &pending, &busy, at_mac, now)
+                    && self.push_on.contains(d)
+                {
                     self.send_push(relay, d, &x, now);
                 }
             }
@@ -856,7 +885,9 @@ impl Engine {
 
     /// One answer of the live `macInbox` query: claims for the open pairing, the devices' last-seen times, and the
     /// devices' messages (each handled at most once, then acknowledged so the relay deletes it).
-    pub fn handle_inbox(&mut self, relay: &dyn RelayApi, host: &dyn Host, inbox: &Value, now: u64) {
+    /// `clock`: read anew for each message, as handling one can take a while and the next must still be fresh then.
+    pub fn handle_inbox(&mut self, relay: &dyn RelayApi, host: &dyn Host, inbox: &Value, clock: &dyn Fn() -> u64) {
+        let now = clock();
         if let Some(cs) = inbox.get("claims").and_then(Value::as_array) {
             let had = self.pairing.as_ref().is_some_and(|p| p.claim.is_some());
             for c in cs {
@@ -878,8 +909,9 @@ impl Engine {
             let queued = m.get("createdAt").and_then(Value::as_f64).unwrap_or(0.0) as u64;
             let a = acks.entry(device_id.to_string()).or_default();
             *a = (*a).max(counter);
-            self.take_message(relay, host, device_id, counter, ct, queued, now);
+            self.take_message(relay, host, device_id, counter, ct, queued, clock());
         }
+        let now = clock();
         for (device_id, up_to) in acks {
             let m = self.mac_id().to_string();
             let u = up_to.to_string();
@@ -1023,6 +1055,8 @@ impl Engine {
             // When it was said, by the earliest of the three clocks.
             let sent = env.at.min(now).min(if queued > 0 { queued } else { now });
             self.planner.heard(device_id, t == "presence" && env.b.get("active").and_then(Value::as_bool) == Some(false), sent);
+            // It gives its token to the relay, not here: these are when it may have.
+            self.ask_devices |= matches!(t, "hello" | "presence" | "push_prefs") && !self.push_on.contains(device_id);
         }
         match t {
             "hello" | "get_snapshot" => {
@@ -1097,6 +1131,11 @@ impl Engine {
                 if let Ok(d) = self.device_mut(device_id) {
                     (d.push_needs, d.push_done) = (n, f);
                 }
+                for (on, kind) in [(n, push::Kind::Need), (f, push::Kind::Done)] {
+                    if !on {
+                        self.planner.unwanted(device_id, kind);
+                    }
+                }
                 self.save();
                 self.reply(relay, device_id, &env.id, t, Ok(json!({})), now);
                 true
@@ -1118,6 +1157,11 @@ impl Engine {
             "enrol_always_key" | "unenrol_always" => {
                 let (r, what) = if t == "enrol_always_key" {
                     (self.enrol_key(device_id, &env.b, now), "asked to turn on always allow (confirm it in Settings > Remote)")
+                } else if env.b.get("pending").and_then(Value::as_bool) == Some(true) {
+                    // Only what waits for the click: a key in force stays.
+                    self.challenges.remove(device_id);
+                    self.requests.remove(device_id);
+                    (Ok(()), "cancelled its request to turn on always allow")
                 } else {
                     (self.always_off(device_id).map_err(|e| e.to_string()), "turned off always allow")
                 };
@@ -1280,21 +1324,39 @@ impl Engine {
                 true
             }
             _ => {
-                let key = b.get("key").and_then(Value::as_str).unwrap_or("");
-                match host.chat_image(&session, key) {
-                    Ok(bytes) => {
-                        for c in live::chunks(&bytes, &json!({"session": session, "key": key})) {
-                            let _ = self.send_to(relay, device_id, "image", c, now);
-                        }
-                        true
-                    }
-                    Err(e) => {
-                        self.reply(relay, device_id, &env.id, t, Err(e), now);
-                        false
-                    }
-                }
+                let key = b.get("key").and_then(Value::as_str).unwrap_or("").to_string();
+                let Some(added) = self.saved.devices.iter().find(|d| d.device_id == device_id).map(|d| d.added) else { return false };
+                self.images.push(ImageJob { session, key, device: device_id.into(), added, of: env.id.clone() });
+                true
             }
         }
+    }
+
+    /// The pictures asked for since. Getting one can take seconds (decoders read files an agent made), so
+    /// [`Host::chat_image`] is called for them elsewhere, without the engine, and [`Self::image_ready`] sends them.
+    pub fn take_images(&mut self) -> Vec<ImageJob> {
+        std::mem::take(&mut self.images)
+    }
+
+    /// A picture is there, or why it isn't: sent only if the phone that asked is still paired.
+    pub fn image_ready(&mut self, relay: &dyn RelayApi, j: &ImageJob, r: Result<Vec<u8>, String>, now: u64) {
+        if !self.saved.enabled || !self.saved.devices.iter().any(|d| d.device_id == j.device && d.added == j.added) {
+            return;
+        }
+        match r {
+            Ok(bytes) => {
+                for c in live::chunks(&bytes, &json!({"session": j.session, "key": j.key})) {
+                    let _ = self.send_to(relay, &j.device, "image", c, now);
+                }
+            }
+            Err(e) => self.reply(relay, &j.device, &j.of, "get_image", Err(e), now),
+        }
+        self.save();
+    }
+
+    /// Whether the relay's list of devices should be read again now rather than at its next turn.
+    pub fn wants_devices(&mut self) -> bool {
+        std::mem::take(&mut self.ask_devices)
     }
 
     /// Minor 1, every tick: the chats and device panels the phones look at, and the overview when it changed.
@@ -1461,7 +1523,8 @@ impl Engine {
         self.nonces.retain(|id, _| needs.contains_key(id));
         self.tick_push(relay, host, &sessions, &needs, ready, now);
         let mut out: Vec<(&str, Value)> = Vec::new();
-        let mut new_needs: Vec<Need> = Vec::new();
+        // (the request, whether it is new rather than one the Mac says something else about now)
+        let mut new_needs: Vec<(Need, bool)> = Vec::new();
         for (id, s) in &sessions {
             if self.last_sessions.get(id) != Some(s) {
                 out.push(("session", json!(s)));
@@ -1473,8 +1536,9 @@ impl Engine {
             }
         }
         for (id, n) in &needs {
-            if !self.last_needs.contains_key(id) {
-                new_needs.push(n.clone());
+            let was = self.last_needs.get(id);
+            if was != Some(n) {
+                new_needs.push((n.clone(), was.is_none()));
             }
         }
         for id in self.last_needs.keys() {
@@ -1495,7 +1559,12 @@ impl Engine {
             return;
         }
         for d in active {
-            for n in &new_needs {
+            for (n, new) in &new_needs {
+                // Minor 3: also when the Mac's words about it came later, or what it signs would no longer be what
+                // the Mac checks. Phones before it get a request once, as they always did.
+                if !new && self.minor_of(&d) < 3 {
+                    continue;
+                }
                 let v = self.need_for(&d, n);
                 let _ = self.send_to(relay, &d, "need", v, now);
             }

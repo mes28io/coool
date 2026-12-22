@@ -5,7 +5,7 @@
 import * as P from "./../src/protocol.mjs";
 
 const ENROL_SIG = "7mudpmd7S7XbvKeb6iybKMpNm1WCc6ph6MXxY9eB8S7sDK7DdKOZy3pV5Wvejei1YhTck8hCsR_cq680x--JwA";
-const ALWAYS_SIG = "gY0ILlQlKGRPFFYSESvPHpWovefF9gy8V4dJai22PtQl392ScASwuxG281kguetL1Is8vW0Qiv0Yli03xtJkhA";
+const ALWAYS_SIG = "my_zVtdFuyTEmrE5HnpI5aLWrb-bJ_ANbZXk6YntptpDbwU0PuXk4ZxxnYqlvAPE2JBEYZnyHAeWcV2j9DdenA";
 const raw = (n) => P.b64u(Buffer.alloc(32, n));
 export function vectors() {
   const mac = { boxPriv: raw(1), signPriv: raw(2) };
@@ -31,17 +31,29 @@ export function vectors() {
   // Minor 3: always allow. ECDSA signatures are random, so these two are kept (each side verifies them).
   const p256 = P.p256Key(raw(6));
   const need = {
-    id: "3:req-1",
+    id: "3:req-1:57-9f3c2a1b7d5e4f60",
     session: "claude:abc",
     kind: "permission",
     tool: "Bash",
     summary: "Run the tests\n(all of them)",
     command: "npm test -- --watch=false",
-    details: [{ name: "timeout", value: "5000" }],
+    explanation: "Runs the tests once",
+    risk: "Runs a script of the project",
+    what: "Run a command",
+    diff: { path: "/Users/ada/p/a.txt", before: "one\n", after: "zwei – ü\n" },
+    plan: "1. Test\n2. Ship",
+    questions: [{ question: "Which?", options: ["A", "B"], multi: true, allow_other: false }],
+    read: { what: "Runs npm test.", why: "To check the change.", check: ["the script in package.json"] },
+    details: [
+      { name: "timeout", value: "5000" },
+      { name: "run_in_background", value: "false" },
+    ],
     input: "5e".repeat(32),
-    always: [{ id: "1", label: "Always allow `npm test` commands in this project", detail: "Saved to .claude/settings.local.json – für später", scope: "project", file: ".claude/settings.local.json", rules: ["Bash(npm test *)"] }],
+    always: [{ id: "1", label: "Always allow `npm test` commands in this project", detail: "Saved to .claude/settings.local.json – für später", scope: "project", file: ".claude/settings.local.json", rules: ["Bash(npm test *)"], update: "a7".repeat(32) }],
     always_nonce: "00f1e2d3c4b5a69788796a5b4c3d2e1f",
   };
+  // One with little in it, and what is there cut.
+  const cut = { id: "4:0:3-9f3c2a1b7d5e4f60", session: "chat:4", kind: "permission", tool: "Edit", summary: "Edit a.txt", diff: { path: "/a.txt", before: "", after: "x", cut: true }, cut: true };
   const at = 1763640000000;
   const open = "0a1b2c3d4e5f60718293a4b5c6d7e8f9";
   const nonce = "f0e1d2c3b4a5968778695a4b3c2d1e0f";
@@ -58,6 +70,8 @@ export function vectors() {
     code: P.enrolCode(...enrol),
     need,
     needDigest: P.needDigest(need),
+    cutNeed: cut,
+    cutNeedDigest: P.needDigest(cut),
     ruleDigest: P.ruleDigest(need.always[0]),
     bytesSha256: P.sha256Hex(P.alwaysBytes(macId, deviceId, need, need.always[0], need.always_nonce, at).toString()),
     sig: ALWAYS_SIG,

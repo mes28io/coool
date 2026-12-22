@@ -6465,7 +6465,7 @@ async function approvalOf(id: number): Promise<Approval> {
   if (chat(id)?.pendingPermission !== req) throw new Fail("the card isn't this chat's request");
   return { card, id: req };
 }
-const readOf = (req: string) => useReads.getState().reads[req];
+const readOf = (req: string) => Object.entries(useReads.getState().reads).filter(([k]) => k.includes(`:${req}:`)).at(-1)?.[1];
 
 const whyScenarios: Record<string, (ctx: Ctx) => Promise<void>> = {
   async why(ctx) {

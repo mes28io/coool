@@ -221,10 +221,30 @@ export function newToken() {
 
 /** SHA-256 over the fields' own SHA-256s, so no field's content can pass for another field. */
 export const digest = (fields) => sha256Hex(fields.map(sha256Hex).join("\n"));
-/** What identifies a request (`need`) in an always-allow signature. */
-export const needDigest = (n) => digest([n.id, n.session, n.tool, n.summary, n.command ?? "", n.input ?? ""]);
+/** What an always-allow signature says of a request (`need`): all the phone shows of it, and `input`. */
+export const needDigest = (n) => {
+  const flag = (b) => (b ? "1" : "");
+  return digest([
+    n.id,
+    n.session,
+    n.kind,
+    n.tool,
+    n.summary ?? "",
+    n.command ?? "",
+    n.explanation ?? "",
+    n.risk ?? "",
+    n.what ?? "",
+    n.plan ?? "",
+    digest((n.questions ?? []).map((q) => digest([q.question, flag(q.multi), flag(q.allow_other), ...q.options]))),
+    n.diff ? digest([n.diff.path, n.diff.before, n.diff.after, flag(n.diff.cut)]) : "",
+    n.read ? digest([n.read.what, n.read.why, ...(n.read.check ?? [])]) : "",
+    digest((n.details ?? []).map((d) => digest([d.name, d.value]))),
+    flag(n.cut),
+    n.input ?? "",
+  ]);
+};
 /** The exact words of one of its `always` rules. */
-export const ruleDigest = (r) => digest([r.id, r.label, r.detail, r.scope, r.file ?? "", ...(r.rules ?? [])]);
+export const ruleDigest = (r) => digest([r.id, r.label, r.detail, r.scope, r.file ?? "", r.update ?? "", ...(r.rules ?? [])]);
 /** What the phone sends first: a commitment to its key. `open` (32 random hex digits) is shown with the key, once the
  * Mac's nonce is here, so neither end can choose its part of the code knowing the other's. */
 export const enrolCommit = (macId, deviceId, key, open) => sha256Hex([PROTOCOL, "enrol-commit", macId, deviceId, key, open].join("\n"));

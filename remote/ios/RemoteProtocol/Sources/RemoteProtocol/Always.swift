@@ -21,14 +21,17 @@ public struct AlwaysRule: Codable, Equatable, Sendable, Identifiable {
   public var file: String?
   /// In the CLI's own syntax, when it has one.
   public var rules: [String]
+  /// The digest of the exact update the Mac's CLI gets when this is chosen. Nothing to show; signed with the rest.
+  public var update: String?
 
-  public init(id: String, label: String, detail: String, scope: String, file: String? = nil, rules: [String] = []) {
+  public init(id: String, label: String, detail: String, scope: String, file: String? = nil, rules: [String] = [], update: String? = nil) {
     self.id = id
     self.label = label
     self.detail = detail
     self.scope = scope
     self.file = file
     self.rules = rules
+    self.update = update
   }
 
   public init(from decoder: Decoder) throws {
@@ -39,14 +42,33 @@ public struct AlwaysRule: Codable, Equatable, Sendable, Identifiable {
     scope = try c.decode(String.self, forKey: .scope)
     file = try c.decodeIfPresent(String.self, forKey: .file)
     rules = try c.decodeIfPresent([String].self, forKey: .rules) ?? []
+    update = try c.decodeIfPresent(String.self, forKey: .update)
   }
 
-  public var digest: String { RemoteProtocol.digest([id, label, detail, scope, file ?? ""] + rules) }
+  public var digest: String { RemoteProtocol.digest([id, label, detail, scope, file ?? "", update ?? ""] + rules) }
 }
 
 extension Need {
-  /// What identifies the request in an always-allow signature.
-  public var digest: String { RemoteProtocol.digest([id, session, tool, summary, command ?? "", input ?? ""]) }
+  /// What an always-allow signature says of the request: all the phone shows of it, and `input` for what it is on the
+  /// Mac. Worked out from the fields as received, so what the person read is what the Mac checks. A field shown
+  /// later belongs here too, on both ends.
+  public var digest: String { digest(withWords: true) }
+
+  /// The request itself, without the Mac's own words about it (`what`, `risk`, `read`), which can come a moment after
+  /// it: the same until another request takes its place. For "is this still what I was reading?".
+  public var asked: String { digest(withWords: false) }
+
+  private func digest(withWords w: Bool) -> String {
+    func flag(_ b: Bool) -> String { b ? "1" : "" }
+    let asks = questions.map { RemoteProtocol.digest([$0.question, flag($0.multi), flag($0.allowOther)] + $0.options) }
+    let change = diff.map { RemoteProtocol.digest([$0.path, $0.before, $0.after, flag($0.cut == true)]) } ?? ""
+    let read = w ? self.read.map { RemoteProtocol.digest([$0.what, $0.why] + $0.check) } ?? "" : ""
+    let more = details.map { RemoteProtocol.digest([$0.name, $0.value]) }
+    let head = [id, session, kind, tool, summary, command ?? "", explanation ?? ""]
+    let words = [w ? risk ?? "" : "", w ? what ?? "" : "", plan ?? ""]
+    let parts = [RemoteProtocol.digest(asks), change, read, RemoteProtocol.digest(more), flag(cut), input ?? ""]
+    return RemoteProtocol.digest(head + words + parts)
+  }
 }
 
 /// SHA-256 over the fields' own SHA-256s, so no field's content can pass for another field.

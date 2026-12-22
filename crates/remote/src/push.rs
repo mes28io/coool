@@ -92,6 +92,13 @@ impl Planner {
         d.items.push(Item { kind, key: key.into(), session: session.into(), at: now });
     }
 
+    /// The phone doesn't want this kind any more: what waits of it goes.
+    pub fn unwanted(&mut self, device: &str, kind: Kind) {
+        if let Some(d) = self.devices.get_mut(device) {
+            d.items.retain(|i| i.kind != kind);
+        }
+    }
+
     /// The one notification to send this phone now, if any. `pending`: the requests
     /// still waiting; `busy`: the chats working or waiting again; `at_mac`: the person is using coool on the Mac.
     pub fn due(&mut self, device: &str, pending: &HashSet<&str>, busy: &HashSet<&str>, at_mac: bool, now: u64) -> Option<Due> {

@@ -276,7 +276,7 @@ pub fn internal_command(args: &[String]) -> Option<String> {
 }
 
 /// A word as a person would type it: bare when plain, else in single quotes.
-fn quote_word(w: &str) -> String {
+pub(crate) fn quote_word(w: &str) -> String {
     let plain = !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:,@%+".contains(c));
     if plain { w.to_string() } else { format!("'{}'", w.replace('\'', "'\\''")) }
 }

@@ -66,20 +66,22 @@ pub struct Diff {
     pub path: String,
     pub before: String,
     pub after: String,
-    /// Either side was cut at [`MAX_DIFF_SIDE`].
+    /// Either side was cut at [`MAX_DIFF_SIDE`], or the path at [`MAX_PATH`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut: bool,
 }
 
 /// Characters kept per side of a [`Diff`].
 pub const MAX_DIFF_SIDE: usize = 6_000;
+/// Characters of a [`Diff`]'s path (macOS takes no longer one).
+pub const MAX_PATH: usize = 1_024;
 /// Characters of a plan kept for the phone.
 pub const MAX_PLAN: usize = 16_000;
 
 impl Diff {
     pub fn new(path: &str, before: &str, after: &str) -> Self {
-        let cut = before.chars().count() > MAX_DIFF_SIDE || after.chars().count() > MAX_DIFF_SIDE;
-        Diff { path: path.chars().take(400).collect(), before: before.chars().take(MAX_DIFF_SIDE).collect(), after: after.chars().take(MAX_DIFF_SIDE).collect(), cut }
+        let cut = before.chars().count() > MAX_DIFF_SIDE || after.chars().count() > MAX_DIFF_SIDE || path.chars().count() > MAX_PATH;
+        Diff { path: path.chars().take(MAX_PATH).collect(), before: before.chars().take(MAX_DIFF_SIDE).collect(), after: after.chars().take(MAX_DIFF_SIDE).collect(), cut }
     }
 }
 
@@ -116,16 +118,19 @@ pub struct AlwaysRule {
     /// The rules in the CLI's own syntax, when it has them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<String>,
+    /// SHA-256 of the exact update the CLI gets when it is chosen. Nothing to show; signed with the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<String>,
 }
 
 impl AlwaysRule {
     /// The rule for one of the page's options; None when choosing it would change the permission mode.
     pub fn offered(id: &str, label: &str, detail: &str, scope: &str, file: Option<&str>, rules: &[String], mode: Option<&str>) -> Option<Self> {
-        mode.is_none().then(|| AlwaysRule { id: id.into(), label: label.into(), detail: detail.into(), scope: scope.into(), file: file.map(str::to_string), rules: rules.to_vec() })
+        mode.is_none().then(|| AlwaysRule { id: id.into(), label: label.into(), detail: detail.into(), scope: scope.into(), file: file.map(str::to_string), rules: rules.to_vec(), update: None })
     }
 
     pub fn digest(&self) -> String {
-        let mut f = vec![self.id.as_str(), &self.label, &self.detail, &self.scope, self.file.as_deref().unwrap_or("")];
+        let mut f = vec![self.id.as_str(), &self.label, &self.detail, &self.scope, self.file.as_deref().unwrap_or(""), self.update.as_deref().unwrap_or("")];
         f.extend(self.rules.iter().map(String::as_str));
         crate::proto::digest(&f)
     }
@@ -141,6 +146,8 @@ pub struct Detail {
 /// A pending request (`need`): what the Needs-you page shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Need {
+    /// Names this one request and never another, also when the CLI uses its own id for it again: an answer carries it
+    /// back, whatever the phone's minor. Opaque to the phone.
     pub id: String,
     pub session: String,
     /// "permission", "plan" or "question".
@@ -189,9 +196,53 @@ impl Need {
         Need { id: id.into(), session: session.into(), kind: kind.into(), tool: tool.into(), summary: summary.into(), command: None, questions: vec![], explanation: None, risk: None, what: None, diff: None, plan: None, read: None, details: vec![], cut: false, input: None, always: vec![] }
     }
 
-    /// What identifies the request in an always-allow signature.
+    /// What an always-allow signature says of the request: everything the phone shows of it, and `input` for what it
+    /// was on the Mac. Each end works it out from the fields it holds, so nothing on the way can show the person
+    /// something else than what they sign. Every field the phone comes to show belongs here too.
     pub fn digest(&self) -> String {
-        crate::proto::digest(&[&self.id, &self.session, &self.tool, &self.summary, self.command.as_deref().unwrap_or(""), self.input.as_deref().unwrap_or("")])
+        use crate::proto::digest;
+        fn text(o: &Option<String>) -> &str {
+            o.as_deref().unwrap_or("")
+        }
+        fn list(l: Vec<String>) -> String {
+            crate::proto::digest(&l.iter().map(String::as_str).collect::<Vec<_>>())
+        }
+        let flag = |b: bool| if b { "1" } else { "" };
+        let questions = list(
+            self.questions
+                .iter()
+                .map(|q| {
+                    let mut f = vec![q.question.as_str(), flag(q.multi), flag(q.allow_other)];
+                    f.extend(q.options.iter().map(String::as_str));
+                    digest(&f)
+                })
+                .collect(),
+        );
+        let diff = self.diff.as_ref().map(|d| digest(&[&d.path, &d.before, &d.after, flag(d.cut)])).unwrap_or_default();
+        let read = self.read.as_ref().map(|r| {
+            let mut f = vec![r.what.as_str(), &r.why];
+            f.extend(r.check.iter().map(String::as_str));
+            digest(&f)
+        });
+        let details = list(self.details.iter().map(|d| digest(&[&d.name, &d.value])).collect());
+        digest(&[
+            &self.id,
+            &self.session,
+            &self.kind,
+            &self.tool,
+            &self.summary,
+            text(&self.command),
+            text(&self.explanation),
+            text(&self.risk),
+            text(&self.what),
+            text(&self.plan),
+            &questions,
+            &diff,
+            text(&read),
+            &details,
+            flag(self.cut),
+            text(&self.input),
+        ])
     }
 }
 
@@ -245,9 +296,8 @@ pub fn project_id(path: &str) -> String {
     crate::proto::hex(&sha2::Sha256::digest(format!("coool-remote project\n{path}").as_bytes())[..16])
 }
 
-/// The request an answer was given to is the one pending now. A CLI can use a request id again (after a restart), so a
-/// phone that has the request's `input` digest sends it back with every answer. Without one (an older phone), the id is
-/// all there is, as before.
+/// What the phone answered is what is pending now. `Need::id` already names one request; a phone that has the request's
+/// `input` digest sends it back too, and it must agree.
 pub fn check_same(need: &Need, body: &Value) -> Result<(), String> {
     match body.get("input") {
         None | Some(Value::Null) => Ok(()),

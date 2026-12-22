@@ -405,6 +405,9 @@ public enum Command: Equatable, Sendable {
   case enrolAlwaysKey(SignedEnrol)
   /// Minor 3: gives that up, at once.
   case unenrolAlways
+  /// Minor 3: withdraws only a request still waiting for the click; a key in force stays. Send it before asking again
+  /// while one waits: the Mac never replaces it.
+  case cancelEnrol
   /// Minor 3: which notifications this phone wants.
   case pushPrefs(needs: Bool, done: Bool)
 
@@ -429,7 +432,7 @@ public enum Command: Equatable, Sendable {
     case .presence: "presence"
     case .enrolAlways: "enrol_always"
     case .enrolAlwaysKey: "enrol_always_key"
-    case .unenrolAlways: "unenrol_always"
+    case .unenrolAlways, .cancelEnrol: "unenrol_always"
     case .pushPrefs: "push_prefs"
     }
   }
@@ -473,6 +476,7 @@ public enum Command: Equatable, Sendable {
     case .enrolAlways(let commit): ["commit": .string(commit)]
     case .enrolAlwaysKey(let e): ["key": .string(e.key), "open": .string(e.open), "at": .number(Double(e.at)), "sig": .string(e.sig)]
     case .unenrolAlways: [:]
+    case .cancelEnrol: ["pending": .bool(true)]
     case .pushPrefs(let n, let d): ["needs": .bool(n), "done": .bool(d)]
     }
   }

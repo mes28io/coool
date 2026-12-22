@@ -15,7 +15,9 @@ use super::gate::{Act, Dev, Risk};
 use super::observe::{self, Tree};
 use super::{Activity, Devices, simctl};
 use coool_core::media::{PICTURES_META, ToolPicture, ToolPictures};
+use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
+use sha2::Sha256;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -40,6 +42,9 @@ pub struct Mcp {
     last: Mutex<HashMap<usize, (Tree, String)>>,
     /// Per chat: its project folder (the pilot's muscle memory is per project).
     cwds: Mutex<HashMap<usize, String>>,
+    /// Per chat: that folder with its links resolved, once, when the chat came in: a link put in its place later by the
+    /// agent doesn't move it (what `show` may follow a link into).
+    roots: Mutex<HashMap<usize, PathBuf>>,
     /// Per chat: its provider (`claude`, `codex`), for the panels' cursor labels.
     providers: Mutex<HashMap<usize, &'static str>>,
 }
@@ -51,6 +56,26 @@ pub(crate) fn random_token() -> String {
         b[..16].copy_from_slice(&t.to_le_bytes());
     }
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// The seal of a record: over everything in it, keyed with the calling chat's token, which no other MCP server of the
+/// chat is given. (Whoever has the token can call `show` itself.)
+fn sealed(token: &str, p: &ToolPictures) -> Hmac<Sha256> {
+    let mut m = Hmac::<Sha256>::new_from_slice(token.as_bytes()).expect("any key length");
+    m.update(b"coool pictures 1\n");
+    m.update(json!([p.tool, p.call, p.own, p.list]).to_string().as_bytes());
+    m
+}
+
+/// The record a call's result carries.
+pub(crate) fn seal(token: &str, tool: &str, own: bool, list: Vec<ToolPicture>) -> ToolPictures {
+    let mut p = ToolPictures { own, list, tool: tool.into(), call: random_token(), sig: String::new() };
+    p.sig = sealed(token, &p).finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    p
+}
+
+fn unhex(s: &str) -> Vec<u8> {
+    s.as_bytes().chunks(2).filter_map(|c| u8::from_str_radix(std::str::from_utf8(c).ok()?, 16).ok()).collect()
 }
 
 impl Mcp {
@@ -92,6 +117,14 @@ impl Mcp {
 
     /// A chat's folder and provider label, kept under its owner; a borrowing helper never replaces its lead's.
     fn note(&self, chat: usize, owner: usize, cwd: &str, provider: coool_core::model::Provider) {
+        if let Ok(root) = std::fs::canonicalize(cwd) {
+            let mut roots = self.roots.lock().unwrap();
+            if chat == owner {
+                roots.insert(owner, root);
+            } else {
+                roots.entry(owner).or_insert(root);
+            }
+        }
         if chat == owner {
             self.cwds.lock().unwrap().insert(chat, cwd.to_string());
             self.providers.lock().unwrap().insert(chat, provider.label());
@@ -121,6 +154,19 @@ impl Mcp {
     /// The chat's project folder, if coool started it.
     pub fn cwd(&self, chat: usize) -> Option<String> {
         self.cwds.lock().unwrap().get(&chat).cloned()
+    }
+
+    /// That folder as it was when the chat came in, links resolved.
+    fn root(&self, chat: usize) -> Option<PathBuf> {
+        self.roots.lock().unwrap().get(&chat).cloned()
+    }
+
+    /// Whether coool's server made this record for a call from `chat`: sealed with a token of that chat's. A helper's
+    /// calls count as its own, not its lead's.
+    pub(crate) fn made(&self, chat: usize, p: &ToolPictures) -> bool {
+        let callers = self.callers.lock().unwrap().clone();
+        let tokens = self.tokens.lock().unwrap();
+        !p.call.is_empty() && tokens.iter().any(|(t, owner)| callers.get(t).unwrap_or(owner) == &chat && sealed(t, p).verify_slice(&unhex(&p.sig)).is_ok())
     }
 
     /// The chat's provider (`claude`, `codex`), if coool started it.
@@ -208,7 +254,7 @@ fn serve(devices: Arc<Devices>, conn: UnixStream) {
     // A computer-use helper's calls: the gate takes the stricter of its mode and its lead's, on this connection's thread.
     let caller = devices.mcp.callers.lock().unwrap().get(&token).copied();
     let _acting = super::gate::acting_as(caller);
-    let mut session = Session { devices, chat, shown: vec![] };
+    let mut session = Session { devices, chat, token, shown: vec![] };
     for line in lines {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
@@ -421,13 +467,15 @@ impl Relay {
 struct Session {
     devices: Arc<Devices>,
     chat: usize,
+    /// The caller's.
+    token: String,
     /// What the `show` call being answered showed.
     shown: Vec<ToolPicture>,
 }
 
 /// One `coool-device` tool called for `chat` as its agent calls it over MCP (the self-test drives panels this way).
 pub fn call_tool(devices: &Arc<Devices>, chat: usize, name: &str, args: &Value) -> Result<Vec<Value>, String> {
-    Session { devices: devices.clone(), chat, shown: vec![] }.call(name, args)
+    Session { devices: devices.clone(), chat, token: String::new(), shown: vec![] }.call(name, args)
 }
 
 const INSTRUCTIONS: &str = "Drives the iPhone simulator shown in this chat's coool panel; the person watches it live. \
@@ -461,10 +509,10 @@ impl Session {
                     Ok(content) => {
                         let (content, taken) = keep_screenshots(content);
                         let p = std::mem::take(&mut self.shown);
-                        let p = if p.is_empty() { ToolPictures { own: true, list: taken } } else { ToolPictures { own: false, list: p } };
+                        let (own, list) = if p.is_empty() { (true, taken) } else { (false, p) };
                         let mut r = json!({ "content": content });
-                        if !p.list.is_empty() {
-                            r["_meta"] = json!({ PICTURES_META: p });
+                        if !list.is_empty() {
+                            r["_meta"] = json!({ PICTURES_META: seal(&self.token, name, own, list) });
                         }
                         r
                     }
@@ -487,7 +535,7 @@ impl Session {
         // Media in the agent's reply (the chat draws the files the call names; nothing here acts on a device).
         if name == coool_core::media::SHOW_TOOL {
             let cwd = self.devices.mcp.cwd(self.chat);
-            let (t, shown) = show(a, cwd.as_deref().map(Path::new))?;
+            let (t, shown) = show(a, cwd.as_deref().map(Path::new), self.devices.mcp.root(self.chat).as_deref())?;
             self.shown = shown;
             return Ok(vec![json!({ "type": "text", "text": t })]);
         }
@@ -1022,8 +1070,9 @@ pub(crate) fn keep_screenshots(mut content: Vec<Value>) -> (Vec<Value>, Vec<Tool
 }
 
 /// `show`: checks the files (they exist and are pictures, movies, sounds or PDFs) and says what the person sees. Also
-/// returns the pictures and movies among those shown, as the phone may get them (`remote::shots`).
-fn show(a: &Value, cwd: Option<&Path>) -> Result<(String, Vec<ToolPicture>), String> {
+/// returns the pictures and movies among those shown, as the phone may get them (`remote::shots`). `root`: `cwd` with its
+/// links resolved when the chat came in.
+fn show(a: &Value, cwd: Option<&Path>, root: Option<&Path>) -> Result<(String, Vec<ToolPicture>), String> {
     use coool_core::media::{MediaKind, shown, sniff};
     let s = shown(a).ok_or("`show` needs `paths`: files to show, e.g. [\"shots/after.png\"]")?;
     let (mut ok, mut bad) = (Vec::new(), Vec::new());
@@ -1048,7 +1097,7 @@ fn show(a: &Value, cwd: Option<&Path>) -> Result<(String, Vec<ToolPicture>), Str
         match sniff(&name, &head) {
             Some((k, _)) => {
                 if matches!(k, MediaKind::Image | MediaKind::Video) {
-                    pictures.extend(crate::remote::shots::shown(&path, cwd));
+                    pictures.extend(crate::remote::shots::shown(&path, root));
                 }
                 ok.push(format!(
                 "{name} ({})",
@@ -1208,8 +1257,64 @@ mod tests {
     }
 
     #[test]
+    fn a_record_is_coools_only_with_the_chats_own_token() {
+        use coool_core::model::Provider;
+        let m = Mcp::default();
+        let _ = m.socket.set(PathBuf::from("/tmp/coool-device-test.sock"));
+        let tok = |s: &coool_core::chat::McpServer| s.env.iter().find(|(k, _)| k == TOKEN_ENV).unwrap().1.clone();
+        let lead = m.server_for(3, 3, "/p", Provider::Claude).unwrap();
+        let helper = m.server_for(9, 3, "/p", Provider::Codex).unwrap();
+        let pic = ToolPicture { key: "k".into(), name: "a.png".into(), path: "/p/a.png".into(), video: false };
+        let p = seal(&tok(&lead), "show", false, vec![pic.clone()]);
+        // As it comes back through a CLI.
+        let p = *coool_core::media::pictures_in(&json!({"_meta": {PICTURES_META: p}})).unwrap();
+        assert!(m.made(3, &p) && !m.made(9, &p) && !m.made(4, &p));
+        let h = seal(&tok(&helper), "show", false, vec![pic.clone()]);
+        assert!(m.made(9, &h) && !m.made(3, &h), "a helper's calls are its own");
+        // Another server's, or one changed on the way.
+        for bad in [
+            ToolPictures { list: vec![pic.clone()], tool: "show".into(), call: "x".into(), ..Default::default() },
+            ToolPictures { list: vec![pic.clone()], ..Default::default() },
+            seal("", "show", false, vec![pic.clone()]),
+            seal("guess", "show", false, vec![pic.clone()]),
+            ToolPictures { own: true, ..p.clone() },
+            ToolPictures { tool: "observe".into(), ..p.clone() },
+            ToolPictures { call: "other".into(), ..p.clone() },
+            ToolPictures { list: vec![ToolPicture { path: "/etc/x.png".into(), ..pic.clone() }], ..p.clone() },
+            ToolPictures { sig: p.sig[..32].into(), ..p.clone() },
+        ] {
+            assert!(!m.made(3, &bad), "{bad:?}");
+        }
+        // Taken in again after a relaunch, what it showed before still counts.
+        let again = Mcp::default();
+        again.adopt(5, 5, &[lead], "/p", Provider::Claude);
+        assert!(again.made(5, &p) && !again.made(3, &p));
+    }
+
+    /// The chat's folder is the one it had when it came in: a link put in its place doesn't open another to the phone.
+    #[test]
+    fn a_folder_swapped_for_a_link_is_not_the_chats() {
+        use base64::Engine;
+        let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("coool-root-{}", random_token()));
+        let (p, other) = (dir.join("p"), dir.join("other"));
+        for d in [&p, &other] {
+            std::fs::create_dir_all(d).unwrap();
+            let png = base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==").unwrap();
+            std::fs::write(d.join("a.png"), png).unwrap();
+        }
+        let m = Mcp::default();
+        m.note(1, 1, p.to_str().unwrap(), coool_core::model::Provider::Claude);
+        let names = || show(&json!({"paths": ["a.png"]}), Some(&p), m.root(1).as_deref()).unwrap().1.len();
+        assert_eq!(names(), 1);
+        std::fs::rename(&p, dir.join("was")).unwrap();
+        std::os::unix::fs::symlink(&other, &p).unwrap();
+        assert_eq!(names(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn protocol_basics_without_a_device() {
-        let mut s = Session { devices: Arc::new(Devices::default()), chat: 0, shown: vec![] };
+        let mut s = Session { devices: Arc::new(Devices::default()), chat: 0, token: String::new(), shown: vec![] };
         let init = s.handle(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], SERVER_NAME);
         assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
@@ -1238,11 +1343,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.png"), b"\x89PNG\r\n\x1a\n0000").unwrap();
         std::fs::write(dir.join("notes.txt"), b"hello").unwrap();
-        let (t, shown) = show(&json!({"paths": ["a.png", "notes.txt", "gone.mp4"]}), Some(&dir)).unwrap();
+        let (t, shown) = show(&json!({"paths": ["a.png", "notes.txt", "gone.mp4"]}), Some(&dir), None).unwrap();
         // The record names only what was shown: the ones that failed can't come to stand for it later.
         assert_eq!(shown.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["a.png"]);
         assert!(t.starts_with("Shown to the person in the chat: a.png (image).") && t.contains("notes.txt: not a picture") && t.contains("gone.mp4: no such file"), "{t}");
-        assert!(show(&json!({"paths": ["notes.txt"]}), Some(&dir)).is_err());
+        assert!(show(&json!({"paths": ["notes.txt"]}), Some(&dir), None).is_err());
         let _ = std::fs::remove_dir_all(&dir);
         let unknown = s.handle(&json!({"jsonrpc":"2.0","id":3,"method":"nope"})).unwrap();
         assert_eq!(unknown["error"]["code"], -32601);

@@ -56,16 +56,47 @@
     "enrolSig": "7mudpmd7S7XbvKeb6iybKMpNm1WCc6ph6MXxY9eB8S7sDK7DdKOZy3pV5Wvejei1YhTck8hCsR_cq680x--JwA",
     "code": "193986",
     "need": {
-      "id": "3:req-1",
+      "id": "3:req-1:57-9f3c2a1b7d5e4f60",
       "session": "claude:abc",
       "kind": "permission",
       "tool": "Bash",
       "summary": "Run the tests\n(all of them)",
       "command": "npm test -- --watch=false",
+      "explanation": "Runs the tests once",
+      "risk": "Runs a script of the project",
+      "what": "Run a command",
+      "diff": {
+        "path": "/Users/ada/p/a.txt",
+        "before": "one\n",
+        "after": "zwei – ü\n"
+      },
+      "plan": "1. Test\n2. Ship",
+      "questions": [
+        {
+          "question": "Which?",
+          "options": [
+            "A",
+            "B"
+          ],
+          "multi": true,
+          "allow_other": false
+        }
+      ],
+      "read": {
+        "what": "Runs npm test.",
+        "why": "To check the change.",
+        "check": [
+          "the script in package.json"
+        ]
+      },
       "details": [
         {
           "name": "timeout",
           "value": "5000"
+        },
+        {
+          "name": "run_in_background",
+          "value": "false"
         }
       ],
       "input": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
@@ -78,15 +109,31 @@
           "file": ".claude/settings.local.json",
           "rules": [
             "Bash(npm test *)"
-          ]
+          ],
+          "update": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
         }
       ],
       "always_nonce": "00f1e2d3c4b5a69788796a5b4c3d2e1f"
     },
-    "needDigest": "48a2b34cfc552e5ad1489d123178a2726390a75a85b209e210ba628f8354e6e2",
-    "ruleDigest": "7f66c6b9a1c3be4a1edd61380feaaac5258973d267ab9f2e9542ca708e22fdcf",
-    "bytesSha256": "c6942655507caf509d9c4b91910d9e29604ddd7ce4fe2444aaff69b9ca101149",
-    "sig": "gY0ILlQlKGRPFFYSESvPHpWovefF9gy8V4dJai22PtQl392ScASwuxG281kguetL1Is8vW0Qiv0Yli03xtJkhA"
+    "needDigest": "f0912df273834c4f80836bc208fae753da2c0ffe1ddce86455676dfcee9d093c",
+    "cutNeed": {
+      "id": "4:0:3-9f3c2a1b7d5e4f60",
+      "session": "chat:4",
+      "kind": "permission",
+      "tool": "Edit",
+      "summary": "Edit a.txt",
+      "diff": {
+        "path": "/a.txt",
+        "before": "",
+        "after": "x",
+        "cut": true
+      },
+      "cut": true
+    },
+    "cutNeedDigest": "7ffde405f46fbcf1996198f0c51bc180fb93bb5702d46be62931d5521550bf29",
+    "ruleDigest": "36cc505d60cba17e1cae77f29f11040d7446dcf49d712f45bb78541241c07e18",
+    "bytesSha256": "468be26da8264f7878bd0c23ad9f6c18bfab807f8ee782e3fbaf497f898ddc7f",
+    "sig": "my_zVtdFuyTEmrE5HnpI5aLWrb-bJ_ANbZXk6YntptpDbwU0PuXk4ZxxnYqlvAPE2JBEYZnyHAeWcV2j9DdenA"
   },
   "pushKey": "oekMbSAGUH7DgZxlA5SffF1P0sw1inec83lzTVHVunE",
   "pushRef": "490ded7721581a940df819e261f78743",

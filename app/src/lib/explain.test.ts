@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { agentClaim, checkItems, cleanRead, cleanReply, lastWords, noReassurance, REASSURE, redactSecrets, redactedCount } from "./explain.ts";
+import { agentClaim, checkItems, cleanRead, cleanReply, lastWords, noReassurance, readId, REASSURE, redactSecrets, redactedCount } from "./explain.ts";
 
 test("redaction: token shapes and named secrets", () => {
   const cases: [string, string][] = [
@@ -94,4 +94,12 @@ test("what to check: the rule first, then the AI read, kept apart", () => {
     ],
   );
   assert.equal(checkItems(null, { what: "w", why: "", check: [], mismatch: true })[0].mismatch, true);
+});
+
+test("one request is named by its chat and event, not only its id", () => {
+  const p = (seq: number) => ({ requestId: "req:1", key: `permission_request:${seq}` });
+  // As the backend builds it (remote.rs `note_key`): chat, request id, seq.
+  assert.equal(readId(3, p(57)), "3:req:1:57");
+  // The id used again in the chat, and the same id in another chat.
+  assert.equal(new Set([readId(3, p(57)), readId(3, p(58)), readId(4, p(57))]).size, 3);
 });

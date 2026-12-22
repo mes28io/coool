@@ -1,4 +1,4 @@
-// The AI reads of permission requests (lib/explain.ts), one per request id, shared by the chat's card and the Needs
+// The AI reads of permission requests (lib/explain.ts), one per request (`readId`), shared by the chat's card and the Needs
 // you page so a request is read once. Never blocks anything: a read is asked for in the background, fills in when it
 // arrives, and gives up quietly after `WAIT_MS` (the backend caps its own call too). UI state only, never persisted.
 

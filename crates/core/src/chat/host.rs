@@ -63,12 +63,11 @@ pub enum Call {
         request_id: String,
         remember: String,
     },
-    /// [`Chat::respond_permission_exact`]. A call of its own: a host from before it refuses it instead of answering
-    /// without the check.
-    RespondPermissionExact {
+    /// [`Chat::answer_pending`]. A host from before this call answers "bad call".
+    AnswerPending {
         request_id: String,
-        ask: String,
-        option: RememberOption,
+        instance: u64,
+        answer: PendingAnswer,
     },
     RespondQuestion {
         request_id: String,
@@ -729,7 +728,7 @@ impl Server {
             Call::SetPermissionMode { mode } => c.set_permission_mode(&mode).map(|_| Value::Null),
             Call::RespondPermission { request_id, allow, always } => c.respond_permission(&request_id, allow, always).map(|_| Value::Null),
             Call::RespondPermissionRemember { request_id, remember } => c.respond_permission_remember(&request_id, &remember).map(|_| Value::Null),
-            Call::RespondPermissionExact { request_id, ask, option } => c.respond_permission_exact(&request_id, &ask, &option).map(|_| Value::Null),
+            Call::AnswerPending { request_id, instance, answer } => c.answer_pending(&request_id, instance, &answer).map(|_| Value::Null),
             Call::RespondQuestion { request_id, answers } => c.respond_question(&request_id, &answers).map(|_| Value::Null),
             Call::Stop => {
                 c.stop();
@@ -1385,6 +1384,72 @@ mod tests {
         wait_until("withdrawn", || lock(&mb).state != ChatState::WaitingPermission);
         assert!(b.call(&e.key, &Call::RespondPermission { request_id: rid2, allow: true, always: false }).is_err(), "nothing left to answer");
         cleanup(&d, &s);
+    }
+
+    const ASK: &str = r#"{"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}"#;
+
+    /// The host itself checks which request an answer is for: what the app has heard may be behind.
+    #[test]
+    fn the_host_checks_the_instance_an_answer_is_for() {
+        let (d, s) = host("instance", r#"a='{"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}'; echo "$a"; echo "$a"; sleep 30"#, timing());
+        let c = client(&s);
+        let e = c.start(&req()).unwrap();
+        let m = c.mirror(&e.key, &e.info);
+        let asks = || lock(&m).events.iter().filter(|e| matches!(e.kind, ChatEventKind::PermissionRequest { .. })).map(|e| e.seq).collect::<Vec<_>>();
+        wait_until("both requests", || asks().len() == 2);
+        let answer = |instance| c.call(&e.key, &Call::AnswerPending { request_id: "r".into(), instance, answer: PendingAnswer::Allow });
+        assert!(answer(asks()[0]).unwrap_err().to_string().contains("changed"));
+        answer(asks()[1]).unwrap();
+        // The app's side refuses what it knows is over before asking.
+        let mut chat = Chat::hosted(9, c.clone(), &e);
+        wait_until("its mirror", || !chat.events_since(0).0.is_empty());
+        assert!(chat.answer_pending("r", asks()[0], &PendingAnswer::Allow).unwrap_err().to_string().contains("changed"));
+        cleanup(&d, &s);
+    }
+
+    /// A host from before `answer_pending`: once, no and picks go by id as they did, checked against what the app has
+    /// heard; a lasting permission doesn't.
+    #[test]
+    fn an_earlier_host_is_answered_by_id() {
+        let d = dir("earlier");
+        ensure_dir(&d).unwrap();
+        let sock = d.join("s");
+        let l = UnixListener::bind(&sock).unwrap();
+        let (tx, calls) = mpsc::channel::<Value>();
+        thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let mut out = s.try_clone().unwrap();
+            for line in BufReader::new(s).lines().map_while(std::result::Result::ok) {
+                let v: Value = serde_json::from_str(&line).unwrap();
+                let r = match (v["op"].as_str(), v["call"]["call"].as_str()) {
+                    (Some("hello"), _) => json!({"ok": true, "result": Hello { protocol: PROTOCOL, version: "0.1".into(), pid: 1, draining: false }}),
+                    (_, Some("answer_pending")) => json!({"id": v["id"], "ok": false, "error": "bad call: unknown variant `answer_pending`"}),
+                    (_, Some(_)) => {
+                        let _ = tx.send(v["call"].clone());
+                        json!({"id": v["id"], "ok": true, "result": null})
+                    }
+                    _ => json!({"id": v["id"], "ok": true, "result": null}),
+                };
+                writeln!(out, "{r}").unwrap();
+            }
+        });
+        let c = Client::connect(&sock, "t", "test").unwrap();
+        let (d2, s) = host("earlier-entry", "sleep 30", timing());
+        let e = client(&s).start(&req()).unwrap();
+        let mut chat = Chat::hosted(1, c, &e);
+        let mut b = claude::Claude::new(&req().opts);
+        let mut o = Out::default();
+        b.on_line(ASK, &mut o);
+        let at = lock(&chat.shared).next_seq + 1;
+        lock(&chat.shared).push_mirror(ChatEvent { seq: at, ts: 1, kind: o.events.remove(0) });
+        assert!(chat.answer_pending("r", at + 1, &PendingAnswer::Allow).is_err());
+        let option = RememberOption { id: "0".into(), label: String::new(), detail: String::new(), scope: RememberScope::Chat, file: None, mode: None, rules: vec![], update: String::new() };
+        assert!(chat.answer_pending("r", at, &PendingAnswer::Remember { ask: String::new(), option }).is_err());
+        assert!(calls.try_recv().is_err(), "nothing was answered");
+        chat.answer_pending("r", at, &PendingAnswer::Allow).unwrap();
+        assert_eq!(calls.recv().unwrap(), json!({"call": "respond_permission", "request_id": "r", "allow": true, "always": false}));
+        cleanup(&d2, &s);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
