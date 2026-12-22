@@ -39,7 +39,7 @@ struct NeedView: View {
       .scrollDismissesKeyboard(.interactively)
       if let need { bar(need) }
     }
-    .background(Theme.bg)
+    .background { Theme.bg.ignoresSafeArea(.all) }  // behind the keyboard's round corners too
     .navigationTitle(need?.kind == "question" ? "Question" : need?.kind == "plan" ? "Plan" : "Request")
     .navigationBarTitleDisplayMode(.inline)
     .flatBar()
@@ -130,11 +130,12 @@ struct NeedView: View {
       }
       if let r = n.read {
         VStack(alignment: .leading, spacing: 6) {
-          Label("What this does", systemImage: "sparkle.magnifyingglass").font(.caption.weight(.semibold)).foregroundStyle(Theme.faint)
+          Label("A model's reading of it", systemImage: "sparkle.magnifyingglass").font(.caption.weight(.semibold)).foregroundStyle(Theme.faint)
           Text(r.what).font(.subheadline).foregroundStyle(Theme.text)
           if !r.why.isEmpty { Text(r.why).font(.subheadline).foregroundStyle(Theme.dim) }
           ForEach(r.check, id: \.self) { c in
-            Label(c, systemImage: "checkmark.circle").font(.footnote).foregroundStyle(Theme.dim)
+            // (Not ticks: nobody checked these.)
+            HStack(alignment: .firstTextBaseline, spacing: 6) { Text("•"); Text(c) }.font(.footnote).foregroundStyle(Theme.dim)
           }
         }
         .padding(12)

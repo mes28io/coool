@@ -100,7 +100,7 @@ final class ScreenshotTests: XCTestCase {
     app.buttons["Done"].firstMatch.tap()
     any("chat.device|browser").tap()
     has("device.frame", 5); save("6-device")
-    open("home", ["--open", "chat:2"]); has("dock.allow"); save("7-need-docked")
+    open("home", ["--open", "chat:2"]); has("dock.review"); save("7-need-docked")
     open("home", ["--open", "chat:8"]); has("table"); save("8-long")
     app.swipeDown(); save("9-table")
     open("home", ["--open", "chat:7"]); has("chat.image|demo-tall2"); save("10-pictures")
@@ -132,7 +132,7 @@ final class ScreenshotTests: XCTestCase {
     func chat(_ id: String, _ compose: String? = nil) { open("home", ["--open", id] + (compose.map { ["--compose", $0] } ?? [])) }
     chat("chat:4"); has("chat.input")
     app.buttons["chat.attach"].tap(); has("attach.library", 5); save("01-tray")
-    app.swipeUp(); save("02-tray-full")
+    any("tray.commands").tap(); XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 5)); save("02-commands")
     chat("chat:4"); has("meta.model"); app.buttons["meta.model"].firstMatch.tap(); save("03-model-menu")
     chat("chat:4"); has("meta.mode|default"); any("meta.mode|default").tap(); save("04-mode")
     chat("chat:4"); has("meta.context"); any("meta.context").tap(); has("context.summary", 5); save("05-context")
@@ -155,7 +155,7 @@ final class ScreenshotTests: XCTestCase {
       open("home", a); has("home.list"); save("1-home")
       _ = reveal("usage|claude"); save("2-usage")
       open("home", ["--open", "chat:3"] + a); has("chat.input"); save("3-chat")
-      open("home", ["--open", "chat:2"] + a); has("dock.allow"); save("4-need")
+      open("home", ["--open", "chat:2"] + a); has("dock.review"); save("4-need")
       open("home", ["--open", "chat:8"] + a); has("chat.input"); save("5-table")
       open("home", a); has("toolbar.new"); any("toolbar.new").tap(); has("new.prompt", 5); save("6-new-chat")
     }

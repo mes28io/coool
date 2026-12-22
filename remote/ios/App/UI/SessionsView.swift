@@ -120,7 +120,7 @@ struct SessionsView: View {
           if let error { ErrorLine(text: error) { self.error = nil }.padding(.vertical, 6).listRowSeparator(.hidden) }
           if let p = project { filterChip(p) }
           if !needs.isEmpty || !waiting.isEmpty {
-            title("Needs you") {
+            title("Needs you · \(needs.count)") {
               if !store.unseen.isEmpty {
                 Text("\(store.unseen.count) new").font(.footnote.weight(.medium)).foregroundStyle(Theme.working).accessibilityIdentifier("needs.badge")
               }
@@ -508,7 +508,7 @@ struct NeedRow: View {
         Text(line)
           .font(need.command != nil || need.diff != nil ? .footnote.monospaced() : .subheadline).foregroundStyle(Theme.dim)
           .lineLimit(2).multilineTextAlignment(.leading)
-        if !context.isEmpty { Text(context).font(.footnote).foregroundStyle(Theme.faint).lineLimit(1) }
+        if !context.isEmpty { Text(context).font(.footnote).foregroundStyle(Theme.faint).lineLimit(2).multilineTextAlignment(.leading) }
       }
       Spacer(minLength: 0)
       Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Theme.faint).padding(.top, 5)

@@ -60,7 +60,7 @@ struct Composer: View {
       if let error {
         ErrorLine(text: error) { self.error = nil }.accessibilityIdentifier("chat.error").transition(.opacity)
       }
-      NotesStrip(session: session, notes: notes.filter { !dismissed.contains($0.id) }, pending: pending, working: working, edit: edit, dismiss: { dismissed.insert($0) }, resend: resend, failed: { error = $0 })
+      NotesStrip(session: session, notes: notes.filter { !dismissed.contains($0.id) }, pending: pending, working: working, edit: edit, dismiss: { dismissed.insert($0) }, resend: resend, failed: { error = $0 }, brief: canSend)
       if voice.phase == .idle, let q = slashQuery, let list = meta?.commands, !list.isEmpty {
         SlashList(commands: list, query: q) { pick($0) }
           .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -73,8 +73,8 @@ struct Composer: View {
           .frame(maxWidth: .infinity, alignment: .leading)
           .accessibilityIdentifier("voice.note")
       }
-      if working && !asked && canSend && !text.hasPrefix("/") {
-        WhenToggle(when: $when).transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
+      if working && canSend {
+        WhenRow(when: $when, asked: asked, choice: !text.hasPrefix("/"), stopping: stopping) { Task { await stop() } }.transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
       }
       if voice.phase != .idle {
         RecordingBar(voice: voice, done: { Task { await finishVoice() } }, cancel: { voice.cancel() })
@@ -96,8 +96,7 @@ struct Composer: View {
     .animation(Theme.settle, value: slashQuery == nil)
     .animation(Theme.settle, value: hasText)
     .sheet(isPresented: $tray) {
-      Tray(atts: $atts, meta: meta, info: info, error: $error, model: { m in Task { await switchModel(m) } }, commands: { tray = false; DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { commands = true } })
-        .presentationDetents([.medium, .large])
+      Tray(atts: $atts, meta: meta, error: $error, commands: { tray = false; DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { commands = true } })
         .presentationDragIndicator(.visible)
     }
     .sheet(isPresented: $commands) {
@@ -108,7 +107,7 @@ struct Composer: View {
       .presentationDetents([.medium, .large])
     }
     .sheet(isPresented: $context) {
-      ContextSheet(meta: meta, info: info).presentationDetents([.medium])
+      ContextSheet(meta: meta, info: info).presentationDetents([.height(300), .medium]).presentationDragIndicator(.visible)
     }
     .alert("Permission mode", isPresented: $modeInfo) {
       Button("OK", role: .cancel) {}
@@ -142,7 +141,7 @@ struct Composer: View {
           .overlay(Circle().strokeBorder(Theme.border, lineWidth: 0.5))
       }
       .buttonStyle(PressStyle())
-      .accessibilityLabel("Add pictures or files, model and more")
+      .accessibilityLabel("Add pictures, files or a command")
       .accessibilityIdentifier("chat.attach")
       HStack(alignment: .bottom, spacing: 4) {
         TextField(placeholder, text: $text, axis: .vertical)
@@ -160,8 +159,9 @@ struct Composer: View {
       .padding(.trailing, hasText ? 10 : 2)
       .background(Theme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
       .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Theme.border, lineWidth: 0.5))
-      // Stop is there for as long as a turn runs, also with a note half written; Send only when there is something.
-      if working {
+      // Stop is there for as long as a turn runs. With a note half written it moves away from Send (WhenRow), so a
+      // thumb after one never hits the other.
+      if working && !canSend {
         ActionButton(kind: .stop, enabled: !stopping, busy: stopping, label: "Stop") { Task { await stop() } }
           .transition(.scale(scale: 0.7).combined(with: .opacity))
       }
@@ -173,8 +173,7 @@ struct Composer: View {
   }
 
   private var placeholder: String {
-    if asked { return "Note for after your answer" }
-    if working { return "Add a note" }
+    if working || asked { return "Add a note" }
     return "Message \(info?.cli == .codex ? "Codex" : "Claude")"
   }
 
@@ -191,7 +190,9 @@ struct Composer: View {
     if atts.isEmpty, let native = Self.native(t) {
       text = ""
       switch native {
-      case "model": tray = true
+      case "model":
+        focused = false
+        error = "Pick the model under the message box."
       case "context", "usage", "status", "cost":
         focused = false
         context = true
@@ -338,15 +339,34 @@ struct ActionButton: View {
   }
 }
 
-/// While the agent works: does the message go in at its next step (the Mac's Enter) or interrupt it (⌘Enter)?
-struct WhenToggle: View {
+/// While the agent works and a note is written: does it go in at the next step (the Mac's Enter) or interrupt (⌘Enter)?
+/// Stop is here too, a row away from Send.
+struct WhenRow: View {
   @Binding var when: Delivery
+  let asked: Bool
+  let choice: Bool
+  let stopping: Bool
+  let stop: () -> Void
+
   var body: some View {
     HStack(spacing: 6) {
-      option(.next, "At its next step", "arrow.turn.down.right")
-      option(.interrupt, "Interrupt now", "bolt.fill")
+      if asked {
+        Text("Goes in after your answer").font(.caption).foregroundStyle(Theme.dim).lineLimit(1)
+      } else if choice {
+        option(.next, "At its next step", "arrow.turn.down.right")
+        option(.interrupt, "Interrupt now", "bolt.fill")
+      }
       Spacer(minLength: 0)
+      Button(action: stop) {
+        Label("Stop", systemImage: "stop.fill").labelStyle(TightLabel()).lineLimit(1).fixedSize()
+          .font(.caption.weight(.semibold)).foregroundStyle(Theme.error)
+          .padding(.horizontal, 12).frame(minHeight: 32).background(Theme.raised, in: Capsule())
+          .contentShape(Rectangle().inset(by: -6))
+      }
+      .buttonStyle(PressStyle()).disabled(stopping)
+      .accessibilityLabel("Stop").accessibilityIdentifier("chat.stop")
     }
+    .dynamicTypeSize(...DynamicTypeSize.xLarge)
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("chat.when")
   }
@@ -358,10 +378,11 @@ struct WhenToggle: View {
       withAnimation(Theme.settle) { when = d }
     } label: {
       Label(t, systemImage: icon).labelStyle(TightLabel())
-        .font(.caption.weight(.semibold))
-        .padding(.horizontal, 10).padding(.vertical, 6)
+        .font(.caption.weight(.semibold)).lineLimit(1)
+        .padding(.horizontal, 10).frame(minHeight: 32)
         .foregroundStyle(on ? Theme.onPrimary : Theme.dim)
         .background(on ? Theme.primary : Theme.raised, in: Capsule())
+        .contentShape(Rectangle().inset(by: -6))
     }
     .buttonStyle(PressStyle())
     .accessibilityAddTraits(on ? .isSelected : [])
@@ -382,6 +403,8 @@ struct NotesStrip: View {
   let dismiss: (String) -> Void
   let resend: (LiveNote) -> Void
   let failed: (String) -> Void
+  /// While the next note is written: one line, so there is room for it.
+  var brief = false
   @Environment(RemoteStore.self) private var store
 
   var body: some View {
@@ -393,10 +416,10 @@ struct NotesStrip: View {
           HStack(spacing: 6) {
             Pulse(color: Theme.working, size: 5)
             Text(queued.isEmpty ? (pending.contains { if case .failed = $0.state { true } else { false } } ? "Note" : "Sending") : queued.count > 1 ? "\(queued.count) queued" : "Queued").font(.caption.weight(.semibold)).foregroundStyle(Theme.working)
-            Text(store.need(for: session) != nil ? "· goes in after your answer" : "· goes in at the next step").font(.caption).foregroundStyle(Theme.faint)
+            Text(brief && !queued.isEmpty ? "· \(queued[0].text)" : store.need(for: session) != nil ? "· goes in after your answer" : "· goes in at the next step").font(.caption).foregroundStyle(Theme.faint).lineLimit(1)
           }
         }
-        ForEach(queued) { n in
+        ForEach(brief ? [] : queued) { n in
           row(n.text, atts: n.atts ?? 0) {
             Button { Task { if let e = await store.note(session, n.id, .now) { failed(e) } else { UIImpactFeedbackGenerator(style: .medium).impactOccurred() } } } label: {
               Label("Now", systemImage: "bolt.fill").labelStyle(TightLabel()).font(.caption.weight(.semibold))
@@ -739,11 +762,10 @@ struct AttachSources: View {
 struct Tray: View {
   @Binding var atts: [Attachment]
   let meta: ChatMeta?
-  let info: SessionInfo?
   @Binding var error: String?
-  let model: (String) -> Void
   let commands: () -> Void
   @Environment(\.dismiss) private var dismiss
+  @State private var height: CGFloat = 300
 
   var body: some View {
     NavigationStack {
@@ -766,53 +788,17 @@ struct Tray: View {
             .buttonStyle(PressStyle())
             .accessibilityIdentifier("tray.commands")
           }
-          if let list = meta?.models, !list.isEmpty {
-            SectionTitle("Model")
-            if let l = meta?.modelLocked, !l.isEmpty { Text(l).font(.footnote).foregroundStyle(Theme.dim) }
-            VStack(spacing: 0) {
-              ForEach(list) { m in
-                Button {
-                  model(m.id)
-                  dismiss()
-                } label: {
-                  HStack {
-                    Text(m.label).foregroundStyle(Theme.text)
-                    Spacer()
-                    if m.id == meta?.model { Image(systemName: "checkmark").foregroundStyle(Theme.text) }
-                  }
-                  .padding(.horizontal, 14).frame(minHeight: 44).contentShape(Rectangle())
-                }
-                .buttonStyle(PressStyle())
-                .disabled(!(meta?.modelLocked ?? "").isEmpty)
-                .accessibilityIdentifier("tray.model|\(m.id)")
-              }
-            }
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-          }
-          if let m = meta?.mode {
-            SectionTitle("Permission mode")
-            HStack(spacing: 10) {
-              Image(systemName: "lock.fill").foregroundStyle(Theme.faint)
-              VStack(alignment: .leading, spacing: 2) {
-                Text(meta?.modeLabel ?? m).foregroundStyle(Theme.text)
-                Text("Change it on the Mac. A running chat's mode can't be changed from the phone.").font(.caption).foregroundStyle(Theme.faint)
-              }
-            }
-            .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .accessibilityIdentifier("tray.mode")
-          }
-          if meta != nil {
-            SectionTitle("Context")
-            ContextSummary(meta: meta)
-          }
         }
         .padding(16)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
       }
+      .scrollBounceBehavior(.basedOnSize)
       .background(Theme.bg)
       .navigationTitle("Add")
       .navigationBarTitleDisplayMode(.inline)
     }
+    // As tall as what is in it (and the title above).
+    .presentationDetents([.height(height + 76)])
   }
 }
 

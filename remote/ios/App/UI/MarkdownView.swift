@@ -82,12 +82,13 @@ struct CodeBlock: View {
         CopyButton(text: code, label: "Copy code")
       }
       .padding(.leading, 12).padding(.trailing, 2)
-      ScrollView(.horizontal, showsIndicators: false) {
+      ScrollView(.horizontal) {
         Text(coloured).font(.footnote.monospaced()).lineSpacing(2).foregroundStyle(Theme.text)
           .fixedSize(horizontal: true, vertical: true)
           .padding(.horizontal, 12).padding(.bottom, 12)
       }
       .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+      .modifier(MoreAside())
     }
     .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.border, lineWidth: 0.5))
@@ -134,6 +135,21 @@ struct CopyButton: View {
 
 /// A table: each column as wide as its words need, at most about half the screen, its text wrapping. It fills the
 /// width when it fits, and scrolls sideways when even the wrapped columns don't.
+/// Something wide says so: it fades out at the side while there is more there (iOS 17: its scroll bar alone).
+struct MoreAside: ViewModifier {
+  @State private var more = false
+  func body(content: Content) -> some View {
+    if #available(iOS 18.0, *) {
+      content
+        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.x + $0.containerSize.width < $0.contentSize.width - 6 } action: { _, m in more = m }
+        .overlay(alignment: .trailing) {
+          LinearGradient(colors: [Theme.card.opacity(0), Theme.card], startPoint: .leading, endPoint: .trailing)
+            .frame(width: 36).opacity(more ? 1 : 0).allowsHitTesting(false).animation(Theme.calm, value: more)
+        }
+    } else { content }
+  }
+}
+
 struct TableBlock: View {
   let head: [String]
   let rows: [[String]]
@@ -142,7 +158,7 @@ struct TableBlock: View {
 
   var body: some View {
     let w = widths(max(0, width))
-    ScrollView(.horizontal, showsIndicators: false) {
+    ScrollView(.horizontal) {
       VStack(alignment: .leading, spacing: 0) {
         row(head, w, header: true)
         ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
@@ -152,6 +168,7 @@ struct TableBlock: View {
       }
     }
     .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+    .modifier(MoreAside())
     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))

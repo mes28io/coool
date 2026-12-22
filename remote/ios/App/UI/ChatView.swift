@@ -117,7 +117,7 @@ struct ChatView: View {
       LinkNote()
       if session?.chat == false { outside } else { conversation(rows, stage) }
     }
-    .background(Theme.bg)
+    .background { Theme.bg.ignoresSafeArea(.all) }  // behind the keyboard's round corners too
     // The chat's state for VoiceOver and tests, always present.
     .overlay(alignment: .topLeading) {
       Color.clear.frame(width: 1, height: 1)
@@ -456,7 +456,12 @@ struct NeedDock: View {
       if need.kind == "permission" {
         HStack(spacing: 10) {
           button("Deny", "deny", .deny).buttonStyle(DockButtonStyle(primary: false)).accessibilityIdentifier("dock.deny")
-          button("Allow once", "allow", .allowOnce).buttonStyle(DockButtonStyle(primary: true)).accessibilityIdentifier("dock.allow")
+          if whole {
+            button("Allow once", "allow", .allowOnce).buttonStyle(DockButtonStyle(primary: true)).accessibilityIdentifier("dock.allow")
+          } else {
+            NavigationLink(value: Route.need(need.id)) { Text(need.diff != nil ? "Review the edit" : "Review it") }
+              .buttonStyle(DockButtonStyle(primary: true)).accessibilityIdentifier("dock.review")
+          }
         }
         .disabled(busy != nil)
       } else {
@@ -470,6 +475,12 @@ struct NeedDock: View {
     .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.needs.opacity(0.7), lineWidth: 1))
     .onAppear { store.markSeen(need.id) }
+  }
+
+  /// Whether the card shows all there is to allow. An edit's change, a risky command and a long one are read first.
+  private var whole: Bool {
+    guard need.diff == nil, (need.risk ?? "").isEmpty, let c = need.command else { return false }
+    return c.count <= 60 && !c.contains("\n")
   }
 
   private func button(_ t: String, _ key: String, _ c: Choice) -> some View {

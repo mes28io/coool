@@ -83,11 +83,15 @@ final class FeelTests: XCTestCase {
 
   func testAnswerInTheChat() {
     launch(["--open", "chat:2"])
-    let allow = app.buttons["dock.allow"]
-    XCTAssertTrue(allow.waitForExistence(timeout: 10))
+    // An edit is looked at before it is allowed.
+    let review = app.buttons["dock.review"]
+    XCTAssertTrue(review.waitForExistence(timeout: 10))
+    XCTAssertTrue(app.buttons["dock.deny"].isHittable)
     XCTAssertTrue(app.buttons["chat.stop"].exists, "a chat that waits can't be stopped")
-    allow.tap()
-    XCTAssertTrue(wait("the request gone", timeout: 5) { !allow.exists })
+    review.tap()
+    XCTAssertTrue(elements(app, "diff|").firstMatch.waitForExistence(timeout: 5))
+    app.buttons["need.allow"].tap()
+    XCTAssertTrue(wait("back in the chat, the request gone", timeout: 6) { self.any("chat.state").exists && !review.exists })
   }
 
   func testAnswerFromHome() {

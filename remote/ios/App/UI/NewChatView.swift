@@ -183,7 +183,7 @@ struct NewChatView: View {
     HStack(spacing: 8) {
       Text(k).foregroundStyle(Theme.dim).fixedSize()
       Spacer(minLength: 8)
-      Text(v).foregroundStyle(Theme.text).lineLimit(1)
+      Text(v).foregroundStyle(Theme.text).lineLimit(2).multilineTextAlignment(.trailing).padding(.vertical, 8)
       Image(systemName: icon).font(.caption.weight(.semibold)).foregroundStyle(Theme.faint)
     }
     .font(.body)
