@@ -56,7 +56,9 @@ struct NewChatView: View {
           Button { Task { await start() } } label: {
             HStack(spacing: 8) {
               if busy { ProgressView().tint(Theme.onPrimary) }
-              Text(busy ? (atts.isEmpty ? "Starting on your Mac" : "Sending to your Mac") : project.map { "Start in \($0.name)" } ?? "Choose a project").lineLimit(1)
+              let words = busy ? (atts.isEmpty ? "Starting on your Mac" : "Sending to your Mac") : project.map { "Start in \($0.name)" } ?? "Choose a project"
+              // A long name is whole in the Project row; cut in a button it only looks broken.
+              ViewThatFits(in: .horizontal) { Text(words).lineLimit(1).fixedSize(); Text("Start the chat").lineLimit(1) }.padding(.horizontal, 14)
             }
           }
           .buttonStyle(PrimaryButtonStyle())
@@ -68,6 +70,7 @@ struct NewChatView: View {
         .overlay(alignment: .top) { Divider().overlay(Theme.border) }
       }
       .background(Theme.bg)
+      .flatBar()
       .navigationTitle("New chat")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }

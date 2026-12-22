@@ -127,6 +127,7 @@ struct ChatView: View {
     }
     .navigationTitle(session?.title ?? "Chat")
     .navigationBarTitleDisplayMode(.inline)
+    .flatBar()
     .toolbar {
       ToolbarItem(placement: .principal) { title }
       ToolbarItem(placement: .topBarTrailing) { panels }
@@ -184,7 +185,9 @@ struct ChatView: View {
     VStack(spacing: 0) {
       ScrollViewReader { proxy in
         ScrollView {
-          LazyVStack(alignment: .leading, spacing: 16) {
+          // Not lazy: a lazy stack guesses the height of what it hasn't drawn, so a long chat opened short of its
+          // end and jumped while scrolling up. The Mac sends the newest 80 items, drawn as far fewer rows.
+          VStack(alignment: .leading, spacing: 16) {
             if (log?.items.count ?? 0) >= 80 {
               Text("Earlier messages are on your Mac.").font(.footnote).foregroundStyle(Theme.faint).frame(maxWidth: .infinity)
             }
@@ -349,7 +352,8 @@ struct ChatView: View {
     switch row {
     case .run(let its):
       StepRun(items: its, session: liveId, running: working).equatable()
-    case .out, .item where Self.isUser(row):
+    case .out,
+      .item where Self.isUser(row):
       // One branch for a message on its way and the Mac's copy of it, so the copy keeps the same view: it settles in
       // place, with no cross-fade or jump.
       userRow(row, stage)

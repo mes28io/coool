@@ -49,6 +49,8 @@ struct RootView: View {
       case .paired: SessionsView().transition(.opacity)
       }
     }
+    // Behind the keyboard's round corners too.
+    .background { Theme.bg.ignoresSafeArea(.all) }
     .animation(Theme.calm, value: store.phase)
   }
 }

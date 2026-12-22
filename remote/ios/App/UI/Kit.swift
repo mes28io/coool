@@ -256,6 +256,16 @@ struct LinkNote: View {
   }
 }
 
+extension View {
+  /// The bar in the page's own colour, on every iOS (some tint it grey over a list that doesn't run under it).
+  func flatBar() -> some View {
+    toolbarBackground(Theme.bg, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
+  }
+
+  /// A row's icon in its column: it grows with the text, but never out of the column into it.
+  func iconSlot(_ w: CGFloat) -> some View { dynamicTypeSize(...DynamicTypeSize.xxLarge).frame(width: w) }
+}
+
 extension RemoteStore {
   func linkTrouble(_ now: Date = Date()) -> (String, String)? {
     if !phoneOnline { return ("wifi.slash", "This iPhone is offline. Nothing is sent until it's back.") }

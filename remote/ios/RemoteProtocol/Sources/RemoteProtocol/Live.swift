@@ -486,7 +486,8 @@ public struct LiveLog: Equatable, Sendable {
 
   public mutating func apply(_ u: ChatUpdate) {
     if u.reset == true { items = [] }
-    for it in u.items {
+    for var it in u.items {
+      if it.role == "user", let t = it.text { it.text = PromptTag.strip(t) }
       if let i = items.firstIndex(where: { $0.k == it.k }) { items[i] = it } else { items.append(it) }
     }
     if let l = u.live { live = l }

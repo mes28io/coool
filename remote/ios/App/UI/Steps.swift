@@ -25,11 +25,11 @@ struct StepRun: View, Equatable {
         if steps.count == 1, items.count == 1 { detail = steps[0] } else { withAnimation(Theme.spring) { open.toggle() } }
       } label: {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-          Image(systemName: steps.count == 1 ? ToolLook.icon(steps[0].tool) : "checklist").font(.footnote).foregroundStyle(Theme.faint).frame(width: 18)
+          Image(systemName: steps.count == 1 ? ToolLook.icon(steps[0].tool) : "checklist").font(.footnote).foregroundStyle(Theme.faint).iconSlot(18)
           (Text(title) + Text(failed > 0 ? " · \(failed) failed" : "").foregroundColor(Theme.error))
             .font(.subheadline).foregroundStyle(Theme.dim).multilineTextAlignment(.leading)
           Spacer(minLength: 4)
-          if busy { ProgressView().controlSize(.mini).tint(Theme.working) }
+          if busy { ProgressView().controlSize(.mini).tint(Theme.working).alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 } }
           Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(Theme.faint).rotationEffect(.degrees(open ? 90 : 0))
         }
         .frame(minHeight: 32).contentShape(Rectangle())
@@ -69,7 +69,7 @@ struct StepLine: View {
   let running: Bool
   var body: some View {
     HStack(spacing: 8) {
-      Image(systemName: ToolLook.icon(item.tool)).font(.footnote).foregroundStyle(Theme.faint).frame(width: 18)
+      Image(systemName: ToolLook.icon(item.tool)).font(.footnote).foregroundStyle(Theme.faint).iconSlot(18)
       Text(StepWords.phrase(tool: item.tool, target: item.target, running: running && item.ok == nil)).font(.subheadline).foregroundStyle(Theme.dim).lineLimit(2).multilineTextAlignment(.leading)
       Spacer(minLength: 4)
       if let d = item.diff { DiffCount(diff: d) }

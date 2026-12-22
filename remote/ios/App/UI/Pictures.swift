@@ -163,6 +163,7 @@ struct Lightbox: View {
           Spacer()
           if images.count > 1 {
             Text("\(index + 1) of \(images.count)").font(.subheadline.weight(.medium).monospacedDigit()).foregroundStyle(.white)
+              .padding(.horizontal, 12).frame(height: 32).background(.black.opacity(0.55), in: Capsule())
               .accessibilityIdentifier("lightbox.count")
           }
           Spacer()

@@ -42,6 +42,7 @@ struct SessionsView: View {
         list
       }
       .background(Theme.bg)
+      .flatBar()
       .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search chats")
       .navigationTitle("coool")
       .navigationBarTitleDisplayMode(.inline)
@@ -320,7 +321,7 @@ struct ChatRow: View {
           Circle().fill(unread ? Theme.done : status == .needsYou ? Theme.needs : .clear).frame(width: 9, height: 9)
         }
       }
-      .frame(width: 14, height: 22)
+      .frame(width: 22, height: 22)
       VStack(alignment: .leading, spacing: 3) {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
           Text(session.title.isEmpty ? "Untitled" : session.title)
@@ -378,7 +379,7 @@ struct ProjectRow: View {
   var body: some View {
     let clash = view.overlaps?.count ?? 0
     HStack(spacing: 10) {
-      Image(systemName: clash > 0 ? "exclamationmark.triangle.fill" : "folder").font(.footnote).foregroundStyle(clash > 0 ? Theme.needsText : Theme.faint).frame(width: 14)
+      Image(systemName: clash > 0 ? "exclamationmark.triangle.fill" : "folder").font(.footnote).foregroundStyle(clash > 0 ? Theme.needsText : Theme.faint).iconSlot(22)
       VStack(alignment: .leading, spacing: 3) {
         Text(view.name).font(.body).foregroundStyle(Theme.text).lineLimit(1)
         Text(line(clash)).font(.footnote).foregroundStyle(Theme.faint).lineLimit(1)
@@ -450,6 +451,7 @@ struct ProjectPage: View {
     }
     .scrollContentBackground(.hidden)
     .background(Theme.bg)
+    .flatBar()
     .navigationTitle(name)
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
@@ -468,7 +470,7 @@ struct ChangeRow: View {
   let change: Overview.Change
   var body: some View {
     HStack(spacing: 10) {
-      Image(systemName: ToolLook.change(change.kind)).font(.footnote).foregroundStyle(Theme.dim).frame(width: 18)
+      Image(systemName: ToolLook.change(change.kind)).font(.footnote).foregroundStyle(Theme.dim).iconSlot(18)
       (Text(change.action).foregroundStyle(Theme.dim) + Text(" ") + Text(change.object).font(Theme.mono).foregroundStyle(Theme.text))
         .font(.footnote).lineLimit(2)
       if let t = change.times, t > 1 { Text("×\(t)").font(.caption.monospacedDigit()).foregroundStyle(Theme.faint) }
@@ -491,7 +493,7 @@ struct NeedRow: View {
     HStack(alignment: .top, spacing: 10) {
       Image(systemName: need.icon)
         .font(.subheadline.weight(.medium)).foregroundStyle(Theme.needsText)
-        .frame(width: 22, height: 22)
+        .iconSlot(22).frame(height: 22)
         .overlay(alignment: .topTrailing) {
           if unseen { Circle().fill(Theme.working).frame(width: 8, height: 8).offset(x: 3, y: -2) }
         }

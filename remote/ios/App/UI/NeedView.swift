@@ -42,6 +42,7 @@ struct NeedView: View {
     .background(Theme.bg)
     .navigationTitle(need?.kind == "question" ? "Question" : need?.kind == "plan" ? "Plan" : "Request")
     .navigationBarTitleDisplayMode(.inline)
+    .flatBar()
     .onAppear {
       kept = need
       store.markSeen(needId)

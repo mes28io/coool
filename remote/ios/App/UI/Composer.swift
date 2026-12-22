@@ -484,8 +484,11 @@ struct MetaRow: View {
       modelChip.layoutPriority(1)
       if let m = meta?.mode {
         chip(action: mode) {
-          Image(systemName: "lock.fill").imageScale(.small)
-          Text(Self.short(m, meta?.modeLabel))
+          // No room for the words (large text): the lock alone, never "Asks…".
+          ViewThatFits(in: .horizontal) {
+            HStack(spacing: 5) { Image(systemName: "lock.fill").imageScale(.small); Text(Self.short(m, meta?.modeLabel)).fixedSize() }
+            Image(systemName: "lock.fill").imageScale(.small)
+          }
         }
         .accessibilityLabel("Permission mode: \(meta?.modeLabel ?? m)")
         .accessibilityIdentifier("meta.mode|\(m)")
@@ -716,7 +719,7 @@ struct AttachSources: View {
   private func source(_ t: String, _ icon: String, _ id: String, _ action: @escaping () -> Void) -> some View {
     Button(action: action) {
       if compact {
-        Image(systemName: icon).font(.body.weight(.medium)).foregroundStyle(Theme.dim).frame(width: 42, height: 42).contentShape(Rectangle())
+        Image(systemName: icon).font(.body.weight(.medium)).foregroundStyle(Theme.dim).iconSlot(42).frame(height: 42).contentShape(Rectangle())
       } else { VStack(spacing: 6) {
         Image(systemName: icon).font(.title3).frame(width: 52, height: 52).background(Theme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         Text(t).font(.caption).lineLimit(1)
