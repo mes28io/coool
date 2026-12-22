@@ -1407,10 +1407,11 @@ mod tests {
         cleanup(&d, &s);
     }
 
-    /// A host from before `answer_pending`: once, no and picks go by id as they did, checked against what the app has
-    /// heard; a lasting permission doesn't.
+    /// A host from before `answer_pending` can't tell a request from one that took over its id. Once, no and picks go
+    /// by id where ids are never used again (Claude Code's UUIDs), and are refused where they are (Codex's numbers); a
+    /// lasting permission always is. The Mac's own answers go as they did.
     #[test]
-    fn an_earlier_host_is_answered_by_id() {
+    fn an_earlier_host_is_answered_by_id_only_where_ids_are_unique() {
         let d = dir("earlier");
         ensure_dir(&d).unwrap();
         let sock = d.join("s");
@@ -1438,16 +1439,36 @@ mod tests {
         let e = client(&s).start(&req()).unwrap();
         let mut chat = Chat::hosted(1, c, &e);
         let mut b = claude::Claude::new(&req().opts);
-        let mut o = Out::default();
-        b.on_line(ASK, &mut o);
-        let at = lock(&chat.shared).next_seq + 1;
-        lock(&chat.shared).push_mirror(ChatEvent { seq: at, ts: 1, kind: o.events.remove(0) });
-        assert!(chat.answer_pending("r", at + 1, &PendingAnswer::Allow).is_err());
+        let mut ask = |chat: &Chat, id: &str| {
+            let mut o = Out::default();
+            b.on_line(&ASK.replace(r#""r""#, &format!("\"{id}\"")), &mut o);
+            let at = lock(&chat.shared).next_seq + 1;
+            lock(&chat.shared).push_mirror(ChatEvent { seq: at, ts: 1, kind: o.events.remove(0) });
+            at
+        };
+        // As Claude Code 2.1 sent it (fixtures/claude_permission_subagent.jsonl), and coool's own.
+        const CLAUDE: &str = "8d6283fe-d421-486f-b01d-c7944d808820";
+        for id in [CLAUDE.to_string(), format!("coool-{}", crate::chat::uuid_v4())] {
+            let at = ask(&chat, &id);
+            for (a, call) in [(PendingAnswer::Allow, json!({"call": "respond_permission", "request_id": id, "allow": true, "always": false})), (PendingAnswer::Deny, json!({"call": "respond_permission", "request_id": id, "allow": false, "always": false})), (PendingAnswer::Answers(vec![]), json!({"call": "respond_question", "request_id": id, "answers": []}))] {
+                assert!(chat.answer_pending(&id, at + 1, &a).is_err());
+                chat.answer_pending(&id, at, &a).unwrap();
+                assert_eq!(calls.recv().unwrap(), call);
+            }
+        }
+        for id in ["0", "r", "8d6283fe-d421-186f-b01d-c7944d808820", "8d6283fed421486fb01dc7944d808820"] {
+            let at = ask(&chat, id);
+            for a in [PendingAnswer::Allow, PendingAnswer::Deny, PendingAnswer::Answers(vec![])] {
+                assert_eq!(chat.answer_pending(id, at, &a).unwrap_err().to_string(), "Restart this chat in coool to answer it from the phone, or answer on your Mac");
+            }
+            assert!(calls.try_recv().is_err(), "{id}: nothing was answered");
+            chat.respond_permission(id, true, false).unwrap();
+            assert_eq!(calls.recv().unwrap(), json!({"call": "respond_permission", "request_id": id, "allow": true, "always": false}), "on the Mac");
+        }
+        let at = ask(&chat, CLAUDE);
         let option = RememberOption { id: "0".into(), label: String::new(), detail: String::new(), scope: RememberScope::Chat, file: None, mode: None, rules: vec![], update: String::new() };
-        assert!(chat.answer_pending("r", at, &PendingAnswer::Remember { ask: String::new(), option }).is_err());
+        assert!(chat.answer_pending(CLAUDE, at, &PendingAnswer::Remember { ask: String::new(), option }).is_err());
         assert!(calls.try_recv().is_err(), "nothing was answered");
-        chat.answer_pending("r", at, &PendingAnswer::Allow).unwrap();
-        assert_eq!(calls.recv().unwrap(), json!({"call": "respond_permission", "request_id": "r", "allow": true, "always": false}));
         cleanup(&d2, &s);
         let _ = std::fs::remove_dir_all(&d);
     }

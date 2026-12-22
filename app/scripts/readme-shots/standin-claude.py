@@ -124,10 +124,10 @@ def assistant(content, parent=None, ctx=21_000, agent=None):
     record({"type": "assistant", "message": msg}, sidechain=parent is not None, agent=agent)
 
 
-def tool_result(tid, text, parent=None, agent=None, error=False):
+def tool_result(tid, text, parent=None, agent=None, error=False, use_result=None):
     m = {"role": "user", "content": [{"tool_use_id": tid, "type": "tool_result", "content": text, "is_error": error}]}
-    out({"type": "user", "message": m, "parent_tool_use_id": parent, "session_id": SID, "uuid": str(uuid.uuid4()), "timestamp": iso()})
-    record({"type": "user", "message": m, "toolUseResult": {"stdout": text, "stderr": "", "interrupted": False}}, sidechain=parent is not None, agent=agent)
+    out({"type": "user", "message": m, "parent_tool_use_id": parent, "session_id": SID, "uuid": str(uuid.uuid4()), "timestamp": iso(), **({"tool_use_result": use_result} if use_result else {})})
+    record({"type": "user", "message": m, "toolUseResult": use_result or {"stdout": text, "stderr": "", "interrupted": False}}, sidechain=parent is not None, agent=agent)
 
 
 def tool(name, inp, result, parent=None, agent=None, pause=0.6, ctx=21_000):
@@ -336,7 +336,8 @@ class Mcp:
         assistant([{"type": "tool_use", "id": tid, "name": f"mcp__{self.server}__{name}", "input": args}], ctx=30_000)
         r = self.call_raw("tools/call", {"name": name, "arguments": args})
         txt = "\n".join(c.get("text", "") for c in r.get("content", []) if c.get("type") == "text")
-        tool_result(tid, txt, error=bool(r.get("isError")))
+        # The server's `_meta` goes to the client beside the text, never to the model (Claude Code 2.1.355's shape).
+        tool_result(tid, txt, error=bool(r.get("isError")), use_result={"content": r.get("content", []), "_meta": r["_meta"]} if "_meta" in r else None)
         return txt
 
     def close(self):
@@ -769,6 +770,77 @@ def frames_turn(prompt, start):
     result(start)
 
 
+def remote_ask(rid, tid, cmd, why):
+    """A Bash request as Claude Code sends it, with a rule for this project and one for the person's own settings."""
+    rule = [{"toolName": "Bash", "ruleContent": f"{cmd}:*"}]
+    out({"type": "control_request", "request_id": rid, "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": cmd, "description": why}, "tool_use_id": tid,
+                                                                    "permission_suggestions": [{"type": "addRules", "rules": rule, "behavior": "allow", "destination": d} for d in ("localSettings", "userSettings")]}})
+
+
+def remote_settings(dest):
+    return {"localSettings": CWD / ".claude" / "settings.local.json", "projectSettings": CWD / ".claude" / "settings.json", "userSettings": HOME / ".claude" / "settings.json"}.get(dest)
+
+
+def remote_turn(prompt, start):
+    """coool Remote's end-to-end run (remote/e2e/sandbox.sh, remote/phone/e2e3.mjs), "remote demo: <what>":
+    - `run <word> [after <seconds>]`: asks to run `make <word>`, unless a saved rule allows it. An allowed command is only
+      written to <HOME>/standin-ran.log ("asked" or "rule", then the command), as is a denied one. The rules an answer
+      brings are saved where they say, as Claude Code does.
+    - `swap <a> <b>`: asks for `make <a>`; once <HOME>/swap-now exists, another request (`make <b>`) takes its place under
+      the same id, and <HOME>/swapped appears.
+    - `long`: a command longer than the phone can show.
+    - `show`: shows out/chart.png through coool's own `show`.
+    - `quiet after <seconds>`: ends its turn after that long.
+    """
+    what = re.search(r"remote demo: (\w+) ?(.*)", prompt.strip().splitlines()[-1])
+    kind, rest = what.group(1), what.group(2).split()
+    if "after" in rest:
+        time.sleep(float(rest[rest.index("after") + 1]))
+    if kind == "show":
+        m = Mcp()
+        try:
+            m.tool("show", {"paths": ["out/chart.png"], "caption": "The chart, for the phone"})
+        finally:
+            m.close()
+    elif kind in ("run", "swap", "long"):
+        cmd = "make " + ("x" * 2_500 if kind == "long" else rest[0])
+        allowed = []
+        for d in ("userSettings", "projectSettings", "localSettings"):
+            f = remote_settings(d)
+            allowed += json.loads(f.read_text()).get("permissions", {}).get("allow", []) if f.exists() else []
+        tid, rid = f"toolu_{uuid.uuid4().hex[:24]}", str(uuid.uuid4())
+        assistant([{"type": "tool_use", "id": tid, "name": "Bash", "input": {"command": cmd, "description": "Run it"}}])
+        how, a = "rule", {"behavior": "allow"}
+        if f"Bash({cmd}:*)" not in allowed:
+            how = "asked"
+            registry("waiting", f"permission to run `{cmd}`")
+            remote_ask(rid, tid, cmd, "Run it")
+            if kind == "swap":
+                while not (HOME / "swap-now").exists() and rid not in answers:
+                    _sleep(0.02)
+                cmd = f"make {rest[1]}"
+                remote_ask(rid, tid, cmd, "Run it")
+                (HOME / "swapped").write_text("1")
+            with answered:
+                while rid not in answers:
+                    answered.wait()
+                a = answers.pop(rid)
+            registry("busy")
+        ok = a.get("behavior") == "allow"
+        for u in a.get("updatedPermissions") or []:
+            f = remote_settings(u.get("destination"))
+            if f and u.get("type") == "addRules":
+                v = json.loads(f.read_text()) if f.exists() else {}
+                v.setdefault("permissions", {}).setdefault("allow", []).extend(f"{r['toolName']}({r['ruleContent']})" for r in u["rules"])
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(json.dumps(v, indent=2))
+        with open(HOME / "standin-ran.log", "a") as f:
+            f.write(f"{how if ok else 'denied'} {cmd[:60]}\n")
+        tool_result(tid, "ok" if ok else "The user denied this tool call.", error=not ok)
+    text(f"REMOTE-DONE {' '.join([kind, *rest])}")
+    result(start)
+
+
 def limit_turn(prompt, start):
     """"limit demo <seconds>" (the flow2 e2e): the turn is refused on the plan's 5-hour limit as Claude Code 2.1
     reports it: a `rate_limit_event` saying rejected with the reset (epoch seconds, <seconds> from now), the synthetic
@@ -819,7 +891,11 @@ def run_turn(prompt):
     status_line()
     low = prompt.lower()
     try:
-        if "device helper demo" in low:
+        if "remote demo: " in low:
+            with open(HOME / "standin-prompts.jsonl", "a") as f:
+                f.write(json.dumps(prompt) + "\n")
+            remote_turn(prompt, start)
+        elif "device helper demo" in low:
             device_helper_lead_turn(prompt, start)
         elif "renders helper demo" in low:
             helper_ask_turn(prompt, start)

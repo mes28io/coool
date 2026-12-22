@@ -141,7 +141,8 @@ export function pairUrl(q) {
   const u = new URLSearchParams({ v: String(VERSION), r: q.relay, m: q.macId, p: q.pairingId, s: q.secret, ks: q.macSignPub, kx: q.macBoxPub });
   return `coool://pair?${u}`;
 }
-export function parsePairUrl(s) {
+/** `local` (tests): also a relay on this very machine, without TLS (remote/e2e/sandbox.sh). */
+export function parsePairUrl(s, { local = false } = {}) {
   if (typeof s !== "string" || !s.startsWith("coool://pair?")) throw new Error("not a coool pairing code");
   const u = new URLSearchParams(s.slice("coool://pair?".length));
   const q = { v: Number(u.get("v")), relay: u.get("r"), macId: u.get("m"), pairingId: u.get("p"), secret: u.get("s"), macSignPub: u.get("ks"), macBoxPub: u.get("kx") };
@@ -150,7 +151,7 @@ export function parsePairUrl(s) {
   unb64u(q.secret, 32);
   unb64u(q.macSignPub, 32);
   unb64u(q.macBoxPub, 32);
-  if (!/^https:\/\/[A-Za-z0-9.-]+(:\d+)?\/?$/.test(q.relay ?? "")) throw new Error("bad relay address");
+  if (!/^https:\/\/[A-Za-z0-9.-]+(:\d+)?\/?$/.test(q.relay ?? "") && !(local && /^http:\/\/127\.0\.0\.1:\d+$/.test(q.relay ?? ""))) throw new Error("bad relay address");
   return q;
 }
 

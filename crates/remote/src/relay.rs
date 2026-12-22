@@ -41,9 +41,15 @@ fn json_of(r: FunctionResult) -> Result<Json> {
     }
 }
 
+/// A relay on this very machine, for the end-to-end run in the sandbox Mac (remote/e2e/sandbox.sh): debug builds only.
+/// (An address other than the app's own is only taken in a self-test anyway.)
+fn local_test_relay(url: &str) -> bool {
+    cfg!(debug_assertions) && url.strip_prefix("http://127.0.0.1:").is_some_and(|p| p.parse::<u16>().is_ok())
+}
+
 impl Transport {
     pub fn start(url: &str) -> Result<Transport> {
-        if !url.starts_with("https://") {
+        if !url.starts_with("https://") && !local_test_relay(url) {
             bail!("the relay address must be https://");
         }
         let (tx, mut rx) = mpsc::unbounded_channel::<Req>();
@@ -165,5 +171,15 @@ impl Transport {
 
     pub fn unsubscribe(&self) {
         let _ = self.tx.send(Req::Unsubscribe);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_a_loopback_port_goes_without_tls() {
+        for (u, ok) in [("http://127.0.0.1:3210", cfg!(debug_assertions)), ("http://127.0.0.1:3210@evil.example", false), ("http://127.0.0.1.evil.example:80", false), ("http://evil.example", false), ("http://127.0.0.1:3210/x", false)] {
+            assert_eq!(super::local_test_relay(u), ok, "{u}");
+        }
     }
 }
