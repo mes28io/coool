@@ -121,7 +121,8 @@ final class ScreenshotTests: XCTestCase {
     XCTAssertTrue(app.buttons["new.start"].waitForExistence(timeout: 3)); save("3-new-chat-chosen")
     app.buttons["Cancel"].tap()
     app.buttons["toolbar.settings"].tap()
-    has("settings.unpair", 5); save("4-settings")
+    has("settings.push", 5); save("4-settings")
+    _ = reveal("settings.details"); has("settings.unpair", 2); save("4b-settings-end")
     any("settings.details").tap()
     XCTAssertTrue(app.navigationBars["About and privacy"].waitForExistence(timeout: 3)); save("5-details")
   }

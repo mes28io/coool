@@ -69,7 +69,7 @@ struct NeedView: View {
         Button("Open the chat") { answered(n.session) }.buttonStyle(SecondaryButtonStyle())
       } else if let reading, reading != n.digest {
         Text("This request changed on your Mac. Look at it again before you answer.").font(.subheadline).foregroundStyle(Theme.needsText)
-          .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("need.changed")
+          .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("need.changed")
         Button("I've read it") { self.reading = n.digest; picks = [:]; other = [:] }.buttonStyle(SecondaryButtonStyle()).accessibilityIdentifier("need.read.again")
       } else {
         if n.cut {

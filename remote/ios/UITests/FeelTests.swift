@@ -137,11 +137,12 @@ final class FeelTests: XCTestCase {
 
   func testPictures() {
     launch(["--open", "chat:7"])
-    XCTAssertTrue(any("chat.image|demo-missing").waitForExistence(timeout: 10))
+    XCTAssertTrue(any("chat.image|demo-shot").waitForExistence(timeout: 10))
+    for _ in 0..<6 where !(any("chat.image|demo-missing").exists && any("chat.image|demo-missing").isHittable) { app.swipeDown(velocity: .slow) }
     XCTAssertTrue(any("chat.image|demo-missing").label.contains("didn't load"))
     any("chat.image|demo-missing").tap()
     XCTAssertTrue(wait("asked again", timeout: 3) { self.any("chat.image|demo-missing").label.contains("loading") })
-    for _ in 0..<5 where !any("chat.image|demo-tall").isHittable { app.swipeDown(velocity: .slow) }
+    for _ in 0..<5 where !(any("chat.image|demo-tall").exists && any("chat.image|demo-tall").isHittable) { app.swipeDown(velocity: .slow) }
     any("chat.image|demo-tall").tap()
     let count = any("lightbox.count")
     XCTAssertTrue(count.waitForExistence(timeout: 4))

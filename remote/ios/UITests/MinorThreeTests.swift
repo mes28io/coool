@@ -69,10 +69,9 @@ final class MinorThreeTests: XCTestCase {
     has("always.rule|0", 5)
     any("always.rule|0").tap()
     XCTAssertTrue(app.buttons["always.sign"].isEnabled)
-    says("the sheet", "changed on your Mac", 12)
-    XCTAssertFalse(app.buttons["always.sign"].isEnabled)
-    any("always.close").tap()
-    has("need.changed", 5)
+    // The options go away by themselves, and the request says why.
+    has("need.changed", 12)
+    XCTAssertFalse(app.buttons["always.sign"].exists)
     XCTAssertFalse(app.buttons["need.allow"].exists)
     save("28-changed-request")
     any("need.read.again").tap()
