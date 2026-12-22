@@ -667,6 +667,9 @@ impl Codex {
             other => other.to_string(),
         };
         let method = v["method"].as_str().unwrap_or("");
+        // Nothing of an earlier request under this id stays.
+        self.remember.remove(&rid);
+        self.asks.remove(&rid);
         let remember = approval_options(method, p);
         let options: Vec<RememberOption> = remember.iter().map(|(o, _)| o.clone()).collect();
         let perm = |tool: &str, summary: String, input: Value| ChatEventKind::PermissionRequest { request_id: rid.clone(), tool: tool.to_string(), summary, input, remember: options.clone() };
@@ -680,6 +683,9 @@ impl Codex {
                 if let Some(h) = p["networkApprovalContext"]["host"].as_str() {
                     input["network_host"] = json!(h);
                 }
+                if !p["additionalPermissions"].is_null() {
+                    input["additional_permissions"] = p["additionalPermissions"].clone();
+                }
                 perm("shell", tool_line("shell", &cmd), input)
             }
             "item/fileChange/requestApproval" => {
@@ -689,7 +695,7 @@ impl Codex {
                 perm("apply_patch", patch_line(&changes), patch_input(changes, p))
             }
             "execCommandApproval" => {
-                let cmd = p["command"].as_array().map(|a| a.iter().filter_map(|s| s.as_str()).collect::<Vec<_>>().join(" ")).unwrap_or_default();
+                let cmd = p["command"].as_array().map(|a| argv_line(a)).unwrap_or_default();
                 self.perms.insert(rid.clone(), (id, PermKind::Legacy));
                 self.remember.insert(rid.clone(), remember);
                 perm("shell", tool_line("shell", &cmd), json!({"command": cmd, "cwd": p["cwd"], "reason": p["reason"]}))
@@ -1127,7 +1133,7 @@ fn approval_options(method: &str, p: &Value) -> Vec<(RememberOption, Value)> {
     let legacy = matches!(method, "execCommandApproval" | "applyPatchApproval");
     let cmd = match p["command"].as_str() {
         Some(c) => unwrap_shell(c),
-        None => p["command"].as_array().map(|a| a.iter().filter_map(|s| s.as_str()).collect::<Vec<_>>().join(" ")).unwrap_or_default(),
+        None => p["command"].as_array().map(|a| argv_line(a)).unwrap_or_default(),
     };
     let proposed = p.get("proposedExecpolicyAmendment").or(p.get("proposed_execpolicy_amendment")).filter(|a| a.as_array().is_some_and(|a| !a.is_empty())).cloned();
     let decisions: Vec<Value> = match p["availableDecisions"].as_array() {
@@ -1147,11 +1153,11 @@ fn approval_options(method: &str, p: &Value) -> Vec<(RememberOption, Value)> {
             d
         }
     };
-    let words = |a: &Value| a.as_array().map(|a| a.iter().filter_map(|s| s.as_str()).collect::<Vec<_>>().join(" ")).unwrap_or_default();
+    let words = |a: &Value| a.as_array().map(|a| argv_line(a)).unwrap_or_default();
     let mut chat = Vec::new();
     let mut saved = Vec::new();
     for d in decisions {
-        let opt = |label: String, detail: String, scope: RememberScope, file: Option<String>, rules: Vec<String>| RememberOption { id: String::new(), label, detail, scope, file, mode: None, rules };
+        let opt = |label: String, detail: String, scope: RememberScope, file: Option<String>, rules: Vec<String>| RememberOption { id: String::new(), label, detail, scope, file, mode: None, rules, update: ask_digest("update", &d) };
         match &d {
             Value::String(s) if s == "acceptForSession" || s == "approved_for_session" => {
                 let o = if command {
@@ -1200,6 +1206,11 @@ fn approval_options(method: &str, p: &Value) -> Vec<(RememberOption, Value)> {
         o.id = i.to_string();
     }
     out
+}
+
+/// An argument list as one shell line, each word quoted where it needs it: `rm 'a b'` is not `rm a b`.
+fn argv_line(argv: &[Value]) -> String {
+    argv.iter().map(|w| w.as_str().map_or_else(|| w.to_string(), crate::shells::quote_word)).collect::<Vec<_>>().join(" ")
 }
 
 fn unwrap_shell(cmd: &str) -> String {
@@ -1729,6 +1740,21 @@ mod tests {
         answer_exact(&mut c, "0", &ask, &option, &mut o).unwrap();
         assert!(o.writes[0].contains("execpolicy_amendment"));
         assert!(answer_exact(&mut c, "0", &ask, &option, &mut o).is_err(), "once");
+    }
+
+    /// The legacy approval's command is an argument list: which words it has is in what is shown and in the digest.
+    #[test]
+    fn a_legacy_command_keeps_its_words_apart() {
+        let shown = |argv: &str| {
+            let mut c = Codex::new(&opts());
+            let mut o = Out::default();
+            c.on_line(&format!(r#"{{"jsonrpc":"2.0","id":0,"method":"execCommandApproval","params":{{"command":{argv},"cwd":"/p"}}}}"#), &mut o);
+            let cmd = o.events.iter().find_map(|e| if let ChatEventKind::PermissionRequest { input, .. } = e { input["command"].as_str().map(str::to_string) } else { None }).unwrap();
+            (cmd, c.asked("0").unwrap().0)
+        };
+        let (one, two) = (shown(r#"["rm","a b"]"#), shown(r#"["rm","a","b"]"#));
+        assert_eq!((one.0.as_str(), two.0.as_str()), ("rm 'a b'", "rm a b"));
+        assert_ne!(one.1, two.1);
     }
 
     /// The device server's own record of what a call showed comes with the result's `_meta`, never from its text.

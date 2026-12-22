@@ -9,6 +9,11 @@
 
 import type { NeedContext } from "./needs";
 
+/** Names one permission request everywhere: a CLI may use a request id again, and two chats may use the same one, so
+ * the chat and the event that announced it (its item's key, `permission_request:<seq>`) go with it. Also how coool
+ * Remote's backend keys a request's words (`note_key` in remote.rs). */
+export const readId = (chat: number, p: { requestId: string; key: string }): string => `${chat}:${p.requestId}:${p.key.slice(p.key.lastIndexOf(":") + 1)}`;
+
 /** What the backend's `explain_request` takes (local IPC; explain.rs decides what of it reaches the model). */
 export interface ExplainRequest {
   id: string;

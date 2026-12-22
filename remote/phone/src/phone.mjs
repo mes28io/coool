@@ -164,6 +164,10 @@ export class Phone {
   unenrolAlways() {
     return this.send("unenrol_always");
   }
+  /** Withdraws only a request still waiting for the click (the Mac never replaces one); a key in force stays. */
+  cancelEnrol() {
+    return this.send("unenrol_always", { pending: true });
+  }
   /** Minor 3: allow, and one of the need's own `always` rules, signed by the enrolled key. */
   answerAlways(need, ruleId, key, at = Date.now()) {
     const s = this.s;

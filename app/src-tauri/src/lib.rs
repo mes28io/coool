@@ -2232,8 +2232,8 @@ fn spawn_pump(app: AppHandle, core: Arc<Core>) {
                         if e.seq > c.quiet_until {
                             rewind::on_event(id, &e.kind, e.ts, e.seq);
                         }
-                        remote_changed |= remote::on_chat_event(id, &e.kind);
-                        remote_shown |= e.seq > c.quiet_until && remote::on_shown(&e.kind);
+                        remote_changed |= remote::on_chat_event(id, e);
+                        remote_shown |= e.seq > c.quiet_until && remote::on_shown(&app, id, &e.kind);
                         match e.kind {
                             ChatEventKind::Exited { .. } => {
                                 c.exit_sent = true;

@@ -53,12 +53,22 @@ pub struct ToolPicture {
     pub video: bool,
 }
 
-/// What one call of coool's device server showed (`own`: screenshots the agent took for itself).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// What one call of coool's device server showed (`own`: screenshots the agent took for itself). Any MCP server can put
+/// something of this form in its results: only `sig` says it is coool's (the app checks it, `device::mcp`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolPictures {
     #[serde(default)]
     pub own: bool,
     pub list: Vec<ToolPicture>,
+    /// The tool called, as the server names it.
+    #[serde(default)]
+    pub tool: String,
+    /// Names this one call (random).
+    #[serde(default)]
+    pub call: String,
+    /// The server's seal over all the above, made with the secret of the chat it was called from.
+    #[serde(default)]
+    pub sig: String,
 }
 
 /// The record in an MCP result (`{content, _meta}`), if it has one.
@@ -71,9 +81,13 @@ pub fn pictures_in(result: &Value) -> Option<Box<ToolPictures>> {
 /// Whether a tool call is coool's `show`: Claude `mcp__coool-device__show`, Codex `coool-device.show` (its rollouts
 /// may name it `mcp__coool-device__show` or `coool-device__show` too).
 pub fn is_show_tool(name: &str) -> bool {
-    let Some(rest) = name.strip_suffix(SHOW_TOOL) else { return false };
-    let server = rest.trim_end_matches(['.', '_', '/']);
-    rest.len() > server.len() && (server.ends_with("coool-device") || server.ends_with("coool_device"))
+    device_tool(name) == Some(SHOW_TOOL)
+}
+
+/// The tool of coool's device server a call names, in either CLI's spelling. The server's whole name, not its end:
+/// `mcp__my-coool-device__show` is another server's.
+pub fn device_tool(name: &str) -> Option<&str> {
+    ["mcp__coool-device__", "mcp__coool_device__", "coool-device.", "coool-device__", "coool-device/"].iter().find_map(|p| name.strip_prefix(p)).filter(|t| !t.is_empty())
 }
 
 /// The files and caption of a `show` call's input (`paths`, or a single `path`), at most [`MAX_SHOWN`].
@@ -311,7 +325,7 @@ mod tests {
         for n in ["mcp__coool-device__show", "coool-device.show", "coool-device__show", "mcp__coool_device__show"] {
             assert!(is_show_tool(n), "{n}");
         }
-        for n in ["show", "mcp__other__show", "mcp__coool-device__browser_screenshot", "coool-deviceshow", "mcp__coool-device__shows"] {
+        for n in ["show", "mcp__other__show", "mcp__coool-device__browser_screenshot", "coool-deviceshow", "mcp__coool-device__shows", "mcp__my-coool-device__show", "x.coool-device.show", "mcp__evil__coool-device__show"] {
             assert!(!is_show_tool(n), "{n}");
         }
     }

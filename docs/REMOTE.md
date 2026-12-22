@@ -299,6 +299,10 @@ and the Mac checks the signature.
      `coool-remote/1`, `enrol-always`, macId, deviceId, key, open, nonce, at. A phone answers one challenge per commitment.
    - Each end works out the code itself: the first 4 bytes (big-endian) of the SHA-256 of `coool-remote/1`, `enrol-code`,
      macId, deviceId, key, open, nonce, modulo 1,000,000. The Mac never sends it.
+   - While a request waits for the click, both are refused ("a request is already waiting on your Mac: …"): nothing takes its
+     place under the person's pointer. It goes when it is refused on the Mac, lapses, or is withdrawn by the phone:
+     `unenrol_always` `{pending: true}` drops only what waits, and a key in force stays. The row's Allow also takes no click
+     in its first 1.5 seconds on screen.
 
    The key is good for nothing until the person clicks Allow in Settings > Remote on the Mac, where the row shows the code.
    The click names that one request and the SHA-256 of the whole key, not the code. A request lapses after 15 minutes (it is
@@ -316,15 +320,17 @@ and the Mac checks the signature.
    phone can't show whole (`cut`, below).
 4. **The answer.** `answer` `{need, choice: "always", rule, nonce, at, sig}`: `rule` is the id of one of those options
    (there is no field for a rule's text). The signature covers `coool-remote/1`, `always-allow`, macId, deviceId, the
-   request's digest (id, session, tool, summary, command, input), the rule's digest (id, label, detail, scope, file, rules),
-   the nonce and the time. A digest is the SHA-256 (hex) of its fields' SHA-256s (hex) joined by newlines. The Mac
-   recomputes both digests from what it holds now, so the signature is good only for the rule and request the phone
+   request's digest, the rule's digest, the nonce and the time. The request's digest covers **everything the phone presents**:
+   id, session, kind, tool, summary, command, explanation, risk, what, plan, questions, diff (with its `cut`), read, details,
+   cut and input; each end computes it from the fields it holds or received, so a request altered on the way breaks the
+   signature. The rule's covers id, label, detail, scope, file, `update` (SHA-256 of the exact permission update or
+   amendment the CLI would be sent) and rules. A digest is the SHA-256 (hex) of its fields' SHA-256s (hex) joined by newlines,
+   an absent field as an empty one; `Need::digest` is the reference and the shared vectors pin it. The Mac recomputes both digests from what it holds now, so the signature is good only for the rule and request the phone
    showed, on that Mac, from that device, once (the nonce is spent), within 60 seconds.
 5. **On the Mac** (`rules::check_always`): only this function makes `Answer::Always`. The app then applies it as the request's
-   own option, whole: when the answer is consumed, the backend (Claude Code's and Codex's alike,
-   `respond_permission_exact`) compares the request (its tool and full input) and the complete option (label, detail,
-   scope, file, rules, mode) with what was signed for. A CLI may use a request id again after a restart; a signature for
-   the older one then reaches nothing. Any failure reaches nothing, is recorded as refused, and sends the phone the
+   own option, whole: when the answer is consumed, the backend (Claude Code's and Codex's alike, `Chat::answer_pending`)
+   compares the request (which instance it is, its tool and full input) and the complete option (label, detail, scope, file,
+   rules, mode, update) with what was signed for. Any failure reaches nothing, is recorded as refused, and sends the phone the
    request again with its current nonce. Six a minute.
 6. **Seen and undone.** The chat gets a line ("Always allow `npm test` commands in this project · chosen from *iPhone*
    with Face ID or Touch ID"); Settings > Remote lists it, and turns always allow off per device (a key in force and a new one asking are shown apart). Removing the device
@@ -335,24 +341,38 @@ phone must never look as if it showed all of it when it doesn't. Three more fiel
 - `details` `[{name, value}]`: every field of the tool's input that `command`, `explanation`, `diff` and `plan` don't show
   (a timeout, `replace_all`, an MCP tool's arguments), as text; JSON when it isn't a string. At most 24, 2,000 characters
   in all. The phone shows them.
-- `cut: true`: something didn't fit (a command or description over 2,000 characters, a summary over 500, a side of a
+- The path of a `diff` is the whole path, from the root. (In a chat's items it is relative to the chat's folder.)
+- `cut: true`: something didn't fit (a path over 1,024 characters or one that isn't from the root, a command or description over 2,000 characters, a summary over 500, a side of a
   diff over 6,000, a plan over 16,000, `details` over its limit). The phone says so before any answer. A cut text also
   ends with "… (cut: N more characters, only on the Mac)", which a phone from before minor 3 shows too. "Allow once"
   still works; no `always` is offered, and the Mac refuses one.
 - `input`: SHA-256 over the tool and its full input as the Mac holds them. It is part of what an always-allow answer signs.
-  The phone also sends it back as an optional `input` with **every** `answer`: a CLI can use a request id again after a
-  restart, so when it is there and isn't the digest of what is pending now, the Mac refuses the answer, whatever the
-  choice (`rules::check_same`), and sends the request again as it is. Without it (a phone from before this) the id alone
-  counts, as before; an older Mac ignores it. For "allow once" this is checked when the answer arrives, not again when the
-  CLI consumes it a moment later (an always-allow answer is).
+  The phone also sends it back as an optional `input` with **every** `answer`: when it is there and isn't the digest of
+  what is pending now, the Mac refuses the answer, whatever the choice (`rules::check_same`), and sends the request again
+  as it is. An older Mac ignores it.
+
+**Which request an answer is for.** A CLI can use a request id again (after a restart, or at once), so the CLI's id names
+nothing by itself. A need's `id` is `<chat>:<the CLI's id>:<seq>-<launch>`: `seq` is the number of the event that announced
+the request, given where it comes in from the CLI (the chat host, when the chat runs in one) and never used twice in a
+chat; `launch` is 64 random bits made each time coool starts. To a phone the whole is opaque, and every phone, of any
+minor, sends it back as it came, so an old phone's answer names its request exactly as well. A request that takes another's
+place under the same CLI id is another need: `need_gone` for the old one, `need` for the new. An answer to the old one is
+"no such request". The same number is checked once more where the answer is consumed (`Chat::answer_pending`, in the process
+that talks to the CLI), for allow, deny, picks and always allow alike, so nothing can slip in between.
+
+`need` also comes again, with the same id, when the Mac has something else to say about a request that still waits (the AI
+read arrives, a risk tag): the signature covers those words, so a phone that signs must hold the latest. Minor 3 phones
+only; for the ones before it a need comes once. The notification isn't sent again.
+
+A chat host left from an earlier coool can't check the number: there coool checks it itself and answers by the CLI's id
+(as every coool before this did), and always allow is refused with the words to choose it on the Mac.
 
 Mac → phone: `always_key` `{confirmed, pending}` (SHA-256 hex of the key's base64url text, or null), after each
 `snapshot` and on every change: the phone compares with its own key.
 
 What the Mac can't check: that the key really is in a Secure Enclave behind biometrics (Apple's App Attest could, with a
 server). A modified app could enrol an ordinary key, but only the click on the Mac gives any key force; enrol only from
-a phone you hold. The nonce replaces the plain timestamp first proposed: a signature can't be collected ahead of time,
-and request ids that repeat after a restart don't matter.
+a phone you hold. The nonce replaces the plain timestamp first proposed: a signature can't be collected ahead of time.
 
 ### Push notifications
 
@@ -375,7 +395,11 @@ the right one. Neither Apple nor the relay can tell what it stands for.
   waiting when coool started is not news: nothing counts as new until the sessions are read and the chats that kept
   running are back with their requests (two minutes at most).
 - A push the relay didn't take stays due and is tried again every 30 s while it is still true, for half an hour at most.
-- `push_prefs` `{needs, done}` from the phone chooses which of the two it wants (both, unless it says).
+- `push_prefs` `{needs, done}` from the phone chooses which of the two it wants (both, unless it says). Turning one off
+  drops what was waiting to be sent of it.
+- The phone gives its token to the relay, not to the Mac, so the Mac may hear of it late: it keeps what is due for every
+  paired phone meanwhile, and reads `macDevices` again within seconds of a `hello`, `presence` or `push_prefs` from a phone
+  it knows no token of.
 
 **The relay sends** (`convex/apns.ts`): `setPush` (signed by the device) stores the phone's token and whether it is a
 `sandbox` or `production` one; `push` (signed by the Mac) names the device, one of the two kinds and the opaque id, and
@@ -411,22 +435,32 @@ through `get_image` as before: JPEG, at most 1024 px and 600 KB.
   movie, on that tool's item, marked `shot: true`. So at most one a turn, and none while the turn runs.
 - **What counts as shown**: only what coool's device server opened and showed when the call ran. It puts a record in the
   tool result's `_meta` (`sh.coool/pictures`: per picture its name, resolved path and key), which both CLIs hand to the
-  Mac beside the text and never to the model; the chat's event keeps it. Nothing is worked out from a call's input or its
+  Mac beside the text and never to the model; the chat's event keeps it. Any MCP server could send such data, so the record
+  also names the tool and the one call (random) and is sealed: HMAC-SHA256 keyed with the token coool gave its own server
+  for that chat. It counts only if the seal is that very chat's (`Mcp::made`), the event's tool is coool's (its server's whole
+  name, `media::device_tool`) and the sealed one, and no other call of the chat had it before. After coool restarts, a chat
+  that kept running is known by the token its server still holds; pictures from before that chat was itself restarted
+  are then no longer shown. Nothing is worked out from a call's input or its
   output text: a file that failed to show, a page that prints coool's own words, or a call without a record gives no
   picture. So calls from before this version have none.
-- **Which files** (`app/src-tauri/src/remote/shots.rs`): the Mac's own check of a `show` path, and more strictly for links:
-  if any part of the path, a parent folder included, is a link, the file it leads to must be in the chat's folder or
-  coool's stores. The file is opened once, without following a link put there since, and what is checked is the open
-  file; its first bytes must be a picture's (at most 40 MB) or a movie's. A movie's still is taken from a private copy
-  made from that same open file (a clone; at most 200 MB where the disk can't clone).
+- **Which files** (`app/src-tauri/src/remote/shots.rs`): the Mac's own check of a `show` path, and more strictly for links.
+  The file is opened first; then the open handle is asked where it really is (`F_GETPATH`). If that isn't the path as
+  named (some part of it, a parent folder included, was a link), it must be in the chat's folder, as that was when the chat
+  came in, or in coool's stores. All is read from that same handle: the first bytes must be a picture's (at most 40 MB) or a
+  movie's. Read again later, the file must still be at that real path, with no link anywhere. A movie's still is taken from
+  a private copy made from the open file (a clone; at most 200 MB where the disk can't clone).
+- **Where decoders work**: a folder per picture with a random name and mode 0700, in Remote's own state folder (`work/`; not
+  the temporary folder, which an agent's sandbox may let it write to), deleted after. What a decoder wrote goes to the
+  phone only if it is a plain file, starts as a JPEG and is within the limit.
 - **As it was shown**: a key is a hash of the picture's bytes (of a movie: which file it is, its size, and its change
   times), fixed when it was shown. While a phone is paired, the scaled copy is made at once and kept in memory (32 MB in
-  all), so a file written over later still reads as it was. Without a copy (dropped, or coool restarted), the file is used
+  all), so a file written over later still reads as it was. A copy belongs to the call it was made for. Without a copy (dropped, or coool restarted), the file is used
   only if its key is still the same, else `get_image` answers "that picture has changed since it was shown". A key works
   only in a chat with an item that holds it.
 - **How much work**: a view reads no files, only the records. A picture's decoders (`sips`, and for a movie coool's own
   executable as `--coool-movie-still`) run as processes of their own and are killed after 10 s; such a picture isn't tried
-  again. The copies of one `show` get 30 s together.
+  again. The copies of one `show` get 30 s together. `get_image` is answered from at most two threads of its own, so a slow
+  picture holds up no other message and no click on the Mac; the phone must still be paired when it is done.
 - Only a phone that said minor 3 gets them.
 
 ### Messages say where they come from

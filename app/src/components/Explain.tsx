@@ -7,7 +7,7 @@
 // `full`: the Needs you page, under the payload. `compact`: the chat's approval card, one or two lines, "More" opens it.
 
 import { useEffect, useMemo, useState } from "react";
-import { agentClaim, checkItems, claimEmpty, explainRequest, redactSecrets, stepLine, type AiRead, type CheckItem, type Claim } from "../lib/explain";
+import { agentClaim, checkItems, claimEmpty, explainRequest, readId, redactSecrets, stepLine, type AiRead, type CheckItem, type Claim } from "../lib/explain";
 import { askRead, dismissOffHint, offHint, useReads, type ReadState } from "../lib/explainStore";
 import type { Chat, ChatItem } from "../lib/chat";
 import { modelLabel } from "../lib/models";
@@ -24,7 +24,7 @@ type Tool = Extract<ChatItem, { kind: "tool" }>;
 const label = "font-mono text-micro font-medium uppercase tracking-[0.06em] text-faint";
 
 export interface ExplainSource {
-  /** The request id (the read's cache key). */
+  /** Names the request (`readId`): the read's cache key. */
   id: string;
   tool: string;
   input: unknown;
@@ -53,7 +53,7 @@ export function chatSource(perm: Perm, chat: Chat, project: string | null): Expl
       break;
     }
   }
-  return { id: perm.requestId, tool: perm.tool, input: perm.input, cwd: chat.cwd, project, ctx, steps, who: PROVIDER_SHORT[chat.provider], plan, readable: true };
+  return { id: readId(chat.id, perm), tool: perm.tool, input: perm.input, cwd: chat.cwd, project, ctx, steps, who: PROVIDER_SHORT[chat.provider], plan, readable: true };
 }
 
 /** The chat's permission request, explained (the context is read once per change of the chat's items). */

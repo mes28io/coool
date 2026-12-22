@@ -50,7 +50,7 @@ impl Chat {
     pub fn set_permission_mode(&mut self, mode: &str) -> Result<()>;
     pub fn respond_permission(&mut self, request_id: &str, allow: bool, always: bool) -> Result<()>;
     pub fn respond_permission_remember(&mut self, request_id: &str, remember: &str) -> Result<()>; // allow + apply one remember option
-    pub fn respond_permission_exact(&mut self, request_id: &str, ask: &str, option: &RememberOption) -> Result<()>; // the same, only if that request (`ask_digest`) is the one pending and offers exactly that option (coool Remote)
+    pub fn answer_pending(&mut self, request_id: &str, instance: u64, answer: &PendingAnswer) -> Result<()>; // any answer, only to the request announced by the event with that seq (a CLI may use an id again); `Remember` also only if its `ask_digest` and whole option are the ones pending (coool Remote)
     pub fn steer(&mut self, text: &str, now: bool) -> Result<String>;   // a note for the running turn -> note id (see "Steering")
     pub fn cancel_steer(&mut self, note_id: &str) -> Result<()>;      // withdraw a note that is still queued
     pub fn stop(&mut self);                                   // end the process

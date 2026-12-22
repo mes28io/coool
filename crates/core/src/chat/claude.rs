@@ -152,6 +152,8 @@ fn remember_options(suggestions: &Value, cwd: &str) -> Vec<(RememberOption, Valu
         let mut phrases: Vec<String> = Vec::new();
         let mut rules: Vec<String> = Vec::new();
         let mut mode = None;
+        // Takes away what was allowed there before, too.
+        let replaces = entries.iter().any(|e| e["type"] == "replaceRules");
         for e in entries {
             match e["type"].as_str() {
                 Some("setMode") => mode = e["mode"].as_str().map(str::to_string),
@@ -183,7 +185,8 @@ fn remember_options(suggestions: &Value, cwd: &str) -> Vec<(RememberOption, Valu
             RememberScope::User => format!("Saved to {f}: applies to every future session in any folder, including ones outside coool."),
             _ => format!("Saved to {f} in this folder: applies to future sessions here too, including ones outside coool."),
         });
-        let (label, detail) = match (&mode, phrases.is_empty()) {
+        let only = if replaces { "only " } else { "" };
+        let (label, mut detail) = match (&mode, phrases.is_empty()) {
             // A mode switch (alone, or bundled with rules/folders) is named by the mode: it's the bigger change.
             (Some(m), _) if scope == RememberScope::Chat => {
                 let label = match m.as_str() {
@@ -200,9 +203,12 @@ fn remember_options(suggestions: &Value, cwd: &str) -> Vec<(RememberOption, Valu
                 let verb = if scope == RememberScope::Chat { "Allow" } else { "Always allow" };
                 let also = mode.as_deref().map(|m| format!("Also switches to {} mode. ", mode_label(m))).unwrap_or_default();
                 let detail = saved.clone().unwrap_or_else(|| "For this chat only; nothing is saved.".to_string());
-                (format!("{verb} {} {where_}", phrases.join(" and ")), format!("{also}{detail}"))
+                (format!("{verb} {only}{} {where_}", phrases.join(" and ")), format!("{also}{detail}"))
             }
         };
+        if replaces {
+            detail = format!("Replaces every rule already allowed there. {detail}");
+        }
         let updated: Vec<Value> = entries
             .iter()
             .map(|e| {
@@ -211,9 +217,10 @@ fn remember_options(suggestions: &Value, cwd: &str) -> Vec<(RememberOption, Valu
                 e
             })
             .collect();
-        let option = RememberOption { id: out.len().to_string(), label, detail, scope, file: file.map(str::to_string), mode, rules };
+        let updated = Value::Array(updated);
+        let option = RememberOption { id: out.len().to_string(), label, detail, scope, file: file.map(str::to_string), mode, rules, update: ask_digest("update", &updated) };
         if !out.iter().any(|(o, _)| o.label == option.label) {
-            out.push((option, Value::Array(updated)));
+            out.push((option, updated));
         }
     };
     let persistent = |d: &str| destination(d).0 != RememberScope::Chat;
@@ -2073,6 +2080,32 @@ mod tests {
         answer_exact(&mut c, "r", &ask, option, &mut o).unwrap();
         assert!(o.writes[0].contains("updatedPermissions"));
         assert!(answer_exact(&mut c, "r", &ask, option, &mut o).is_err(), "once");
+    }
+
+    /// The update is sent whole, so whatever sets two apart is part of the option, and what matters of it is said.
+    #[test]
+    fn an_option_is_its_exact_update() {
+        let of = |s: Value| remember_options(&json!([s]), "/p").pop().unwrap().0;
+        let add = json!({"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "ls"}], "behavior": "allow", "destination": "localSettings"});
+        let mut replace = add.clone();
+        replace["type"] = json!("replaceRules");
+        let (a, r) = (of(add.clone()), of(replace));
+        assert!(a.update != r.update && a != r);
+        assert_eq!((a.label.as_str(), r.label.as_str()), ("Always allow `ls` in this project", "Always allow only `ls` in this project"));
+        assert!(r.detail.starts_with("Replaces every rule already allowed there.") && !a.detail.contains("Replaces"));
+        // Something no word of the option says.
+        let mut more = add;
+        more["extra"] = json!(true);
+        let m = of(more);
+        assert!(m.label == a.label && m.update != a.update);
+        // The answer names the option: another update under the same words is refused.
+        let mut c = Claude::new(&opts());
+        let ask = |extra: &str| format!(r#"{{"type":"control_request","request_id":"r","request":{{"subtype":"can_use_tool","tool_name":"Bash","input":{{"command":"ls"}},"permission_suggestions":[{{"type":"addRules","rules":[{{"toolName":"Bash","ruleContent":"ls"}}],"behavior":"allow","destination":"localSettings"{extra}}}]}}}}"#);
+        let mut o = Out::default();
+        c.on_line(&ask(""), &mut o);
+        let (digest, offered) = c.asked("r").unwrap();
+        c.on_line(&ask(r#","extra":true"#), &mut o);
+        assert!(answer_exact(&mut c, "r", &digest, offered.last().unwrap(), &mut Out::default()).is_err());
     }
 
     /// As Claude Code 2.1.355 writes an MCP call's result: the server's `_meta` in `tool_use_result`.

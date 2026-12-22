@@ -9,9 +9,9 @@ import XCTest
 
 private struct V3: Decodable {
   struct Always: Decodable {
-    var priv, key, open, commit, nonce, enrolBytesSha256, enrolSig, code, needDigest, ruleDigest, bytesSha256, sig: String
+    var priv, key, open, commit, nonce, enrolBytesSha256, enrolSig, code, needDigest, cutNeedDigest, ruleDigest, bytesSha256, sig: String
     var at: Int64
-    var need: JSONValue
+    var need, cutNeed: JSONValue
   }
   var always: Always
   var pushKey, pushRef: String
@@ -60,6 +60,7 @@ final class MinorThreeTests: XCTestCase {
   func testVectors() throws {
     let rule = need.always[0], nonce = need.alwaysNonce!
     XCTAssertEqual(need.digest, a.always.needDigest)
+    XCTAssertEqual(try a.always.cutNeed.decode(Need.self).digest, a.always.cutNeedDigest)
     XCTAssertEqual(rule.digest, a.always.ruleDigest)
     let bytes = alwaysBytes(macId: v.macId, deviceId: v.deviceId, need: need, rule: rule, nonce: nonce, at: a.always.at)
     XCTAssertEqual(hex(SHA256.hash(data: bytes)), a.always.bytesSha256)
@@ -87,9 +88,32 @@ final class MinorThreeTests: XCTestCase {
     var other = need!
     other.command = "rm -rf /"
     XCTAssertFalse(try valid(s.sig, alwaysBytes(macId: v.macId, deviceId: v.deviceId, need: other, rule: rule, nonce: s.nonce, at: s.at)))
+    // All of what is shown, one thing at a time.
+    let swaps: [(inout Need) -> Void] = [
+      { $0.id = "3:req-1:58-9f3c2a1b7d5e4f60" }, { $0.session = "x" }, { $0.kind = "plan" }, { $0.tool = "x" }, { $0.summary = "x" }, { $0.explanation = "x" },
+      { $0.risk = nil }, { $0.what = "x" }, { $0.plan = "x" }, { $0.questions[0].options[1] = "C" }, { $0.questions[0].multi = false }, { $0.questions[0].allowOther = true },
+      { $0.diff?.path = "/x" }, { $0.diff?.before = "x" }, { $0.diff?.after = "x" }, { $0.diff?.cut = true }, { $0.diff = nil }, { $0.read?.what = "x" }, { $0.read?.why = "x" },
+      { $0.read?.check = [] }, { $0.details[0].name = "x" }, { $0.details[1].value = "x" }, { $0.details.removeLast() }, { $0.cut = true }, { $0.input = "x" },
+    ]
+    for (i, f) in swaps.enumerated() {
+      var n = need!
+      f(&n)
+      XCTAssertFalse(try valid(s.sig, alwaysBytes(macId: v.macId, deviceId: v.deviceId, need: n, rule: rule, nonce: s.nonce, at: s.at)), "\(i)")
+    }
+    var update = rule
+    update.update = nil
+    XCTAssertNotEqual(update.digest, rule.digest)
+    // The Mac's own words about it may come later: still the request the person is reading.
+    var late = need!
+    late.risk = nil
+    late.what = nil
+    late.read = nil
+    XCTAssertTrue(late.asked == need.asked && late.digest != need.digest)
+    late.diff?.after = "x"
+    XCTAssertNotEqual(late.asked, need.asked)
     let c = Command.answer(need: need.id, .always(s))
     XCTAssertEqual(c.type, "answer")
-    XCTAssertEqual(c.body, ["need": "3:req-1", "choice": "always", "rule": "1", "nonce": .string(s.nonce), "at": .number(Double(a.always.at)), "sig": .string(s.sig)])
+    XCTAssertEqual(c.body, ["need": "3:req-1:57-9f3c2a1b7d5e4f60", "choice": "always", "rule": "1", "nonce": .string(s.nonce), "at": .number(Double(a.always.at)), "sig": .string(s.sig)])
     // A rule the Mac didn't offer (the phone can't write one), or a request without a nonce: no Face ID, no answer.
     var wider = rule
     wider.rules = ["Bash"]
@@ -164,7 +188,7 @@ final class MinorThreeTests: XCTestCase {
   }
 
   func testARequestSaysWhatIsNotShown() throws {
-    XCTAssertEqual(need.details, [Detail(name: "timeout", value: "5000")])
+    XCTAssertEqual(need.details, [Detail(name: "timeout", value: "5000"), Detail(name: "run_in_background", value: "false")])
     XCTAssertFalse(need.cut)
     let get = { (extra: String) in try JSONDecoder().decode(Need.self, from: Data(#"{"id":"1:r","session":"s","kind":"permission","tool":"Bash","summary":"x"\#(extra)}"#.utf8)) }
     XCTAssertFalse(try get("").cut)
@@ -196,5 +220,12 @@ final class MinorThreeTests: XCTestCase {
     let old = try JSONDecoder().decode(LiveItem.self, from: Data(#"{"k":"u:1","role":"user","text":"hi","images":[{"key":"k","name":"n"}]}"#.utf8))
     XCTAssertNil(old.caption)
     XCTAssertNil(old.images?[0].video)
+  }
+
+  /// Withdrawing a waiting request says so: it must not turn off a key in force.
+  func testCancellingAnEnrolmentKeepsTheKey() throws {
+    XCTAssertEqual(Command.cancelEnrol.type, "unenrol_always")
+    XCTAssertEqual(Command.cancelEnrol.body, .object(["pending": .bool(true)]))
+    XCTAssertEqual(Command.unenrolAlways.body, .object([:]))
   }
 }

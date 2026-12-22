@@ -56,6 +56,23 @@ test("minor 3: the kept always-allow signatures verify over exactly these bytes,
   assert.ok(ok(need, rule, need.always_nonce, at));
   assert.ok(!ok({ ...need, command: "rm -rf /" }, rule, need.always_nonce, at));
   assert.ok(!ok({ ...need, input: "5f".repeat(32) }, rule, need.always_nonce, at));
+  // Nothing the phone shows of it can be swapped on the way.
+  const other = {
+    id: "3:req-1:58-9f3c2a1b7d5e4f60",
+    kind: "plan",
+    summary: "x",
+    explanation: "x",
+    risk: undefined,
+    what: "x",
+    plan: "x",
+    questions: [{ ...need.questions[0], options: ["A", "C"] }],
+    diff: { ...need.diff, after: "x" },
+    read: { ...need.read, check: [] },
+    details: [need.details[0]],
+    cut: true,
+  };
+  for (const [k, x] of Object.entries(other)) assert.ok(!ok({ ...need, [k]: x }, rule, need.always_nonce, at), k);
+  assert.ok(!ok(need, { ...rule, update: undefined }, need.always_nonce, at));
   assert.ok(!ok(need, { ...rule, rules: ["Bash"] }, need.always_nonce, at));
   assert.ok(!ok(need, { ...rule, scope: "user" }, need.always_nonce, at));
   assert.ok(!ok(need, rule, P.randomId(), at));

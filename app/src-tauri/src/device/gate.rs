@@ -470,6 +470,7 @@ impl Gate {
                 file: (*r == Remember::Project).then(|| STORE_LABEL.to_string()),
                 mode: None,
                 rules: Vec::new(),
+                update: String::new(),
             })
             .collect();
         let summary = format!("{} · {}", card.dev.name(), card.body.lines().next().unwrap_or(""));

@@ -40,7 +40,18 @@ pub struct Remote {
     stop: Mutex<Option<Arc<AtomicBool>>>,
     /// Wakes the worker for an early tick (the app saw a change).
     nudge: Mutex<Option<mpsc::Sender<()>>>,
+    images: Mutex<Images>,
 }
+
+/// Pictures phones asked for, read by at most [`IMAGE_THREADS`] threads.
+#[derive(Default)]
+struct Images {
+    waiting: std::collections::VecDeque<mac::ImageJob>,
+    running: usize,
+}
+const IMAGE_THREADS: usize = 2;
+/// More than this waiting: the newest are refused (each phone asks for 24 a minute at most).
+const MAX_IMAGES: usize = 48;
 
 impl Remote {
     /// Loads the saved state from `dir` (nothing touches the key store or the network unless Remote was left on).
@@ -51,7 +62,7 @@ impl Remote {
         let from = |k: &str| own.as_ref().and_then(|v| v.get(k)).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
         let default_relay = from("relay").unwrap_or_else(|| default_relay.to_string());
         let access = from("access");
-        let r = Arc::new(Remote { engine: Mutex::new(None), keystore, host, dir, default_relay, access, transport: Mutex::new(None), stop: Mutex::new(None), nudge: Mutex::new(None) });
+        let r = Arc::new(Remote { engine: Mutex::new(None), keystore, host, dir, default_relay, access, transport: Mutex::new(None), stop: Mutex::new(None), nudge: Mutex::new(None), images: Mutex::default() });
         if Engine::load_saved(&r.dir).enabled {
             let _ = r.ensure_engine();
             r.start_worker();
@@ -223,6 +234,47 @@ impl Remote {
         let _ = std::thread::Builder::new().name("coool-remote".into()).spawn(move || worker(me, stop, nrx));
     }
 
+    /// Gets pictures without the engine's lock, so a slow one holds up neither the next message nor a click here.
+    fn get_images(self: &Arc<Self>, jobs: Vec<mac::ImageJob>) {
+        let mut q = self.images.lock().unwrap();
+        for j in jobs {
+            if q.waiting.len() >= MAX_IMAGES {
+                self.image_ready(&j, Err("too many pictures at once: ask again".into()));
+                continue;
+            }
+            q.waiting.push_back(j);
+        }
+        while q.running < IMAGE_THREADS.min(q.running + q.waiting.len()) {
+            let me = self.clone();
+            q.running += 1;
+            let r = std::thread::Builder::new().name("coool-remote-image".into()).spawn(move || {
+                loop {
+                    let next = {
+                        let mut q = me.images.lock().unwrap();
+                        let n = q.waiting.pop_front();
+                        if n.is_none() {
+                            q.running -= 1;
+                        }
+                        n
+                    };
+                    let Some(j) = next else { return };
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| me.host.chat_image(&j.session, &j.key)));
+                    me.image_ready(&j, r.unwrap_or_else(|_| Err("couldn't read that picture".into())));
+                }
+            });
+            if r.is_err() {
+                q.running -= 1;
+                break;
+            }
+        }
+    }
+
+    fn image_ready(&self, j: &mac::ImageJob, r: Result<Vec<u8>, String>) {
+        if let Ok(t) = self.transport() {
+            let _ = self.with(|e| e.image_ready(&t, j, r, Engine::now()));
+        }
+    }
+
     fn set_conn(&self, connected: bool, error: Option<String>) {
         let changed = {
             let mut g = self.engine.lock().unwrap();
@@ -280,6 +332,7 @@ fn worker(me: std::sync::Weak<Remote>, stop: Arc<AtomicBool>, nudges: mpsc::Rece
         let opened = Instant::now();
         let mut beat = Instant::now();
         let mut last_tick = Instant::now();
+        let (mut ask_devices, mut asked) = (false, Instant::now());
         let host = r.host.clone();
         let devices = |r: &Remote| {
             if let Ok(v) = t.query("macDevices", serde_json::json!({ "token": token })) {
@@ -300,7 +353,14 @@ fn worker(me: std::sync::Weak<Remote>, stop: Arc<AtomicBool>, nudges: mpsc::Rece
                         // The session ended (expired, or the relay restarted it): open a new one.
                         break;
                     }
-                    let _ = r.with(|e| e.handle_inbox(&t, host.as_ref(), &v, Engine::now()));
+                    let after = r.with(|e| {
+                        e.handle_inbox(&t, host.as_ref(), &v, &Engine::now);
+                        (e.take_images(), e.wants_devices())
+                    });
+                    if let Ok((images, d)) = after {
+                        r.get_images(images);
+                        ask_devices |= d;
+                    }
                 }
                 Ok(Err(e)) => {
                     r.set_conn(false, Some(format!("Lost the relay: {e}")));
@@ -308,6 +368,11 @@ fn worker(me: std::sync::Weak<Remote>, stop: Arc<AtomicBool>, nudges: mpsc::Rece
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            // A phone may have turned notifications on: before the tick, which then knows.
+            if ask_devices && asked.elapsed() >= Duration::from_secs(3) {
+                (ask_devices, asked) = (false, Instant::now());
+                devices(&r);
             }
             // Ticks: about once a second, or at once when nudged.
             let nudged = nudges.try_recv().is_ok();

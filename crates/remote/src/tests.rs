@@ -64,6 +64,10 @@ struct FakeHost {
     loading: Mutex<bool>,
     /// What `chat_view` was asked about pictures.
     pictures: Mutex<Vec<bool>>,
+    /// The pictures asked for, by key.
+    images: Mutex<Vec<String>>,
+    /// The time, for a test that needs one that moves: each `send` takes 61 seconds of it.
+    clock: std::sync::atomic::AtomicU64,
 }
 
 const PROJECT: &str = "/private/tmp/coool-remote-test/app";
@@ -96,6 +100,7 @@ impl Host for FakeHost {
     fn send(&self, s: &str, text: &str, how: Delivery, atts: &[Value], by: &str) -> Result<Option<String>, String> {
         self.calls.lock().unwrap().push(format!("send {s} {text} by {by}{}", if how == Delivery::Send { String::new() } else { format!(" ({how:?})") }));
         self.atts.lock().unwrap().extend(atts.iter().cloned());
+        self.clock.fetch_add(61_000, std::sync::atomic::Ordering::SeqCst);
         Ok((how != Delivery::Send).then(|| "note-1".to_string()))
     }
     fn stop(&self, s: &str, by: &str) -> Result<(), String> {
@@ -138,6 +143,7 @@ impl Host for FakeHost {
         Ok(ChatView { items, cursor: ev.last().map(|(q, _)| *q).unwrap_or(0), live: self.live.lock().unwrap().clone(), meta: self.meta.lock().unwrap().clone() })
     }
     fn chat_image(&self, session: &str, key: &str) -> Result<Vec<u8>, String> {
+        self.images.lock().unwrap().push(key.into());
         if session == "claude:chat1" && key == "k1" { Ok(vec![0xff, 0xd8, 0xff, 1, 2, 3]) } else { Err("no such image".into()) }
     }
     fn device_frame(&self, _session: &str, device: &str) -> Result<Option<Vec<u8>>, String> {
@@ -230,7 +236,7 @@ fn paired() -> (Engine, String, FakeRelay, FakeHost, TestPhone) {
     let view = mac.pair_start(&relay, NOW).unwrap();
     let mut phone = TestPhone::new();
     let claim = claim_for(&view.url, &phone, "Ada's iPhone", None);
-    mac.handle_inbox(&relay, &host, &json!({"ok": true, "claims": [claim], "messages": [], "devices": []}), NOW);
+    mac.handle_inbox(&relay, &host, &json!({"ok": true, "claims": [claim], "messages": [], "devices": []}), &|| NOW);
     let code = mac.status(NOW).pairing.unwrap().claim.unwrap().code;
     assert_eq!(code.len(), 6);
     assert!(mac.saved.devices.is_empty(), "not paired before the click");
@@ -257,7 +263,7 @@ fn claim_for(url: &str, phone: &TestPhone, name: &str, secret: Option<[u8; 32]>)
 
 fn deliver(mac: &mut Engine, relay: &FakeRelay, host: &FakeHost, phone: &TestPhone, counter: u64, ct: &str, now: u64) {
     let inbox = json!({"ok": true, "claims": [], "devices": [], "messages": [{"deviceId": phone.device_id, "counter": counter, "ciphertext": ct, "createdAt": now}]});
-    mac.handle_inbox(relay, host, &inbox, now);
+    mac.handle_inbox(relay, host, &inbox, &|| now);
 }
 
 fn results(phone: &TestPhone, mac: &Engine, mbp: &str, relay: &FakeRelay) -> Vec<Value> {
@@ -275,7 +281,7 @@ fn pairing_does_not_complete_without_the_click() {
     let view = mac.pair_start(&relay, NOW).unwrap();
     assert!(mac.pair_confirm(&relay, NOW).is_err(), "no claim yet");
     let phone = TestPhone::new();
-    mac.handle_inbox(&relay, &host, &json!({"ok": true, "claims": [claim_for(&view.url, &phone, "Phone", None)], "messages": []}), NOW);
+    mac.handle_inbox(&relay, &host, &json!({"ok": true, "claims": [claim_for(&view.url, &phone, "Phone", None)], "messages": []}), &|| NOW);
     assert!(mac.status(NOW).pairing.unwrap().claim.is_some());
     assert!(mac.saved.devices.is_empty());
     assert!(!relay.calls.lock().unwrap().iter().any(|(n, _)| n == "confirmPairing"));
@@ -293,7 +299,7 @@ fn a_claim_without_the_secret_is_ignored() {
     let (relay, host) = (FakeRelay::default(), FakeHost::default());
     let view = mac.pair_start(&relay, NOW).unwrap();
     let phone = TestPhone::new();
-    mac.handle_inbox(&relay, &host, &json!({"ok": true, "claims": [claim_for(&view.url, &phone, "Guess", Some([7; 32]))], "messages": []}), NOW);
+    mac.handle_inbox(&relay, &host, &json!({"ok": true, "claims": [claim_for(&view.url, &phone, "Guess", Some([7; 32]))], "messages": []}), &|| NOW);
     assert!(mac.status(NOW).pairing.unwrap().claim.is_none());
     assert!(mac.pair_confirm(&relay, NOW).is_err());
 }
@@ -376,7 +382,7 @@ fn a_command_older_than_sixty_seconds_is_dropped_and_reported_expired() {
     // Fresh by the phone's clock but queued at the relay over a minute ago (the Mac was asleep): dropped too.
     let (c, ct) = phone.seal(&mac, &mbp, "stop", json!({"session": "claude:chat1"}), NOW, 0);
     let inbox = json!({"ok": true, "messages": [{"deviceId": phone.device_id, "counter": c, "ciphertext": ct, "createdAt": NOW - 61_000}]});
-    mac.handle_inbox(&relay, &host, &inbox, NOW);
+    mac.handle_inbox(&relay, &host, &inbox, &|| NOW);
     assert!(host.calls().is_empty());
 }
 
@@ -511,6 +517,8 @@ fn matches_the_shared_vectors() {
     let need: Need = serde_json::from_value(a["need"].clone()).unwrap();
     let (at, nonce) = (a["at"].as_u64().unwrap(), a["need"]["always_nonce"].as_str().unwrap());
     assert_eq!((need.digest().as_str(), need.always[0].digest().as_str()), (t("needDigest"), t("ruleDigest")));
+    let cut: Need = serde_json::from_value(a["cutNeed"].clone()).unwrap();
+    assert_eq!(cut.digest(), t("cutNeedDigest"));
     let bytes = proto::always_bytes(&s("macId"), &s("deviceId"), &need.digest(), &need.always[0].digest(), nonce, at);
     assert_eq!(proto::sha256_hex(std::str::from_utf8(&bytes).unwrap()), t("bytesSha256"));
     assert!(proto::verify_p256(t("key"), t("sig"), &bytes));
@@ -548,6 +556,58 @@ fn matches_the_shared_vectors() {
     let mut u = live::Uploads::default();
     assert_eq!(u.take("d", &parts[0], 0), Ok(live::Step::More));
     assert!(matches!(u.take("d", &parts[1], 0), Ok(live::Step::Done(ref i)) if i.bytes == bytes && i.mime == "image/png"));
+}
+
+/// Whatever the phone shows of a request is in what it signs: nothing on the way can show the person something else.
+#[test]
+fn the_signature_covers_all_that_is_shown() {
+    let v: Value = serde_json::from_str(include_str!("../tests/vectors.json")).unwrap();
+    let (need, (mac, dev)) = (v["always"]["need"].clone(), (v["macId"].as_str().unwrap(), v["deviceId"].as_str().unwrap()));
+    let a = &v["always"];
+    let (at, nonce) = (a["at"].as_u64().unwrap(), need["always_nonce"].as_str().unwrap());
+    let body = json!({"choice": "always", "rule": "1", "nonce": nonce, "at": at, "sig": a["sig"]});
+    let check = |n: &Value| rules::check_always(&serde_json::from_value(n.clone()).unwrap(), &body, mac, dev, a["key"].as_str(), Some(nonce), at);
+    assert!(check(&need).is_ok());
+    // Every field of a need but the list of rules (the one chosen is signed by itself) and the nonce.
+    let known: Need = serde_json::from_value(need.clone()).unwrap();
+    let fields: Vec<String> = serde_json::to_value(&known).unwrap().as_object().unwrap().keys().filter(|k| *k != "always").cloned().collect();
+    assert_eq!(fields.len(), 15, "a new field? it belongs in Need::digest: {fields:?}");
+    for (path, x) in [
+        ("/id", json!("3:req-1:58-9f3c2a1b7d5e4f60")),
+        ("/session", json!("x")),
+        ("/tool", json!("x")),
+        ("/summary", json!("x")),
+        ("/command", json!("x")),
+        ("/explanation", json!("x")),
+        ("/risk", json!("x")),
+        ("/what", json!("x")),
+        ("/plan", json!("x")),
+        ("/questions/0/question", json!("x")),
+        ("/questions/0/options/1", json!("x")),
+        ("/questions/0/multi", json!(false)),
+        ("/questions/0/allow_other", json!(true)),
+        ("/diff/path", json!("x")),
+        ("/diff/before", json!("x")),
+        ("/diff/after", json!("x")),
+        ("/read/what", json!("x")),
+        ("/read/why", json!("x")),
+        ("/read/check/0", json!("x")),
+        ("/details/0/name", json!("x")),
+        ("/details/1/value", json!("x")),
+        ("/input", json!("5f".repeat(32))),
+        ("/always/0/update", json!("x")),
+    ] {
+        let mut n = need.clone();
+        *n.pointer_mut(path).unwrap_or_else(|| panic!("{path}")) = x;
+        assert_eq!(check(&n), Err("the Face ID signature doesn't match".into()), "{path}");
+    }
+    let d = |f: fn(&mut Need)| {
+        let mut n = known.clone();
+        f(&mut n);
+        n.digest()
+    };
+    let changed = [d(|n| n.kind = "plan".into()), d(|n| n.cut = true), d(|n| n.diff.as_mut().unwrap().cut = true), d(|n| n.diff = None), d(|n| n.read = None), d(|n| n.details.swap(0, 1))];
+    assert!(!changed.contains(&known.digest()));
 }
 
 #[test]
@@ -660,6 +720,59 @@ fn watching_reaches_only_chats_coool_runs() {
     assert_eq!(got.len(), 4);
 }
 
+/// What the app's threads do with the pictures asked for.
+fn get_images(mac: &mut Engine, relay: &FakeRelay, host: &FakeHost, now: u64) {
+    for j in mac.take_images() {
+        let r = host.chat_image(&j.session, &j.key);
+        mac.image_ready(relay, &j, r, now);
+    }
+}
+
+/// A picture is read outside the engine, and only a phone still paired by then gets it.
+#[test]
+fn a_picture_is_read_elsewhere_and_not_sent_to_a_phone_removed_meanwhile() {
+    let ask = || ("get_image", json!({"session": "claude:chat1", "key": "k1"}));
+    let sent = |relay: &FakeRelay| relay.sent().len();
+    let (mut mac, mbp, relay, host, mut phone) = paired();
+    send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![ask()], NOW);
+    assert!(host.images.lock().unwrap().is_empty(), "handling the message reads nothing");
+    let jobs = mac.take_images();
+    assert_eq!(jobs.len(), 1);
+    // Removed while it is read: nothing is sent, neither the picture nor why there is none.
+    let before = sent(&relay);
+    let mut removed = mac.saved.devices.clone();
+    mac.remove_device(Some(&relay), &phone.device_id, NOW).unwrap();
+    mac.image_ready(&relay, &jobs[0], Ok(vec![0xff, 0xd8, 0xff]), NOW);
+    mac.image_ready(&relay, &jobs[0], Err("no".into()), NOW);
+    assert_eq!(sent(&relay), before);
+    // The same id paired again since is another pairing.
+    removed[0].added += 1;
+    mac.saved.devices = removed;
+    mac.image_ready(&relay, &jobs[0], Ok(vec![0xff, 0xd8, 0xff]), NOW);
+    assert_eq!(sent(&relay), before);
+    // Removed before it was even begun: it isn't.
+    send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![ask()], NOW + 1);
+    mac.remove_device(Some(&relay), &phone.device_id, NOW + 1).unwrap();
+    assert!(mac.take_images().is_empty());
+}
+
+/// Each message is judged by the time it is its turn, not by when the batch came in.
+#[test]
+fn a_message_that_waited_behind_a_slow_one_is_expired() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let (mut mac, mbp, relay, host, mut phone) = paired();
+    host.clock.store(NOW, SeqCst);
+    let msgs: Vec<Value> = ["one", "two"]
+        .iter()
+        .map(|text| {
+            let (c, ct) = phone.seal(&mac, &mbp, "send", json!({"session": "claude:chat1", "text": text}), NOW, 0);
+            json!({"deviceId": phone.device_id, "counter": c, "ciphertext": ct, "createdAt": NOW})
+        })
+        .collect();
+    mac.handle_inbox(&relay, &host, &json!({"ok": true, "claims": [], "devices": [], "messages": msgs}), &|| host.clock.load(SeqCst));
+    assert_eq!(host.calls(), vec!["send claude:chat1 one by Ada's iPhone"]);
+}
+
 #[test]
 fn an_image_of_a_chat_goes_only_by_its_key_in_chunks() {
     let (mut mac, mbp, relay, host, mut phone) = paired();
@@ -667,6 +780,7 @@ fn an_image_of_a_chat_goes_only_by_its_key_in_chunks() {
         ("get_image", json!({"session": "claude:chat1", "key": "k1"})),
         ("get_image", json!({"session": "claude:chat1", "key": "/etc/hosts"})),
     ], NOW);
+    get_images(&mut mac, &relay, &host, NOW);
     let got = phone.received(&mac, &mbp, &relay);
     let img: Vec<&Envelope> = got.iter().filter(|e| e.t == "image").collect();
     assert_eq!(img.len(), 1);
@@ -1037,6 +1151,37 @@ fn an_answer_to_a_request_that_changed_under_its_id_is_refused() {
     assert_eq!(*host.answers.lock().unwrap(), vec![Answer::AllowOnce, Answer::AllowOnce]);
 }
 
+/// A request that is another now, or that the Mac says something else about, goes to the phone again; one notification
+/// at most speaks for it, and phones before minor 3 get it once as ever.
+#[test]
+fn a_request_that_changed_is_published_again() {
+    for minor in [2, 3] {
+        let (mut mac, mbp, relay, host, mut phone) = paired();
+        mac.note_devices(&json!({"devices": [{"deviceId": phone.device_id, "lastSeen": NOW, "push": true}]}));
+        send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("hello", json!({"minor": minor}))], NOW);
+        mac.tick(&relay, &host, NOW);
+        let t = NOW + 200_000;
+        host.needs.lock().unwrap().push(lasting());
+        mac.tick(&relay, &host, t);
+        host.needs.lock().unwrap()[0].read = Some(serde_json::from_value(json!({"what": "Runs the tests", "why": "", "check": []})).unwrap());
+        for s in 1..60 {
+            mac.tick(&relay, &host, t + s * 1_000);
+        }
+        let got = |phone: &TestPhone, mac: &Engine, t: &str| -> Vec<Value> { phone.received(mac, &mbp, &relay).into_iter().filter(|e| e.t == t).map(|e| e.b).collect() };
+        let needs = got(&phone, &mac, "need");
+        assert_eq!(needs.len(), minor - 1, "minor {minor}");
+        assert_eq!(needs.last().unwrap()["read"]["what"].as_str(), (minor == 3).then_some("Runs the tests"));
+        assert_eq!(pushes(&relay).len(), 1);
+        // Another instance of the request is another need, to every phone.
+        host.needs.lock().unwrap()[0].id = "1:r1:9".into();
+        mac.tick(&relay, &host, t + 70_000);
+        assert_eq!(got(&phone, &mac, "need_gone").last().unwrap()["id"], "1:r1");
+        assert_eq!(got(&phone, &mac, "need").last().unwrap()["id"], "1:r1:9");
+        send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("answer", json!({"need": "1:r1", "choice": "allow_once"}))], t + 70_001);
+        assert!(host.answers.lock().unwrap().is_empty(), "an answer to the one before");
+    }
+}
+
 #[test]
 fn an_always_allow_without_a_good_signature_never_reaches_the_app() {
     let (mut mac, mbp, relay, host, mut phone, se) = enrolled();
@@ -1102,7 +1247,10 @@ fn a_key_is_good_for_nothing_until_the_click_on_the_mac() {
     let ans = a.always(&mac, &d, &need, 0, NOW);
     send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("answer", ans.clone())], NOW);
     assert!(host.answers.lock().unwrap().is_empty());
-    // Another key asked for between the look and the click: what was shown no longer confirms, in whole or in part.
+    // Another key can't take its place under the click; once the phone cancels, what was shown no longer confirms, in
+    // whole or in part.
+    send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("unenrol_always", json!({"pending": true}))], NOW);
+    assert!(mac.always_confirm(Some(&relay), &host, &d, &first.id, &first.key, NOW).is_err());
     b.enrol(&mut mac, &mbp, &relay, &host, &mut phone, NOW);
     let second = asked(&mac, NOW);
     for (id, key) in [(&first.id, &first.key), (&second.id, &first.key), (&first.id, &second.key), (&second.id, &second.code)] {
@@ -1188,6 +1336,41 @@ fn refusing_a_new_key_leaves_the_confirmed_one() {
     assert!(mac.always_confirm(Some(&relay), &host, &d, &r.id, &r.key, NOW + 1).is_err());
 }
 
+/// The request the person is comparing codes for is never swapped under their click: it goes only when it is refused,
+/// cancelled on the phone, or lapses.
+#[test]
+fn a_waiting_request_is_not_replaced() {
+    let (mut mac, mbp, relay, host, mut phone, se) = enrolled();
+    let d = phone.device_id.clone();
+    let (a, b) = (Enclave::new(8), Enclave::new(9));
+    // Two challenges can't both become requests either.
+    let c = b.commit(&mac, &d);
+    a.enrol(&mut mac, &mbp, &relay, &host, &mut phone, NOW + 1);
+    let shown = asked(&mac, NOW + 1);
+    let before = challenges(&phone, &mac, &mbp, &relay);
+    send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("enrol_always", c.clone())], NOW + 2);
+    assert_eq!(challenges(&phone, &mac, &mbp, &relay), before);
+    let r = results(&phone, &mac, &mbp, &relay).last().unwrap().clone();
+    assert_eq!((r["ok"].clone(), r["error"].as_str().unwrap().contains("already waiting")), (json!(false), true));
+    let now = asked(&mac, NOW + 2);
+    assert_eq!((&now.id, &now.key, &now.code), (&shown.id, &shown.key, &shown.code));
+    // Cancelled on the phone: gone, and the key in force stays.
+    send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("unenrol_always", json!({"pending": true}))], NOW + 3);
+    let v = mac.status(NOW + 3).devices[0].clone();
+    assert!(v.always == "on" && v.always_request.is_none());
+    assert_eq!(last(&phone, &mac, &mbp, &relay, "always_key"), json!({"confirmed": proto::sha256_hex(&se.key()), "pending": null}));
+    // Then another may ask, also after a refusal and once one lapsed.
+    mac.reset_limits();
+    b.enrol(&mut mac, &mbp, &relay, &host, &mut phone, NOW + 4);
+    let r = asked(&mac, NOW + 4);
+    assert_ne!(r.key, shown.key);
+    mac.always_refuse(Some(&relay), &host, &d, &r.id, NOW + 5).unwrap();
+    a.enrol(&mut mac, &mbp, &relay, &host, &mut phone, NOW + 6);
+    let late = NOW + 6 + crate::mac::ENROL_MS;
+    b.enrol(&mut mac, &mbp, &relay, &host, &mut phone, late);
+    assert_eq!(asked(&mac, late).key, r.key);
+}
+
 /// What the disk refuses is not said to be done, neither turning on nor turning off, and trying again works.
 #[test]
 fn a_change_that_cannot_be_saved_says_so() {
@@ -1203,7 +1386,7 @@ fn a_change_that_cannot_be_saved_says_so() {
     let disk = || Engine::load_saved(&dir);
     let claim = |mac: &mut Engine, phone: &TestPhone| {
         let v = mac.pair_start(&relay, NOW).unwrap();
-        mac.handle_inbox(&relay, &host, &json!({"ok": true, "claims": [claim_for(&v.url, phone, "Phone", None)], "messages": []}), NOW);
+        mac.handle_inbox(&relay, &host, &json!({"ok": true, "claims": [claim_for(&v.url, phone, "Phone", None)], "messages": []}), &|| NOW);
     };
     // Pairing: not paired, and the relay is told to forget it.
     claim(&mut mac, &phone);
@@ -1482,6 +1665,42 @@ fn a_push_the_relay_could_not_take_goes_later_and_a_late_presence_drops_nothing(
         mac.tick(&relay, &host, t + s * 1_000);
     }
     assert_eq!(pushes(&relay).len(), 3);
+}
+
+/// Notifications turned on while a request waits: it is told, though the Mac hears of the token only later. And a kind
+/// turned off takes what was waiting of it along.
+#[test]
+fn a_token_the_mac_hears_of_later_loses_nothing_and_a_kind_turned_off_goes() {
+    let devices = |phone: &TestPhone, on: bool| json!({"devices": [{"deviceId": phone.device_id, "lastSeen": NOW, "push": on}]});
+    let (mut mac, mbp, relay, host, mut phone) = paired();
+    mac.note_devices(&devices(&phone, false));
+    mac.tick(&relay, &host, NOW);
+    assert!(!mac.wants_devices());
+    send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("presence", json!({"active": false}))], NOW + 1);
+    assert!(mac.wants_devices() && !mac.wants_devices(), "asked for once");
+    host.needs.lock().unwrap().push(lasting());
+    for s in 1..10 {
+        mac.tick(&relay, &host, NOW + s * 1_000);
+    }
+    assert!(pushes(&relay).is_empty());
+    mac.note_devices(&devices(&phone, true));
+    mac.tick(&relay, &host, NOW + 10_000);
+    assert_eq!(pushes(&relay).len(), 1);
+    send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("presence", json!({"active": false}))], NOW + 10_001);
+    assert!(!mac.wants_devices(), "the Mac knows of its token");
+    // Off, then on again before it would have gone: the one from before stays gone.
+    let t = NOW + 200_000;
+    host.needs.lock().unwrap().push(Need::new("1:new", "claude:chat1", "permission", "Bash", "x"));
+    mac.tick(&relay, &host, t);
+    for (i, on) in [false, true].into_iter().enumerate() {
+        send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("push_prefs", json!({"needs": on, "finished": true}))], t + i as u64);
+    }
+    // Gone for the phone too, so its being used doesn't explain it.
+    send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("presence", json!({"active": false}))], t + 2);
+    for s in 1..90 {
+        mac.tick(&relay, &host, t + s * 1_000);
+    }
+    assert_eq!(pushes(&relay).len(), 1);
 }
 
 /// Giving the power up is never held back, however often it is asked.

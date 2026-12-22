@@ -132,10 +132,18 @@ function Pairing({ s, reload }: { s: RemoteStatus; reload: () => void }) {
   );
 }
 
+/** How long the code is on screen before Allow takes a click: one already on its way there wasn't about this. */
+const ARM_MS = 1_500;
+
 /** A phone asking to choose "always allow" with its Face ID: nothing changes until the click here. */
 function AlwaysRequest({ d, r, done }: { d: RemoteDevice; r: NonNullable<RemoteDevice["always_request"]>; done: (s: RemoteStatus) => void }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setArmed(true), ARM_MS);
+    return () => clearTimeout(t);
+  }, []);
   const run = (f: () => Promise<RemoteStatus>) => {
     setBusy(true);
     setErr(null);
@@ -157,7 +165,7 @@ function AlwaysRequest({ d, r, done }: { d: RemoteDevice; r: NonNullable<RemoteD
           <Button variant="ghost" disabled={busy} onClick={() => run(async () => (await remoteApi()).alwaysRefuse(d.id, r.id))}>
             Don’t allow
           </Button>
-          <Button variant="primary" disabled={busy} onClick={() => run(async () => (await remoteApi()).alwaysConfirm(d.id, r.id, r.key))} data-remote-always-confirm={d.id}>
+          <Button variant="primary" disabled={busy || !armed} onClick={() => run(async () => (await remoteApi()).alwaysConfirm(d.id, r.id, r.key))} data-remote-always-confirm={d.id}>
             Allow
           </Button>
         </div>

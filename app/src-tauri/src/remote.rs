@@ -15,7 +15,8 @@
 pub(crate) mod shots;
 
 use crate::{Core, Res, err};
-use coool_core::chat::{ChatEvent, ChatEventKind, ChatState, RememberOption, RememberScope, ask_digest};
+use coool_core::chat::{ChatEvent, ChatEventKind, ChatState, PendingAnswer, RememberOption, RememberScope, ask_digest};
+use coool_core::media::ToolPictures;
 use coool_core::model::{Activity, ActivityKind};
 use coool_core::tags;
 use coool_remote::overview::{self, Step, StepKind};
@@ -44,7 +45,7 @@ struct View {
     models: HashMap<Cli, Vec<(String, String)>>,
     /// Per session id: its timeline and Mission-control facts, for the overview (minor 1).
     timelines: HashMap<String, Timeline>,
-    /// What the Needs-you page shows for each pending request (from the page): by need id.
+    /// What the Needs-you page shows for each pending request (from the page): by [`note_key`].
     notes: HashMap<String, Note>,
     /// Commit trails per project root, read at most once a minute: (when, the trail's rows, branch).
     trails: HashMap<String, (u64, Vec<Value>, Option<String>)>,    /// Settings' "Tell agents about coool" (the page's): a remote start sends the coool context unless it is off.
@@ -75,6 +76,9 @@ pub struct Note {
 #[derive(Clone)]
 struct Pending {
     request_id: String,
+    /// The event that announced it: which instance of the request, as a CLI may use an id again. Numbered where the
+    /// request came in from the CLI, and checked there again when it is answered.
+    seq: u64,
     kind: &'static str,
     tool: String,
     summary: String,
@@ -91,16 +95,30 @@ struct Pending {
     options: Vec<RememberOption>,
 }
 
-/// The option an always-allow answer chose, whole, with the digest of its request: from the request pending now under
-/// that id, only if it is still the one the answer was checked against. The backend compares both again as it answers.
-fn chosen(chat: usize, need: &Need, r: &AlwaysRule) -> Option<(String, RememberOption)> {
-    let request = need.id.split_once(':')?.1;
-    view(|v| {
-        let p = v.needs.get(&chat)?.iter().find(|p| p.request_id == request)?;
-        let same = !p.cut && (Some(&p.ask), &p.tool, &p.summary, &p.command, &p.always) == (need.input.as_ref(), &need.tool, &need.summary, &need.command, &need.always);
-        let o = p.options.iter().find(|o| same && always_of(std::slice::from_ref(o)).first() == Some(r))?;
-        Some((p.ask.clone(), o.clone()))
-    })
+/// The phone's name for one pending request: the chat, the CLI's id for it, and which instance of that id. The last part
+/// is new each time coool starts too, as chats are numbered from the start again then: an answer to a request that is
+/// gone names nothing, whatever took its id.
+fn need_id(chat: usize, p: &Pending) -> String {
+    static LAUNCH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let launch = LAUNCH.get_or_init(|| crate::device::mcp::random_token()[..16].to_string());
+    format!("{}-{launch}", note_key(chat, p))
+}
+
+/// The page's name for it (lib/remoteNotes.ts).
+fn note_key(chat: usize, p: &Pending) -> String {
+    format!("{chat}:{}:{}", p.request_id, p.seq)
+}
+
+/// The request waiting now that `need` names, and its chat.
+fn pending(need: &Need) -> Option<(usize, Pending)> {
+    view(|v| v.needs.iter().find_map(|(c, ps)| ps.iter().find(|p| need_id(*c, p) == need.id).map(|p| (*c, p.clone()))))
+}
+
+/// The option an always-allow answer chose, whole: only if the request is still the one the answer was checked against.
+/// The backend compares it and the request's digest again as it answers.
+fn chosen(p: &Pending, need: &Need, r: &AlwaysRule) -> Option<RememberOption> {
+    let same = !p.cut && (Some(&p.ask), &p.tool, &p.summary, &p.command, &p.always) == (need.input.as_ref(), &need.tool, &need.summary, &need.command, &need.always);
+    p.options.iter().find(|o| same && always_of(std::slice::from_ref(o)).first() == Some(r)).cloned()
 }
 
 /// Minor 3: the approval page's own "don't ask again" options, in its words, without any that changes the mode.
@@ -113,7 +131,9 @@ fn always_of(remember: &[RememberOption]) -> Vec<AlwaysRule> {
                 RememberScope::Project => "project",
                 RememberScope::User => "user",
             };
-            AlwaysRule::offered(&o.id, &o.label, &o.detail, scope, o.file.as_deref(), &o.rules, o.mode.as_deref())
+            let r = AlwaysRule::offered(&o.id, &o.label, &o.detail, scope, o.file.as_deref(), &o.rules, o.mode.as_deref())?;
+            // What the CLI is told, to the letter: signed with the rest.
+            Some(AlwaysRule { update: Some(o.update.clone()).filter(|u| !u.is_empty()), ..r })
         })
         .collect()
 }
@@ -212,7 +232,7 @@ fn hms_ms(ts: &str, now: u64) -> Option<u64> {
 /// An Edit, MultiEdit or Write call's change, from its input (relative to `cwd` when inside it).
 fn diff_of(tool: &str, input: &Value, cwd: &str) -> Option<Diff> {
     let path = input.get("file_path").or_else(|| input.get("path")).and_then(Value::as_str)?;
-    let rel = path.strip_prefix(cwd).and_then(|r| r.strip_prefix('/')).unwrap_or(path);
+    let rel = if cwd.is_empty() { None } else { path.strip_prefix(cwd).and_then(|r| r.strip_prefix('/')) }.unwrap_or(path);
     let s = |k: &str| input.get(k).and_then(Value::as_str).unwrap_or("");
     match tool {
         "Edit" | "str_replace_based_edit_tool" => Some(Diff::new(rel, s("old_string"), s("new_string"))),
@@ -275,6 +295,7 @@ fn asked(tool: &str, summary: &str, input: &Value) -> Asked {
         placed.push("plan");
         clip(s, coool_remote::rules::MAX_PLAN)
     });
+    // The whole path: a request says which file, not where in some folder.
     let diff = diff_of(tool, input, "");
     match tool {
         "Edit" | "str_replace_based_edit_tool" if diff.is_some() => placed.extend(["old_string", "new_string"].into_iter().filter(|k| text(k).is_some())),
@@ -307,31 +328,33 @@ fn asked(tool: &str, summary: &str, input: &Value) -> Asked {
         None if input.is_null() => {}
         None => add("input", input),
     }
-    cut |= diff.as_ref().is_some_and(|d| d.cut);
+    // A path that hangs on a folder the phone isn't told doesn't say which file.
+    cut |= diff.as_ref().is_some_and(|d| d.cut || !d.path.starts_with('/'));
     Asked { summary, command, explanation, diff, plan, details, cut }
 }
 
 /// From the chat pump, for every event: keeps each chat's pending requests.
-pub(crate) fn on_chat_event(chat: usize, ev: &ChatEventKind) -> bool {
+pub(crate) fn on_chat_event(chat: usize, ev: &ChatEvent) -> bool {
+    let seq = ev.seq;
     // A CLI may use an id again: the newer request is the one waiting under it.
     fn put(v: &mut View, chat: usize, p: Pending) {
         let ps = v.needs.entry(chat).or_default();
         ps.retain(|x| x.request_id != p.request_id);
         ps.push(p);
     }
-    view(|v| match ev {
+    view(|v| match &ev.kind {
         ChatEventKind::PermissionRequest { request_id, tool, summary, input, remember } => {
             let kind = if tool == "ExitPlanMode" { "plan" } else { "permission" };
             let Asked { summary, command, explanation, diff, plan, details, cut } = asked(tool, summary, input);
             // A lasting permission only for what the phone can show whole.
             let always = if kind == "plan" || cut { vec![] } else { always_of(remember) };
-            put(v, chat, Pending { request_id: request_id.clone(), kind, tool: tool.clone(), summary, command, explanation, questions: vec![], diff, plan, details, cut, always, ask: ask_digest(tool, input), options: remember.clone() });
+            put(v, chat, Pending { request_id: request_id.clone(), seq, kind, tool: tool.clone(), summary, command, explanation, questions: vec![], diff, plan, details, cut, always, ask: ask_digest(tool, input), options: remember.clone() });
             true
         }
         ChatEventKind::Question { request_id, questions } => {
             let qs = questions.iter().map(|q| QuestionInfo { question: q.question.clone(), options: q.options.iter().map(|o| o.label.clone()).collect(), multi: q.multi_select, allow_other: q.allow_other && !q.secret }).collect();
             let summary = questions.first().map(|q| q.question.clone()).unwrap_or_default();
-            put(v, chat, Pending { request_id: request_id.clone(), kind: "question", tool: "Question".into(), summary, command: None, explanation: None, questions: qs, diff: None, plan: None, details: vec![], cut: false, always: vec![], ask: String::new(), options: vec![] });
+            put(v, chat, Pending { request_id: request_id.clone(), seq, kind: "question", tool: "Question".into(), summary, command: None, explanation: None, questions: qs, diff: None, plan: None, details: vec![], cut: false, always: vec![], ask: String::new(), options: vec![] });
             true
         }
         ChatEventKind::State { state } if *state != ChatState::WaitingPermission => v.needs.remove(&chat).is_some(),
@@ -411,8 +434,8 @@ impl coool_remote::Host for AppHost {
             for (chat, ps) in &v.needs {
                 let session = keys.get(chat).cloned().flatten().unwrap_or_else(|| format!("chat:{chat}"));
                 for p in ps {
-                    let id = format!("{chat}:{}", p.request_id);
-                    let note = v.notes.get(&id).cloned().unwrap_or_default();
+                    let id = need_id(*chat, p);
+                    let note = v.notes.get(&note_key(*chat, p)).cloned().unwrap_or_default();
                     out.push(Need {
                         command: p.command.clone(),
                         questions: p.questions.clone(),
@@ -481,29 +504,25 @@ impl coool_remote::Host for AppHost {
 
     fn answer(&self, need: &Need, answer: &Answer, by: &str) -> Result<(), String> {
         let core = self.core()?;
-        let (chat, request) = need.id.split_once(':').ok_or("bad request id")?;
-        let chat: usize = chat.parse().map_err(|_| "bad request id")?;
-        // Allow once, deny, or the picks: `always` is false and no remember option is passed. A rule comes only from
-        // `check_always` (the device's signature, over a rule of this request's own list), and is that option here.
-        match answer {
-            Answer::AllowOnce => core.with_chat(chat, |c| c.respond_permission(request, true, false))?,
-            Answer::Deny => core.with_chat(chat, |c| c.respond_permission(request, false, false))?,
-            Answer::Always(r) => {
-                let (ask, option) = chosen(chat, need, r).ok_or("the request changed since it was shown")?;
-                core.with_chat(chat, |c| c.respond_permission_exact(request, &ask, &option))?
-            }
-            Answer::Picks(p) => core.with_chat(chat, |c| c.respond_question(request, p))?,
+        const CHANGED: &str = "the request changed since it was shown";
+        let (chat, p) = pending(need).ok_or(CHANGED)?;
+        // Allow once, deny, or the picks: no remember option is passed. A rule comes only from `check_always` (the
+        // device's signature, over a rule of this request's own list), and is that option here. Whatever the answer, the
+        // chat takes it only for this instance of the request, checked where it goes to the CLI.
+        let a = match answer {
+            Answer::AllowOnce => PendingAnswer::Allow,
             // The Mac's "Keep planning": the plan isn't approved; the note goes in as the next step's note.
-            Answer::KeepPlanning(note) => {
-                core.with_chat(chat, |c| c.respond_permission(request, false, false))?;
-                if let Some(n) = note {
-                    core.with_chat(chat, |c| c.steer_with(n, false, &[]).map(|_| ()))?;
-                }
-            }
+            Answer::Deny | Answer::KeepPlanning(_) => PendingAnswer::Deny,
+            Answer::Always(r) => PendingAnswer::Remember { ask: p.ask.clone(), option: chosen(&p, need, r).ok_or(CHANGED)? },
+            Answer::Picks(p) => PendingAnswer::Answers(p.clone()),
+        };
+        core.with_chat(chat, |c| c.answer_pending(&p.request_id, p.seq, &a))?;
+        if let Answer::KeepPlanning(Some(n)) = answer {
+            core.with_chat(chat, |c| c.steer_with(n, false, &[]).map(|_| ()))?;
         }
         view(|v| {
             if let Some(ps) = v.needs.get_mut(&chat) {
-                ps.retain(|p| p.request_id != request);
+                ps.retain(|x| x.seq != p.seq);
             }
         });
         let words = match answer {
@@ -645,9 +664,9 @@ impl coool_remote::Host for AppHost {
         let handle = core.chats.lock().unwrap().get(&chat).map(|c| c.handle.clone()).ok_or("no such chat")?;
         let cwd = core.hub.lock().unwrap().chats().into_iter().find(|x| x.id == chat).map(|x| x.cwd).unwrap_or_default();
         let (events, _) = handle.events_since(0);
-        let mut v = build_view(&events, &cwd, since, pictures);
-        v.meta = meta_of(&core, chat, &events);
         let devices = self.app.state::<Arc<crate::device::Devices>>();
+        let mut v = build_view(&events, &cwd, since, pictures, &|p| devices.mcp.made(chat, p));
+        v.meta = meta_of(&core, chat, &events);
         let mut panels = Vec::new();
         if crate::device::web::remote_has_page(&devices, chat) {
             panels.push("browser");
@@ -674,7 +693,8 @@ impl coool_remote::Host for AppHost {
             _ => false,
         });
         if !has {
-            return shots::image(key, &shots::pictures(&events)).unwrap_or_else(|| Err("no such image".into()));
+            let devices = self.app.state::<Arc<crate::device::Devices>>();
+            return shots::image(key, &shots::pictures(&events, &|p| devices.mcp.made(chat, p))).unwrap_or_else(|| Err("no such image".into()));
         }
         let dir = coool_core::attach::store_dir().ok_or("no attachment store")?;
         let (path, _) = coool_core::attach::stored(&dir, key).ok_or("that image is no longer stored")?;
@@ -781,10 +801,68 @@ fn run_until(cmd: &mut std::process::Command, until: std::time::Instant) -> bool
     }
 }
 
+/// Where decoders work, set at launch: in Remote's own folder, not the temporary one, which an agent's sandbox may let
+/// it write to.
+static WORK: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// A folder for one picture or recording, only this user's and under a name nobody can know before; gone when dropped.
+struct Private(std::path::PathBuf);
+
+impl Private {
+    fn new() -> Option<Private> {
+        use std::os::unix::fs::DirBuilderExt;
+        let base = WORK.get().cloned().unwrap_or_else(std::env::temp_dir);
+        let dir = base.join(format!("work-{}", crate::device::mcp::random_token()));
+        let mut b = std::fs::DirBuilder::new();
+        b.mode(0o700);
+        if b.create(&dir).is_err() {
+            std::fs::create_dir_all(&base).ok()?;
+            b.create(&dir).ok()?;
+        }
+        Some(Private(dir))
+    }
+    fn join(&self, name: &str) -> std::path::PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for Private {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Work folders a coool that crashed left behind (another one that runs now is done with its own within an hour).
+fn clean_work(base: &std::path::Path) {
+    for e in std::fs::read_dir(base).into_iter().flatten().flatten() {
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a.as_secs() > 3_600);
+        if old && e.file_name().to_string_lossy().starts_with("work-") {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// The picture a decoder wrote: a plain file, a JPEG, and no more read than `max` (None: it is larger).
+fn read_jpeg(p: &std::path::Path, max: usize) -> Result<Option<Vec<u8>>, String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    const BAD: &str = "couldn't scale the image";
+    let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(p).map_err(|_| BAD)?;
+    if !f.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(BAD.into());
+    }
+    let mut b = Vec::new();
+    f.take(max as u64 + 1).read_to_end(&mut b).map_err(|_| BAD)?;
+    if !b.starts_with(&[0xff, 0xd8, 0xff]) {
+        return Err(BAD.into());
+    }
+    Ok((b.len() <= max).then_some(b))
+}
+
 /// An image scaled for the phone (`sips`, built into macOS): JPEG, at most `edge` px, at most `max` bytes.
 fn phone_jpeg(src: &std::path::Path, edge: u32, max: usize, until: std::time::Instant) -> Result<Vec<u8>, String> {
-    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let dst = std::env::temp_dir().join(format!("coool-remote-{}-{}.jpg", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let work = Private::new().ok_or("couldn't scale the image")?;
+    let dst = work.join("out.jpg");
     let mut out = Err("couldn't scale the image".to_string());
     for (e, q) in [(edge, 70), (edge * 3 / 4, 60), (edge / 2, 55)] {
         let mut sips = std::process::Command::new("/usr/bin/sips");
@@ -792,19 +870,18 @@ fn phone_jpeg(src: &std::path::Path, edge: u32, max: usize, until: std::time::In
         if !run_until(&mut sips, until) {
             break;
         }
-        match std::fs::read(&dst) {
-            Ok(b) if b.len() <= max => {
+        match read_jpeg(&dst, max) {
+            Ok(Some(b)) => {
                 out = Ok(b);
                 break;
             }
-            Ok(_) => out = Err("the image is too large for the phone".into()),
+            Ok(None) => out = Err("the image is too large for the phone".into()),
             Err(e) => {
-                out = Err(e.to_string());
+                out = Err(e);
                 break;
             }
         }
     }
-    let _ = std::fs::remove_file(&dst);
     out
 }
 
@@ -861,8 +938,8 @@ fn frame_for(app: &AppHandle, chat: usize, device: &str) -> Result<Option<Vec<u8
 }
 
 /// A chat's live view from its events (only what the chat itself holds): the items changed after `since`, and
-/// what happens now. `pictures`: the phone takes the agent's (minor 3).
-fn build_view(events: &[ChatEvent], cwd: &str, since: Option<u64>, pictures: bool) -> ChatView {
+/// what happens now. `pictures`: the phone takes the agent's (minor 3); `made`: whether coool made such a record.
+fn build_view(events: &[ChatEvent], cwd: &str, since: Option<u64>, pictures: bool, made: &dyn Fn(&ToolPictures) -> bool) -> ChatView {
     let mut items: Vec<(u64, Value)> = Vec::new();
     let mut at: HashMap<String, usize> = HashMap::new();
     let mut stream = String::new();
@@ -1003,7 +1080,7 @@ fn build_view(events: &[ChatEvent], cwd: &str, since: Option<u64>, pictures: boo
         "notes": notes,
     });
     // Minor 3: the agent's pictures. An item is sent again at the event that gave it some.
-    let shown = if pictures { shots::pictures(events) } else { HashMap::new() };
+    let shown = if pictures { shots::pictures(events, made) } else { HashMap::new() };
     for (id, s) in &shown {
         if let Some(&i) = at.get(&format!("t:{id}")) {
             items[i].0 = items[i].0.max(s.seq);
@@ -1141,24 +1218,14 @@ fn decode_audio(audio: &[u8], mime: &str) -> Result<Vec<f32>, String> {
     if mime == "audio/wav" {
         return coool_whisper::audio::parse_wav(audio);
     }
-    let dir = std::env::temp_dir().join(format!("coool-remote-voice-{}", coool_remote::proto::random_id()));
-    std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-    }
+    let dir = Private::new().ok_or("couldn't make a private folder")?;
     let (inp, out) = (dir.join("in.m4a"), dir.join("out.wav"));
-    let r = (|| {
-        std::fs::write(&inp, audio).map_err(|e| e.to_string())?;
-        let st = std::process::Command::new("/usr/bin/afconvert").arg("-f").arg("WAVE").arg("-d").arg("LEI16@16000").arg("-c").arg("1").arg(&inp).arg(&out).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map_err(|e| e.to_string())?;
-        if !st.success() {
-            return Err("that recording can't be read".to_string());
-        }
-        coool_whisper::audio::read_wav(&out)
-    })();
-    let _ = std::fs::remove_dir_all(&dir);
-    r
+    std::fs::write(&inp, audio).map_err(|e| e.to_string())?;
+    let st = std::process::Command::new("/usr/bin/afconvert").arg("-f").arg("WAVE").arg("-d").arg("LEI16@16000").arg("-c").arg("1").arg(&inp).arg(&out).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map_err(|e| e.to_string())?;
+    if !st.success() {
+        return Err("that recording can't be read".to_string());
+    }
+    coool_whisper::audio::read_wav(&out)
 }
 
 /// A recording from the phone: decoded and checked here, then the page is asked to run it through coool's own
@@ -1336,6 +1403,8 @@ pub fn init(app: &AppHandle, core: &Arc<Core>) {
         Some(t) => (t.dir().join(".coool-remote"), Box::new(coool_remote::keystore::FileStore(t.dir().join(".coool-remote-identity")))),
         None => (dirs::config_dir().map(|d| d.join("coool").join("remote")).unwrap_or_else(std::env::temp_dir), Box::new(coool_remote::keystore::Keychain)),
     };
+    let work = WORK.get_or_init(|| dir.join("work"));
+    clean_work(work);
     let relay = std::env::var("COOOL_REMOTE_RELAY").ok().filter(|_| core.selftest.is_some()).unwrap_or_else(|| DEFAULT_RELAY.to_string());
     let host = Arc::new(AppHost { app: app.clone(), core: Arc::downgrade(core) });
     let remote = Remote::new(dir.clone(), keys, host, &relay);
@@ -1350,8 +1419,8 @@ pub(crate) fn movie_still(args: &[String]) -> i32 {
 }
 
 /// From the chat pump, with its locks held: true when an agent just showed something ([`copy_shown`] then keeps it).
-pub(crate) fn on_shown(ev: &ChatEventKind) -> bool {
-    shots::on_event(ev)
+pub(crate) fn on_shown(app: &AppHandle, chat: usize, ev: &ChatEventKind) -> bool {
+    shots::on_event(ev, &|p| app.try_state::<Arc<crate::device::Devices>>().is_some_and(|d| d.mcp.made(chat, p)))
 }
 
 /// Keeps what was just shown for the phone, when one is paired. Off the caller's thread and locks.
@@ -1457,7 +1526,7 @@ pub fn remote_set_defaults(defaults: Defaults) {
 }
 
 /// What the Needs-you page shows for each pending request (its words, the risk tag, the AI read), from the page, so
-/// the phone shows the same. Keyed by need id (`<chat>:<request id>`).
+/// the phone shows the same. Keyed by [`note_key`] (`<chat>:<request id>:<its event's seq>`).
 #[tauri::command(async)]
 pub fn remote_set_need_notes(notes: HashMap<String, Note>) {
     view(|v| v.notes = notes.into_iter().take(200).collect());
@@ -1488,7 +1557,12 @@ mod tests {
     use super::*;
 
     fn opt(id: &str, label: &str, scope: RememberScope, file: Option<&str>, mode: Option<&str>) -> RememberOption {
-        RememberOption { id: id.into(), label: label.into(), detail: "What it does.".into(), scope, file: file.map(str::to_string), mode: mode.map(str::to_string), rules: vec!["Bash(npm test *)".into()] }
+        RememberOption { id: id.into(), label: label.into(), detail: "What it does.".into(), scope, file: file.map(str::to_string), mode: mode.map(str::to_string), rules: vec!["Bash(npm test *)".into()], update: format!("digest-{id}") }
+    }
+
+    /// A chat event as the pump hands it on.
+    fn on(chat: usize, seq: u64, kind: ChatEventKind) -> bool {
+        on_chat_event(chat, &ChatEvent { seq, ts: seq, kind })
     }
 
     #[test]
@@ -1504,18 +1578,18 @@ mod tests {
         // Chats no other test uses.
         let chat = 990_001;
         let got = |c: usize| view(|v| v.needs.get(&c).map(|p| p[0].always.clone()).unwrap_or_default());
-        assert!(on_chat_event(chat, &ev("Bash", all.clone())));
+        assert!(on(chat, 1, ev("Bash", all.clone())));
         let a = got(chat);
         assert_eq!(a.iter().map(|r| (r.id.as_str(), r.scope.as_str())).collect::<Vec<_>>(), [("0", "chat"), ("3", "project")]);
         // In the page's own words, with where it is kept.
         assert_eq!((a[1].label.as_str(), a[1].file.as_deref()), ("Always allow `npm test` commands in this project", Some(".claude/settings.local.json")));
-        assert_eq!(a[1].rules, ["Bash(npm test *)"]);
+        assert_eq!((a[1].rules.clone(), a[1].update.as_deref()), (vec!["Bash(npm test *)".to_string()], Some("digest-3")), "what the CLI is told is signed too");
         // Nothing offered on the page: nothing on the phone. A plan never has one.
-        on_chat_event(chat + 1, &ev("Bash", vec![]));
-        on_chat_event(chat + 2, &ev("ExitPlanMode", all));
+        on(chat + 1, 1, ev("Bash", vec![]));
+        on(chat + 2, 1, ev("ExitPlanMode", all));
         assert!(got(chat + 1).is_empty() && got(chat + 2).is_empty());
         for c in 0..3 {
-            on_chat_event(chat + c, &ChatEventKind::State { state: ChatState::Idle });
+            on(chat + c, 2, ChatEventKind::State { state: ChatState::Idle });
         }
     }
 
@@ -1525,7 +1599,7 @@ mod tests {
         let said = |id: &str, text: &str| ChatEventKind::UserMessage { id: id.into(), text: text.into(), steer: false, note_id: None, attachments: vec![] };
         let tool = |id: &str, name: &str, input: Value| ChatEventKind::ToolStart { id: id.into(), name: name.into(), summary: "s".into(), input, parent_tool_id: None };
         let pic = |name: &str| coool_core::media::ToolPicture { key: format!("{name}-key"), name: name.into(), path: format!("/p/{name}"), video: false };
-        let end = |id: &str, own: bool, name: &str| ChatEventKind::ToolEnd { id: id.into(), ok: true, output: String::new(), artifact: None, pictures: Some(Box::new(coool_core::media::ToolPictures { own, list: vec![pic(name)] })) };
+        let end = |id: &str, own: bool, name: &str| ChatEventKind::ToolEnd { id: id.into(), ok: true, output: String::new(), artifact: None, pictures: Some(Box::new(coool_core::media::ToolPictures { own, list: vec![pic(name)], tool: if own { "browser_screenshot" } else { "show" }.into(), call: id.into(), sig: "s".into() })) };
         let done = || ChatEventKind::TurnEnd { duration_ms: 1, ok: true };
         let events = vec![
             ev(1, said("u1", &tags::from_phone("Show me"))),
@@ -1537,7 +1611,7 @@ mod tests {
             ev(7, end("b", true, "shot-1.png")),
             ev(8, ChatEventKind::Steer { note_id: "n".into(), text: tags::from_phone("faster"), state: coool_core::chat::SteerState::Queued, tool_id: None, attachments: vec![] }),
         ];
-        let v = build_view(&events, "/p", None, true);
+        let v = build_view(&events, "/p", None, true, &|_| true);
         let item = |v: &ChatView, k: &str| v.items.iter().find(|i| i["k"] == k).cloned().unwrap();
         assert_eq!((item(&v, "u:u1")["text"].clone(), item(&v, "u:u2")["text"].clone()), (json!("Show me"), json!("And now?")));
         assert_eq!(v.live["notes"][0]["text"], json!("faster"));
@@ -1547,22 +1621,22 @@ mod tests {
         // Its own last screenshot comes when the turn ends, marked, and the item is sent again for it.
         let mut more = events.clone();
         more.push(ev(9, done()));
-        let v = build_view(&more, "/p", Some(8), true);
+        let v = build_view(&more, "/p", Some(8), true, &|_| true);
         assert_eq!(v.items.len(), 1);
         assert_eq!((v.items[0]["k"].clone(), v.items[0]["shot"].clone(), v.items[0]["images"][0]["key"].clone()), (json!("t:b"), json!(true), json!("shot-1.png-key")));
         // A phone before minor 3 gets the tools' lines as before, and no item again for a picture.
-        let v = build_view(&more, "/p", None, false);
+        let v = build_view(&more, "/p", None, false, &|_| true);
         for k in ["images", "caption", "shot"] {
             assert!(item(&v, "t:a").get(k).is_none() && item(&v, "t:b").get(k).is_none(), "{k}");
         }
-        assert!(build_view(&more, "/p", Some(8), false).items.is_empty());
+        assert!(build_view(&more, "/p", Some(8), false, &|_| true).items.is_empty());
     }
 
     #[test]
     fn what_the_phone_cannot_show_whole_says_so_and_is_never_always_allowed() {
         let chat = 990_020;
         let get = |tool: &str, summary: &str, input: Value| {
-            on_chat_event(chat, &ChatEventKind::PermissionRequest { request_id: "r".into(), tool: tool.into(), summary: summary.into(), input, remember: vec![opt("0", "Always", RememberScope::Project, None, None)] });
+            on(chat, 1, ChatEventKind::PermissionRequest { request_id: "r".into(), tool: tool.into(), summary: summary.into(), input, remember: vec![opt("0", "Always", RememberScope::Project, None, None)] });
             view(|v| v.needs[&chat][0].clone())
         };
         let details = |p: &Pending| {
@@ -1576,6 +1650,12 @@ mod tests {
         assert_eq!(details(&p), ["run_in_background=true", "timeout=5000"]);
         let p = get("Edit", "Edit a.rs", json!({"file_path": "/p/a.rs", "old_string": "a", "new_string": "b", "replace_all": true}));
         assert_eq!((p.cut, p.always.len(), details(&p)), (false, 1, vec!["replace_all=true".to_string()]));
+        // The whole path, from the root: the phone has no folder to read it against.
+        assert_eq!(p.diff.unwrap().path, "/p/a.rs");
+        for path in ["a.rs".to_string(), format!("/{}", "p".repeat(coool_remote::rules::MAX_PATH))] {
+            let p = get("Edit", "Edit", json!({"file_path": path, "old_string": "a", "new_string": "b"}));
+            assert!(p.cut && p.always.is_empty(), "{path}");
+        }
         let p = get("Browser", "Press", json!({"coool_device": {"device": "browser", "body": "Press “Pay” on example.com", "note": null}}));
         assert_eq!((p.cut, details(&p)), (false, vec!["body=Press “Pay” on example.com".to_string(), "device=browser".to_string()]));
         let p = get("MultiEdit", "Edit", json!({"file_path": "/p/a", "edits": [{"old_string": "a", "new_string": "b"}, {"old_string": "c", "new_string": "d", "replace_all": true}]}));
@@ -1598,7 +1678,62 @@ mod tests {
             assert!(p.cut && p.always.is_empty(), "{tool} {summary}");
         }
         assert!(get("Bash", "s", json!({"command": "a".repeat(2_000)})).always.len() == 1, "exactly fits");
-        on_chat_event(chat, &ChatEventKind::State { state: ChatState::Idle });
+        on(chat, 99, ChatEventKind::State { state: ChatState::Idle });
+    }
+
+    #[test]
+    fn decoders_work_in_a_folder_of_their_own() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let a = Private::new().unwrap();
+        let b = Private::new().unwrap();
+        assert_ne!(a.0, b.0);
+        assert_eq!(std::fs::metadata(&a.0).unwrap().mode() & 0o777, 0o700);
+        std::fs::write(a.join("x"), b"x").unwrap();
+        let was = a.0.clone();
+        drop(a);
+        assert!(!was.exists());
+        // Names someone could have put something at before (coool once used these) change nothing.
+        let taken: Vec<_> = (0..64).map(|n| std::env::temp_dir().join(format!("coool-remote-{}-{n}.jpg", std::process::id()))).collect();
+        taken.iter().for_each(|p| std::fs::create_dir_all(p).unwrap());
+        let src = b.join("in.png");
+        std::fs::write(&src, png()).unwrap();
+        let out = phone_jpeg(&src, 1024, 600_000, std::time::Instant::now() + DECODE);
+        taken.iter().for_each(|p| std::fs::remove_dir_all(p).unwrap());
+        assert!(out.unwrap().starts_with(&[0xff, 0xd8, 0xff]));
+        // What is left of a crash goes, what is in use stays, and nothing else is touched.
+        let base = b.join("base");
+        for d in ["work-old", "work-new", "other"] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7_200);
+        for d in ["work-old", "other"] {
+            std::fs::set_permissions(base.join(d), std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::File::open(base.join(d)).unwrap().set_modified(old).unwrap();
+        }
+        clean_work(&base);
+        assert_eq!(["work-old", "work-new", "other"].map(|d| base.join(d).exists()), [false, true, true]);
+    }
+
+    fn png() -> Vec<u8> {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==").unwrap()
+    }
+
+    #[test]
+    fn only_a_jpeg_goes_to_the_phone() {
+        let w = Private::new().unwrap();
+        let put = |name: &str, b: &[u8]| {
+            std::fs::write(w.join(name), b).unwrap();
+            w.join(name)
+        };
+        let good = put("good.jpg", &[0xff, 0xd8, 0xff, 1]);
+        assert_eq!(read_jpeg(&good, 4), Ok(Some(vec![0xff, 0xd8, 0xff, 1])));
+        assert_eq!(read_jpeg(&good, 3), Ok(None), "larger than it may be");
+        std::os::unix::fs::symlink(&good, w.join("link.jpg")).unwrap();
+        std::fs::create_dir(w.join("dir.jpg")).unwrap();
+        for bad in [put("text.jpg", b"root:x:0:0"), put("other.jpg", &png()), put("empty.jpg", b""), w.join("link.jpg"), w.join("dir.jpg"), w.join("gone.jpg")] {
+            assert!(read_jpeg(&bad, 1_000).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
@@ -1625,20 +1760,25 @@ mod tests {
             input: json!({"command": cmd, "note": tail}),
             remember: vec![opt("0", label, RememberScope::Project, Some(".claude/settings.local.json"), None)],
         };
-        let need = || view(|v| { let p = &v.needs[&chat][0]; Need { command: p.command.clone(), input: Some(p.ask.clone()), always: p.always.clone(), ..Need::new(&format!("{chat}:0"), "s", p.kind, &p.tool, &p.summary) } });
-        on_chat_event(chat, &ev("npm test", "Always allow npm test", ""));
+        let need = || view(|v| { let p = &v.needs[&chat][0]; Need { command: p.command.clone(), input: Some(p.ask.clone()), always: p.always.clone(), ..Need::new(&need_id(chat, p), "s", p.kind, &p.tool, &p.summary) } });
+        let choose = |n: &Need, r: &AlwaysRule| pending(n).and_then(|(c, p)| Some((c, p.ask.clone(), chosen(&p, n, r)?)));
+        on(chat, 1, ev("npm test", "Always allow npm test", ""));
         let (n, r) = (need(), need().always[0].clone());
-        let (ask, option) = chosen(chat, &n, &r).unwrap();
-        assert_eq!((ask, option.label.as_str()), (ask_digest("Bash", &json!({"command": "npm test", "note": ""})), "Always allow npm test"));
-        // Another request under the same id takes its place, and the old choice is good for neither.
-        for (cmd, label) in [("rm -rf x", "Always allow npm test"), ("npm test", "Always allow npm")] {
-            on_chat_event(chat, &ev(cmd, label, ""));
+        let (c, ask, option) = choose(&n, &r).unwrap();
+        assert_eq!((c, ask, option.label.as_str()), (chat, ask_digest("Bash", &json!({"command": "npm test", "note": ""})), "Always allow npm test"));
+        assert!(chosen(&pending(&n).unwrap().1, &n, &AlwaysRule { update: Some("other".into()), ..r.clone() }).is_none(), "another change under the same words");
+        // Another request under the same id takes its place, and the old choice is good for neither, whatever it is.
+        // The very same words again: still another request.
+        for (i, (cmd, label, tail)) in [("rm -rf x", "Always allow npm test", ""), ("npm test", "Always allow npm", ""), ("npm test", "Always allow npm test", "else"), ("npm test", "Always allow npm test", "")].into_iter().enumerate() {
+            on(chat, 2 + i as u64, ev(cmd, label, tail));
             assert_eq!(view(|v| v.needs[&chat].len()), 1);
-            assert!(chosen(chat, &n, &r).is_none(), "{cmd} {label}");
+            assert!(pending(&n).is_none() && need().id != n.id, "{cmd} {label}");
+            // And were it named rightly, what was signed must be what waits.
+            let now = view(|v| v.needs[&chat][0].clone());
+            assert_eq!(chosen(&now, &n, &r).is_some(), i == 3, "{cmd} {label} {tail}");
         }
-        // So does any field of the input: the signed request is the whole of it.
-        on_chat_event(chat, &ev("npm test", "Always allow npm test", "else"));
-        assert!(chosen(chat, &n, &r).is_none());
-        on_chat_event(chat, &ChatEventKind::State { state: ChatState::Idle });
+        // The page's words for one instance aren't said of the next.
+        assert_ne!(note_key(chat, &view(|v| v.needs[&chat][0].clone())), format!("{chat}:0:1"));
+        on(chat, 99, ChatEventKind::State { state: ChatState::Idle });
     }
 }

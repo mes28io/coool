@@ -237,6 +237,10 @@ pub struct RememberOption {
     /// The rules it adds, in the CLI's own syntax (e.g. `Bash(npm test *)`).
     #[serde(default)]
     pub rules: Vec<String>,
+    /// Which exact update choosing it sends the CLI: a digest ([`ask_digest`]) of the JSON, whose every field may not
+    /// show in the words above. Empty: coool's own option.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub update: String,
 }
 
 impl RememberOption {
@@ -245,8 +249,20 @@ impl RememberOption {
     }
 }
 
-/// Which permission request this is, by what it asks: a digest of its tool and whole input. CLIs reuse request ids
-/// (Codex counts from 0 again after a restart), so an id alone doesn't say what is being allowed.
+/// An answer given elsewhere than in the chat (coool Remote), for [`Chat::answer_pending`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PendingAnswer {
+    /// Once.
+    Allow,
+    Deny,
+    /// Allow, and apply this option: `ask` is the request's [`ask_digest`].
+    Remember { ask: String, option: RememberOption },
+    /// A question's answers, as for [`Chat::respond_question`].
+    Answers(Vec<Vec<String>>),
+}
+
+/// What a permission request asks: a digest of its tool and whole input.
 pub fn ask_digest(tool: &str, input: &Value) -> String {
     use sha2::Digest;
     fn put(v: &Value, h: &mut sha2::Sha256) {
@@ -665,6 +681,9 @@ pub(crate) struct Shared {
     backend_state: ChatState,
     /// Permission requests of coool's own (see [`ChatHandle::ask`]), waiting for the person.
     external: Vec<External>,
+    /// Which request each id stands for, by the seq of its event: CLIs reuse ids (Codex counts from 0 again after a
+    /// restart, a cancelled one may come back), a seq is never used twice in a chat. A mirror has its host's.
+    instances: std::collections::HashMap<String, u64>,
     session_id: Option<String>,
     model: String,
     permission_mode: String,
@@ -713,6 +732,25 @@ impl Shared {
         }
     }
 
+    /// Notes a request as it is announced: whatever had its id before can't be answered any more.
+    fn note_instance(&mut self, kind: &ChatEventKind, seq: u64) {
+        match kind {
+            ChatEventKind::PermissionRequest { request_id, .. } | ChatEventKind::Question { request_id, .. } => {
+                self.instances.insert(request_id.clone(), seq);
+            }
+            ChatEventKind::TurnEnd { .. } | ChatEventKind::Exited { .. } | ChatEventKind::Restarted => self.instances.clear(),
+            _ => {}
+        }
+    }
+
+    /// `instance` is the request that id stands for now.
+    fn check_instance(&self, request_id: &str, instance: u64) -> Result<()> {
+        if self.instances.get(request_id) != Some(&instance) {
+            bail!("the request changed since it was shown");
+        }
+        Ok(())
+    }
+
     fn take_external(&mut self, request_id: &str) -> Option<External> {
         let i = self.external.iter().position(|x| x.id == request_id)?;
         Some(self.external.remove(i))
@@ -749,6 +787,7 @@ impl Shared {
             _ => {}
         }
         self.limit.observe(&e.kind, e.seq, e.ts);
+        self.note_instance(&e.kind, e.seq);
         self.next_seq = e.seq;
         self.events.push_back(e);
         if self.events.len() > MAX_EVENTS {
@@ -786,6 +825,7 @@ impl Shared {
         self.next_seq += 1;
         let ts = now_ms();
         self.limit.observe(&kind, self.next_seq, ts);
+        self.note_instance(&kind, self.next_seq);
         let e = ChatEvent { seq: self.next_seq, ts, kind };
         if let Some(r) = self.recorder.as_mut() {
             r.on_event(&e);
@@ -837,6 +877,7 @@ impl Shared {
             state: info.state,
             backend_state: info.state,
             external: Vec::new(),
+            instances: Default::default(),
             session_id: info.session_id.clone(),
             model: info.model.clone(),
             permission_mode: info.permission_mode.clone(),
@@ -1087,7 +1128,7 @@ fn same_ask(now: (&str, &[RememberOption]), ask: &str, option: &RememberOption) 
     Ok(())
 }
 
-/// [`Chat::respond_permission_exact`] on a backend.
+/// [`PendingAnswer::Remember`] on a backend.
 fn answer_exact(b: &mut dyn Backend, request_id: &str, ask: &str, option: &RememberOption, o: &mut Out) -> Result<()> {
     let (now, offered) = b.asked(request_id).with_context(|| format!("no pending permission request {request_id}"))?;
     same_ask((&now, &offered), ask, option)?;
@@ -1629,6 +1670,7 @@ impl Chat {
             state: ChatState::Idle,
             backend_state: ChatState::Idle,
             external: Vec::new(),
+            instances: Default::default(),
             session_id: None,
             model: String::new(),
             permission_mode: start_mode,
@@ -1862,8 +1904,14 @@ impl Chat {
     }
 
     fn with_backend(&mut self, call: Value, f: impl FnOnce(&mut dyn Backend, &mut Out) -> Result<()>) -> Result<()> {
+        self.with_backend_if(call, |_| Ok(()), f)
+    }
+
+    /// `check` and `f` under one lock: nothing the CLI says comes between them.
+    fn with_backend_if(&mut self, call: Value, check: impl FnOnce(&Shared) -> Result<()>, f: impl FnOnce(&mut dyn Backend, &mut Out) -> Result<()>) -> Result<()> {
         let Link::Proc(writer) = &self.link else { bail!("a hosted chat's calls go to its host") };
         let mut sh = lock(&self.shared);
+        check(&sh)?;
         // A restart's new CLI owns the chat now (its backend, its stdin): this one's calls would go to the old pipe.
         if !sh.running || sh.epoch != self.epoch {
             bail!("the chat has ended");
@@ -2011,19 +2059,58 @@ impl Chat {
         self.with_backend(call, |b, o| b.respond_permission_remember(request_id, remember, o))
     }
 
-    /// [`Chat::respond_permission_remember`] for an answer given elsewhere (coool Remote): only if the request pending
-    /// under that id right now is the one asked (`ask`, its [`ask_digest`]) and offers exactly `option`, every field
-    /// of it. Checked under the lock the answer is given under; anything else is refused and stays pending.
-    pub fn respond_permission_exact(&mut self, request_id: &str, ask: &str, option: &RememberOption) -> Result<()> {
-        if let Some(r) = self.host_call(host::Call::RespondPermissionExact { request_id: request_id.into(), ask: ask.into(), option: option.clone() }) {
-            return r.map(|_| ());
+    /// An answer given elsewhere (coool Remote), of whatever kind: only to the very request it was given for, never to
+    /// another that took over its id. `instance`: the seq of the event that announced it. A lasting permission also
+    /// needs `ask` and every field of the option to be the pending request's own. All checked under the lock the answer
+    /// is given under; anything else is refused and stays pending.
+    pub fn answer_pending(&mut self, request_id: &str, instance: u64, answer: &PendingAnswer) -> Result<()> {
+        if let Link::Host(..) = &self.link {
+            lock(&self.shared).check_instance(request_id, instance)?;
+            let r = self.host_call(host::Call::AnswerPending { request_id: request_id.into(), instance, answer: answer.clone() }).expect("hosted");
+            return match r {
+                // A host from before this call can only be answered by id, as it always was. What this app has heard of
+                // the request was checked above; a lasting permission needs the host's own check.
+                Err(e) if format!("{e:#}").contains("bad call") => match answer {
+                    PendingAnswer::Allow => self.respond_permission(request_id, true, false),
+                    PendingAnswer::Deny => self.respond_permission(request_id, false, false),
+                    PendingAnswer::Answers(a) => self.respond_question(request_id, a),
+                    PendingAnswer::Remember { .. } => bail!("this chat runs in an earlier coool: choose that on the Mac"),
+                },
+                r => r.map(|_| ()),
+            };
         }
-        let ext = answer_external(&self.shared, request_id, |x| same_ask((&x.ask, &x.remember), ask, option).map(|_| ExternalAnswer::Remember(option.id.clone())));
-        if let Some(r) = ext {
-            return r;
+        let ext = {
+            let sh = lock(&self.shared);
+            sh.check_instance(request_id, instance)?;
+            sh.external.iter().any(|x| x.id == request_id)
+        };
+        if ext {
+            // coool's own ids are random: never another request's.
+            return answer_external(&self.shared, request_id, |x| {
+                Ok(match answer {
+                    PendingAnswer::Allow => ExternalAnswer::Allow,
+                    PendingAnswer::Deny => ExternalAnswer::Deny,
+                    PendingAnswer::Remember { ask, option } => {
+                        same_ask((&x.ask, &x.remember), ask, option)?;
+                        ExternalAnswer::Remember(option.id.clone())
+                    }
+                    PendingAnswer::Answers(_) => bail!("no pending question {request_id}"),
+                })
+            })
+            .unwrap_or_else(|| bail!("no pending permission request {request_id}"));
         }
-        let call = json!({"call": "respond_permission", "request_id": request_id, "allow": true, "remember": option.id});
-        self.with_backend(call, |b, o| answer_exact(b, request_id, ask, option, o))
+        let call = match answer {
+            PendingAnswer::Allow => json!({"call": "respond_permission", "request_id": request_id, "allow": true, "always": false}),
+            PendingAnswer::Deny => json!({"call": "respond_permission", "request_id": request_id, "allow": false, "always": false}),
+            PendingAnswer::Remember { option, .. } => json!({"call": "respond_permission", "request_id": request_id, "allow": true, "remember": option.id}),
+            PendingAnswer::Answers(a) => json!({"call": "respond_question", "request_id": request_id, "answers": a}),
+        };
+        self.with_backend_if(call, |sh| sh.check_instance(request_id, instance), |b, o| match answer {
+            PendingAnswer::Allow => b.respond_permission(request_id, true, false, o),
+            PendingAnswer::Deny => b.respond_permission(request_id, false, false, o),
+            PendingAnswer::Remember { ask, option } => answer_exact(b, request_id, ask, option, o),
+            PendingAnswer::Answers(a) => b.respond_question(request_id, a, o),
+        })
     }
 
     /// CHAT_SPEC "Harmless file commands": turns the safe-commands judge on or off for this chat from now on (the
@@ -3410,7 +3497,7 @@ mod tests {
         c.send("working").unwrap();
         wait_state(&c, ChatState::Working);
         let h = c.handle();
-        let chat_opt = RememberOption { id: "chat".into(), label: "Allow in this chat".into(), detail: String::new(), scope: RememberScope::Chat, file: None, mode: None, rules: vec![] };
+        let chat_opt = RememberOption { id: "chat".into(), label: "Allow in this chat".into(), detail: String::new(), scope: RememberScope::Chat, file: None, mode: None, rules: vec![], update: String::new() };
         let (id, rx) = h.ask("Browser", "open example.com", json!({"x": 1}), vec![chat_opt]).unwrap();
         assert_eq!(c.state(), ChatState::WaitingPermission);
         let (evs, _) = c.events_since(0);
@@ -3443,6 +3530,70 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
         }
         assert!(h.ask("Mac", "x", json!({}), vec![]).is_none(), "an ended chat can't ask");
+    }
+
+    /// What the CLI says, handled as its reader does.
+    fn feed(c: &Chat, line: &str) {
+        let Link::Proc(w) = &c.link else { panic!() };
+        let mut sh = lock(&c.shared);
+        let mut o = Out::default();
+        sh.backend.on_line(line, &mut o);
+        apply(&mut sh, w, o);
+    }
+
+    /// The request announced last: its id, its instance and what it offers.
+    fn last_ask(c: &Chat) -> (String, u64, String, Vec<RememberOption>) {
+        let (evs, _) = c.events_since(0);
+        evs.iter()
+            .rev()
+            .find_map(|e| match &e.kind {
+                ChatEventKind::PermissionRequest { request_id, tool, input, remember, .. } => Some((request_id.clone(), e.seq, ask_digest(tool, input), remember.clone())),
+                ChatEventKind::Question { request_id, .. } => Some((request_id.clone(), e.seq, String::new(), vec![])),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    /// The CLI replaces a request under its id, by another or by the very same words: no answer of any kind given for
+    /// the first reaches the second, which takes its own.
+    #[test]
+    fn an_answer_reaches_only_the_instance_it_was_given_for() {
+        let o = |p| ChatOptions { provider: p, cwd: "/tmp".into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: None, fork: None, safe_commands: None };
+        let claude = |tool: &str, input: &str| format!(r#"{{"type":"control_request","request_id":"r","request":{{"subtype":"can_use_tool","tool_name":"{tool}","input":{input},"permission_suggestions":[{{"type":"addRules","rules":[{{"toolName":"Bash","ruleContent":"ls"}}],"behavior":"allow","destination":"localSettings"}}]}}}}"#);
+        let codex = |method: &str, p: &str| format!(r#"{{"jsonrpc":"2.0","id":0,"method":"{method}","params":{p}}}"#);
+        let claude_q = claude("AskUserQuestion", r#"{"questions":[{"question":"Which?","header":"W","options":[{"label":"A"},{"label":"B"}]}]}"#);
+        let codex_q = codex("item/tool/requestUserInput", r#"{"questions":[{"id":"q","header":"W","question":"Which?","options":[{"label":"A"},{"label":"B"}]}]}"#);
+        for (provider, perm, question) in [
+            (Provider::Claude, claude("Bash", r#"{"command":"ls"}"#), claude_q),
+            (Provider::Codex, codex("item/commandExecution/requestApproval", r#"{"command":"ls","proposedExecpolicyAmendment":["ls"]}"#), codex_q),
+        ] {
+            let b: Box<dyn Backend> = if provider == Provider::Claude { Box::new(claude::Claude::new(&o(provider))) } else { Box::new(codex::Codex::new(&o(provider))) };
+            let mut c = Chat::spawn(5, provider, "/tmp", "/bin/sh", &["-c".into(), "sleep 30".into()], &[], None, b).unwrap();
+            let picks = PendingAnswer::Answers(vec![vec!["A".into()]]);
+            let mut kinds = vec![(&question, picks), (&question, PendingAnswer::Deny), (&perm, PendingAnswer::Allow), (&perm, PendingAnswer::Deny)];
+            feed(&c, &perm);
+            let (_, _, ask, options) = last_ask(&c);
+            kinds.push((&perm, PendingAnswer::Remember { ask, option: options.last().unwrap().clone() }));
+            for (line, a) in kinds {
+                feed(&c, line);
+                let (id, first, ..) = last_ask(&c);
+                feed(&c, line);
+                let (same, second, ..) = last_ask(&c);
+                assert!(id == same && first != second);
+                let e = c.answer_pending(&id, first, &a).unwrap_err();
+                assert!(e.to_string().contains("changed"), "{provider:?} {a:?}: {e:#}");
+                assert_eq!(c.state(), ChatState::WaitingPermission, "it still waits for its own answer");
+                c.answer_pending(&id, second, &a).unwrap_or_else(|e| panic!("{provider:?} {a:?}: {e:#}"));
+                assert!(c.answer_pending(&id, second, &a).is_err(), "once");
+            }
+            // coool's own request.
+            let (id, rx) = c.handle().ask("Mac", "run ls", json!({}), vec![]).unwrap();
+            let (_, at, ..) = last_ask(&c);
+            assert!(c.answer_pending(&id, at - 1, &PendingAnswer::Allow).is_err() && rx.try_recv().is_err());
+            c.answer_pending(&id, at, &PendingAnswer::Allow).unwrap();
+            assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap(), ExternalAnswer::Allow);
+            c.stop();
+        }
     }
 
     #[test]
