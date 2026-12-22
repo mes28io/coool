@@ -11,7 +11,7 @@ export const dump = internalQuery({
     const by = <T extends "macs" | "devices" | "pairings" | "presence">(t: T) =>
       ctx.db
         .query(t)
-        .withIndex("by_mac", (q) => q.eq("macId", a.macId))
+        .withIndex("by_mac", (q) => (q as any).eq("macId", a.macId))
         .collect();
     const messages = await ctx.db
       .query("messages")
@@ -25,6 +25,8 @@ export const dump = internalQuery({
       presence: await by("presence"),
       messages,
       sessions,
+      // The token itself is not shown: only whether there is one.
+      pushTokens: (await ctx.db.query("pushTokens").withIndex("by_mac_device", (q) => q.eq("macId", a.macId)).collect()).map(({ token, ...rest }) => ({ ...rest, on: token !== "" })),
     };
   },
 });

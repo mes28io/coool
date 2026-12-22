@@ -1633,7 +1633,7 @@ pub fn selftest_device_tool(core: State<'_, Arc<Core>>, devices: State<'_, Arc<c
     active(&core)?;
     let out = crate::device::mcp::call_tool(devices.inner(), chat, &name, &args)?;
     // Pictures are kept as they are for the CLI (`Screenshot saved: …`), so the test can look at them.
-    let out = crate::device::mcp::keep_screenshots(out);
+    let out = crate::device::mcp::keep_screenshots(out).0;
     Ok(out.iter().filter_map(|v| v["text"].as_str()).collect::<Vec<_>>().join("\n"))
 }
 

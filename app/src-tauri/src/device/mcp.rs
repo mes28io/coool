@@ -14,6 +14,7 @@
 use super::gate::{Act, Dev, Risk};
 use super::observe::{self, Tree};
 use super::{Activity, Devices, simctl};
+use coool_core::media::{PICTURES_META, ToolPicture, ToolPictures};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -207,7 +208,7 @@ fn serve(devices: Arc<Devices>, conn: UnixStream) {
     // A computer-use helper's calls: the gate takes the stricter of its mode and its lead's, on this connection's thread.
     let caller = devices.mcp.callers.lock().unwrap().get(&token).copied();
     let _acting = super::gate::acting_as(caller);
-    let mut session = Session { devices, chat };
+    let mut session = Session { devices, chat, shown: vec![] };
     for line in lines {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
@@ -420,11 +421,13 @@ impl Relay {
 struct Session {
     devices: Arc<Devices>,
     chat: usize,
+    /// What the `show` call being answered showed.
+    shown: Vec<ToolPicture>,
 }
 
 /// One `coool-device` tool called for `chat` as its agent calls it over MCP (the self-test drives panels this way).
 pub fn call_tool(devices: &Arc<Devices>, chat: usize, name: &str, args: &Value) -> Result<Vec<Value>, String> {
-    Session { devices: devices.clone(), chat }.call(name, args)
+    Session { devices: devices.clone(), chat, shown: vec![] }.call(name, args)
 }
 
 const INSTRUCTIONS: &str = "Drives the iPhone simulator shown in this chat's coool panel; the person watches it live. \
@@ -453,7 +456,18 @@ impl Session {
                 let name = m["params"]["name"].as_str().unwrap_or("");
                 let args = m["params"]["arguments"].clone();
                 let r = match self.call(name, &args) {
-                    Ok(content) => json!({ "content": keep_screenshots(content) }),
+                    // What it showed or took goes with the result as data (`_meta`), so nothing has to be read back
+                    // out of its words or its input.
+                    Ok(content) => {
+                        let (content, taken) = keep_screenshots(content);
+                        let p = std::mem::take(&mut self.shown);
+                        let p = if p.is_empty() { ToolPictures { own: true, list: taken } } else { ToolPictures { own: false, list: p } };
+                        let mut r = json!({ "content": content });
+                        if !p.list.is_empty() {
+                            r["_meta"] = json!({ PICTURES_META: p });
+                        }
+                        r
+                    }
                     Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
                 };
                 ok(r)
@@ -473,7 +487,9 @@ impl Session {
         // Media in the agent's reply (the chat draws the files the call names; nothing here acts on a device).
         if name == coool_core::media::SHOW_TOOL {
             let cwd = self.devices.mcp.cwd(self.chat);
-            return show(a, cwd.as_deref().map(Path::new)).map(|t| vec![json!({ "type": "text", "text": t })]);
+            let (t, shown) = show(a, cwd.as_deref().map(Path::new))?;
+            self.shown = shown;
+            return Ok(vec![json!({ "type": "text", "text": t })]);
         }
         // The sandboxed Mac: its own VM, no simulator involved.
         if name.starts_with("mac_") {
@@ -987,28 +1003,31 @@ fn describe_wait(a: &Value) -> String {
 }
 
 /// Every screenshot a tool returns is kept in coool's capture folder (the chat's Media panel lists it), and its result
-/// says where, so the agent can `show` it or use the file.
-pub(crate) fn keep_screenshots(mut content: Vec<Value>) -> Vec<Value> {
+/// says where, so the agent can `show` it or use the file. Also returns the pictures kept.
+pub(crate) fn keep_screenshots(mut content: Vec<Value>) -> (Vec<Value>, Vec<ToolPicture>) {
     let mut saved = Vec::new();
     for c in &content {
         if c["type"] == "image"
             && let (Some(d), Some(m)) = (c["data"].as_str(), c["mimeType"].as_str())
             && let Some(p) = crate::media::save_capture(d, m)
         {
-            saved.push(p.to_string_lossy().into_owned());
+            saved.push(p);
         }
     }
+    let kept = saved.iter().filter_map(|p| crate::remote::shots::taken(p)).collect();
     for p in saved {
-        content.push(json!({ "type": "text", "text": format!("Screenshot saved: {p}") }));
+        content.push(json!({ "type": "text", "text": format!("Screenshot saved: {}", p.to_string_lossy()) }));
     }
-    content
+    (content, kept)
 }
 
-/// `show`: checks the files (they exist and are pictures, movies, sounds or PDFs) and says what the person sees.
-fn show(a: &Value, cwd: Option<&Path>) -> Result<String, String> {
+/// `show`: checks the files (they exist and are pictures, movies, sounds or PDFs) and says what the person sees. Also
+/// returns the pictures and movies among those shown, as the phone may get them (`remote::shots`).
+fn show(a: &Value, cwd: Option<&Path>) -> Result<(String, Vec<ToolPicture>), String> {
     use coool_core::media::{MediaKind, shown, sniff};
     let s = shown(a).ok_or("`show` needs `paths`: files to show, e.g. [\"shots/after.png\"]")?;
     let (mut ok, mut bad) = (Vec::new(), Vec::new());
+    let mut pictures = Vec::new();
     for p in &s.paths {
         let path = if let Some(r) = p.strip_prefix("~/") {
             dirs::home_dir().unwrap_or_default().join(r)
@@ -1027,7 +1046,11 @@ fn show(a: &Value, cwd: Option<&Path>) -> Result<String, String> {
         let n = std::fs::File::open(&path).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
         head.truncate(n);
         match sniff(&name, &head) {
-            Some((k, _)) => ok.push(format!(
+            Some((k, _)) => {
+                if matches!(k, MediaKind::Image | MediaKind::Video) {
+                    pictures.extend(crate::remote::shots::shown(&path, cwd));
+                }
+                ok.push(format!(
                 "{name} ({})",
                 match k {
                     MediaKind::Image => "image",
@@ -1036,7 +1059,8 @@ fn show(a: &Value, cwd: Option<&Path>) -> Result<String, String> {
                     MediaKind::Pdf => "PDF",
                     MediaKind::Explainer => "explainer, drawn in a sandboxed frame: no network",
                 }
-            )),
+            ))
+            }
             None => bad.push(format!("{p}: not a picture, movie, sound, PDF or explainer (.html / .svg)")),
         }
     }
@@ -1047,7 +1071,7 @@ fn show(a: &Value, cwd: Option<&Path>) -> Result<String, String> {
     if !bad.is_empty() {
         t.push_str(&format!(" Not shown: {}.", bad.join("; ")));
     }
-    Ok(t)
+    Ok((t, pictures))
 }
 
 fn show_tool() -> Value {
@@ -1185,7 +1209,7 @@ mod tests {
 
     #[test]
     fn protocol_basics_without_a_device() {
-        let mut s = Session { devices: Arc::new(Devices::default()), chat: 0 };
+        let mut s = Session { devices: Arc::new(Devices::default()), chat: 0, shown: vec![] };
         let init = s.handle(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], SERVER_NAME);
         assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
@@ -1214,7 +1238,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.png"), b"\x89PNG\r\n\x1a\n0000").unwrap();
         std::fs::write(dir.join("notes.txt"), b"hello").unwrap();
-        let t = show(&json!({"paths": ["a.png", "notes.txt", "gone.mp4"]}), Some(&dir)).unwrap();
+        let (t, shown) = show(&json!({"paths": ["a.png", "notes.txt", "gone.mp4"]}), Some(&dir)).unwrap();
+        // The record names only what was shown: the ones that failed can't come to stand for it later.
+        assert_eq!(shown.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["a.png"]);
         assert!(t.starts_with("Shown to the person in the chat: a.png (image).") && t.contains("notes.txt: not a picture") && t.contains("gone.mp4: no such file"), "{t}");
         assert!(show(&json!({"paths": ["notes.txt"]}), Some(&dir)).is_err());
         let _ = std::fs::remove_dir_all(&dir);

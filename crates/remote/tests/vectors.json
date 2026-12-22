@@ -45,5 +45,50 @@
   ],
   "uploadEnvelope": "{\"v\":1,\"id\":\"1d2c3b4a-5f6e-4d7c-8b9a-0a1b2c3d4e5f\",\"t\":\"upload\",\"at\":1763640000000,\"b\":{\"upload\":\"0f0e0d0c0b0a09080706050403020100\",\"part\":1,\"parts\":2,\"size\":49160,\"data\":\"BwcHBwcHBwc\"}}",
   "sealedUpload": "URs_9tu4acgmMMB1DAFgGGfEu7MjgG1iX05Ww3r-uPv_I9MkB1bTv3lMxg-mWHfUF-mT89vvz1TjTmyWXd3rkqLh4m9jib0RCCVnRSvTvvkJ2xSGCAkN71gwBKgiUwl9fdC56ARMIzb_eWrc8YDnFR0sIxkex7BJZZmAp_7Il83pygLblBsiApOtQJwSeZCDDIAu_Fk32PPtPW1RG19_6zNMogq17PQ5okJbuueOUSe5J7VtRtZEAL0jueOHH52c3IqlymVCAc1F4g",
+  "always": {
+    "priv": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY",
+    "key": "BLBRTEwTVA8jl_VHGfMzLn7zjkKtncCLceZgzha56I0JTn863IiOlE1F1eRZTj--KJGAuxzX_FXRtcfLUBwJylA",
+    "at": 1763640000000,
+    "open": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+    "commit": "bd8214634dd23da4cbe11d6f9cf93fd26da20c6d1de0a5daa194f638693e1bfd",
+    "nonce": "f0e1d2c3b4a5968778695a4b3c2d1e0f",
+    "enrolBytesSha256": "22d724d0a151396dfabd49f641e01c87355871590192a9a0383d8e80333d7f31",
+    "enrolSig": "7mudpmd7S7XbvKeb6iybKMpNm1WCc6ph6MXxY9eB8S7sDK7DdKOZy3pV5Wvejei1YhTck8hCsR_cq680x--JwA",
+    "code": "193986",
+    "need": {
+      "id": "3:req-1",
+      "session": "claude:abc",
+      "kind": "permission",
+      "tool": "Bash",
+      "summary": "Run the tests\n(all of them)",
+      "command": "npm test -- --watch=false",
+      "details": [
+        {
+          "name": "timeout",
+          "value": "5000"
+        }
+      ],
+      "input": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+      "always": [
+        {
+          "id": "1",
+          "label": "Always allow `npm test` commands in this project",
+          "detail": "Saved to .claude/settings.local.json – für später",
+          "scope": "project",
+          "file": ".claude/settings.local.json",
+          "rules": [
+            "Bash(npm test *)"
+          ]
+        }
+      ],
+      "always_nonce": "00f1e2d3c4b5a69788796a5b4c3d2e1f"
+    },
+    "needDigest": "48a2b34cfc552e5ad1489d123178a2726390a75a85b209e210ba628f8354e6e2",
+    "ruleDigest": "7f66c6b9a1c3be4a1edd61380feaaac5258973d267ab9f2e9542ca708e22fdcf",
+    "bytesSha256": "c6942655507caf509d9c4b91910d9e29604ddd7ce4fe2444aaff69b9ca101149",
+    "sig": "gY0ILlQlKGRPFFYSESvPHpWovefF9gy8V4dJai22PtQl392ScASwuxG281kguetL1Is8vW0Qiv0Yli03xtJkhA"
+  },
+  "pushKey": "oekMbSAGUH7DgZxlA5SffF1P0sw1inec83lzTVHVunE",
+  "pushRef": "490ded7721581a940df819e261f78743",
   "pairUrl": "coool://pair?v=1&r=https%3A%2F%2Fexample.convex.cloud&m=00112233445566778899aabbccddeeff&p=0123456789abcdef0123456789abcdef&s=CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk&ks=gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q&kx=pOCSkrZRwni5dyxWn1-puxPZBrRqtoyd-dwrRAn4ogk"
 }

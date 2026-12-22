@@ -11,7 +11,8 @@
 import crypto from "node:crypto";
 
 export const VERSION = 1;
-/** The minor version (docs/REMOTE.md "Minor 1"): said in `hello`; the envelope's `v` stays 1. */
+/** The minor version (docs/REMOTE.md "Minor 1"): said in `hello`; the envelope's `v` stays 1. The stand-in plays a
+ * minor 1 phone unless `hello` is given another. */
 export const MINOR = 1;
 /** Raw bytes per image chunk, both ways (crates/remote/src/live.rs `CHUNK`). */
 export const CHUNK = 48 * 1024;
@@ -158,7 +159,8 @@ export function parsePairUrl(s) {
 /** Per-direction keys for one Mac and one device. */
 export function sessionKeys(shared, m) {
   const ctx = (dir) => [PROTOCOL, "session", dir, m.macId, m.deviceId, m.macBoxPub, m.devBoxPub].join(" ");
-  return { m2d: hkdf(shared, ctx("m2d")), d2m: hkdf(shared, ctx("d2m")) };
+  // `push` (minor 3) names chats in push notifications (`pushRef`); it seals nothing.
+  return { m2d: hkdf(shared, ctx("m2d")), d2m: hkdf(shared, ctx("d2m")), push: hkdf(shared, ctx("push")) };
 }
 
 export function nonceOf(counter) {
@@ -213,4 +215,44 @@ export const sha256Hex = (s) => crypto.createHash("sha256").update(utf8(s)).dige
 export function newToken() {
   const token = b64u(crypto.randomBytes(32));
   return { token, tokenHash: sha256Hex(token) };
+}
+
+// ---------------------------------------------------------------- minor 3: always allow, push
+
+/** SHA-256 over the fields' own SHA-256s, so no field's content can pass for another field. */
+export const digest = (fields) => sha256Hex(fields.map(sha256Hex).join("\n"));
+/** What identifies a request (`need`) in an always-allow signature. */
+export const needDigest = (n) => digest([n.id, n.session, n.tool, n.summary, n.command ?? "", n.input ?? ""]);
+/** The exact words of one of its `always` rules. */
+export const ruleDigest = (r) => digest([r.id, r.label, r.detail, r.scope, r.file ?? "", ...(r.rules ?? [])]);
+/** What the phone sends first: a commitment to its key. `open` (32 random hex digits) is shown with the key, once the
+ * Mac's nonce is here, so neither end can choose its part of the code knowing the other's. */
+export const enrolCommit = (macId, deviceId, key, open) => sha256Hex([PROTOCOL, "enrol-commit", macId, deviceId, key, open].join("\n"));
+export const enrolBytes = (macId, deviceId, key, open, nonce, at) => utf8([PROTOCOL, "enrol-always", macId, deviceId, key, open, nonce, String(at)].join("\n"));
+export const alwaysBytes = (macId, deviceId, need, rule, nonce, at) =>
+  utf8([PROTOCOL, "always-allow", macId, deviceId, needDigest(need), ruleDigest(rule), nonce, String(at)].join("\n"));
+/** The 6-digit code each end works out and shows while an enrolment waits for the Mac's click. */
+export const enrolCode = (macId, deviceId, key, open, nonce) =>
+  String(crypto.createHash("sha256").update([PROTOCOL, "enrol-code", macId, deviceId, key, open, nonce].join("\n")).digest().readUInt32BE(0) % 1_000_000).padStart(6, "0");
+/** The opaque name a chat has in a push notification. */
+export const pushRef = (pushKey, session) => hmac(pushKey, session).subarray(0, 16).toString("hex");
+
+/** A P-256 key as the iPhone's Secure Enclave would hold it (here in the clear, for tests): `priv` a raw scalar. */
+export function p256Key(priv = null) {
+  const e = crypto.createECDH("prime256v1");
+  if (priv) e.setPrivateKey(unb64u(priv, 32));
+  else e.generateKeys();
+  const pub = e.getPublicKey();
+  const d = Buffer.concat([Buffer.alloc(32), e.getPrivateKey()]).subarray(-32);
+  return { priv: b64u(d), pub: b64u(pub), jwk: { kty: "EC", crv: "P-256", d: b64u(d), x: b64u(pub.subarray(1, 33)), y: b64u(pub.subarray(33)) } };
+}
+export const p256Sign = (k, bytes) => b64u(crypto.sign("sha256", bytes, { key: crypto.createPrivateKey({ key: k.jwk, format: "jwk" }), dsaEncoding: "ieee-p1363" }));
+export function p256Verify(pub, sig, bytes) {
+  try {
+    const b = unb64u(pub, 65);
+    const key = crypto.createPublicKey({ key: { kty: "EC", crv: "P-256", x: b64u(b.subarray(1, 33)), y: b64u(b.subarray(33)) }, format: "jwk" });
+    return crypto.verify("sha256", bytes, { key, dsaEncoding: "ieee-p1363" }, unb64u(sig, 64));
+  } catch {
+    return false;
+  }
 }

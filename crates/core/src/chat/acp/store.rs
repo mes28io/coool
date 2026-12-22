@@ -518,7 +518,7 @@ mod tests {
         push(ChatEventKind::TextDelta { message_id: format!("m{n}"), text: "par".into(), parent_tool_id: None });
         push(reply(&format!("m{n}"), &format!("answer {n}")));
         push(ChatEventKind::ToolStart { id: format!("t{n}"), name: "Read".into(), summary: "Read · a.rs".into(), input: json!({"file_path": "a.rs"}), parent_tool_id: None });
-        push(ChatEventKind::ToolEnd { id: format!("t{n}"), ok: false, output: "no such file".into(), artifact: None });
+        push(ChatEventKind::ToolEnd { id: format!("t{n}"), ok: false, output: "no such file".into(), artifact: None, pictures: None });
         push(ChatEventKind::PermissionRequest { request_id: "r".into(), tool: "x".into(), summary: "x".into(), input: json!({}), remember: vec![] });
         push(ChatEventKind::TurnEnd { duration_ms: 5, ok: true });
     }

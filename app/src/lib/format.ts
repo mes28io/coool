@@ -1,4 +1,4 @@
-import { stripPreamble } from "./design/chatContext.ts";
+import { stripTitleTag } from "./design/chatContext.ts";
 import type { Session } from "./types";
 
 export function fmtTokens(n: number): string {
@@ -83,11 +83,11 @@ type Titled = Pick<Session, "title" | "last_prompt" | "cwd"> & { insight?: Sessi
  * older backend, the CLI's name or a short form of the prompt.
  */
 export function displayTitle(s: Titled): string {
-  const resolved = s.name?.title?.trim();
+  const resolved = s.name?.title && stripTitleTag(s.name.title.trim());
   if (resolved) return resolved;
   // A title or prompt taken from the transcript keeps the "[Design mode · …]" / "[Code mode]" header coool sent: drop it.
-  const title = s.title ? stripPreamble(s.title) : s.title;
-  const prompt = s.last_prompt ? stripPreamble(s.last_prompt) : s.last_prompt;
+  const title = s.title ? stripTitleTag(s.title) : s.title;
+  const prompt = s.last_prompt ? stripTitleTag(s.last_prompt) : s.last_prompt;
   const real = title && !(prompt && generic(title, s.cwd)) ? title : "";
   if (real && !promptLike(real)) return real;
   // No real name yet: the AI headline when insights are on, else a short form of the prompt.

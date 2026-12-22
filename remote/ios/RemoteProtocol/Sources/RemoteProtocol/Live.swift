@@ -6,7 +6,7 @@ import Foundation
 
 extension Remote {
   /// Said in `hello`; the envelope's `v` stays 1, so an older Mac takes the messages it knows and ignores the rest.
-  public static let minor = 2
+  public static let minor = 3
   /// Raw bytes per image chunk, both ways.
   public static let chunk = 48 * 1024
   /// Largest image the phone may send (the app scales down first).
@@ -112,10 +112,13 @@ public struct ImageRef: Codable, Equatable, Sendable, Hashable {
   public var name: String?
   /// What it shows, when the Mac says (display only).
   public var caption: String?
-  public init(key: String, name: String? = nil, caption: String? = nil) {
+  /// Minor 3: a still of a movie the agent showed (the movie itself stays on the Mac).
+  public var video: Bool?
+  public init(key: String, name: String? = nil, caption: String? = nil, video: Bool? = nil) {
     self.key = key
     self.name = name
     self.caption = caption
+    self.video = video
   }
 }
 
@@ -129,13 +132,15 @@ public struct LiveItem: Codable, Equatable, Sendable, Identifiable {
   public var steps: Int?
   public var steer: Bool?
   public var diff: Diff?
+  /// The person's images, or (minor 3) what the agent showed: then `role` is "tool".
   public var images: [ImageRef]?
-  /// What the item's pictures show, when the Mac says (display only).
+  /// Minor 3: the agent's line under its pictures.
   public var caption: String?
+  /// Minor 3: the picture is the last screenshot the agent took for itself in a turn that showed none.
+  public var shot: Bool?
   public var ts: Double?
   public var id: String { k }
-  public init(k: String, role: String, text: String? = nil, tool: String? = nil, ok: Bool? = nil, steps: Int? = nil, steer: Bool? = nil, diff: Diff? = nil, images: [ImageRef]? = nil, caption: String? = nil, ts: Double? = nil) {
-    self.caption = caption
+  public init(k: String, role: String, text: String? = nil, tool: String? = nil, ok: Bool? = nil, steps: Int? = nil, steer: Bool? = nil, diff: Diff? = nil, images: [ImageRef]? = nil, ts: Double? = nil, caption: String? = nil, shot: Bool? = nil) {
     self.k = k
     self.role = role
     self.text = text
@@ -146,6 +151,8 @@ public struct LiveItem: Codable, Equatable, Sendable, Identifiable {
     self.diff = diff
     self.images = images
     self.ts = ts
+    self.caption = caption
+    self.shot = shot
   }
 }
 

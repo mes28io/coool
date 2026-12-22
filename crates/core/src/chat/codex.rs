@@ -205,6 +205,8 @@ pub(crate) struct Codex {
     perms: HashMap<String, (Value, PermKind)>,
     /// Remember options per pending approval, with the decision each sends.
     remember: HashMap<String, Vec<(RememberOption, Value)>>,
+    /// What each request asked ([`ask_digest`]), by its id; the latest under a reused id.
+    asks: HashMap<String, String>,
     /// Subagent thread -> the collab tool call that spawned it.
     child_threads: HashMap<String, String>,
     last_spawn: Option<String>,
@@ -273,6 +275,7 @@ impl Codex {
             in_turn: false,
             perms: HashMap::new(),
             remember: HashMap::new(),
+            asks: HashMap::new(),
             child_threads: HashMap::new(),
             last_spawn: None,
             spawn_ends: HashMap::new(),
@@ -713,6 +716,9 @@ impl Codex {
                 return;
             }
         };
+        if let ChatEventKind::PermissionRequest { request_id, tool, input, .. } = &ev {
+            self.asks.insert(request_id.clone(), ask_digest(tool, input));
+        }
         o.ev(ev);
         o.ev(ChatEventKind::State { state: ChatState::WaitingPermission });
     }
@@ -780,7 +786,7 @@ impl Codex {
                 }
                 if !started {
                     let (ok, output) = tool_result(item);
-                    let end = ChatEventKind::ToolEnd { id: id.clone(), ok, output: clip(&output, MAX_OUTPUT), artifact: None };
+                    let end = ChatEventKind::ToolEnd { id: id.clone(), ok, output: clip(&output, MAX_OUTPUT), artifact: None, pictures: crate::media::pictures_in(&item["result"]).filter(|_| ok && ty == "mcpToolCall") };
                     // `spawnAgent` returns as soon as the agent starts: its card stays running until the agent's turn ends.
                     let kids: Vec<String> = item["receiverThreadIds"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_string)).collect();
                     if ty == "collabAgentToolCall" && item["tool"] == "spawnAgent" && ok && !kids.is_empty() {
@@ -813,7 +819,7 @@ impl Codex {
                 let input = plan_input(p);
                 let n = input["plan"].as_array().map_or(0, Vec::len);
                 o.ev(ChatEventKind::ToolStart { id: id.clone(), name: "update_plan".into(), summary: format!("update_plan · {n} steps"), input, parent_tool_id: None });
-                o.ev(ChatEventKind::ToolEnd { id, ok: true, output: String::new(), artifact: None });
+                o.ev(ChatEventKind::ToolEnd { id, ok: true, output: String::new(), artifact: None, pictures: None });
             }
             "turn/completed" if self.is_main(&p["threadId"]) => {
                 let t = &p["turn"];
@@ -1488,6 +1494,12 @@ impl Backend for Codex {
         Ok(())
     }
 
+    fn asked(&self, request_id: &str) -> Option<(String, Vec<RememberOption>)> {
+        self.perms.get(request_id).filter(|(_, k)| !matches!(k, PermKind::Question(_)))?;
+        let options = self.remember.get(request_id).map(|r| r.iter().map(|(o, _)| o.clone()).collect()).unwrap_or_default();
+        Some((self.asks.get(request_id)?.clone(), options))
+    }
+
     fn respond_permission_remember(&mut self, request_id: &str, remember: &str, o: &mut Out) -> Result<()> {
         let Some(decision) = self.remember.get(request_id).and_then(|r| r.iter().find(|(o, _)| o.id == remember)).map(|(_, d)| d.clone()) else {
             bail!("no remember option {remember} for request {request_id}")
@@ -1690,6 +1702,47 @@ mod tests {
         let d: Vec<Value> = o.writes.iter().map(|w| serde_json::from_str::<Value>(w).unwrap()["result"]["decision"].clone()).collect();
         assert_eq!(d, [json!("accept"), json!("acceptForSession"), json!({"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["touch", "b.txt"]}})]);
         assert_eq!(c.state(), ChatState::Idle);
+    }
+
+    /// Codex counts its request ids from 0 again in a new run: an answer given for one request must not reach another
+    /// under the same id.
+    #[test]
+    fn an_exact_answer_reaches_only_the_request_it_was_given_for() {
+        let req = |cmd: &str, dec: &str| format!(r#"{{"jsonrpc":"2.0","id":0,"method":"item/commandExecution/requestApproval","params":{{"command":"{cmd}","availableDecisions":["accept",{dec},"cancel"]}}}}"#);
+        let amend = |w: &str| format!(r#"{{"acceptWithExecpolicyAmendment":{{"execpolicy_amendment":["{w}"]}}}}"#);
+        let asked = |c: &mut Codex, l: &str| {
+            let mut o = Out::default();
+            c.on_line(l, &mut o);
+            o.events.iter().find_map(|e| if let ChatEventKind::PermissionRequest { tool, input, remember, .. } = e { Some((ask_digest(tool, input), remember[0].clone())) } else { None }).unwrap()
+        };
+        let mut c = Codex::new(&opts());
+        let (ask, option) = asked(&mut c, &req("touch a", &amend("touch")));
+        // Another command, then another rule for the same command, under the same id.
+        for (cmd, rule) in [("rm a", "touch"), ("touch a", "rm")] {
+            asked(&mut c, &req(cmd, &amend(rule)));
+            let mut o = Out::default();
+            assert!(answer_exact(&mut c, "0", &ask, &option, &mut o).is_err() && o.writes.is_empty(), "{cmd} {rule}");
+            assert!(c.perms.contains_key("0"), "still waits for its own answer");
+        }
+        asked(&mut c, &req("touch a", &amend("touch")));
+        let mut o = Out::default();
+        answer_exact(&mut c, "0", &ask, &option, &mut o).unwrap();
+        assert!(o.writes[0].contains("execpolicy_amendment"));
+        assert!(answer_exact(&mut c, "0", &ask, &option, &mut o).is_err(), "once");
+    }
+
+    /// The device server's own record of what a call showed comes with the result's `_meta`, never from its text.
+    #[test]
+    fn a_result_carries_the_servers_picture_record() {
+        let mut c = Codex::new(&opts());
+        let mut o = Out::default();
+        let item = |meta: &str, status: &str| format!(r#"{{"jsonrpc":"2.0","method":"item/completed","params":{{"threadId":"t","item":{{"type":"mcpToolCall","id":"i-{status}{}","server":"coool-device","tool":"show","status":"{status}","arguments":{{"paths":["a.png","b.png"]}},"result":{{"content":[{{"type":"text","text":"Screenshot saved: /c/shot-1.png"}}],"_meta":{meta}}}}}}}}}"#, meta.len());
+        let meta = r#"{"sh.coool/pictures":{"list":[{"key":"0123456789abcdef","name":"a.png","path":"/p/a.png"}]}}"#;
+        for l in [item(meta, "completed"), item("null", "completed"), item(meta, "failed")] {
+            c.on_line(&l, &mut o);
+        }
+        let got: Vec<_> = o.events.iter().filter_map(|e| if let ChatEventKind::ToolEnd { pictures, .. } = e { Some(pictures.as_ref().map(|p| p.list[0].name.clone())) } else { None }).collect();
+        assert_eq!(got, [Some("a.png".to_string()), None, None]);
     }
 
     /// Real run: approval of a shell command, an interrupted turn, then a turn

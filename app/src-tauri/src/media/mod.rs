@@ -67,7 +67,7 @@ fn head(p: &Path) -> Vec<u8> {
     b
 }
 
-fn expand(p: &str, cwd: Option<&Path>) -> PathBuf {
+pub(crate) fn expand(p: &str, cwd: Option<&Path>) -> PathBuf {
     let p = p.trim().trim_start_matches("file://");
     if let Some(rest) = p.strip_prefix("~/") {
         return dirs::home_dir().unwrap_or_default().join(rest);
@@ -138,7 +138,7 @@ fn scope(core: &Core, chat: Option<usize>, session: Option<&str>) -> Scope {
     Scope { cwd, named }
 }
 
-fn stores() -> Vec<PathBuf> {
+pub(crate) fn stores() -> Vec<PathBuf> {
     [attach::store_dir(), media::capture_dir()].into_iter().flatten().collect()
 }
 

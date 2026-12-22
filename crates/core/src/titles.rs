@@ -314,29 +314,19 @@ fn cli_rename(s: &Session) -> Option<String> {
 }
 
 fn clean_cli(t: &str) -> String {
+    // A CLI that names a chat after its first message takes coool's tag with it.
+    let t = crate::tags::title(t);
     if prompt_like(t) { short_title(t, TITLE_MAX) } else { t.to_string() }
 }
 
-/// A prompt without the "[Design mode · …]" / "[Code mode]" header coool puts before the person's
-/// words (and the design header's "Selection:" list), so titles come from what they asked.
+/// A prompt without the tag coool puts before the person's words ([`crate::tags`]), so titles come from what they asked.
 fn without_mode_header(t: &str) -> &str {
-    let s = t.trim_start();
-    let Some(rest) = s.strip_prefix("[Design mode").or_else(|| s.strip_prefix("[Code mode")) else { return t };
-    let Some(end) = rest.find("]\n\n") else { return t };
-    let mut body = &rest[end + 3..];
-    if let Some(sel) = body.strip_prefix("Selection:\n") {
-        let mut r = sel;
-        while let Some(l) = r.strip_prefix("- ") {
-            r = l.find('\n').map_or("", |i| &l[i + 1..]);
-        }
-        body = r.strip_prefix('\n').unwrap_or(r);
-    }
-    body
+    crate::tags::message(t.trim_start())
 }
 
 /// The first title: the CLI's own name, else the first prompt, else the latest, else the folder.
 fn seed(s: &Session) -> String {
-    let t = s.title.trim();
+    let t = crate::tags::title(s.title.trim());
     if !t.is_empty() && !(generic(t, &s.cwd) && (s.last_prompt.is_some() || !s.activity.is_empty())) {
         return clean_cli(t);
     }
@@ -611,6 +601,8 @@ mod tests {
         assert_eq!(without_mode_header("[Design mode · d.json · selected: [a]]\n\nSelection:\n- [a] \"Card\" frame 10×10 at 0,0\n- [b] \"B\" rect\n\nMake it blue"), "Make it blue");
         assert_eq!(without_mode_header("[Code mode]\n\nFix the build"), "Fix the build");
         assert_eq!(without_mode_header("Plain words"), "Plain words");
+        assert_eq!(seed(&sess("[Code mode] Fix the build", &[])), "Fix the build");
+        assert_eq!(seed(&sess("", &[&crate::tags::from_phone("Fix the build")])), "Fix the build");
         assert_eq!(seed(&sess("", &["[Design mode · design/look.coool-design.json]\n\nAdd a settings screen next to Phone"])), "Add a settings screen next to Phone");
     }
 

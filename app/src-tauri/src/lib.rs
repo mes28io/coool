@@ -599,6 +599,9 @@ impl Core {
         let (sessions, rest) = self.collect();
         let collected = t0.elapsed();
         let loading = rest.loading;
+        if !loading {
+            remote::on_loaded();
+        }
         let t1 = Instant::now();
         let rest = serde_json::to_string(&rest).unwrap_or_else(|_| "{}".into());
         // Held through the emit, so payloads go out in `seq` order (`published`
@@ -2205,6 +2208,7 @@ fn spawn_pump(app: AppHandle, core: Arc<Core>) {
             let mut batches = Vec::new();
             let mut chat_changed = false;
             let mut remote_changed = false;
+            let mut remote_shown = false;
             {
                 let mut chats = core.chats.lock().unwrap();
                 for (&id, c) in chats.iter_mut() {
@@ -2229,6 +2233,7 @@ fn spawn_pump(app: AppHandle, core: Arc<Core>) {
                             rewind::on_event(id, &e.kind, e.ts, e.seq);
                         }
                         remote_changed |= remote::on_chat_event(id, &e.kind);
+                        remote_shown |= e.seq > c.quiet_until && remote::on_shown(&e.kind);
                         match e.kind {
                             ChatEventKind::Exited { .. } => {
                                 c.exit_sent = true;
@@ -2259,6 +2264,9 @@ fn spawn_pump(app: AppHandle, core: Arc<Core>) {
             }
             if remote_changed {
                 remote::nudge(&app);
+            }
+            if remote_shown {
+                remote::copy_shown(&app);
             }
             for o in out {
                 let _ = app.emit("pty-output", o);
@@ -2411,6 +2419,13 @@ fn expand_tilde(p: &str) -> String {
 /// `coool --coool-device-mcp`: the stdio MCP server a chat's CLI runs; it relays to the running app (device/mcp.rs).
 pub fn device_mcp_proxy() -> i32 {
     device::mcp::proxy()
+}
+
+pub const MOVIE_STILL_FLAG: &str = "--coool-movie-still";
+
+/// `coool --coool-movie-still <movie> <jpeg>`: one frame for the phone, in a process the app can kill (remote/shots.rs).
+pub fn movie_still(args: &[String]) -> i32 {
+    remote::movie_still(args)
 }
 
 /// `coool --coool-ladder-mcp`: a chat's `coool-ladder` MCP server process, relaying to the app (ladder.rs).
@@ -3001,6 +3016,9 @@ pub fn run() {
             remote::remote_pair_confirm,
             remote::remote_pair_cancel,
             remote::remote_remove_device,
+            remote::remote_always_confirm,
+            remote::remote_always_remove,
+            remote::remote_always_refuse,
             remote::remote_set_defaults,
             remote::remote_set_need_notes,
             remote::remote_voice_run,

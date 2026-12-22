@@ -6,7 +6,7 @@
 import qrcode from "qrcode-generator";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useClock } from "../../lib/clock";
-import { remoteApi, seenWords, type RemoteStatus } from "../../lib/remote";
+import { remoteApi, seenWords, type RemoteDevice, type RemoteStatus } from "../../lib/remote";
 import { Button } from "../primitives";
 import { ConfirmButton, ErrorLine, errText, Group, Note, Row, Switch, Tag } from "./ui";
 
@@ -132,6 +132,41 @@ function Pairing({ s, reload }: { s: RemoteStatus; reload: () => void }) {
   );
 }
 
+/** A phone asking to choose "always allow" with its Face ID: nothing changes until the click here. */
+function AlwaysRequest({ d, r, done }: { d: RemoteDevice; r: NonNullable<RemoteDevice["always_request"]>; done: (s: RemoteStatus) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const run = (f: () => Promise<RemoteStatus>) => {
+    setBusy(true);
+    setErr(null);
+    f()
+      .then(done)
+      .catch((e) => setErr(errText(e)))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <Row
+      label={`Let ${d.name} choose “always allow”?`}
+      desc="It will be able to save the rules an approval offers on this Mac, each time with Face ID or Touch ID. Allow it only if you asked for this and the iPhone shows the same code."
+      attr={`remote-always-${d.id}`}
+      k="always allow face id touch id"
+    >
+      <div className="flex items-center gap-4 pb-1">
+        <span className="font-mono text-[28px] leading-none tracking-[0.08em] text-fg">{`${r.code.slice(0, 3)} ${r.code.slice(3)}`}</span>
+        <div className="ml-auto flex items-center gap-2">
+          <Button variant="ghost" disabled={busy} onClick={() => run(async () => (await remoteApi()).alwaysRefuse(d.id, r.id))}>
+            Don’t allow
+          </Button>
+          <Button variant="primary" disabled={busy} onClick={() => run(async () => (await remoteApi()).alwaysConfirm(d.id, r.id, r.key))} data-remote-always-confirm={d.id}>
+            Allow
+          </Button>
+        </div>
+      </div>
+      <ErrorLine>{err}</ErrorLine>
+    </Row>
+  );
+}
+
 export function RemoteSettings() {
   const [s, setS, reload] = useRemote();
   const [err, setErr] = useState<string | null>(null);
@@ -149,6 +184,15 @@ export function RemoteSettings() {
       setS(await (await remoteApi()).removeDevice(id));
     } catch (e) {
       setErr(errText(e));
+      reload();
+    }
+  };
+  const alwaysOff = async (id: string) => {
+    try {
+      setS(await (await remoteApi()).alwaysRemove(id));
+    } catch (e) {
+      setErr(errText(e));
+      reload();
     }
   };
   const state = !s.enabled ? null : s.connected ? <Tag tone="ok">Connected</Tag> : s.error ? <Tag tone="err">Offline</Tag> : <Tag>Connecting</Tag>;
@@ -167,21 +211,27 @@ export function RemoteSettings() {
             </>
           }
         >
-          {s.enabled && s.error && <Note tone="warn">{s.error}</Note>}
+          {s.error && <Note tone="warn">{s.error}</Note>}
           <ErrorLine>{err}</ErrorLine>
         </Row>
         {s.enabled && <Pairing s={s} reload={reload} />}
       </Group>
       {s.devices.length > 0 && (
         <Group label="Paired devices" footer="Removing a device deletes its keys here and at the relay: anything it sends afterwards is refused.">
+          {s.devices.map((d) => d.always_request && <AlwaysRequest key={d.always_request.id} d={d} r={d.always_request} done={setS} />)}
           {s.devices.map((d) => (
             <Row
               key={d.id}
               label={d.name}
-              desc={`Added ${new Date(d.added).toLocaleDateString()} · ${seenWords(d.last_seen, now)}`}
+              desc={`Added ${new Date(d.added).toLocaleDateString()} · ${seenWords(d.last_seen, now)}${d.push ? " · Notifications on" : ""}`}
               attr={`remote-device-${d.id}`}
               k="device paired remove"
-              control={<ConfirmButton label="Remove" confirm={`Remove ${d.name}`} onConfirm={() => remove(d.id)} attr={`remote-remove-${d.id}`} />}
+              control={
+                <>
+                  {d.always === "on" && <ConfirmButton label="Always allow: on" confirm="Turn off always allow" onConfirm={() => alwaysOff(d.id)} attr={`remote-always-off-${d.id}`} />}
+                  <ConfirmButton label="Remove" confirm={`Remove ${d.name}`} onConfirm={() => remove(d.id)} attr={`remote-remove-${d.id}`} />
+                </>
+              }
             />
           ))}
         </Group>
@@ -193,9 +243,10 @@ export function RemoteSettings() {
           ))}
         </Group>
       )}
-      <Group label="Privacy" footer="The relay is the one this Mac's relay.json names. It never sees your sessions: it only knows which Mac talks to which phone, when, and how much.">
+      <Group label="Privacy" footer="The relay is the one this Mac's relay.json names. It never sees your sessions: it only knows which Mac talks to which phone, when, and how much, and the address Apple gave a phone with notifications on.">
         <Row label="End-to-end encrypted" desc="Titles, prompts, commands and answers are encrypted on this Mac and on the phone." k="encryption privacy" />
-        <Row label="Allow once or deny" desc="A phone can never choose “always allow”, change a permission mode, or start a chat in Bypass or full access." k="always allow bypass" />
+        <Row label="Notifications say nothing about your work" desc="They pass through Apple, so they only say “A chat needs you” or “A chat finished”." k="push notifications apple privacy" />
+        <Row label="Allow once or deny" desc="A phone can choose “always allow” only once you let it here, only for a rule this Mac offers, and with Face ID or Touch ID each time. It can never change a permission mode, or start a chat in Bypass or full access." k="always allow bypass face id" />
       </Group>
     </>
   );

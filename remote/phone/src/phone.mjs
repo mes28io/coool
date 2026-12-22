@@ -135,8 +135,49 @@ export class Phone {
   }
 
   // The commands (docs/REMOTE.md "Messages").
-  hello() {
-    return this.send("hello", { name: this.s.name, minor: P.MINOR });
+  hello(minor = P.MINOR) {
+    return this.send("hello", { name: this.s.name, minor });
+  }
+  /** Minor 3: the app is open (say so every 30 s) or closing. */
+  presence(active, minor = 3) {
+    return this.send("presence", { active, minor });
+  }
+  /** Minor 3: asks to use a P-256 key (`P.p256Key()`) for always allow. The Mac answers `always_challenge` with this
+   * `commit` and a nonce, for `finishEnrol`. */
+  enrolAlways(key) {
+    const s = this.s;
+    const open = P.randomId();
+    this.enrolment = { key, open, commit: P.enrolCommit(s.mac.macId, s.deviceId, key.pub, open) };
+    return this.send("enrol_always", { commit: this.enrolment.commit });
+  }
+  /** Shows the key, signed over the Mac's nonce; it then waits for the click there. `code`: for the person to compare. */
+  async finishEnrol(challenge, at = Date.now()) {
+    const s = this.s;
+    const e = this.enrolment;
+    if (!e || e.commit !== challenge.commit) throw new Error("not an answer to this phone's request");
+    // One nonce for each commitment.
+    this.enrolment = null;
+    const of = [s.mac.macId, s.deviceId, e.key.pub, e.open, challenge.nonce];
+    await this.send("enrol_always_key", { key: e.key.pub, open: e.open, at, sig: P.p256Sign(e.key, P.enrolBytes(...of, at)) });
+    return { code: P.enrolCode(...of) };
+  }
+  unenrolAlways() {
+    return this.send("unenrol_always");
+  }
+  /** Minor 3: allow, and one of the need's own `always` rules, signed by the enrolled key. */
+  answerAlways(need, ruleId, key, at = Date.now()) {
+    const s = this.s;
+    const rule = need.always.find((r) => r.id === ruleId);
+    return this.answer(need.id, "always", { rule: ruleId, nonce: need.always_nonce, at, sig: P.p256Sign(key, P.alwaysBytes(s.mac.macId, s.deviceId, need, rule, need.always_nonce, at)) });
+  }
+  /** Minor 3: what to be notified of. */
+  pushPrefs(needs, done) {
+    return this.send("push_prefs", { needs, done });
+  }
+  /** Minor 3: this phone's APNs token at the relay ("" turns notifications off). `env`: "sandbox" | "production". */
+  setPush(token, env = "sandbox") {
+    const s = this.s;
+    return this.relay.setPush(s.id.signPriv, s.mac.macId, s.deviceId, token, env);
   }
   /** Minor 1: a chat's live view while it is on screen (renew within 30 s). `reset`: send it all again. */
   watch(sessionId, reset = false) {

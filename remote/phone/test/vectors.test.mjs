@@ -47,3 +47,31 @@ test("a pairing URL round-trips and a malformed one is refused", () => {
   assert.throws(() => P.parsePairUrl(v.pairUrl.replace("v=1", "v=2")));
   assert.throws(() => P.parsePairUrl(v.pairUrl.replace("https%3A%2F%2F", "http%3A%2F%2F")));
 });
+
+test("minor 3: the kept always-allow signatures verify over exactly these bytes, and over nothing else", () => {
+  const v = vectors();
+  const { key, at, need, sig, enrolSig, open, nonce } = v.always;
+  const rule = need.always[0];
+  const ok = (n, r, nonce, t, dev = v.deviceId) => P.p256Verify(key, sig, P.alwaysBytes(v.macId, dev, n, r, nonce, t));
+  assert.ok(ok(need, rule, need.always_nonce, at));
+  assert.ok(!ok({ ...need, command: "rm -rf /" }, rule, need.always_nonce, at));
+  assert.ok(!ok({ ...need, input: "5f".repeat(32) }, rule, need.always_nonce, at));
+  assert.ok(!ok(need, { ...rule, rules: ["Bash"] }, need.always_nonce, at));
+  assert.ok(!ok(need, { ...rule, scope: "user" }, need.always_nonce, at));
+  assert.ok(!ok(need, rule, P.randomId(), at));
+  assert.ok(!ok(need, rule, need.always_nonce, at + 1));
+  assert.ok(!ok(need, rule, need.always_nonce, at, P.randomId()));
+  assert.ok(P.p256Verify(key, enrolSig, P.enrolBytes(v.macId, v.deviceId, key, open, nonce, at)));
+  assert.ok(!P.p256Verify(key, enrolSig, P.enrolBytes(v.macId, v.deviceId, key, open, P.randomId(), at)));
+  assert.ok(!P.p256Verify(key, sig, P.enrolBytes(v.macId, v.deviceId, key, open, nonce, at)));
+});
+
+test("minor 3: the code to compare hangs on both ends' random parts", () => {
+  const { macId, deviceId, always: a } = vectors();
+  const code = (key, open, nonce) => P.enrolCode(macId, deviceId, key, open, nonce);
+  assert.equal(code(a.key, a.open, a.nonce), a.code);
+  assert.match(a.code, /^[0-9]{6}$/);
+  // Over many nonces or openings the same key gives many codes: there is none to aim for beforehand.
+  for (const f of [() => code(a.key, a.open, P.randomId()), () => code(a.key, P.randomId(), a.nonce)]) assert.ok(new Set(Array.from({ length: 64 }, f)).size > 60);
+  assert.notEqual(P.enrolCommit(macId, deviceId, P.p256Key().pub, a.open), a.commit);
+});

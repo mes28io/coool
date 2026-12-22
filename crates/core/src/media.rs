@@ -37,6 +37,37 @@ pub struct Shown {
     pub caption: Option<String>,
 }
 
+/// Where coool's device server puts what a call really showed, in the MCP result's `_meta`: both CLIs hand it on to
+/// coool with the call's result, and neither gives it to the model.
+pub const PICTURES_META: &str = "sh.coool/pictures";
+
+/// A picture or movie a tool call put in the chat, as the server that opened the file recorded it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolPicture {
+    /// Names the content: a hash of the picture's bytes (of a movie: which file it is and its state).
+    pub key: String,
+    pub name: String,
+    /// The file itself, links resolved.
+    pub path: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub video: bool,
+}
+
+/// What one call of coool's device server showed (`own`: screenshots the agent took for itself).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolPictures {
+    #[serde(default)]
+    pub own: bool,
+    pub list: Vec<ToolPicture>,
+}
+
+/// The record in an MCP result (`{content, _meta}`), if it has one.
+pub fn pictures_in(result: &Value) -> Option<Box<ToolPictures>> {
+    let mut p: ToolPictures = serde_json::from_value(result.get("_meta")?.get(PICTURES_META)?.clone()).ok()?;
+    p.list.truncate(MAX_SHOWN);
+    (!p.list.is_empty()).then(|| Box::new(p))
+}
+
 /// Whether a tool call is coool's `show`: Claude `mcp__coool-device__show`, Codex `coool-device.show` (its rollouts
 /// may name it `mcp__coool-device__show` or `coool-device__show` too).
 pub fn is_show_tool(name: &str) -> bool {

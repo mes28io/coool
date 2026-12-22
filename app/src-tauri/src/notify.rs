@@ -239,6 +239,10 @@ impl Notifier {
         (should(kind, &p, false) && p.only_unfocused && focused && p.custom_sounds).then_some(kind)
     }
 
+    pub fn focused(&self) -> bool {
+        self.focused.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn set_focused(&self, f: bool) {
         self.focused.store(f, std::sync::atomic::Ordering::Relaxed);
     }

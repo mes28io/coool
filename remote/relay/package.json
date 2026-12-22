@@ -4,7 +4,9 @@
   "type": "module",
   "description": "coool Remote relay (Convex): stores and forwards end-to-end encrypted messages between a Mac and its paired iPhones. See docs/REMOTE.md.",
   "scripts": {
-    "deploy:dev": "convex dev --once"
+    "deploy:dev": "convex dev --once",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p convex"
   },
   "dependencies": {
     "@noble/curves": "2.4.0",
@@ -13,5 +15,12 @@
   },
   "overrides": {
     "ws": "8.23.1"
+  },
+  "devDependencies": {
+    "@edge-runtime/vm": "5.0.0",
+    "@types/node": "26.6.12",
+    "convex-test": "0.0.76",
+    "typescript": "7.1.2",
+    "vitest": "5.1.2"
   }
 }

@@ -8,9 +8,11 @@
  * @module
  */
 
+import type * as apns from "../apns.js";
 import type * as crons from "../crons.js";
 import type * as debug from "../debug.js";
 import type * as lib from "../lib.js";
+import type * as push from "../push.js";
 import type * as relay from "../relay.js";
 import type * as sweep from "../sweep.js";
 
@@ -21,9 +23,11 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  apns: typeof apns;
   crons: typeof crons;
   debug: typeof debug;
   lib: typeof lib;
+  push: typeof push;
   relay: typeof relay;
   sweep: typeof sweep;
 }>;

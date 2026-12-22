@@ -301,12 +301,15 @@ public enum Dir: String, Codable, Sendable { case m2d, d2m }
 public struct SessionKeys: Sendable {
   public let m2d: Data
   public let d2m: Data
+  /// Minor 3: names chats in push notifications (`Link.pushRef`). Seals nothing.
+  public let push: Data
   public init(shared: Data, macId: String, deviceId: String, macBoxPub: String, devBoxPub: String) {
     // Info `coool-remote/1 session <dir> <macId> <deviceId> <Mac X25519 public> <device X25519 public>`
     // (`hkdf` puts the protocol name in front).
     func label(_ dir: String) -> String { ["session", dir, macId, deviceId, macBoxPub, devBoxPub].joined(separator: " ") }
     m2d = hkdf(shared, label("m2d"))
     d2m = hkdf(shared, label("d2m"))
+    push = hkdf(shared, label("push"))
   }
 }
 
