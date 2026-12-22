@@ -477,9 +477,10 @@ struct NeedDock: View {
     .onAppear { store.markSeen(need.id) }
   }
 
-  /// Whether the card shows all there is to allow. An edit's change, a risky command and a long one are read first.
+  /// Whether the card shows all there is to allow. An edit's change, a risky command, a long one
+  /// and one with more to it than the card (or the phone) shows are read first.
   private var whole: Bool {
-    guard need.diff == nil, (need.risk ?? "").isEmpty, let c = need.command else { return false }
+    guard !need.cut, need.details.isEmpty, need.diff == nil, (need.risk ?? "").isEmpty, let c = need.command else { return false }
     return c.count <= 60 && !c.contains("\n")
   }
 

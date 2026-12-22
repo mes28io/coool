@@ -15,11 +15,7 @@ enum Vault {
   }
 
   static func load() -> PairedMac? {
-    var q = query
-    q[kSecReturnData as String] = true
-    q[kSecMatchLimit as String] = kSecMatchLimitOne
-    var out: CFTypeRef?
-    guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
+    guard let data = read(account) else { return nil }
     return try? JSONDecoder().decode(PairedMac.self, from: data)
   }
 
@@ -33,8 +29,38 @@ enum Vault {
     return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
   }
 
+  /// The always-allow key: the Secure Enclave's own sealed form of it (useless on any other device), and the state of
+  /// the faces and fingers it was made with (a hash iOS gives; a change makes the key unusable).
+  struct AlwaysKey: Codable {
+    var blob: Data
+    var domain: Data?
+  }
+
+  static var alwaysKey: AlwaysKey? {
+    get { read("always").flatMap { try? JSONDecoder().decode(AlwaysKey.self, from: $0) } }
+    set {
+      var q = query
+      q[kSecAttrAccount as String] = "always"
+      SecItemDelete(q as CFDictionary)
+      guard let newValue, let data = try? JSONEncoder().encode(newValue) else { return }
+      q[kSecValueData as String] = data
+      q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+      SecItemAdd(q as CFDictionary, nil)
+    }
+  }
+
+  private static func read(_ account: String) -> Data? {
+    var q = query
+    q[kSecAttrAccount as String] = account
+    q[kSecReturnData as String] = true
+    q[kSecMatchLimit as String] = kSecMatchLimitOne
+    var out: CFTypeRef?
+    return SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess ? out as? Data : nil
+  }
+
   static func forget() {
     SecItemDelete(query as CFDictionary)
+    alwaysKey = nil
     UserDefaults.standard.removeObject(forKey: "recvHighWater")
     UserDefaults.standard.removeObject(forKey: "sendCounter")
   }

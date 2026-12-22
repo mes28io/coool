@@ -186,7 +186,7 @@ public enum Markdown {
 
 /// A tool step as a person says it: "Edited rate_limit.rs", "Running cargo test". The command itself is one tap away.
 public enum StepWords {
-  public enum Kind: Equatable, Sendable { case read, edit, create, command, search, web, agent, plan, browser, simulator, mac, other }
+  public enum Kind: Equatable, Sendable { case read, edit, create, command, search, web, agent, plan, browser, show, simulator, mac, other }
 
   public static func kind(_ tool: String?) -> Kind {
     let t = (tool ?? "").lowercased()
@@ -202,6 +202,7 @@ public enum StepWords {
     default: break
     }
     let name = t.hasPrefix("mcp__coool-device__") ? String(t.dropFirst("mcp__coool-device__".count)) : t
+    if name == "show" { return .show }
     if name.hasPrefix("browser_") { return .browser }
     if name.hasPrefix("mac_") { return .mac }
     if name.hasPrefix("sim_") || t.hasPrefix("mcp__coool-device__") { return .simulator }
@@ -228,6 +229,7 @@ public enum StepWords {
     case .agent: return v("Agent: ", "Agent: ") + (target.isEmpty ? "working" : target)
     case .plan: return v("Updating its plan", "Updated its plan")
     case .browser: return v("Using the Browser", "Used the Browser")
+    case .show: return v("Showing a picture", "Showed a picture")
     case .simulator: return v("Using the iPhone simulator", "Used the iPhone simulator")
     case .mac: return v("Using the sandbox Mac", "Used the sandbox Mac")
     case .other:
@@ -255,6 +257,7 @@ public enum StepWords {
       case .create: parts.append("Wrote \(files) file\(files == 1 ? "" : "s")")
       case .command: parts.append("Ran \(ss.count) commands")
       case .agent: parts.append("Used \(ss.count) agents")
+      case .show: parts.append("Showed \(ss.count) pictures")
       case .other: parts.append("Used \(ss.count) tools")
       default: parts.append(phrase(tool: ss[0].tool, target: "", running: false))
       }

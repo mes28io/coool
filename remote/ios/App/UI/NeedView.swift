@@ -1,7 +1,8 @@
 // One pending request, as informative as the Mac's Needs-you page: what it asks in plain words, the risk tag, the
 // agent's own explanation and the AI read; an edit's change as a diff; a plan rendered. And the only answers a
 // phone may give: allow once or deny; a question's options or typed text; a plan's approve or keep planning (with a
-// note). "Always allow" and mode changes stay on the Mac.
+// note). "Always allow" is a quiet line below, signed with Face ID or Touch ID (AlwaysView.swift); mode changes stay on
+// the Mac.
 
 import RemoteProtocol
 import SwiftUI
@@ -18,6 +19,8 @@ struct NeedView: View {
   @State private var kept: Need?
   @State private var note = ""
   @State private var noting = false
+  @State private var always = false
+  @State private var setUp = false
   @FocusState private var writing: Bool
 
   private var need: Need? { store.needs.first { $0.id == needId } ?? kept }
@@ -62,6 +65,12 @@ struct NeedView: View {
         Text("This was answered or withdrawn on your Mac.").font(.subheadline).foregroundStyle(Theme.dim).accessibilityIdentifier("need.gone")
         Button("Open the chat") { answered(n.session) }.buttonStyle(SecondaryButtonStyle())
       } else {
+        if n.cut {
+          Label("This isn't the whole request. The rest is only on your Mac.", systemImage: "scissors")
+            .font(.footnote.weight(.semibold)).foregroundStyle(Theme.needsText)
+            .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("need.cut")
+        }
         answers(n)
       }
     }
@@ -119,6 +128,23 @@ struct NeedView: View {
           .accessibilityIdentifier("need.plan")
       } else if n.kind != "question", n.command == nil, n.diff == nil, !n.summary.isEmpty {
         Text(n.summary).font(n.kind == "plan" ? .body : .callout.monospaced()).foregroundStyle(Theme.text).textSelection(.enabled)
+      }
+      if !n.details.isEmpty {
+        VStack(alignment: .leading, spacing: 10) {
+          Text("Also in this request").font(.caption.weight(.semibold)).foregroundStyle(Theme.faint)
+          ForEach(Array(n.details.enumerated()), id: \.offset) { _, d in
+            VStack(alignment: .leading, spacing: 2) {
+              Text(d.name).font(.caption).foregroundStyle(Theme.dim)
+              Text(d.value).font(.footnote.monospaced()).foregroundStyle(Theme.text).textSelection(.enabled)
+            }
+            .accessibilityElement(children: .combine)
+          }
+        }
+        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.border, lineWidth: 0.5))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("need.details")
       }
       if let e = n.explanation, !e.isEmpty {
         VStack(alignment: .leading, spacing: 3) {
@@ -227,8 +253,45 @@ struct NeedView: View {
       }
     }
     .disabled(busy != nil)
-    if n.kind == "permission" {
+    if n.kind == "permission" { lasting(n) }
+  }
+
+  /// Under the answers, and never as loud: a lasting permission, or how to get to one.
+  @ViewBuilder private func lasting(_ n: Need) -> some View {
+    let s = store.always.standing
+    if s == .oldMac {
       Text("To always allow something, use coool on your Mac.").font(.footnote).foregroundStyle(Theme.faint)
+    } else if !n.always.isEmpty, n.alwaysNonce != nil, !n.cut {
+      let on = s == .on
+      Button { if on { always = true } else { setUp = true } } label: {
+        HStack(spacing: 5) {
+          Text(on ? "Always allow\u{2026}" : "Turn on always allow for this iPhone")
+          if !on { Image(systemName: "chevron.right").font(.caption2.weight(.semibold)) }
+        }
+        .font(.footnote.weight(on ? .medium : .regular)).foregroundStyle(on ? Theme.text : Theme.dim)
+        .frame(maxWidth: .infinity, minHeight: 36).contentShape(Rectangle())
+      }
+      .buttonStyle(PressStyle())
+      .disabled(busy != nil)
+      .padding(.vertical, -4)
+      .accessibilityIdentifier(on ? "need.always" : "need.always.setup")
+      .sheet(isPresented: $always) {
+        AlwaysSheet(needId: n.id) { _ in finish(n, "Always allowed") }.presentationDetents([.large])
+      }
+      .sheet(isPresented: $setUp) {
+        NavigationStack {
+          AlwaysPage().toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { setUp = false }.accessibilityIdentifier("always.done") } }
+        }
+      }
+    }
+  }
+
+  private func finish(_ n: Need, _ words: String) {
+    kept = n
+    done = words
+    Task {
+      try? await Task.sleep(for: .seconds(0.8))
+      answered(n.session)
     }
   }
 
@@ -269,13 +332,12 @@ struct NeedView: View {
       error = why
       return
     }
-    done = switch c {
+    let words = switch c {
     case .allowOnce: n.kind == "plan" ? "Approved" : "Allowed once"
     case .deny: n.kind == "question" ? "Skipped" : "Denied"
     case .keepPlanning: "Sent back to planning"
     default: "Answered"
     }
-    try? await Task.sleep(for: .seconds(0.8))
-    answered(n.session)
+    finish(n, words)
   }
 }

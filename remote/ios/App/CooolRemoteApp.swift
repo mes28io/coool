@@ -5,20 +5,25 @@ import SwiftUI
 struct CooolRemoteApp: App {
   @State private var store: RemoteStore
   @Environment(\.scenePhase) private var scenePhase
+  @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
   init() {
     #if DEBUG
       let args = ProcessInfo.processInfo.arguments
       if args.contains("--reset") {
         Vault.forget()
-        for k in UserDefaults.standard.dictionaryRepresentation().keys where k.hasPrefix("draft.") || k == "unsent" || k == "seenAt" { UserDefaults.standard.removeObject(forKey: k) }
+        for k in UserDefaults.standard.dictionaryRepresentation().keys where k.hasPrefix("draft.") || k.hasPrefix("push.") || ["unsent", "seenAt", "alwaysMac"].contains(k) { UserDefaults.standard.removeObject(forKey: k) }
       }
       if let i = args.firstIndex(of: "--demo"), i + 1 < args.count {
-        _store = State(initialValue: Demo.store(args[i + 1]))
+        let s = Demo.store(args[i + 1])
+        AppDelegate.store = s
+        _store = State(initialValue: s)
         return
       }
     #endif
-    _store = State(initialValue: RemoteStore())
+    let s = RemoteStore()
+    AppDelegate.store = s
+    _store = State(initialValue: s)
   }
 
   var body: some Scene {

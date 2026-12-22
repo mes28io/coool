@@ -37,6 +37,26 @@ final class MinorThreeTests: XCTestCase {
     return k.isValidSignature(try P256.Signing.ECDSASignature(rawRepresentation: B64U.decode(sig, length: 64)), for: bytes)
   }
 
+  func testAnAnswerCarriesTheRequestsDigest() {
+    XCTAssertEqual(Command.answer(need: "1:a", .allowOnce, input: "ab").body, ["need": "1:a", "choice": "allow_once", "input": "ab"])
+    XCTAssertEqual(Command.answer(need: "1:a", .deny).body, ["need": "1:a", "choice": "deny"])
+    XCTAssertEqual(Command.answer(need: "1:a", .option("x"), input: nil).body, ["need": "1:a", "choice": "option", "option": "x"])
+  }
+
+  func testWhichPushServiceFromTheSigning() {
+    func profile(_ entitlements: String) -> Data {
+      Data([0x30, 0x82, 0xFF, 0x00]) + Data("<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>Entitlements</key><dict>\(entitlements)</dict></dict></plist>".utf8) + Data([0xA0, 0x00, 0xFF])
+    }
+    XCTAssertEqual(PushEnv.of(profile: profile("<key>aps-environment</key><string>development</string>")), .sandbox)
+    // An ad hoc build has a profile too, and uses the real service.
+    XCTAssertEqual(PushEnv.of(profile: profile("<key>aps-environment</key><string>production</string>")), .production)
+    // TestFlight and the App Store take the profile out; the Simulator never has one.
+    XCTAssertEqual(PushEnv.of(profile: nil), .production)
+    XCTAssertEqual(PushEnv.of(profile: nil, simulator: true), .sandbox)
+    XCTAssertEqual(PushEnv.of(profile: Data("junk".utf8)), .sandbox)
+    XCTAssertEqual(PushEnv.of(profile: profile("")), .sandbox)
+  }
+
   func testVectors() throws {
     let rule = need.always[0], nonce = need.alwaysNonce!
     XCTAssertEqual(need.digest, a.always.needDigest)

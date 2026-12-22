@@ -1355,13 +1355,15 @@ impl Engine {
                     return (None, "answer to a request that is no longer pending".into(), Err("no such request".into()));
                 };
                 let always = b.get("choice").and_then(Value::as_str) == Some("always");
-                let checked = if always { self.check_always(&need, device_id, b, now) } else { rules::check_answer(&need, b) };
+                let same = rules::check_same(&need, b);
+                let changed = same.is_err();
+                let checked = same.and_then(|_| if always { self.check_always(&need, device_id, b, now) } else { rules::check_answer(&need, b) });
                 let r = checked.and_then(|a| {
                     host.answer(&need, &a, by)?;
                     Ok(a)
                 });
-                if always && r.is_err() {
-                    // Still pending: with a new nonce if that one was spent, or what changed.
+                if changed || (always && r.is_err()) {
+                    // Still pending: with a new nonce if that one was spent, or as it is now.
                     self.resend.push((device_id.to_string(), need.id.clone()));
                 }
                 let what = match &r {

@@ -114,6 +114,7 @@ enum ToolLook {
     case "webfetch", "websearch": "globe"
     case "task", "agent": "person.2"
     case "todowrite": "checklist"
+    case "mcp__coool-device__show": "photo"
     case let t where t.hasPrefix("mcp__coool-device__browser") || t.hasPrefix("browser_"): "safari"
     case let t where t.hasPrefix("mcp__coool-device__sim") || t.hasPrefix("sim_"): "iphone"
     case let t where t.hasPrefix("mcp__coool-device__mac") || t.hasPrefix("mac_"): "desktopcomputer"

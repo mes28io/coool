@@ -13,6 +13,8 @@ struct RelayAnswer: Decodable {
   var ok: Bool
   var code: String?
   var state: String?
+  /// `setPush`: "on", "off", or "unavailable" (the relay has no key from Apple).
+  var push: String?
 }
 
 final class RelayClient: @unchecked Sendable {
@@ -67,6 +69,13 @@ final class RelayClient: @unchecked Sendable {
   func ack(_ m: PairedMac, upTo: UInt64) async throws -> RelayAnswer {
     try await call("ack", m.identity, fields: [m.macId, m.deviceId, "m2d", String(upTo)],
                    args: ["macId": m.macId, "deviceId": m.deviceId, "dir": "m2d", "upTo": Double(upTo)])
+  }
+
+  /// This phone's notification token, or none (docs/REMOTE.md "Push notifications").
+  func setPush(_ m: PairedMac, _ p: SetPush) async throws -> RelayAnswer {
+    var a: [String: ConvexEncodable?] = p.args.mapValues { $0 }
+    a["rev"] = p.rev
+    return try await call("setPush", m.identity, fields: p.fields, args: a)
   }
 
   /// The device's queue, live: a new value whenever it changes (a message, an ack, the Mac's heartbeat).

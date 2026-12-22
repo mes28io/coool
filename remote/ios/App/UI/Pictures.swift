@@ -61,6 +61,7 @@ struct PictureGrid: View {
     PictureButton(session: session, ref: r, picture: { img in
       // (Overlaid, so what is cut off isn't there to tap: it would lie over the next picture.)
       Color.clear.overlay(alignment: from) { img.resizable().scaledToFill() }.clipped().contentShape(Rectangle())
+        .overlay(alignment: .bottomLeading) { if r.video == true { MovieTag().padding(6) } }
     }) { open = Opened(id: i) }
   }
 }
@@ -75,6 +76,7 @@ struct PictureButton<V: View>: View {
 
   var body: some View {
     let img = store.images[ref.key], failed = store.imageFailed.contains(ref.key)
+    let changed = store.imageWhy[ref.key]?.contains("changed") == true
     Button {
       if img != nil { open() } else if failed { store.wantImage(session, ref.key, again: true) }
     } label: {
@@ -86,7 +88,7 @@ struct PictureButton<V: View>: View {
           if failed {
             VStack(spacing: 6) {
               Image(systemName: "arrow.clockwise").font(.body.weight(.medium))
-              Text("Didn't load").font(.caption)
+              Text(changed ? "Changed since it was shown" : "Didn't load").font(.caption).multilineTextAlignment(.center)
             }
             .foregroundStyle(Theme.dim)
           } else {
@@ -97,8 +99,16 @@ struct PictureButton<V: View>: View {
     }
     .buttonStyle(PressStyle())
     .onAppear { store.wantImage(session, ref.key) }
-    .accessibilityLabel(img != nil ? "Picture: \(ref.caption ?? ref.name ?? "from the chat")" : failed ? "Picture didn't load. Tap to try again" : "Picture loading")
+    .accessibilityLabel(img != nil ? "\(ref.video == true ? "Movie still" : "Picture"): \(ref.caption ?? ref.name ?? "from the chat")" : failed ? "\(changed ? "The picture changed since it was shown" : "Picture didn't load"). Tap to try again" : "Picture loading")
     .accessibilityIdentifier("chat.image|\(ref.key)")
+  }
+}
+
+/// On the still of a movie: it doesn't play here, so no play button.
+struct MovieTag: View {
+  var body: some View {
+    Label("Movie, on your Mac", systemImage: "film").font(.caption2.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
+      .padding(.horizontal, 8).padding(.vertical, 4).background(.black.opacity(0.6), in: Capsule())
   }
 }
 
@@ -180,7 +190,7 @@ struct Lightbox: View {
           }
         }
         Spacer()
-        if let t = said ?? images[index].caption, !t.isEmpty {
+        if let t = said ?? images[index].caption ?? (images[index].video == true ? "A still. The movie is on your Mac." : nil), !t.isEmpty {
           Text(t).font(.footnote).foregroundStyle(.white).multilineTextAlignment(.center)
             .padding(.horizontal, 12).padding(.vertical, 8).background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .accessibilityIdentifier("lightbox.caption")

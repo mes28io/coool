@@ -18,7 +18,7 @@ struct StepRun: View, Equatable {
   var body: some View {
     let failed = steps.filter { $0.ok == false }.count
     let busy = running && steps.contains { $0.ok == nil }
-    let pics = items.flatMap { $0.images ?? [] }
+    let shown = items.filter { $0.images?.isEmpty == false || $0.caption?.isEmpty == false }
     VStack(alignment: .leading, spacing: 8) {
       Button {
         UISelectionFeedbackGenerator().selectionChanged()
@@ -56,12 +56,29 @@ struct StepRun: View, Equatable {
         .padding(.leading, 8)
         .transition(.opacity)
       }
-      if !pics.isEmpty { PictureGrid(session: session, images: pics, caption: items.last { $0.images?.isEmpty == false }?.caption) }
+      // Never folded away with the steps: each with its own caption.
+      ForEach(shown) { StepPictures(item: $0, session: session) }
     }
     .sheet(item: $detail) { StepDetail(item: $0) }
   }
 
   private var title: String { StepWords.summary(steps.map { ($0.tool ?? ($0.role == "agent" ? "Task" : nil), $0.target) }) }
+}
+
+/// What a step showed the person (or, `shot`, the last screenshot the agent took for itself), with its caption.
+struct StepPictures: View {
+  let item: LiveItem
+  let session: String
+  var body: some View {
+    let own = item.shot == true && (item.caption ?? "").isEmpty
+    if let im = item.images, !im.isEmpty {
+      PictureGrid(session: session, images: im, caption: own ? "The agent's own screenshot" : item.caption)
+    } else if let c = item.caption, !c.isEmpty {
+      // (A PDF or a sound has no picture here.)
+      Text(c).font(.footnote).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
 }
 
 struct StepLine: View {

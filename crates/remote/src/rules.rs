@@ -245,6 +245,17 @@ pub fn project_id(path: &str) -> String {
     crate::proto::hex(&sha2::Sha256::digest(format!("coool-remote project\n{path}").as_bytes())[..16])
 }
 
+/// The request an answer was given to is the one pending now. A CLI can use a request id again (after a restart), so a
+/// phone that has the request's `input` digest sends it back with every answer. Without one (an older phone), the id is
+/// all there is, as before.
+pub fn check_same(need: &Need, body: &Value) -> Result<(), String> {
+    match body.get("input") {
+        None | Some(Value::Null) => Ok(()),
+        Some(Value::String(i)) if need.input.as_deref() == Some(i) => Ok(()),
+        _ => Err("this request changed on your Mac: look at it again".into()),
+    }
+}
+
 /// Checks an `answer` body against the need it names. Permission and plan requests take `allow_once` or `deny`;
 /// questions take `deny`, `option` (one label of the first question) or `answers` (per question). Anything else,
 /// "always" or a remember option among it, is refused.

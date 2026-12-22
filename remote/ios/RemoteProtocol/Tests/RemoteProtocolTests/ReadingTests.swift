@@ -25,6 +25,11 @@ final class ReadingTests: XCTestCase {
     XCTAssertEqual(Markdown.blocks("run a | b"), [.para("run a | b")])
   }
 
+  func testATableWhoseFirstHeaderIsEmpty() {
+    let b = Markdown.blocks("| | Before | Now |\n|---|---|---|\n| Taps | 3 | 1 |\n| | x | |")
+    XCTAssertEqual(b, [.table(["", "Before", "Now"], [["Taps", "3", "1"], ["", "x", ""]])])
+  }
+
   func testBlocks() {
     XCTAssertEqual(Markdown.blocks("# T\ntext\nmore  \nline\n\n- a\n  still a\n  - b\n1. one\n2) two\n> q\n> r\n---"), [
       .heading(1, "T"), .para("text more\nline"), .bullet("a still a", 0), .bullet("b", 1), .numbered("1.", "one", 0), .numbered("2.", "two", 0), .quote("q\nr"), .rule,
@@ -40,6 +45,7 @@ final class ReadingTests: XCTestCase {
     XCTAssertEqual(StepWords.phrase(tool: "Bash", target: "$(x)", running: false), "Ran a command")
     XCTAssertEqual(StepWords.phrase(tool: "Edit", target: "src/a.rs", running: true), "Editing a.rs")
     XCTAssertEqual(StepWords.phrase(tool: "mcp__coool-device__browser_click", target: "", running: false), "Used the Browser")
+    XCTAssertEqual(StepWords.phrase(tool: "mcp__coool-device__show", target: "", running: false), "Showed a picture")
     XCTAssertEqual(StepWords.phrase(tool: "mcp__davids__scene_info", target: "", running: false), "Used scene info")
     XCTAssertEqual(StepWords.summary([("Read", "a"), ("Read", "b"), ("Bash", "ls"), ("Bash", "pwd"), ("Edit", "x/c.rs"), ("Edit", "x/c.rs")]), "Read 2 files, ran 2 commands, edited c.rs")
     XCTAssertEqual(StepWords.summary([("Grep", "a"), ("Grep", "b")]), "Searched the code")

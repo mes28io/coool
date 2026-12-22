@@ -40,10 +40,17 @@ targets:
         NSCameraUsageDescription: coool Remote uses the camera to scan the pairing code your Mac shows, and to take a photo you send to a chat.
         NSPhotoLibraryAddUsageDescription: coool Remote saves a picture from a chat to your photos when you tap Save.
         NSMicrophoneUsageDescription: coool Remote records what you dictate and sends it, encrypted, to coool on your Mac, which turns it into text for your message. Nothing is kept.
+        NSFaceIDUsageDescription: coool Remote signs a lasting permission with Face ID, so that only you can make one from this iPhone.
         ITSAppUsesNonExemptEncryption: false
         CFBundleURLTypes:
           - CFBundleURLName: sh.coool.remote.pair
             CFBundleURLSchemes: [coool]
+    # Push notifications. "development" is for builds from Xcode; exporting for TestFlight or the App Store makes it
+    # "production". The app reads which one it got from its signing (RemoteProtocol/Signing.swift).
+    entitlements:
+      path: App/CooolRemote.entitlements
+      properties:
+        aps-environment: development
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: sh.coool.remote

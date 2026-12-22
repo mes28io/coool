@@ -340,6 +340,11 @@ phone must never look as if it showed all of it when it doesn't. Three more fiel
   ends with "… (cut: N more characters, only on the Mac)", which a phone from before minor 3 shows too. "Allow once"
   still works; no `always` is offered, and the Mac refuses one.
 - `input`: SHA-256 over the tool and its full input as the Mac holds them. It is part of what an always-allow answer signs.
+  The phone also sends it back as an optional `input` with **every** `answer`: a CLI can use a request id again after a
+  restart, so when it is there and isn't the digest of what is pending now, the Mac refuses the answer, whatever the
+  choice (`rules::check_same`), and sends the request again as it is. Without it (a phone from before this) the id alone
+  counts, as before; an older Mac ignores it. For "allow once" this is checked when the answer arrives, not again when the
+  CLI consumes it a moment later (an always-allow answer is).
 
 Mac → phone: `always_key` `{confirmed, pending}` (SHA-256 hex of the key's base64url text, or null), after each
 `snapshot` and on every change: the phone compares with its own key.

@@ -11,6 +11,7 @@ import Observation
 import RemoteProtocol
 import SwiftUI
 import UIKit
+import UserNotifications
 
 @MainActor
 @Observable
@@ -65,6 +66,8 @@ final class RemoteStore {
   var frameErrors: [String: String] = [:]
   /// Pictures asked for that didn't come: a tap asks again.
   var imageFailed: Set<String> = []
+  /// Why, when the Mac said.
+  var imageWhy: [String: String] = [:]
   /// Per chat, the last activity the person has seen (a newer one marks the chat unread).
   private(set) var seenAt: [String: Double] = (UserDefaults.standard.dictionary(forKey: "seenAt") as? [String: Double]) ?? [:]
   // Minor 2 and the feel of sending (Outbox.swift).
@@ -92,7 +95,17 @@ final class RemoteStore {
   @ObservationIgnored private var uploadOf: [String: String] = [:]
 
   @ObservationIgnored private var relay: RelayClient?
-  @ObservationIgnored private var link: RemoteProtocol.Link?
+  @ObservationIgnored var link: RemoteProtocol.Link?
+  // Minor 3 (AlwaysAllow.swift, PushCenter.swift).
+  @ObservationIgnored private(set) lazy var always = AlwaysAllow(self)
+  @ObservationIgnored private(set) lazy var push = PushCenter(self)
+  /// Says every 30 s that the app is in use (so the Mac sends no notification meanwhile).
+  @ObservationIgnored private var beat: Task<Void, Never>?
+  /// A tapped notification's chat, until the Mac's list is here to find it in.
+  @ObservationIgnored private var tap: String?
+  /// Where a tapped notification leads: its chat, or the list (nil) when it isn't known any more.
+  var goTo: GoTo?
+  struct GoTo: Equatable { let id = UUID(); let session: String? }
   @ObservationIgnored private var sub: AnyCancellable?
   @ObservationIgnored private var waiters: [String: CheckedContinuation<Result<CommandResult?, Error>, Never>] = [:]
   @ObservationIgnored private var connecting = false
@@ -250,6 +263,11 @@ final class RemoteStore {
 
   /// Forgets the Mac on this phone. (The Mac keeps listing it until it is removed there.)
   func unpair() {
+    push.leave(mac, relay)
+    // Its last word there: the always-allow key is given up (the key itself goes here either way).
+    if case .on = always.standing, !demo, let m = mac, let r = relay, var l = link, let (n, ct) = try? l.seal(Command.unenrolAlways.envelope()) {
+      Task { _ = try? await r.send(m, counter: n, ciphertext: ct) }
+    }
     forget()
     revokedNotice = nil
   }
@@ -261,6 +279,10 @@ final class RemoteStore {
 
   private func forget() {
     disconnect()
+    beat?.cancel()
+    always.forget()
+    push.forget()
+    tap = nil
     Vault.forget()
     mac = nil
     link = nil
@@ -279,6 +301,7 @@ final class RemoteStore {
     images = [:]
     frames = [:]
     imageFailed = []
+    imageWhy = [:]
     askedImages = []
     chatErrors = [:]
     seenAt = [:]
@@ -300,10 +323,52 @@ final class RemoteStore {
     guard !demo else { return }  // invented data: there is no link to open or close
     active = on
     if on {
+      always.check()
+      UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+      Task { await push.again() }
       Task { await connect() }
     } else {
+      beat?.cancel()
+      let was = sub != nil
       disconnect()
-      relay = nil  // closes the WebSocket
+      guard was, phoneOnline else {
+        relay = nil  // closes the WebSocket
+        return
+      }
+      // A last word, so the Mac can notify from now on (else it waits 75 s of silence).
+      var bg = UIBackgroundTaskIdentifier.invalid
+      let end = { @MainActor @Sendable in
+        UIApplication.shared.endBackgroundTask(bg)
+        bg = .invalid
+      }
+      bg = UIApplication.shared.beginBackgroundTask(expirationHandler: end)
+      Task {
+        _ = await within(4) { _ = try? await self.send(.presence(active: false)) }
+        if !active { relay = nil }
+        end()
+      }
+    }
+  }
+
+  /// The relay's client, made when there is none.
+  func relayNow(_ m: PairedMac) -> RelayClient {
+    if let relay { return relay }
+    let r = RelayClient(url: m.relay)
+    relay = r
+    return r
+  }
+
+  /// A notification was tapped: its chat, now or once the Mac has sent its list.
+  func tapped(_ chat: String?) {
+    guard phase == .paired else { return }
+    tap = chat
+    guard let chat else {
+      goTo = GoTo(session: nil)
+      return
+    }
+    if let s = link?.session(forPush: chat, among: Array(sessions.keys) + alias.keys) {
+      tap = nil
+      goTo = GoTo(session: s)
     }
   }
 
@@ -311,8 +376,7 @@ final class RemoteStore {
     guard !demo, active, phase == .paired, let mac, sub == nil, !connecting else { return }
     connecting = true
     defer { connecting = false }
-    let relay = self.relay ?? RelayClient(url: mac.relay)
-    self.relay = relay
+    let relay = relayNow(mac)
     do {
       let (token, answer) = try await relay.openSession(mac)
       guard let token else {
@@ -331,6 +395,14 @@ final class RemoteStore {
           MainActor.assumeIsolated { self?.take(r) }
         })
       _ = try? await send(.hello(name: mac.name))
+      beat?.cancel()
+      beat = Task { [weak self] in
+        while !Task.isCancelled {
+          _ = try? await self?.send(.presence(active: true))
+          try? await Task.sleep(for: .seconds(30))
+        }
+      }
+      Task { await push.connected() }
       // The chat on screen may have moved on while the link was closed: its whole view again.
       if let w = watching { _ = try? await send(.watch(session: w, reset: true)) { self.askedWatch[$0] = w } }
     } catch {
@@ -375,6 +447,10 @@ final class RemoteStore {
     connError = nil
     retryDelay = 2
     if let s = out.macLastSeen { macLastSeen = s }
+    // (Before the messages: the answer to an enrolment and the key's new standing can come together.)
+    if out.alwaysKey != nil || out.alwaysChallenge != nil { macMinor = max(macMinor, 3) }
+    if let c = out.alwaysChallenge { always.challenge(c) }
+    if let k = out.alwaysKey { always.take(k) }
     for m in out.messages { apply(m) }
     if let up = out.ackUpTo, let relay {
       Task { _ = try? await relay.ack(mac, upTo: up) }
@@ -390,6 +466,10 @@ final class RemoteStore {
       unseen.formIntersection(ids)
       needs = ns
       arrived(ns)
+      if let t = tap {
+        tap = nil
+        goTo = GoTo(session: link?.session(forPush: t, among: Array(sessions.keys) + alias.keys))
+      }
     case .session(let s):
       if sessions[s.id] == nil, s.chat, !s.id.hasPrefix("chat:"),
         let k = pendingStarts.first(where: { $0.value.project == s.project && $0.value.cli == s.cli && Date().timeIntervalSince($0.value.at) < 120 })?.key {
@@ -412,7 +492,10 @@ final class RemoteStore {
       if let w = waiters.removeValue(forKey: r.of) { w.resume(returning: .success(r)) }
       if let a = askedSend.removeValue(forKey: r.of) { answered(a.out, in: a.session, r) }
       if let c = askedWatch.removeValue(forKey: r.of), !r.ok, r.error != "rate_limited" { chatErrors[c] = r.error ?? "Your Mac can't show this chat." }
-      if let k = askedImage.removeValue(forKey: r.of), !r.ok { imageFailed.insert(k) }
+      if let k = askedImage.removeValue(forKey: r.of), !r.ok {
+        imageFailed.insert(k)
+        imageWhy[k] = r.error
+      }
       if let up = uploadOf.removeValue(forKey: r.of), let w = uploadWaiters.removeValue(forKey: up) { w.resume(returning: r) }
     case .projects(let p): projects = p
     case .chat(let u):
@@ -675,7 +758,7 @@ final class RemoteStore {
   /// Answers a request; returns why not, if it didn't work.
   func answer(_ n: Need, _ c: Choice) async -> String? {
     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-    let r = await perform(.answer(need: n.id, c))
+    let r = await perform(.answer(need: n.id, c, input: n.input))
     switch r {
     case .success(let res) where res.ok:
       UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -725,8 +808,7 @@ final class RemoteStore {
     guard !demo else { return "demo" }
     guard phoneOnline else { throw SendError.offline }
     guard var l = link, let mac else { throw SendError.notConnected }
-    let relay = self.relay ?? RelayClient(url: mac.relay)
-    self.relay = relay
+    let relay = relayNow(mac)
     let env = cmd.envelope()
     before(env.id)
     let (counter, ct) = try l.seal(env)
@@ -744,7 +826,7 @@ final class RemoteStore {
   /// client would hold it for as long as that lasts.
   func perform(_ cmd: Command, timeout: Double = 30, demoText: String = "", before: @escaping @MainActor (String) -> Void = { _ in }) async -> Result<CommandResult, Error> {
     #if DEBUG
-      if demo { return await Demo.perform(cmd, demoText) }
+      if demo { return await Demo.perform(self, cmd, demoText) }
     #endif
     guard phoneOnline else { return .failure(SendError.offline) }
     let r: Result<CommandResult?, Error> = await withCheckedContinuation { c in
@@ -824,6 +906,7 @@ final class RemoteStore {
   func wantImage(_ session: String, _ key: String, again: Bool = false) {
     if again {
       imageFailed.remove(key)
+      imageWhy[key] = nil
       askedImages.remove(key)
     }
     guard !demo, images[key] == nil, !askedImages.contains(key) else { return }

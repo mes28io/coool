@@ -92,6 +92,15 @@ struct SessionsView: View {
           fresh = Fresh(project: name)
         }
       }
+      // A tapped notification.
+      .onChange(of: store.goTo, initial: true) { _, g in
+        guard let g else { return }
+        store.goTo = nil
+        settings = false
+        fresh = nil
+        let to: [Route] = g.session.map { [.session($0)] } ?? []
+        if path != to { path = to }
+      }
       .sheet(item: $fresh) { f in
         NewChatView(preset: f.project) { session in
           fresh = nil

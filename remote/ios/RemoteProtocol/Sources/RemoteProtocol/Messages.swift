@@ -373,7 +373,8 @@ public enum Command: Equatable, Sendable {
   case hello(name: String)
   case getSnapshot
   case getChat(session: String, n: Int = 30)
-  case answer(need: String, Choice)
+  /// `input`: the request's own digest (`Need.input`), so an answer can't reach another request that took over its id.
+  case answer(need: String, Choice, input: String? = nil)
   /// `when` and `attachments` (upload ids) are minor 1; left out of the body at their defaults.
   case send(session: String, text: String, when: Delivery = .send, attachments: [String] = [])
   case stop(session: String)
@@ -433,26 +434,28 @@ public enum Command: Equatable, Sendable {
     }
   }
 
+  private func answer(_ need: String, _ c: Choice, _ input: String?) -> JSONValue {
+    var b: [String: JSONValue] = switch c {
+    case .allowOnce: ["choice": "allow_once"]
+    case .deny: ["choice": "deny"]
+    case .option(let o): ["choice": "option", "option": .string(o)]
+    case .answers(let a): ["choice": "answers", "answers": .array(a.map { .array($0.map(JSONValue.string)) })]
+    case .keepPlanning(let note):
+      if let n = note, !n.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { ["choice": "keep_planning", "note": .string(n)] } else { ["choice": "keep_planning"] }
+    case .always(let s): ["choice": "always", "rule": .string(s.rule), "nonce": .string(s.nonce), "at": .number(Double(s.at)), "sig": .string(s.sig)]
+    }
+    b["need"] = .string(need)
+    b["input"] = input.map(JSONValue.string)
+    return .object(b)
+  }
+
   public var body: JSONValue {
     switch self {
     case .hello(let name): ["name": .string(name), "minor": .number(Double(Remote.minor))]
     case .getSnapshot: [:]
     case .getChat(let s, let n): ["session": .string(s), "n": .number(Double(n))]
-    case .answer(let need, let c):
-      switch c {
-      case .allowOnce: ["need": .string(need), "choice": "allow_once"]
-      case .deny: ["need": .string(need), "choice": "deny"]
-      case .option(let o): ["need": .string(need), "choice": "option", "option": .string(o)]
-      case .answers(let a): ["need": .string(need), "choice": "answers", "answers": .array(a.map { .array($0.map(JSONValue.string)) })]
-      case .keepPlanning(let note):
-        if let n = note, !n.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-          ["need": .string(need), "choice": "keep_planning", "note": .string(n)]
-        } else {
-          ["need": .string(need), "choice": "keep_planning"]
-        }
-      case .always(let s):
-        ["need": .string(need), "choice": "always", "rule": .string(s.rule), "nonce": .string(s.nonce), "at": .number(Double(s.at)), "sig": .string(s.sig)]
-      }
+    case .answer(let need, let c, let input):
+      answer(need, c, input)
     case .send(let s, let text, let when, let atts):
       Self.object(["session": .string(s), "text": .string(text)], when == .send ? nil : ("when", .string(when.rawValue)), atts.isEmpty ? nil : ("attachments", .array(atts.map(JSONValue.string))))
     case .stop(let s): ["session": .string(s)]

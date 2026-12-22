@@ -1,7 +1,9 @@
 // Debug builds only: invented data for screenshots (`--demo <screen>`). Nothing here talks to a relay.
 
 #if DEBUG
+  import CryptoKit
   import Foundation
+  import LocalAuthentication
   import RemoteProtocol
   import UIKit
 
@@ -17,8 +19,9 @@
     /// The Mac's answer to a command, as the connection is (`--net slow|offline|fail`): slow answers after 14 s, offline
     /// never does (the wait is cut short here), fail refuses a message's first try and takes the second.
     static var tried: Set<String> = []
-    static func perform(_ cmd: Command, _ text: String) async -> Result<CommandResult, Error> {
+    static func perform(_ s: RemoteStore, _ cmd: Command, _ text: String) async -> Result<CommandResult, Error> {
       let ok = CommandResult(of: "demo", t: cmd.type, ok: true, session: cmd.type == "start" ? "chat:9" : nil, mode: "default")
+      if let r = await always(s, cmd) { return r }
       switch arg("--net") {
       case "slow": try? await Task.sleep(for: .seconds(14))
       case "offline":
@@ -30,6 +33,54 @@
       default: try? await Task.sleep(for: .milliseconds(350))
       }
       return .success(ok)
+    }
+
+    /// The Mac's part in always allow (`--enrol silent|refused|expired|cancel|locked`, `--sign changed|cancel`; without
+    /// one it works, and the click on the Mac comes after 4 s).
+    static func always(_ s: RemoteStore, _ cmd: Command) async -> Result<CommandResult, Error>? {
+      let how = arg("--enrol")
+      func said(_ ok: Bool, _ e: String? = nil) -> Result<CommandResult, Error> { .success(CommandResult(of: "demo", t: cmd.type, ok: ok, error: e)) }
+      switch cmd {
+      case .enrolAlways(let commit):
+        try? await Task.sleep(for: .milliseconds(600))
+        if how == "silent" { return .failure(RemoteStore.PerformError.noAnswer) }
+        s.always.challenge(AlwaysChallenge(commit: commit, nonce: randomId()))
+        return said(true)
+      case .enrolAlwaysKey(let e):
+        try? await Task.sleep(for: .milliseconds(300))
+        if how == "refused" { return said(false, "that key can't be used") }
+        s.always.take(AlwaysKeyState(pending: sha256Hex(e.key)))
+        Task {
+          try? await Task.sleep(for: .seconds(4))
+          s.always.take(how == "expired" ? AlwaysKeyState() : AlwaysKeyState(confirmed: sha256Hex(e.key)))
+        }
+        return said(true)
+      case .unenrolAlways:
+        s.always.take(AlwaysKeyState())
+        return said(true)
+      case .answer(let id, .always(let a), _) where arg("--sign") == "changed" && tried.insert("always").inserted:
+        try? await Task.sleep(for: .milliseconds(400))
+        // Refused, and the request comes again with another nonce.
+        if var n = s.needs.first(where: { $0.id == id }), n.alwaysNonce == a.nonce {
+          n.alwaysNonce = randomId()
+          s.apply(.need(n))
+        }
+        return said(false, "that signature isn't for this request")
+      default: return nil
+      }
+    }
+
+    /// A software key for the Secure Enclave's, and a pause for the prompt.
+    static func signer() -> AlwaysSigner {
+      let k = P256.Signing.PrivateKey()
+      let enrol = arg("--enrol"), sign = arg("--sign")
+      return AlwaysSigner(publicKey: B64U.encode(k.publicKey.x963Representation)) { bytes, reason in
+        Thread.sleep(forTimeInterval: 0.9)
+        let how = reason.hasPrefix("Turn on") ? enrol : sign
+        if how == "cancel" { throw LAError(.userCancel) }
+        if how == "locked" { throw LAError(.biometryLockout) }
+        return try k.signature(for: bytes).rawRepresentation
+      }
     }
 
     /// Screenshots of the composer's states (`--compose text|attachments|recording|transcribing|slash|error`).
@@ -114,10 +165,14 @@
 
     static func fill(_ s: RemoteStore) {
       let now = Double(nowMs())
+      let far = Identity.generate()
       s.phase = .paired
-      s.mac = PairedMac(relay: "https://example.convex.cloud", name: "Ada's iPhone", deviceId: randomId(), identity: .generate(), macId: "00112233445566778899aabbccddeeff", macSignPub: "", macBoxPub: "", pairedAt: Int64(now) - 86_400_000 * 3)
+      s.mac = PairedMac(relay: "https://example.convex.cloud", name: "Ada's iPhone", deviceId: randomId(), identity: .generate(), macId: "00112233445566778899aabbccddeeff", macSignPub: far.signPub, macBoxPub: far.boxPub, pairedAt: Int64(now) - 86_400_000 * 3)
+      s.link = s.mac.flatMap { try? RemoteProtocol.Link($0) }
       s.live = true
-      s.macMinor = 1
+      // `--mac old`: 0.12.6, which knows nothing of minor 3.
+      let old = arg("--mac") == "old"
+      s.macMinor = old ? 2 : 3
       s.macLastSeen = Int64(now) - 20_000
       let sessions = [
         SessionInfo(id: "chat:1", title: "[Code mode]\n\nWhy do invoices from March show the wrong month?", project: "invoices", cli: .claude, state: "waiting", lastActivity: now - 40_000, chat: true),
@@ -139,6 +194,40 @@
         Need(id: "5:b", session: "chat:5", kind: "question", tool: "Question", summary: "", questions: [Question(question: "Which storage should the notes sync use?", options: ["CloudKit", "SQLite with a custom sync", "Keep it local for now"], multi: false, allowOther: true)], what: "A question"),
         Need(id: "6:p", session: "chat:6", kind: "plan", tool: "ExitPlanMode", summary: "Onboarding in three screens", what: "Approve a plan", plan: "# Onboarding in three screens\n\n1. **Welcome**: one line on what the app does, and *Continue*.\n2. **Sync**: CloudKit on by default, with a plain-words note.\n3. **First note**: an example note the person can keep or delete.\n\n## Not in this pass\n- Account sign-in\n- Import from other apps\n\n```swift\nstruct OnboardingView: View { … }\n```"),
       ]
+      if !old {
+        let npm = ["Bash(npm test *)"]
+        s.needs[0].input = String(repeating: "ab", count: 32)
+        s.needs[0].alwaysNonce = randomId()
+        s.needs[0].details = [.init(name: "timeout", value: "120000"), .init(name: "run_in_background", value: "true")]
+        s.needs[0].always = [
+          AlwaysRule(id: "0", label: "Allow `npm test` in this chat", detail: "Until this chat ends. Nothing is saved.", scope: "chat", rules: npm),
+          AlwaysRule(id: "1", label: "Always allow `npm test` commands in this project", detail: "Claude Code stops asking for them here.", scope: "project", file: ".claude/settings.local.json", rules: npm),
+          AlwaysRule(id: "2", label: "Always allow `npm test` commands everywhere", detail: "Claude Code stops asking for them in every project.", scope: "user", file: "~/.claude/settings.json", rules: npm),
+        ]
+      }
+      // `--cut`: a request the Mac couldn't send whole. (Short on purpose: only `cut` says there is more.)
+      if ProcessInfo.processInfo.arguments.contains("--cut") {
+        s.needs[0] = Need(id: "1:a", session: "chat:1", kind: "permission", tool: "Bash", summary: "python3 migrate.py", command: "python3 migrate.py", what: "Run a command", cut: true, input: String(repeating: "cd", count: 32))
+      }
+      if arg("--always") != nil {
+        let k = signer(), h = sha256Hex(k.publicKey)
+        switch arg("--always") {
+        case "none": s.always.pretend(nil, nil, bio: false)
+        case "waiting": s.always.pretend(k, AlwaysKeyState(pending: h))
+        case "changed":
+          s.always.pretend(nil, nil)
+          s.always.trouble = "The faces or fingerprints on this iPhone changed, so its key for always allow stopped working. Turn it on again to make a new one."
+        default: s.always.pretend(k, AlwaysKeyState(confirmed: h))
+        }
+      }
+      // `--tap <chat>`: a notification for it is tapped a moment after the start; `gone`: for one that isn't listed.
+      if let t = arg("--tap"), let l = s.link {
+        Task {
+          try? await Task.sleep(for: .seconds(2))
+          s.tapped(l.pushRef(t))
+          if t == "gone" { s.apply(.snapshot(sessions: Array(s.sessions.values), needs: s.needs, minor: 3)) }
+        }
+      }
       s.unseen = ["5:b", "6:p"]
       s.projects = [Project(id: "a", name: "atlas-api"), Project(id: "b", name: "invoices"), Project(id: "c", name: "notes-ios"), Project(id: "d", name: "pixelforge"), Project(id: "e", name: "storefront-with-a-long-project-name")]
       s.options = StartOptions(
@@ -204,12 +293,20 @@
         LiveItem(k: "t2", role: "tool", text: "device", tool: "mcp__coool-device__device", ok: true, images: [ImageRef(key: "demo-tall", caption: "Before"), ImageRef(key: "demo-tall2", caption: "After")]),
         LiveItem(k: "a2", role: "assistant", text: "Fixed in `Checkout.tsx`. The last picture is the simulator now.", images: [ImageRef(key: "demo-tall2", caption: "iPhone, after the fix")]),
         LiveItem(k: "t3", role: "tool", text: "mac_screenshot", tool: "mcp__coool-device__mac_screenshot", ok: true, images: [ImageRef(key: "demo-missing"), ImageRef(key: "demo-loading")]),
+        LiveItem(k: "t4", role: "tool", text: "show", tool: "mcp__coool-device__show", ok: true, images: [ImageRef(key: "demo-movie", name: "checkout.mov", video: true)], caption: "Paying with a saved card, start to finish"),
+        LiveItem(k: "t5", role: "tool", text: "show", tool: "mcp__coool-device__show", ok: true, images: [ImageRef(key: "demo-changed", name: "report.png")], caption: "The report before the last run"),
+        LiveItem(k: "t6", role: "tool", text: "show", tool: "mcp__coool-device__show", ok: true, caption: "receipt.pdf: the printed receipt"),
+        LiveItem(k: "a3", role: "assistant", text: "Paying works on both now."),
+        LiveItem(k: "t7", role: "tool", text: "browser_screenshot", tool: "mcp__coool-device__browser_screenshot", ok: true, images: [ImageRef(key: "demo-shot")], shot: true),
       ], reset: true, live: ChatLive(state: "idle", tally: Tally(steps: 9, edits: 1)), meta: meta(cli: "claude", model: "opus", mode: "bypassPermissions", label: "Bypass permissions")))
       s.logs["chat:7"] = pics
       s.images["demo-wide"] = screen(CGSize(width: 1024, height: 640), "Checkout")
       s.images["demo-tall"] = screen(CGSize(width: 472, height: 1024), "Before")
       s.images["demo-tall2"] = screen(CGSize(width: 472, height: 1024), "After")
-      s.imageFailed = ["demo-missing"]
+      s.images["demo-movie"] = screen(CGSize(width: 1024, height: 640), "Pay")
+      s.images["demo-shot"] = screen(CGSize(width: 1024, height: 640), "Thank you")
+      s.imageFailed = ["demo-missing", "demo-changed"]
+      s.imageWhy = ["demo-changed": "that picture has changed since it was shown"]
       s.logs["chat:8"] = long(now)
       s.images["demo-sketch"] = sketch()
       s.frames["chat:3|browser"] = (frame(), 12, Date().addingTimeInterval(-1))

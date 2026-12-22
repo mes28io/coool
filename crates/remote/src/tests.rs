@@ -1006,6 +1006,38 @@ fn a_signed_always_allow_applies_the_macs_own_rule_once() {
 }
 
 #[test]
+fn an_answer_to_a_request_that_changed_under_its_id_is_refused() {
+    let (mut mac, mbp, relay, host, mut phone, se) = enrolled();
+    let old = last(&phone, &mac, &mbp, &relay, "snapshot")["needs"][0].clone();
+    let seen = old["input"].as_str().unwrap().to_string();
+    let mut always = se.always(&mac, &phone.device_id, &old, 0, NOW);
+    always["input"] = json!(seen);
+    // The CLI restarted and used the id again: the same words, another whole request.
+    host.needs.lock().unwrap()[0].input = Some("cd".repeat(32));
+    for (i, b) in [
+        json!({"need": "1:r1", "choice": "allow_once", "input": seen}),
+        json!({"need": "1:r1", "choice": "deny", "input": seen}),
+        json!({"need": "1:r1", "choice": "allow_once", "input": 7}),
+        always,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let now = NOW + i as u64;
+        send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("answer", b.clone())], now);
+        assert!(host.answers.lock().unwrap().is_empty(), "{b}");
+        let r = results(&phone, &mac, &mbp, &relay).last().unwrap().clone();
+        assert_eq!((r["ok"].clone(), r["error"].clone()), (json!(false), json!("this request changed on your Mac: look at it again")));
+        // The phone gets the request as it is now.
+        assert_eq!(last(&phone, &mac, &mbp, &relay, "need")["input"], json!("cd".repeat(32)));
+    }
+    // With the digest of what is pending now, and (an older phone) without one.
+    send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("answer", json!({"need": "1:r1", "choice": "allow_once", "input": "cd".repeat(32)}))], NOW + 9);
+    send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("answer", json!({"need": "1:r1", "choice": "allow_once"}))], NOW + 10);
+    assert_eq!(*host.answers.lock().unwrap(), vec![Answer::AllowOnce, Answer::AllowOnce]);
+}
+
+#[test]
 fn an_always_allow_without_a_good_signature_never_reaches_the_app() {
     let (mut mac, mbp, relay, host, mut phone, se) = enrolled();
     let need = last(&phone, &mac, &mbp, &relay, "snapshot")["needs"][0].clone();
