@@ -15,9 +15,9 @@ struct FanOut: View {
         VStack(alignment: .leading, spacing: 4) {
           HStack(spacing: 8) {
             if a.done { Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.done).imageScale(.small) } else { Pulse(color: Theme.working, size: 5) }
-            Text(a.label).font(.footnote).foregroundStyle(Theme.text).lineLimit(1)
+            Text(a.label).font(.subheadline).foregroundStyle(Theme.text).lineLimit(2)
             Spacer(minLength: 4)
-            Text("\(a.steps)").font(.caption.monospacedDigit()).foregroundStyle(Theme.faint)
+            Text("\(a.steps) steps").font(.caption.monospacedDigit()).foregroundStyle(Theme.faint)
           }
           GeometryReader { g in
             ZStack(alignment: .leading) {
@@ -26,7 +26,7 @@ struct FanOut: View {
             }
           }
           .frame(height: 4)
-          if let s = a.step, !a.done { Text(s).font(.caption2).foregroundStyle(Theme.faint).lineLimit(1) }
+          if let s = a.step, !a.done { Text(StepWords.phrase(tool: StepWords.split(s).tool, target: StepWords.split(s).target, running: true)).font(.caption).foregroundStyle(Theme.faint).lineLimit(1) }
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("chat.agent|\(a.id)")
@@ -42,74 +42,27 @@ struct LiveItemView: View, Equatable {
   let item: LiveItem
   let session: String
   let running: Bool
-  @State private var open = false
-
   static func == (a: LiveItemView, b: LiveItemView) -> Bool { a.item == b.item && a.session == b.session && a.running == b.running }
 
   var body: some View {
     switch item.role {
     case "user":
-      UserBubble(text: item.text, images: item.images ?? [], files: [], steer: item.steer == true, session: session, status: nil)
+      UserBubble(text: item.text, images: item.images ?? [], files: [], steer: item.steer == true, session: session)
     case "assistant":
       MarkdownView(text: item.text ?? "")
         .font(.body)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("chat.assistant")
-    case "tool":
-      VStack(alignment: .leading, spacing: 8) {
-        Button { if item.diff != nil { withAnimation(Theme.spring) { open.toggle() } } } label: {
-          HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: ToolLook.icon(item.tool)).font(.footnote).foregroundStyle(Theme.dim).frame(width: 18)
-            Text(item.tool ?? "Tool").font(.footnote.weight(.semibold)).foregroundStyle(Theme.dim)
-            Text(target).font(.footnote.monospaced()).foregroundStyle(Theme.faint).lineLimit(2).multilineTextAlignment(.leading)
-            Spacer(minLength: 4)
-            mark
-          }
-          .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        if let d = item.diff, open || (d.before.count + d.after.count) < 1_200 {
-          DiffView(diff: d, maxLines: 14).transition(.opacity.combined(with: .move(edge: .top)))
-        }
-      }
-      .accessibilityElement(children: .contain)
-      .accessibilityIdentifier("chat.item|\(item.k)")
-    case "agent":
-      HStack(spacing: 10) {
-        Image(systemName: "person.2").foregroundStyle(item.ok == nil && running ? Theme.working : Theme.dim)
-        VStack(alignment: .leading, spacing: 2) {
-          Text(item.text ?? "Agent").font(.footnote.weight(.medium)).foregroundStyle(Theme.text).lineLimit(2)
-          Text(item.steps.map { "\($0) steps" } ?? (item.ok == nil ? "Working" : "Done")).font(.caption).foregroundStyle(Theme.faint)
-        }
-        Spacer(minLength: 4)
-        mark
-      }
-      .padding(10)
-      .background(Theme.raised.opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-      .accessibilityElement(children: .combine)
-      .accessibilityIdentifier("chat.item|\(item.k)")
+    case "tool", "agent":
+      StepRun(items: [item], session: session, running: running)
     default:
       Text(item.text ?? "")
         .font(.footnote).foregroundStyle(Theme.faint)
         .frame(maxWidth: .infinity, alignment: .center).multilineTextAlignment(.center)
         .accessibilityIdentifier("chat.notice")
+      if let im = item.images, !im.isEmpty { PictureGrid(session: session, images: im, caption: item.caption) }
     }
-  }
-
-  @ViewBuilder private var mark: some View {
-    switch item.ok {
-    case .some(true): Image(systemName: "checkmark").font(.caption.weight(.semibold)).foregroundStyle(Theme.doneText).accessibilityLabel("done")
-    case .some(false): Image(systemName: "xmark").font(.caption.weight(.semibold)).foregroundStyle(Theme.error).accessibilityLabel("failed")
-    case .none: if running { ProgressView().controlSize(.mini).tint(Theme.working) }
-    }
-  }
-
-  /// The summary without the tool's name ("Bash · echo hi" -> "echo hi").
-  private var target: String {
-    let t = item.text ?? ""
-    if let tool = item.tool, t.hasPrefix("\(tool) · ") { return String(t.dropFirst(tool.count + 3)) }
-    return t
   }
 }
 

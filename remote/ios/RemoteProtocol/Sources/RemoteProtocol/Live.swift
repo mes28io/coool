@@ -110,9 +110,12 @@ public struct AiRead: Codable, Equatable, Sendable {
 public struct ImageRef: Codable, Equatable, Sendable, Hashable {
   public var key: String
   public var name: String?
-  public init(key: String, name: String? = nil) {
+  /// What it shows, when the Mac says (display only).
+  public var caption: String?
+  public init(key: String, name: String? = nil, caption: String? = nil) {
     self.key = key
     self.name = name
+    self.caption = caption
   }
 }
 
@@ -127,9 +130,12 @@ public struct LiveItem: Codable, Equatable, Sendable, Identifiable {
   public var steer: Bool?
   public var diff: Diff?
   public var images: [ImageRef]?
+  /// What the item's pictures show, when the Mac says (display only).
+  public var caption: String?
   public var ts: Double?
   public var id: String { k }
-  public init(k: String, role: String, text: String? = nil, tool: String? = nil, ok: Bool? = nil, steps: Int? = nil, steer: Bool? = nil, diff: Diff? = nil, images: [ImageRef]? = nil, ts: Double? = nil) {
+  public init(k: String, role: String, text: String? = nil, tool: String? = nil, ok: Bool? = nil, steps: Int? = nil, steer: Bool? = nil, diff: Diff? = nil, images: [ImageRef]? = nil, caption: String? = nil, ts: Double? = nil) {
+    self.caption = caption
     self.k = k
     self.role = role
     self.text = text

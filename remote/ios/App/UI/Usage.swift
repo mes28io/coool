@@ -82,7 +82,7 @@ struct Meter: View {
 }
 
 /// Home: one row per account, the tightest window only. A row opens the details, that account first.
-struct UsageCard: View {
+struct UsageRows: View {
   let usage: [String: Overview.Usage]
   @State private var open: Pick?
 
@@ -91,30 +91,22 @@ struct UsageCard: View {
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      SectionTitle("Usage").accessibilityIdentifier("home.usage")
-      VStack(spacing: 0) {
-        ForEach(Array(UsageLook.order(usage).enumerated()), id: \.element) { i, k in
-          if let u = usage[k] {
-            if i > 0 { Divider().overlay(Theme.border).padding(.leading, 44) }
-            Button {
-              UISelectionFeedbackGenerator().selectionChanged()
-              open = Pick(id: k)
-            } label: { UsageRow(provider: k, usage: u) }
-              .buttonStyle(PressStyle())
-              .accessibilityHint("Shows every limit")
-          }
-        }
+    ForEach(UsageLook.order(usage), id: \.self) { k in
+      if let u = usage[k] {
+        Button {
+          UISelectionFeedbackGenerator().selectionChanged()
+          open = Pick(id: k)
+        } label: { UsageRow(provider: k, usage: u) }
+          .buttonStyle(PressStyle())
+          .accessibilityHint("Shows every limit")
+          .sheet(item: Binding(get: { open?.id == k ? open : nil }, set: { open = $0 })) { p in UsageDetail(usage: usage, first: p.id).presentationDetents([.medium, .large]) }
       }
-      .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-      .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Theme.border, lineWidth: 0.5))
     }
-    .sheet(item: $open) { p in UsageDetail(usage: usage, first: p.id).presentationDetents([.medium, .large]) }
   }
 }
 
-/// Two lines: the mark, name, plan, a short meter and the percent (meters line up from row to row); the window and
-/// its reset.
+/// The mark, name, plan and percent; the meter over the row's width; the window and its reset. Nothing here has a
+/// width of its own, so a long label wraps instead of pushing the page wider than the screen.
 struct UsageRow: View {
   let provider: String
   let usage: Overview.Usage
@@ -122,23 +114,21 @@ struct UsageRow: View {
   var body: some View {
     let w = UsageLook.tightest(usage)
     TimelineView(.periodic(from: .now, by: 30)) { ctx in
-      HStack(alignment: .top, spacing: 12) {
-        ProviderMark(provider: provider, size: 18).padding(.top, 1)
-        VStack(alignment: .leading, spacing: 3) {
-          HStack(alignment: .center, spacing: 6) {
-            Text(providerName(provider)).font(.body.weight(.medium)).foregroundStyle(Theme.text).lineLimit(1)
-            if let p = plan { Text(p).font(.subheadline).foregroundStyle(Theme.faint).lineLimit(1) }
-            Spacer(minLength: 8)
-            if let w {
-              Meter(percent: w.percent).frame(width: 72)
-              Text(UsageLook.percent(w)).font(.body.weight(.semibold).monospacedDigit()).foregroundStyle(Theme.text)
-                .frame(minWidth: 48, alignment: .trailing).contentTransition(.numericText())
-            }
+      HStack(alignment: .top, spacing: 10) {
+        ProviderMark(provider: provider, size: 14).padding(.top, 4)
+        VStack(alignment: .leading, spacing: 4) {
+          HStack(alignment: .firstTextBaseline, spacing: 6) {
+            // The name gives way first: the percent is what the row is for.
+            Text(providerName(provider)).font(.body).foregroundStyle(Theme.text).lineLimit(1).layoutPriority(1)
+            if let p = plan { Text(p).font(.footnote).foregroundStyle(Theme.faint).lineLimit(1) }
+            Spacer(minLength: 4)
+            if let w { Text(UsageLook.percent(w)).font(.body.monospacedDigit()).foregroundStyle(Theme.text).fixedSize().contentTransition(.numericText()) }
           }
-          Text(w.map { caption($0, ctx.date) } ?? "No reading yet").font(.footnote).foregroundStyle(Theme.faint).lineLimit(1)
+          if let w { Meter(percent: w.percent) }
+          Text(w.map { caption($0, ctx.date) } ?? "No reading yet").font(.footnote).foregroundStyle(Theme.faint).lineLimit(2).multilineTextAlignment(.leading)
         }
       }
-      .padding(.horizontal, 14).padding(.vertical, 11)
+      .padding(.vertical, 11)
       .contentShape(Rectangle())
     }
     .accessibilityElement(children: .ignore)

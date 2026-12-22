@@ -11,6 +11,7 @@
 
 import AVFoundation
 import Observation
+import os
 import RemoteProtocol
 import SwiftUI
 
@@ -22,6 +23,8 @@ final class VoiceCapture {
   /// The last levels, 0...1, newest last (the bar's waveform).
   var levels: [Float] = Array(repeating: 0, count: 28)
   var started = Date()
+  /// The recording stopped by itself (its longest, or a call): what there is waits for Done.
+  var ended: Date?
   @ObservationIgnored private var recorder: AVAudioRecorder?
   @ObservationIgnored private var timer: Timer?
   @ObservationIgnored private var url: URL?
@@ -39,27 +42,49 @@ final class VoiceCapture {
     #endif
     let granted = await AVAudioApplication.requestRecordPermission()
     guard granted else { return "Microphone access is off for coool Remote. Turn it on in Settings > Privacy & Security > Microphone." }
-    do {
-      let s = AVAudioSession.sharedInstance()
-      try s.setCategory(.record, mode: .default)
-      try s.setActive(true)
-      let u = FileManager.default.temporaryDirectory.appending(path: "voice-\(randomId()).m4a")
-      let r = try AVAudioRecorder(url: u, settings: [
-        AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 16_000, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 24_000,
-      ])
-      r.isMeteringEnabled = true
-      guard r.record(forDuration: Remote.maxAudioSeconds) else { return "The microphone couldn't start." }
-      recorder = r
-      url = u
-      begin()
-      return nil
-    } catch {
-      return "The microphone couldn't start: \(error.localizedDescription)"
+    let s = AVAudioSession.sharedInstance()
+    // A call, or another app that won't share the microphone, refuses here; the plain record category first, then the
+    // one that also allows playing, which some routes (a headset, AirPlay) want.
+    var ready = false
+    for c in [AVAudioSession.Category.record, .playAndRecord] where !ready {
+      do {
+        try s.setCategory(c, mode: .default)
+        try s.setActive(true)
+        ready = true
+      } catch { Self.log.error("audio session \(c.rawValue, privacy: .public): \(error.localizedDescription, privacy: .public)") }
     }
+    guard ready else { return "Another app or a call is using the microphone. Try again when it's done." }
+    // The small format first (3 KB a second); if this iPhone's encoder won't take it, its usual rate, then plain sound
+    // (the Mac reads WAV too, but 1 MB of it is only half a minute).
+    for (ext, seconds, settings) in Self.formats {
+      let u = FileManager.default.temporaryDirectory.appending(path: "voice-\(randomId()).\(ext)")
+      do {
+        let r = try AVAudioRecorder(url: u, settings: settings)
+        r.isMeteringEnabled = true
+        if r.prepareToRecord(), r.record(forDuration: seconds) {
+          recorder = r
+          url = u
+          begin()
+          return nil
+        }
+        Self.log.error("recorder \(ext, privacy: .public): didn't start")
+      } catch { Self.log.error("recorder \(ext, privacy: .public): \(error.localizedDescription, privacy: .public)") }
+      try? FileManager.default.removeItem(at: u)
+    }
+    try? s.setActive(false, options: .notifyOthersOnDeactivation)
+    return "The microphone didn't start. Close other apps that record, then try again."
   }
+
+  private static let log = Logger(subsystem: "sh.coool.remote", category: "voice")
+  private static let formats: [(String, Double, [String: Any])] = [
+    ("m4a", Remote.maxAudioSeconds, [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 16_000.0, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 24_000]),
+    ("m4a", Remote.maxAudioSeconds, [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44_100.0, AVNumberOfChannelsKey: 1]),
+    ("wav", 30, [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16_000.0, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false]),
+  ]
 
   private func begin() {
     started = Date()
+    ended = nil
     levels = Array(repeating: 0, count: levels.count)
     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
     withAnimation(Theme.settle) { phase = .recording }
@@ -73,7 +98,13 @@ final class VoiceCapture {
     if let r = recorder {
       r.updateMeters()
       v = max(0, min(1, pow(10, r.averagePower(forChannel: 0) / 20) * 2.2))
-      if !r.isRecording, phase == .recording { Task { _ = finish() } }  // the two minutes are up
+      // The time is up, or a call cut in: what was said is kept, and Done sends it.
+      if !r.isRecording {
+        timer?.invalidate()
+        timer = nil
+        ended = Date()
+        return
+      }
     } else {
       // An injected recording: a level that looks like speech.
       let t = Float(Date().timeIntervalSince(started))
@@ -83,7 +114,7 @@ final class VoiceCapture {
     levels.append(v)
   }
 
-  var seconds: Int { Int(Date().timeIntervalSince(started)) }
+  var seconds: Int { Int((ended ?? Date()).timeIntervalSince(started)) }
 
   /// Stops and returns the recording (and deletes the file).
   func finish() -> Data? {
@@ -95,6 +126,7 @@ final class VoiceCapture {
       injected = nil
       return d
     }
+    let long = (ended ?? Date()).timeIntervalSince(started)
     recorder?.stop()
     recorder = nil
     try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -102,7 +134,7 @@ final class VoiceCapture {
     url = nil
     let d = try? Data(contentsOf: u)
     try? FileManager.default.removeItem(at: u)
-    if Date().timeIntervalSince(started) < 0.4 {
+    if long < 0.4 {
       phase = .idle
       return nil
     }
@@ -187,7 +219,7 @@ struct RecordingBar: View {
       .accessibilityIdentifier("voice.cancel")
       HStack(spacing: 10) {
         if voice.phase == .recording {
-          Circle().fill(Theme.error).frame(width: 8, height: 8)
+          Circle().fill(voice.ended == nil ? Theme.error : Theme.faint).frame(width: 8, height: 8)
           Wave(levels: voice.levels).frame(height: 26)
           TimelineView(.periodic(from: .now, by: 1)) { _ in
             Text(String(format: "%d:%02d", voice.seconds / 60, voice.seconds % 60)).font(.subheadline.monospacedDigit()).foregroundStyle(Theme.dim)

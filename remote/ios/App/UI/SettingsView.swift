@@ -13,10 +13,10 @@ struct SettingsView: View {
       Form {
         if let m = store.mac {
           Section {
-            row("Status", store.macOnline() ? "Online" : "Offline, last seen \(ago(store.macLastSeen))")
-            row("This iPhone's name", m.name)
+            row("Mac", store.macOnline() ? "Online" : "Offline, seen \(ago(store.macLastSeen))")
+            row("This iPhone", m.name)
             row("Paired", Date(timeIntervalSince1970: TimeInterval(m.pairedAt) / 1000).formatted(date: .abbreviated, time: .shortened))
-          } header: { Text("This Mac") }
+          } header: { Text("Connection") }
             .listRowBackground(Theme.card)
         }
 
@@ -24,7 +24,7 @@ struct SettingsView: View {
           Toggle("Haptics", isOn: $haptics).tint(Theme.done).accessibilityIdentifier("settings.haptics")
           Toggle("Sound", isOn: $sound).tint(Theme.done).accessibilityIdentifier("settings.sound")
         } header: { Text("When an agent needs you") } footer: {
-          Text("Only while the app is open. coool Remote sends no push notifications.")
+          Text("Only while this app is open: it can't notify you when it's closed yet.")
         }
         .listRowBackground(Theme.card)
 
@@ -37,20 +37,9 @@ struct SettingsView: View {
         .listRowBackground(Theme.card)
 
         Section {
-          HStack {
-            Wordmark(size: 22)
-            Text("Remote").font(.title3.weight(.semibold)).foregroundStyle(Theme.dim)
-            Spacer()
-            Text("\(Bundle.main.version) · protocol \(Remote.version)").font(.footnote).foregroundStyle(Theme.faint)
-          }
-          Text("Messages between this iPhone and your Mac are end to end encrypted: the relay stores and forwards sealed messages it can't read. No account, no analytics, no other network calls.")
-            .font(.footnote).foregroundStyle(Theme.dim)
-          if let m = store.mac {
-            Text("Relay \(URL(string: m.relay)?.host() ?? m.relay) · Mac \(String(m.macId.prefix(8)))").font(.footnote.monospaced()).foregroundStyle(Theme.faint).lineLimit(1).truncationMode(.middle)
-          }
-          Text("Open source: github.com/mes28io/coool").font(.footnote).foregroundStyle(Theme.faint)
-        } header: { Text("About") }
-          .listRowBackground(Theme.card)
+          NavigationLink { details } label: { Text("About and privacy") }.accessibilityIdentifier("settings.details")
+        }
+        .listRowBackground(Theme.card)
       }
       .scrollContentBackground(.hidden)
       .background(Theme.bg)
@@ -66,6 +55,31 @@ struct SettingsView: View {
         Text("You'll need to scan a new code from your Mac to use Remote again.")
       }
     }
+  }
+
+  /// The technical side, for whoever looks for it.
+  private var details: some View {
+    Form {
+      Section {
+        Text("Messages between this iPhone and your Mac are end to end encrypted: the relay between them stores and forwards sealed messages it can't read. No account, no analytics, no other network calls.")
+          .font(.subheadline).foregroundStyle(Theme.dim)
+      }
+      .listRowBackground(Theme.card)
+      Section {
+        row("Version", Bundle.main.version)
+        row("Protocol", "\(Remote.version).\(Remote.minor), Mac \(Remote.version).\(store.macMinor)")
+        if let m = store.mac {
+          row("Relay", URL(string: m.relay)?.host() ?? m.relay)
+          row("Mac ID", String(m.macId.prefix(8)))
+        }
+        if let u = URL(string: "https://github.com/mes28io/coool") { Link("Source code on GitHub", destination: u).foregroundStyle(Theme.working) }
+      }
+      .listRowBackground(Theme.card)
+    }
+    .scrollContentBackground(.hidden)
+    .background(Theme.bg)
+    .navigationTitle("About and privacy")
+    .navigationBarTitleDisplayMode(.inline)
   }
 
   private func row(_ k: String, _ v: String) -> some View {

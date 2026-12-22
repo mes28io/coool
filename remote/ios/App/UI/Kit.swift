@@ -121,12 +121,6 @@ enum ToolLook {
     }
   }
 
-  /// "Edit · src/a.rs" -> ("Edit", "src/a.rs").
-  static func split(_ s: String) -> (String, String) {
-    if let r = s.range(of: " · ") { return (String(s[..<r.lowerBound]), String(s[r.upperBound...])) }
-    return (s, "")
-  }
-
   static func change(_ kind: String) -> String {
     switch kind {
     case "edit": "pencil"
@@ -193,20 +187,81 @@ extension SectionTitle where Trailing == EmptyView {
   }
 }
 
-/// A calm empty state: a glyph, a line, a hint.
-struct EmptyState: View {
+/// A calm empty state: a glyph, a line, a hint, and what to do about it.
+struct EmptyState<Action: View>: View {
   let icon: String
   let title: String
   let hint: String
+  @ViewBuilder var action: Action
   var body: some View {
     VStack(spacing: 10) {
-      Image(systemName: icon).font(.system(size: 34, weight: .light)).foregroundStyle(Theme.faint)
-      Text(title).font(.headline).foregroundStyle(Theme.text)
-      Text(hint).font(.callout).foregroundStyle(Theme.faint).multilineTextAlignment(.center)
+      Image(systemName: icon).font(.system(size: 34, weight: .light)).foregroundStyle(Theme.faint).accessibilityHidden(true)
+      Text(title).font(.headline).foregroundStyle(Theme.text).multilineTextAlignment(.center)
+      Text(hint).font(.callout).foregroundStyle(Theme.dim).multilineTextAlignment(.center)
+      action.padding(.top, 8)
     }
     .frame(maxWidth: .infinity)
-    .padding(.vertical, 36).padding(.horizontal, 24)
-    .accessibilityElement(children: .combine)
+    .padding(.vertical, 28).padding(.horizontal, 20)
+    .accessibilityElement(children: .contain)
+  }
+}
+
+extension EmptyState where Action == EmptyView {
+  init(icon: String, title: String, hint: String) {
+    self.init(icon: icon, title: title, hint: hint) { EmptyView() }
+  }
+}
+
+/// What went wrong, in a sentence, with a way to put it away.
+struct ErrorLine: View {
+  let text: String
+  let close: () -> Void
+  var body: some View {
+    HStack(alignment: .top, spacing: 8) {
+      Image(systemName: "exclamationmark.circle").imageScale(.small).padding(.top, 2)
+      Text(text).fixedSize(horizontal: false, vertical: true)
+      Spacer(minLength: 0)
+      Button { withAnimation(Theme.settle) { close() } } label: {
+        Image(systemName: "xmark").font(.caption.weight(.bold)).foregroundStyle(Theme.dim).frame(width: 36, height: 36).contentShape(Rectangle())
+      }
+      .padding(.vertical, -8).padding(.trailing, -8)
+      .accessibilityLabel("Dismiss").accessibilityIdentifier("error.dismiss")
+    }
+    .font(.footnote).foregroundStyle(Theme.error)
+    .padding(10)
+    .background(Theme.error.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    .accessibilityElement(children: .contain)
+  }
+}
+
+/// Said on every screen while the phone can't reach the Mac: why, and since when. Nothing while all is well.
+struct LinkNote: View {
+  @Environment(RemoteStore.self) private var store
+  var body: some View {
+    TimelineView(.periodic(from: .now, by: 15)) { ctx in
+      if let (icon, t) = store.linkTrouble(ctx.date) {
+        HStack(spacing: 8) {
+          Image(systemName: icon).imageScale(.small)
+          Text(t).fixedSize(horizontal: false, vertical: true)
+          Spacer(minLength: 0)
+        }
+        .font(.footnote).foregroundStyle(Theme.dim)
+        .padding(.horizontal, 16).padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.raised)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("home.offline")
+      }
+    }
+  }
+}
+
+extension RemoteStore {
+  func linkTrouble(_ now: Date = Date()) -> (String, String)? {
+    if !phoneOnline { return ("wifi.slash", "This iPhone is offline. Nothing is sent until it's back.") }
+    if !live, let e = connError { return ("exclamationmark.icloud", "\(e) Trying again.") }
+    if macLastSeen != nil, !macOnline(now: now) { return ("moon.zzz", "Your Mac is asleep or coool is closed. Last seen \(ago(macLastSeen, now: now)).") }
+    return nil
   }
 }
 

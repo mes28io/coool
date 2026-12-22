@@ -18,34 +18,26 @@ struct NeedView: View {
   @State private var kept: Need?
   @State private var note = ""
   @State private var noting = false
+  @FocusState private var writing: Bool
 
   private var need: Need? { store.needs.first { $0.id == needId } ?? kept }
   private var gone: Bool { !store.needs.contains { $0.id == needId } }
 
   var body: some View {
-    ScrollView {
-      if let need {
-        VStack(alignment: .leading, spacing: 16) {
-          request(need)
-          if let done {
-            Label(done, systemImage: "checkmark.circle.fill").font(.body.weight(.semibold)).foregroundStyle(Theme.doneText)
-              .frame(maxWidth: .infinity).padding(.vertical, 8)
-              .transition(.scale(scale: 0.9).combined(with: .opacity))
-              .accessibilityIdentifier("need.done")
-          } else if gone {
-            Label("This request was answered or withdrawn on your Mac.", systemImage: "checkmark.circle")
-              .foregroundStyle(Theme.dim).accessibilityIdentifier("need.gone")
-          } else {
-            answers(need)
+    VStack(spacing: 0) {
+      Divider().overlay(Theme.border)
+      LinkNote()
+      ScrollView {
+        if let need {
+          VStack(alignment: .leading, spacing: 16) {
+            request(need)
+            if done == nil, !gone { fields(need) }
           }
-          if let error {
-            Label(error, systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(Theme.error)
-              .accessibilityIdentifier("need.error")
-          }
+          .padding(16)
         }
-        .padding(16)
-        .animation(Theme.spring, value: done)
       }
+      .scrollDismissesKeyboard(.interactively)
+      if let need { bar(need) }
     }
     .background(Theme.bg)
     .navigationTitle(need?.kind == "question" ? "Question" : need?.kind == "plan" ? "Plan" : "Request")
@@ -56,21 +48,49 @@ struct NeedView: View {
     }
   }
 
+  /// The answers, always in reach under the request however long it is.
+  @ViewBuilder private func bar(_ n: Need) -> some View {
+    VStack(spacing: 10) {
+      if let error { ErrorLine(text: error) { self.error = nil }.accessibilityIdentifier("need.error") }
+      if let done {
+        Label(done, systemImage: "checkmark.circle.fill").font(.body.weight(.semibold)).foregroundStyle(Theme.doneText)
+          .frame(maxWidth: .infinity, minHeight: 50)
+          .transition(.scale(scale: 0.9).combined(with: .opacity))
+          .accessibilityIdentifier("need.done")
+      } else if gone {
+        Text("This was answered or withdrawn on your Mac.").font(.subheadline).foregroundStyle(Theme.dim).accessibilityIdentifier("need.gone")
+        Button("Open the chat") { answered(n.session) }.buttonStyle(SecondaryButtonStyle())
+      } else {
+        answers(n)
+      }
+    }
+    .padding(.horizontal, 16).padding(.vertical, 12)
+    .background(Theme.card.ignoresSafeArea(edges: .bottom))
+    .overlay(alignment: .top) { Divider().overlay(Theme.border) }
+    .animation(Theme.spring, value: done)
+  }
+
   @ViewBuilder private func request(_ n: Need) -> some View {
     let session = store.session(n.session)
-    VStack(alignment: .leading, spacing: 12) {
-      HStack(spacing: 10) {
-        Image(systemName: n.icon).font(.body.weight(.semibold)).foregroundStyle(Theme.needsInk)
-          .frame(width: 34, height: 34).background(Theme.needs, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-          .accessibilityHidden(true)
-        VStack(alignment: .leading, spacing: 2) {
-          Text(n.headline).font(.headline).foregroundStyle(Theme.text)
-          if let session {
-            Text("\(session.title) · \(session.project)").font(.footnote).foregroundStyle(Theme.faint).lineLimit(2)
-          }
+    VStack(alignment: .leading, spacing: 14) {
+      VStack(alignment: .leading, spacing: 4) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+          Image(systemName: n.icon).font(.body.weight(.semibold)).foregroundStyle(Theme.needsText).accessibilityHidden(true)
+          Text(n.kind == "question" && n.questions.count == 1 ? n.questions[0].question : n.headline)
+            .font(.title3.weight(.semibold)).foregroundStyle(Theme.text).accessibilityAddTraits(.isHeader)
         }
-        Spacer(minLength: 0)
-        if n.kind == "permission" { Chip(text: n.tool) }
+        if let session {
+          Button { answered(n.session) } label: {
+            HStack(spacing: 4) {
+              Text([session.project, session.title == n.line ? "" : session.title].filter { !$0.isEmpty }.joined(separator: " · ")).lineLimit(2).multilineTextAlignment(.leading)
+              Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+            }
+            .font(.subheadline).foregroundStyle(Theme.dim).frame(minHeight: 32).contentShape(Rectangle())
+          }
+          .buttonStyle(PressStyle())
+          .accessibilityLabel("Open the chat: \(session.title)")
+          .accessibilityIdentifier("need.chat")
+        }
       }
       if let r = n.risk, !r.isEmpty {
         Label(r, systemImage: "exclamationmark.triangle.fill")
@@ -84,17 +104,16 @@ struct NeedView: View {
           .font(.callout.monospaced()).foregroundStyle(Theme.text)
           .textSelection(.enabled)
           .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-          .background(Theme.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+          .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+          .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.border, lineWidth: 0.5))
           .accessibilityLabel("Command: \(cmd)")
           .accessibilityIdentifier("need.command")
       }
       if let d = n.diff { DiffView(diff: d, maxLines: 40) }
       if let p = n.plan {
         MarkdownView(text: p)
-          .font(.callout)
-          .padding(14)
+          .font(.body)
           .frame(maxWidth: .infinity, alignment: .leading)
-          .background(Theme.raised.opacity(0.55), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
           .accessibilityElement(children: .combine)
           .accessibilityIdentifier("need.plan")
       } else if n.kind != "question", n.command == nil, n.diff == nil, !n.summary.isEmpty {
@@ -124,14 +143,15 @@ struct NeedView: View {
         .accessibilityIdentifier("need.read")
       }
     }
-    .tile(stroke: Theme.needs)
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 
-  @ViewBuilder private func answers(_ n: Need) -> some View {
+  /// What an answer may need: a question's options and words, a plan's note.
+  @ViewBuilder private func fields(_ n: Need) -> some View {
     if n.kind == "question" {
       ForEach(Array(n.questions.enumerated()), id: \.offset) { i, q in
         VStack(alignment: .leading, spacing: 8) {
-          Text(q.question).font(.body.weight(.medium)).foregroundStyle(Theme.text)
+          if n.questions.count > 1 { Text(q.question).font(.body.weight(.medium)).foregroundStyle(Theme.text) }
           if q.multi { Text("Pick any").font(.caption).foregroundStyle(Theme.faint) }
           ForEach(q.options, id: \.self) { o in
             let on = picks[i]?.contains(o) ?? false
@@ -140,6 +160,8 @@ struct NeedView: View {
               var s = picks[i] ?? []
               if q.multi { if on { s.remove(o) } else { s.insert(o) } } else { s = on ? [] : [o] }
               withAnimation(Theme.calm) { picks[i] = s }
+              // One answer: picking one drops the typed one, and typing drops the pick.
+              if !q.multi, !s.isEmpty { other[i] = "" }
             } label: {
               HStack(spacing: 10) {
                 Image(systemName: on ? (q.multi ? "checkmark.square.fill" : "largecircle.fill.circle") : (q.multi ? "square" : "circle"))
@@ -156,7 +178,7 @@ struct NeedView: View {
             .accessibilityIdentifier("need.option|\(o)")
           }
           if q.allowOther {
-            TextField("Or type an answer", text: Binding(get: { other[i] ?? "" }, set: { other[i] = $0 }), axis: .vertical)
+            TextField("Or type an answer", text: Binding(get: { other[i] ?? "" }, set: { other[i] = $0; if !q.multi, !$0.isEmpty { picks[i] = [] } }), axis: .vertical)
               .lineLimit(1...5)
               .padding(14).background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
               .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.border, lineWidth: 0.5))
@@ -164,55 +186,54 @@ struct NeedView: View {
           }
         }
       }
-      Button {
-        Task { await answer(n, questionChoice(n)) }
-      } label: { busyLabel("Answer", "answer") }
-        .buttonStyle(PrimaryButtonStyle())
-        .disabled(busy != nil || !questionComplete(n))
-        .accessibilityIdentifier("need.answer")
-      Button { Task { await answer(n, .deny) } } label: { busyLabel("Skip the question", "deny") }
-        .buttonStyle(SecondaryButtonStyle()).disabled(busy != nil)
-        .accessibilityIdentifier("need.deny")
-    } else if n.kind == "plan" {
-      Button { Task { await answer(n, .allowOnce) } } label: { busyLabel("Approve the plan", "allow") }
-        .buttonStyle(PrimaryButtonStyle())
-        .disabled(busy != nil)
-        .accessibilityIdentifier("need.allow")
-      if noting {
-        TextField("What should change?", text: $note, axis: .vertical)
-          .lineLimit(2...6)
-          .padding(14).background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-          .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.border, lineWidth: 0.5))
-          .accessibilityIdentifier("need.note")
-          .transition(.opacity.combined(with: .move(edge: .top)))
-      }
-      Button {
-        if noting || !note.isEmpty { Task { await answer(n, .keepPlanning(note: note)) } } else { withAnimation(Theme.spring) { noting = true } }
-      } label: { busyLabel(noting ? (note.trimmingCharacters(in: .whitespaces).isEmpty ? "Keep planning" : "Keep planning with this note") : "Keep planning…", "keep") }
-        .buttonStyle(SecondaryButtonStyle())
-        .disabled(busy != nil)
-        .accessibilityIdentifier("need.keep")
-      Text("Approving lets it start. Keep planning sends it back to plan, with your note if you write one.")
-        .font(.footnote).foregroundStyle(Theme.faint)
-    } else {
-      HStack(spacing: 10) {
-        Button { Task { await answer(n, .allowOnce) } } label: { busyLabel("Allow once", "allow") }
-          .buttonStyle(PrimaryButtonStyle())
-          .accessibilityIdentifier("need.allow")
-        Button { Task { await answer(n, .deny) } } label: { busyLabel("Deny", "deny") }
-          .buttonStyle(SecondaryButtonStyle())
-          .accessibilityIdentifier("need.deny")
-      }
-      .disabled(busy != nil)
-      Text("From your iPhone you can allow once or deny. To always allow something, use coool on your Mac.")
-        .font(.footnote).foregroundStyle(Theme.faint)
     }
   }
 
-  private func busyLabel(_ title: String, _ key: String) -> some View {
+  @ViewBuilder private func answers(_ n: Need) -> some View {
+    if n.kind == "plan", noting {
+      TextField("What should change?", text: $note, axis: .vertical)
+        .lineLimit(1...4).focused($writing)
+        .padding(12).background(Theme.bg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.border, lineWidth: 0.5))
+        .accessibilityIdentifier("need.note")
+    }
+    HStack(spacing: 10) {
+      if n.kind == "question" {
+        Button { Task { await answer(n, .deny) } } label: { busyLabel("Skip", "deny") }
+          .buttonStyle(SecondaryButtonStyle()).frame(maxWidth: 110)
+          .accessibilityLabel("Skip the question").accessibilityIdentifier("need.deny")
+        Button { Task { await answer(n, questionChoice(n)) } } label: { busyLabel("Send answer", "answer", onPrimary: true) }
+          .buttonStyle(PrimaryButtonStyle())
+          .disabled(!questionComplete(n))
+          .accessibilityIdentifier("need.answer")
+      } else if n.kind == "plan" {
+        Button {
+          if noting { Task { await answer(n, .keepPlanning(note: note)) } } else { withAnimation(Theme.spring) { noting = true }; writing = true }
+        } label: { busyLabel(noting ? (note.trimmingCharacters(in: .whitespaces).isEmpty ? "Keep planning" : "Send changes") : "Change it…", "keep") }
+          .buttonStyle(SecondaryButtonStyle())
+          .accessibilityIdentifier("need.keep")
+        Button { Task { await answer(n, .allowOnce) } } label: { busyLabel("Approve", "allow", onPrimary: true) }
+          .buttonStyle(PrimaryButtonStyle())
+          .accessibilityLabel("Approve the plan").accessibilityIdentifier("need.allow")
+      } else {
+        Button { Task { await answer(n, .deny) } } label: { busyLabel("Deny", "deny") }
+          .buttonStyle(SecondaryButtonStyle())
+          .accessibilityIdentifier("need.deny")
+        Button { Task { await answer(n, .allowOnce) } } label: { busyLabel("Allow once", "allow", onPrimary: true) }
+          .buttonStyle(PrimaryButtonStyle())
+          .accessibilityIdentifier("need.allow")
+      }
+    }
+    .disabled(busy != nil)
+    if n.kind == "permission" {
+      Text("To always allow something, use coool on your Mac.").font(.footnote).foregroundStyle(Theme.faint)
+    }
+  }
+
+  private func busyLabel(_ title: String, _ key: String, onPrimary: Bool = false) -> some View {
     ZStack {
-      Text(title).opacity(busy == key ? 0 : 1)
-      if busy == key { ProgressView() }
+      Text(title).lineLimit(1).minimumScaleFactor(0.8).opacity(busy == key ? 0 : 1)
+      if busy == key { ProgressView().tint(onPrimary ? Theme.onPrimary : Theme.text) }
     }
   }
 
@@ -240,26 +261,19 @@ struct NeedView: View {
     busy = key
     error = nil
     kept = n
-    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-    let r = await store.perform(.answer(need: n.id, c))
+    let why = await store.answer(n, c)
     busy = nil
-    switch r {
-    case .success(let res) where res.ok:
-      UINotificationFeedbackGenerator().notificationOccurred(.success)
-      done = switch c {
-      case .allowOnce: n.kind == "plan" ? "Approved" : "Allowed once"
-      case .deny: "Denied"
-      case .keepPlanning: "Sent back to planning"
-      default: "Answered"
-      }
-      try? await Task.sleep(for: .seconds(0.8))
-      answered(n.session)
-    case .success(let res):
-      UINotificationFeedbackGenerator().notificationOccurred(.error)
-      error = res.error.map { "Your Mac refused: \($0)" } ?? "Your Mac refused the answer."
-    case .failure(let e):
-      UINotificationFeedbackGenerator().notificationOccurred(.error)
-      error = e.localizedDescription
+    if let why {
+      error = why
+      return
     }
+    done = switch c {
+    case .allowOnce: n.kind == "plan" ? "Approved" : "Allowed once"
+    case .deny: n.kind == "question" ? "Skipped" : "Denied"
+    case .keepPlanning: "Sent back to planning"
+    default: "Answered"
+    }
+    try? await Task.sleep(for: .seconds(0.8))
+    answered(n.session)
   }
 }

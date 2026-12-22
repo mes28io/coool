@@ -135,16 +135,6 @@ struct ProviderMark: View {
   }
 }
 
-func providerName(_ p: String) -> String {
-  switch p {
-  case "claude": "Claude"
-  case "codex": "Codex"
-  case "opencode": "OpenCode"
-  case "antigravity": "Antigravity"
-  default: p.prefix(1).uppercased() + p.dropFirst()
-  }
-}
-
 struct PrimaryButtonStyle: ButtonStyle {
   var tint: Color = Theme.primary
   var ink: Color = Theme.onPrimary
@@ -167,12 +157,21 @@ struct PrimaryButtonStyle: ButtonStyle {
 }
 
 struct SecondaryButtonStyle: ButtonStyle {
-  func makeBody(configuration: Configuration) -> some View {
-    configuration.label
-      .font(.body.weight(.medium))
-      .frame(maxWidth: .infinity, minHeight: 50)
-      .foregroundStyle(Theme.text)
-      .background(Theme.raised.opacity(configuration.isPressed ? 0.7 : 1), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+  var ink: Color = Theme.text
+  func makeBody(configuration: Configuration) -> some View { Filled(configuration: configuration, ink: ink) }
+
+  private struct Filled: View {
+    let configuration: Configuration
+    let ink: Color
+    @Environment(\.isEnabled) private var enabled
+    var body: some View {
+      configuration.label
+        .font(.body.weight(.medium))
+        .frame(maxWidth: .infinity, minHeight: 50)
+        .foregroundStyle(ink)
+        .background(Theme.raised.opacity(configuration.isPressed ? 0.7 : 1), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .opacity(enabled ? 1 : 0.45)
+    }
   }
 }
 

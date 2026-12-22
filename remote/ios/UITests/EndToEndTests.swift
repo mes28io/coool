@@ -96,7 +96,11 @@ final class EndToEndTests: XCTestCase {
     let state = app.descendants(matching: .any)["chat.state"]
     try step("the chat view", state.waitForExistence(timeout: 20))
     // Steps and replies on screen: what arrives after the Bash allow (its result, the reply) arrives live.
-    let items = { self.elements(self.app, "chat.item|").count + self.elements(self.app, "chat.assistant").count }
+    // (A run of steps is one line, whose value counts them.)
+    let items = {
+      self.elements(self.app, "chat.steps|").allElementsBoundByIndex.reduce(0) { $0 + (Int(((($1.value as? String) ?? "").split(separator: " ").first).map(String.init) ?? "") ?? 0) }
+        + self.elements(self.app, "chat.assistant").count
+    }
     _ = wait("the live view's first items", timeout: 30) { items() > 0 }
     let before = items()
     let bashCard = elements(app, "chat.need|").firstMatch
@@ -113,7 +117,12 @@ final class EndToEndTests: XCTestCase {
     try step("the chat idle again", wait("idle", timeout: 120) { (state.value as? String) == "idle" })
     _ = wait("the reply, live", timeout: 60) { self.elements(self.app, "chat.assistant").count > 0 }
     let after = items()
-    let diffInChat = elements(app, "diff|notes.txt").count > 0 || elements(app, "diff|").count > 0
+    // The edit's change is a tap away: its run of steps, then the step (a run of one opens at once).
+    let runs = elements(app, "chat.steps|")
+    if runs.count > 0 { runs.firstMatch.tap() }
+    if !elements(app, "diff|").firstMatch.waitForExistence(timeout: 2), elements(app, "chat.item|").count > 0 { elements(app, "chat.item|").firstMatch.tap() }
+    let diffInChat = elements(app, "diff|").firstMatch.waitForExistence(timeout: 3)
+    if app.buttons["step.done"].exists { app.buttons["step.done"].tap() }
     shot(shots, "e2e-8-live-done")
     try step("the live view grew during the turn (\(before) -> \(after) steps) and shows the edit", after > before && after >= 2 && diffInChat)
     put("remote-phone-live.txt", "live view: \(before) -> \(after) steps while watching, the Write shown as a diff")
@@ -247,6 +256,9 @@ final class EndToEndTests: XCTestCase {
     // 5. Start a chat in this folder: Bypass is refused; then Haiku, acceptEdits, with a picture.
     app.navigationBars.buttons.element(boundBy: 0).tap()
     app.buttons["toolbar.new"].tap()
+    let pick = app.buttons["new.project"]
+    _ = pick.waitForExistence(timeout: 30)
+    pick.tap()
     let proj = app.buttons["new.project|\(base)"]
     try step("the test's folder among the projects", proj.waitForExistence(timeout: 60))
     proj.tap()
@@ -254,28 +266,30 @@ final class EndToEndTests: XCTestCase {
     prompt.tap()
     typeInto(prompt, "What is in the attached picture? Answer in at most eight words.")
     app.swipeDown()
+    if app.keyboards.firstMatch.exists { app.swipeDown() }
     let forbidden = app.buttons["new.forbidden"]
     if !forbidden.isHittable { app.swipeUp() }
     forbidden.tap()
     let err = app.descendants(matching: .any)["new.error"]
-    try step("a start in Bypass is refused by the Mac", err.waitForExistence(timeout: 60) && err.label.contains("can't use that mode"))
+    try step("a start in Bypass is refused by the Mac", err.waitForExistence(timeout: 60) && (err.label + app.staticTexts.allElementsBoundByIndex.map(\.label).joined()).contains("can't use that mode"))
     put("remote-phone-refusals.txt", "Bypass refused by the Mac: \(err.label.prefix(90))")
     shot(shots, "e2e-10-refused")
     app.swipeDown()
     let model = app.buttons["new.model"]
     try step("the Mac's models offered", model.waitForExistence(timeout: 20))
     model.tap()
-    let haiku = app.buttons["new.model|haiku"]
+    let haiku = app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] 'Haiku'")).firstMatch
     try step("Haiku among them", haiku.waitForExistence(timeout: 5))
     haiku.tap()
-    let accept = app.buttons["new.mode|acceptEdits"]
+    app.buttons["new.mode"].tap()
+    let accept = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'edit'")).firstMatch
     try step("the asking modes offered", accept.waitForExistence(timeout: 5))
     accept.tap()
-    XCTAssertFalse(app.buttons["new.mode|bypassPermissions"].exists, "Bypass offered")
-    // New chat shows its sources under the prompt (pictures, camera, files, paste).
+    XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] 'Bypass permissions'")).firstMatch.exists, "Bypass offered")
+    // New chat shows its sources in the prompt's corner (pictures, camera, files, paste).
     let test = app.buttons["attach.test"]
     try step("the attachment sources", test.waitForExistence(timeout: 5))
-    if !test.isHittable { app.swipeUp() }
+    if !test.isHittable { app.swipeDown() }
     test.tap()
     try step("the picture is ready to send", elements(app, "attach.pic|").firstMatch.waitForExistence(timeout: 5))
     shot(shots, "e2e-11-new-chat")

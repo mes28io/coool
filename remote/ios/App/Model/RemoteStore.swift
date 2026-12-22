@@ -6,6 +6,7 @@ import AudioToolbox
 import Combine
 import ConvexMobile
 import Foundation
+import Network
 import Observation
 import RemoteProtocol
 import SwiftUI
@@ -42,6 +43,10 @@ final class RemoteStore {
   /// Subscribed, and the relay has answered.
   var live = false
   var connError: String?
+  /// This iPhone has a network. Without one nothing is sent (and the app says so) rather than left hanging.
+  var phoneOnline = true
+  /// Why a chat's live view can't be shown, in the Mac's words, by session.
+  var chatErrors: [String: String] = [:]
   /// Needs that arrived and haven't been opened: the in-app badge.
   var unseen: Set<String> = []
   /// A demo store (screenshots, previews): commands answer at once, nothing reaches a relay.
@@ -58,6 +63,10 @@ final class RemoteStore {
   var images: [String: UIImage] = [:]
   var frames: [String: (image: UIImage, seq: Int, at: Date)] = [:]
   var frameErrors: [String: String] = [:]
+  /// Pictures asked for that didn't come: a tap asks again.
+  var imageFailed: Set<String> = []
+  /// Per chat, the last activity the person has seen (a newer one marks the chat unread).
+  private(set) var seenAt: [String: Double] = (UserDefaults.standard.dictionary(forKey: "seenAt") as? [String: Double]) ?? [:]
   // Minor 2 and the feel of sending (Outbox.swift).
   /// Per chat (its live id), what was sent from here and hasn't settled into the chat yet.
   var outbox: [String: [Outgoing]] = [:]
@@ -70,14 +79,22 @@ final class RemoteStore {
   /// When each item key was first seen here (for the live view's entrance animation).
   @ObservationIgnored private var imageJoin = ChunkJoin()
   @ObservationIgnored private var askedImages: Set<String> = []
+  @ObservationIgnored private var imageAsks: [Date] = []
+  /// What a command's answer is about, by envelope id: a watched chat, a picture's key, a message on its way (its
+  /// answer can come after the wait for it ended).
+  @ObservationIgnored private var askedWatch: [String: String] = [:]
+  @ObservationIgnored private var askedImage: [String: String] = [:]
+  @ObservationIgnored private var askedSend: [String: (session: String, out: String)] = [:]
+  /// The chat on screen: watched again as soon as the link is back.
+  @ObservationIgnored private var watching: String?
+  @ObservationIgnored private let path = NWPathMonitor()
   @ObservationIgnored private var uploadWaiters: [String: CheckedContinuation<CommandResult?, Never>] = [:]
   @ObservationIgnored private var uploadOf: [String: String] = [:]
 
   @ObservationIgnored private var relay: RelayClient?
   @ObservationIgnored private var link: RemoteProtocol.Link?
   @ObservationIgnored private var sub: AnyCancellable?
-  @ObservationIgnored private var waiters: [String: CheckedContinuation<CommandResult?, Never>] = [:]
-  @ObservationIgnored private var results: [String: CommandResult] = [:]
+  @ObservationIgnored private var waiters: [String: CheckedContinuation<Result<CommandResult?, Error>, Never>] = [:]
   @ObservationIgnored private var connecting = false
   @ObservationIgnored private var active = false
   @ObservationIgnored private var retryDelay: Double = 2
@@ -90,7 +107,38 @@ final class RemoteStore {
       mac = m
       link = l
       phase = .paired
+      outbox = Unsent.load()
     }
+    if UserDefaults.standard.object(forKey: "seenBase") == nil { UserDefaults.standard.set(Double(nowMs()), forKey: "seenBase") }
+    #if DEBUG
+      if ProcessInfo.processInfo.arguments.contains("--demo") { return }
+    #endif
+    path.pathUpdateHandler = { [weak self] p in
+      let on = p.status == .satisfied
+      Task { @MainActor in
+        guard let self, self.phoneOnline != on else { return }
+        self.phoneOnline = on
+        if on {
+          self.retryDelay = 2
+          await self.connect()
+        }
+      }
+    }
+    path.start(queue: .global(qos: .utility))
+  }
+
+  // ---------------------------------------------------------------- read and unread
+
+  /// Finished something since the person last looked at it.
+  func unread(_ s: SessionInfo) -> Bool {
+    s.chat && s.state == "idle" && s.lastActivity > (seenAt[s.id] ?? UserDefaults.standard.double(forKey: "seenBase")) + 1000
+  }
+
+  func markRead(_ id: String) {
+    guard let s = session(id), (seenAt[s.id] ?? 0) < s.lastActivity else { return }
+    seenAt[s.id] = s.lastActivity
+    if seenAt.count > 400 { seenAt = seenAt.filter { sessions[$0.key] != nil } }
+    if !demo { UserDefaults.standard.set(seenAt, forKey: "seenAt") }
   }
 
   // ---------------------------------------------------------------- derived
@@ -109,23 +157,16 @@ final class RemoteStore {
   /// The session a chat view shows: the started chat under its later id, once the Mac lists it.
   func session(_ id: String) -> SessionInfo? { alias[id].flatMap { sessions[$0] } ?? sessions[id] }
 
-  func started(_ session: String, project: String, cli: Cli, mode: String) {
+  /// The Mac started a chat for this phone and took its first message: shown at once, as sent.
+  func started(_ session: String, project: String, cli: Cli, mode: String, text: String, attachments: [Attachment]) {
     startedMode[session] = mode
     pendingStarts[session] = (project, cli, Date())
+    var o = Outgoing(id: "out:\(randomId())", session: session, text: text, attachments: attachments, how: .send, known: [])
+    o.state = .sent
+    if logs[session] == nil { outbox[session, default: []].append(o) }
   }
 
   func status(of s: SessionInfo) -> Status { Status(s, hasNeed: need(for: s.id) != nil) }
-
-  /// Sessions grouped by project: projects with a need first, then by latest activity.
-  var groups: [(project: String, sessions: [SessionInfo])] {
-    let by = Dictionary(grouping: sessions.values, by: \.project)
-    return by.map { (project: $0.key, sessions: $0.value.sorted { $0.lastActivity > $1.lastActivity }) }
-      .sorted { a, b in
-        let na = a.sessions.contains { need(for: $0.id) != nil }, nb = b.sessions.contains { need(for: $0.id) != nil }
-        if na != nb { return na }
-        return (a.sessions.first?.lastActivity ?? 0) > (b.sessions.first?.lastActivity ?? 0)
-      }
-  }
 
   // ---------------------------------------------------------------- pairing
 
@@ -237,11 +278,17 @@ final class RemoteStore {
     macMinor = 0
     images = [:]
     frames = [:]
+    imageFailed = []
+    askedImages = []
+    chatErrors = [:]
+    seenAt = [:]
+    Unsent.save([:])
+    UserDefaults.standard.removeObject(forKey: "seenAt")
     unseen = []
     knownNeeds = []
     macLastSeen = nil
     connError = nil
-    for (_, w) in waiters { w.resume(returning: nil) }
+    for (_, w) in waiters { w.resume(returning: .success(nil)) }
     waiters = [:]
     phase = .unpaired
   }
@@ -284,6 +331,8 @@ final class RemoteStore {
           MainActor.assumeIsolated { self?.take(r) }
         })
       _ = try? await send(.hello(name: mac.name))
+      // The chat on screen may have moved on while the link was closed: its whole view again.
+      if let w = watching { _ = try? await send(.watch(session: w, reset: true)) { self.askedWatch[$0] = w } }
     } catch {
       connError = "Can't reach the relay."
       retryLater()
@@ -336,7 +385,7 @@ final class RemoteStore {
     switch m {
     case .snapshot(let ss, let ns, let minor):
       macMinor = max(macMinor, minor)
-      sessions = Dictionary(ss.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+      sessions = Dictionary(ss.map { ($0.id, Self.clean($0)) }, uniquingKeysWith: { a, _ in a })
       let ids = Set(ns.map(\.id))
       unseen.formIntersection(ids)
       needs = ns
@@ -344,10 +393,9 @@ final class RemoteStore {
     case .session(let s):
       if sessions[s.id] == nil, s.chat, !s.id.hasPrefix("chat:"),
         let k = pendingStarts.first(where: { $0.value.project == s.project && $0.value.cli == s.cli && Date().timeIntervalSince($0.value.at) < 120 })?.key {
-        alias[k] = s.id
-        pendingStarts[k] = nil
+        adopt(k, as: s.id)
       }
-      sessions[s.id] = s
+      sessions[s.id] = Self.clean(s)
     case .sessionGone(let id): sessions[id] = nil
     case .need(let n):
       if let i = needs.firstIndex(where: { $0.id == n.id }) { needs[i] = n } else { needs.append(n) }
@@ -355,10 +403,16 @@ final class RemoteStore {
     case .needGone(let id):
       needs.removeAll { $0.id == id }
       unseen.remove(id)
-    case .chatTail(let s, let items): tails[s] = items
+    case .chatTail(let s, let items): tails[s] = items.map { i in
+      var i = i
+      if i.role == "user", let t = i.text { i.text = PromptTag.strip(t) }
+      return i
+    }
     case .result(let r):
-      results[r.of] = r
-      if let w = waiters.removeValue(forKey: r.of) { w.resume(returning: r) }
+      if let w = waiters.removeValue(forKey: r.of) { w.resume(returning: .success(r)) }
+      if let a = askedSend.removeValue(forKey: r.of) { answered(a.out, in: a.session, r) }
+      if let c = askedWatch.removeValue(forKey: r.of), !r.ok, r.error != "rate_limited" { chatErrors[c] = r.error ?? "Your Mac can't show this chat." }
+      if let k = askedImage.removeValue(forKey: r.of), !r.ok { imageFailed.insert(k) }
       if let up = uploadOf.removeValue(forKey: r.of), let w = uploadWaiters.removeValue(forKey: up) { w.resume(returning: r) }
     case .projects(let p): projects = p
     case .chat(let u):
@@ -366,12 +420,23 @@ final class RemoteStore {
       took(u)
     case .overview(let o):
       macMinor = max(macMinor, 1)
+      var o = o
+      for i in o.projects.indices {
+        o.projects[i].overlaps = o.projects[i].overlaps?.map { x in
+          var x = x
+          x.titles = x.titles?.map(PromptTag.title)
+          return x
+        }
+      }
       withAnimation(Theme.calm) { overview = o }
     case .options(let o):
       macMinor = max(macMinor, 1)
       options = o
     case .image(let c):
-      if let d = imageJoin.take(key: c.key, part: c.part, parts: c.parts, size: c.size, data: c.data), let img = UIImage(data: d) { images[c.key] = img }
+      if let d = imageJoin.take(key: c.key, part: c.part, parts: c.parts, size: c.size, data: c.data), let img = UIImage(data: d) {
+        images[c.key] = img
+        imageFailed.remove(c.key)
+      }
     case .frame(let f):
       let k = "\(f.session)|\(f.device)"
       if let e = f.error { frameErrors[k] = e }
@@ -383,11 +448,42 @@ final class RemoteStore {
     }
   }
 
+  /// A session as the person should read it: without the tag coool puts before prompts.
+  static func clean(_ s: SessionInfo) -> SessionInfo {
+    var s = s
+    s.title = PromptTag.title(s.title)
+    return s
+  }
+
+  /// A chat started here is now listed under its CLI's id: what was sent to it moves along.
+  private func adopt(_ first: String, as id: String) {
+    alias[first] = id
+    pendingStarts[first] = nil
+    if let out = outbox.removeValue(forKey: first) {
+      outbox[id, default: []] += out.map { o in
+        var o = o
+        o.session = id
+        return o
+      }
+    }
+    if let l = logs[first], logs[id] == nil { logs[id] = l }
+    if let i = streamIds.removeValue(forKey: first) { streamIds[id] = i }
+    if watching == first { watching = id }
+  }
+
   /// One `chat` message: the items upserted, the stream's row handed to the reply that ends it, and what this phone
   /// sent settled into the Mac's copies. Animated except for a whole view (a reset arrives all at once, still).
   func took(_ u: ChatUpdate) {
     let s = u.session
+    var u = u
+    u.items = u.items.map { it in
+      var it = it
+      if it.role == "user", let t = it.text { it.text = PromptTag.strip(t) }
+      return it
+    }
+    chatErrors[s] = nil
     let old = logs[s] ?? LiveLog()
+    if let t = u.live?.text { u.live?.text = StreamJoin.join(old.live?.text, t) }
     let before = Set(old.items.map(\.k))
     var l = old
     l.apply(u)
@@ -415,6 +511,7 @@ final class RemoteStore {
       self.outbox[s] = out
     }
     if quiet { change() } else { withAnimation(Theme.settle) { change() } }
+    if !demo { Unsent.save(outbox) }
   }
 
   func streamId(_ session: String) -> String {
@@ -437,22 +534,44 @@ final class RemoteStore {
     let known = Set((logs[session]?.items ?? []).filter { $0.role == "user" }.map(\.k))
     let o = Outgoing(id: "out:\(randomId())", session: session, text: text, attachments: attachments, how: how, known: known)
     withAnimation(Theme.settle) { outbox[session, default: []].append(o) }
+    if !demo { Unsent.save(outbox) }
     Task { await deliver(o) }
   }
 
   func retry(_ o: Outgoing) {
-    update(o) { $0.state = .sending }
-    Task { await deliver(o) }
+    guard case .failed = o.state else { return }
+    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    var o = o
+    o.state = .sending
+    o.at = Date()
+    // A message the chat was idle for may meet a working one now: then it goes in as a note, as from the field.
+    if o.how != .interrupt { o.how = ["working", "waiting"].contains(logs[o.session]?.live?.state ?? session(o.session)?.state ?? "") ? .next : .send }
+    let again = o
+    update(o) { $0 = again }
+    Task { await deliver(again) }
+  }
+
+  /// The Mac's answer to a message, also one that came after the wait for it was over.
+  private func answered(_ id: String, in session: String, _ r: CommandResult) {
+    guard let o = (outbox[session] ?? alias[session].flatMap { outbox[$0] })?.first(where: { $0.id == id }) else { return }
+    update(o) {
+      $0.state = r.ok ? .sent : .failed(Self.refusal(r.error, "Your Mac refused it."))
+      if r.ok { $0.note = r.note }
+    }
+    if !r.ok { UINotificationFeedbackGenerator().notificationOccurred(.error) }
   }
 
   func discard(_ o: Outgoing) {
     withAnimation(Theme.settle) { outbox[o.session]?.removeAll { $0.id == o.id } }
+    if !demo { Unsent.save(outbox) }
   }
 
   private func update(_ o: Outgoing, _ f: (inout Outgoing) -> Void) {
-    guard var list = outbox[o.session], let i = list.firstIndex(where: { $0.id == o.id }) else { return }
+    let s = outbox[o.session]?.contains { $0.id == o.id } == true ? o.session : alias[o.session] ?? o.session
+    guard var list = outbox[s], let i = list.firstIndex(where: { $0.id == o.id }) else { return }
     f(&list[i])
-    withAnimation(Theme.settle) { outbox[o.session] = list }
+    withAnimation(Theme.settle) { outbox[s] = list }
+    if !demo { Unsent.save(outbox) }
   }
 
   private func deliver(_ o: Outgoing) async {
@@ -464,17 +583,13 @@ final class RemoteStore {
         return
       }
     }
-    let r = await perform(.send(session: o.session, text: o.text, when: o.how, attachments: ids))
+    // The Mac drops a command older than 60 s, so after that a message without an answer is known not to have run
+    // (or its copy shows in the chat, which settles it).
+    let r = await perform(.send(session: o.session, text: o.text, when: o.how, attachments: ids), timeout: 65, demoText: o.text) { self.askedSend[$0] = (o.session, o.id) }
     switch r {
-    case .success(let res) where res.ok:
-      update(o) {
-        $0.state = .sent
-        $0.note = res.note
-      }
-      if demo { demoEcho(o) }
     case .success(let res):
-      update(o) { $0.state = .failed(res.error ?? "Your Mac refused it.") }
-      UINotificationFeedbackGenerator().notificationOccurred(.error)
+      if demo { answered(o.id, in: o.session, res) }  // else `apply` did, when it came
+      if demo, res.ok { demoEcho(o) }
     case .failure(let e):
       update(o) { $0.state = .failed(e.localizedDescription) }
       UINotificationFeedbackGenerator().notificationOccurred(.error)
@@ -502,7 +617,7 @@ final class RemoteStore {
     }
     switch await perform(.note(session: session, note: id, action: action)) {
     case .success(let r) where r.ok: return nil
-    case .success(let r): return r.error ?? "Your Mac refused."
+    case .success(let r): return Self.refusal(r.error, "Your Mac refused.")
     case .failure(let e): return e.localizedDescription
     }
   }
@@ -518,7 +633,7 @@ final class RemoteStore {
     }
     switch await perform(.setModel(session: session, model: model)) {
     case .success(let r) where r.ok: return nil
-    case .success(let r): return r.error ?? "Your Mac refused."
+    case .success(let r): return Self.refusal(r.error, "Your Mac refused.")
     case .failure(let e): return e.localizedDescription
     }
   }
@@ -557,28 +672,63 @@ final class RemoteStore {
     if d.bool(forKey: "sound") { AudioServicesPlaySystemSound(1007) }
   }
 
+  /// Answers a request; returns why not, if it didn't work.
+  func answer(_ n: Need, _ c: Choice) async -> String? {
+    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    let r = await perform(.answer(need: n.id, c))
+    switch r {
+    case .success(let res) where res.ok:
+      UINotificationFeedbackGenerator().notificationOccurred(.success)
+      // Answered: gone here at once (the Mac's own word for it follows).
+      withAnimation(Theme.settle) { needs.removeAll { $0.id == n.id } }
+      unseen.remove(n.id)
+      return nil
+    case .success(let res):
+      UINotificationFeedbackGenerator().notificationOccurred(.error)
+      return Self.refusal(res.error, "Your Mac refused the answer.")
+    case .failure(let e):
+      UINotificationFeedbackGenerator().notificationOccurred(.error)
+      return e.localizedDescription
+    }
+  }
+
+  /// Stops a chat's turn; returns why not, if it didn't work.
+  func stop(_ session: String) async -> String? {
+    switch await perform(.stop(session: session)) {
+    case .success(let r) where r.ok:
+      UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+      return nil
+    case .success(let r): return Self.refusal(r.error, "Your Mac refused to stop the chat.")
+    case .failure(let e): return e.localizedDescription
+    }
+  }
+
   func markSeen(_ need: String) { unseen.remove(need) }
 
   // ---------------------------------------------------------------- commands
 
   enum SendError: LocalizedError {
-    case notConnected
+    case notConnected, offline
     case refused(String)
     var errorDescription: String? {
       switch self {
-      case .notConnected: "Not connected to the relay."
+      case .notConnected: "Not connected to your Mac."
+      case .offline: "This iPhone is offline."
       case .refused(let c): RemoteStore.describeRelay(c)
       }
     }
   }
 
-  /// Seals and sends one command; returns its envelope id.
+  /// Seals and sends one command; returns its envelope id (`before` has it first: the answer can be quick).
   @discardableResult
-  func send(_ cmd: Command) async throws -> String {
+  func send(_ cmd: Command, before: @MainActor (String) -> Void = { _ in }) async throws -> String {
+    guard !demo else { return "demo" }
+    guard phoneOnline else { throw SendError.offline }
     guard var l = link, let mac else { throw SendError.notConnected }
     let relay = self.relay ?? RelayClient(url: mac.relay)
     self.relay = relay
     let env = cmd.envelope()
+    before(env.id)
     let (counter, ct) = try l.seal(env)
     link = l
     Vault.sendCounter = counter
@@ -590,23 +740,38 @@ final class RemoteStore {
     return env.id
   }
 
-  /// Sends a command and waits for the Mac's `result` (nil if none came: the Mac is offline or dropped it).
-  func perform(_ cmd: Command, timeout: Double = 30) async -> Result<CommandResult, Error> {
-    if demo { return .success(CommandResult(of: "demo", t: cmd.type, ok: true, session: "chat:9", mode: "default")) }
-    do {
-      let id = try await send(cmd)
-      if let r = results.removeValue(forKey: id) { return .success(r) }
-      let r: CommandResult? = await withCheckedContinuation { c in
-        waiters[id] = c
-        Task {
-          try? await Task.sleep(for: .seconds(timeout))
-          if let w = self.waiters.removeValue(forKey: id) { w.resume(returning: nil) }
-        }
+  /// Sends a command and waits for the Mac's `result`. The wait covers the sending too: without a connection the relay
+  /// client would hold it for as long as that lasts.
+  func perform(_ cmd: Command, timeout: Double = 30, demoText: String = "", before: @escaping @MainActor (String) -> Void = { _ in }) async -> Result<CommandResult, Error> {
+    #if DEBUG
+      if demo { return await Demo.perform(cmd, demoText) }
+    #endif
+    guard phoneOnline else { return .failure(SendError.offline) }
+    let r: Result<CommandResult?, Error> = await withCheckedContinuation { c in
+      let id = randomId()
+      var key = id  // the envelope's id, once there is one
+      waiters[id] = c
+      @MainActor func end(_ r: Result<CommandResult?, Error>) {
+        if let w = waiters.removeValue(forKey: key) { w.resume(returning: r) }
       }
-      guard let r else { return .failure(PerformError.noAnswer) }
-      return .success(r)
-    } catch {
-      return .failure(error)
+      Task {
+        do {
+          try await send(cmd) { env in
+            self.waiters[env] = self.waiters.removeValue(forKey: id)
+            key = env
+            before(env)
+          }
+        } catch { end(.failure(error)) }
+      }
+      Task {
+        try? await Task.sleep(for: .seconds(timeout))
+        end(.success(nil))
+      }
+    }
+    switch r {
+    case .success(let res?): return .success(res)
+    case .success(nil): return .failure(PerformError.noAnswer)
+    case .failure(let e): return .failure(e is SendError ? e : SendError.notConnected)
     }
   }
 
@@ -627,13 +792,17 @@ final class RemoteStore {
   func watch(_ session: String) async {
     guard !demo else { return }
     var first = true
+    watching = session
     while !Task.isCancelled {
-      _ = try? await send(.watch(session: session, reset: first && logs[session] != nil))
+      _ = try? await send(.watch(session: session, reset: first && logs[session] != nil)) { self.askedWatch[$0] = session }
       first = false
       // An older Mac: no live view comes, so ask for the tail now and then.
       if macMinor == 0 { await requestTail(session) }
       try? await Task.sleep(for: .seconds(macMinor == 0 ? 4 : 10))
     }
+    // (Another chat may be on screen by now: its lease is the one the Mac holds.)
+    guard watching == session else { return }
+    watching = nil
     _ = try? await send(.unwatch)
   }
 
@@ -650,11 +819,26 @@ final class RemoteStore {
   func frame(_ session: String, _ device: String) -> (image: UIImage, seq: Int, at: Date)? { frames["\(session)|\(device)"] }
   func frameError(_ session: String, _ device: String) -> String? { frameErrors["\(session)|\(device)"] }
 
-  /// Asks the Mac once for an image of a chat (an attachment, by its key).
-  func wantImage(_ session: String, _ key: String) {
+  /// Asks the Mac for a picture of a chat, by its key: once, until a tap asks again. The Mac answers 12 a minute, so
+  /// more than that wait their turn; one that doesn't come is marked failed, not left spinning.
+  func wantImage(_ session: String, _ key: String, again: Bool = false) {
+    if again {
+      imageFailed.remove(key)
+      askedImages.remove(key)
+    }
     guard !demo, images[key] == nil, !askedImages.contains(key) else { return }
     askedImages.insert(key)
-    Task { _ = try? await send(.getImage(session: session, key: key)) }
+    Task {
+      while true {
+        imageAsks.removeAll { Date().timeIntervalSince($0) > 61 }
+        if imageAsks.count < 10 { break }
+        try? await Task.sleep(for: .seconds(max(1, 61 - Date().timeIntervalSince(imageAsks[0]))))
+      }
+      imageAsks.append(Date())
+      do { try await send(.getImage(session: session, key: key)) { self.askedImage[$0] = key } } catch { imageFailed.insert(key) }
+      try? await Task.sleep(for: .seconds(30))
+      if images[key] == nil { imageFailed.insert(key) }
+    }
   }
 
   enum UploadError: LocalizedError {
@@ -681,7 +865,7 @@ final class RemoteStore {
     for a in atts.prefix(Remote.maxAttach) {
       switch a.kind {
       case .image:
-        guard let img = a.image, let data = Self.shrink(img) else { throw UploadError.tooLarge }
+        guard let img = a.image, let data = await Task.detached(operation: { Self.shrink(img) }).value else { throw UploadError.tooLarge }
         ids.append(try await sendParts(data, kind: .image, ext: nil))
       case .file:
         guard let data = a.data else { throw UploadError.tooLarge }
@@ -692,22 +876,31 @@ final class RemoteStore {
     return ids
   }
 
+  /// What the Mac said no with, as a sentence.
+  static func refusal(_ e: String?, _ otherwise: String) -> String {
+    guard let e, !e.isEmpty else { return otherwise }
+    if e == "rate_limited" { return "Too many at once. Try again in a minute." }
+    if e == "expired" { return "It reached your Mac too late, so it wasn't run. Try again." }
+    return e.prefix(1).uppercased() + e.dropFirst() + (e.hasSuffix(".") ? "" : ".")
+  }
+
   /// One upload in parts; waits for the Mac's answer to the last one. Returns the upload id.
   private func sendParts(_ data: Data, kind: UploadKind, ext: String?) async throws -> String {
     let id = randomId()
+    guard phoneOnline else { throw SendError.offline }
+    let parts = uploadParts(id: id, data, kind: kind, ext: ext)
     let r: CommandResult? = await withCheckedContinuation { c in
       uploadWaiters[id] = c
       Task {
         do {
-          for part in uploadParts(id: id, data, kind: kind, ext: ext) {
-            let env = try await self.send(.upload(part))
-            self.uploadOf[env] = id
-          }
+          for part in parts { try await self.send(.upload(part)) { self.uploadOf[$0] = id } }
         } catch {
           if let w = self.uploadWaiters.removeValue(forKey: id) { w.resume(returning: nil) }
-          return
         }
-        try? await Task.sleep(for: .seconds(45))
+      }
+      // The wait covers the sending too (a lost connection would hold it).
+      Task {
+        try? await Task.sleep(for: .seconds(45 + 3 * Double(parts.count)))
         if let w = self.uploadWaiters.removeValue(forKey: id) { w.resume(returning: nil) }
       }
     }

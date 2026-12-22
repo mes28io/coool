@@ -53,18 +53,41 @@ struct Outgoing: Identifiable, Equatable {
     case failed(String)
   }
   let id: String
-  let session: String
+  var session: String
   var text: String
   var attachments: [Attachment]
   var how: Delivery
   var state: State = .sending
-  let at = Date()
+  var at = Date()
   /// The chat's user items when it was sent: the Mac's copy is a new one with the same text.
   var known: Set<String>
   /// The note id the Mac gave it (a note).
   var note: String?
 
   var isNote: Bool { how != .send }
+}
+
+/// Messages not known to have arrived, kept if the app closes: they come back as "Not sent", never sent by themselves.
+/// Text only (pictures aren't kept).
+enum Unsent {
+  private struct Kept: Codable {
+    var id: String, session: String, text: String, note: Bool, known: [String], pictures: Bool
+  }
+
+  static func save(_ all: [String: [Outgoing]]) {
+    let kept = all.values.joined().filter { $0.state != .sent && !$0.text.isEmpty }
+      .map { Kept(id: $0.id, session: $0.session, text: $0.text, note: $0.isNote, known: Array($0.known), pictures: !$0.attachments.isEmpty) }
+    if kept.isEmpty { UserDefaults.standard.removeObject(forKey: "unsent") } else { UserDefaults.standard.set(try? JSONEncoder().encode(kept), forKey: "unsent") }
+  }
+
+  static func load() -> [String: [Outgoing]] {
+    guard let d = UserDefaults.standard.data(forKey: "unsent"), let kept = try? JSONDecoder().decode([Kept].self, from: d) else { return [:] }
+    return Dictionary(grouping: kept.map { k in
+      var o = Outgoing(id: k.id, session: k.session, text: k.text, attachments: [], how: k.note ? .next : .send, known: Set(k.known))
+      o.state = .failed(k.pictures ? "The app closed first, and its attachments weren't kept." : "The app closed before your Mac answered.")
+      return o
+    }, by: \.session)
+  }
 }
 
 enum Drafts {
@@ -84,7 +107,7 @@ enum Settle {
     var used = taken
     var r: [String: String] = [:]
     for o in out {
-      if case .failed = o.state { continue }
+      // (Also one marked failed: it may only have gone unanswered, and here is its copy.)
       let want = norm(o.text)
       guard let it = items.first(where: { $0.role == "user" && !used.contains($0.k) && !o.known.contains($0.k) && norm($0.text) == want && (o.isNote || $0.steer != true) }) else { continue }
       used.insert(it.k)
@@ -98,7 +121,6 @@ enum Settle {
     var used = taken
     var r: [String: String] = [:]
     for o in out where o.isNote {
-      if case .failed = o.state { continue }
       let want = norm(o.text)
       if let n = (o.note.flatMap { id in notes.first { $0.id == id } }) ?? notes.first(where: { !used.contains($0.id) && norm($0.text) == want }) {
         used.insert(n.id)

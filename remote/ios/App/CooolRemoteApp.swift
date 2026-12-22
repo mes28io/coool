@@ -11,7 +11,7 @@ struct CooolRemoteApp: App {
       let args = ProcessInfo.processInfo.arguments
       if args.contains("--reset") {
         Vault.forget()
-        for k in UserDefaults.standard.dictionaryRepresentation().keys where k.hasPrefix("draft.") { UserDefaults.standard.removeObject(forKey: k) }
+        for k in UserDefaults.standard.dictionaryRepresentation().keys where k.hasPrefix("draft.") || k == "unsent" || k == "seenAt" { UserDefaults.standard.removeObject(forKey: k) }
       }
       if let i = args.firstIndex(of: "--demo"), i + 1 < args.count {
         _store = State(initialValue: Demo.store(args[i + 1]))
@@ -31,7 +31,10 @@ struct CooolRemoteApp: App {
           if store.phase != .paired { store.pair(text: url.absoluteString, name: UserDefaults.standard.string(forKey: "deviceName") ?? "iPhone") }
         }
     }
-    .onChange(of: scenePhase, initial: true) { _, p in store.setActive(p == .active) }
+    .onChange(of: scenePhase, initial: true) { _, p in
+      // Only leaving closes the link: a permission alert or the control centre makes the app inactive, not gone.
+      if p == .active { store.setActive(true) } else if p == .background { store.setActive(false) }
+    }
   }
 }
 

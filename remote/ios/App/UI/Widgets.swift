@@ -1,5 +1,5 @@
-// Code changes readable on a phone (a compact line diff with syntax colour in coool's palette), a plan rendered as
-// Markdown, images of a chat (thumbnails that open full screen), and a device panel's picture (view only).
+// Code changes readable on a phone (a compact line diff with syntax colour in coool's palette) and a device panel's
+// picture (view only). Markdown is in MarkdownView.swift, a chat's pictures in Pictures.swift.
 
 import RemoteProtocol
 import SwiftUI
@@ -112,6 +112,8 @@ struct DiffView: View {
   let diff: Diff
   var maxLines: Int = 60
   @State private var all = false
+  /// The card's width: a short change's coloured lines still reach its edge.
+  @State private var width: CGFloat = 0
 
   var body: some View {
     let lines = lineDiff(diff.before, diff.after)
@@ -148,9 +150,10 @@ struct DiffView: View {
           }
         }
         .padding(.vertical, 6)
-        .frame(minWidth: UIScreen.main.bounds.width - 64, alignment: .leading)
+        .frame(minWidth: width, alignment: .leading)
         .textSelection(.enabled)
       }
+      .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
       if lines.count > maxLines || diff.cut == true {
         Button(all ? "Show less" : lines.count > maxLines ? "Show all \(lines.count) lines" : "Cut on the Mac: open it there to see all") {
           withAnimation(Theme.calm) { all.toggle() }
@@ -165,163 +168,6 @@ struct DiffView: View {
     .accessibilityElement(children: .ignore)
     .accessibilityLabel("Change to \(diff.path): \(added) lines added, \(removed) removed. \(diff.after.prefix(300))")
     .accessibilityIdentifier("diff|\(diff.path)")
-  }
-}
-
-// ---------------------------------------------------------------- markdown
-
-/// Block-level Markdown for plans and replies: headings, lists, quotes, code, paragraphs.
-struct MarkdownView: View {
-  let text: String
-
-  enum Block: Hashable {
-    case heading(Int, String), bullet(String, Int), numbered(String, String), quote(String), code(String), para(String), rule
-  }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      ForEach(Array(Self.blocks(text).enumerated()), id: \.offset) { _, b in block(b) }
-    }
-  }
-
-  @ViewBuilder private func block(_ b: Block) -> some View {
-    switch b {
-    case .heading(let l, let t):
-      Text(inline(t)).font(l == 1 ? .title3.weight(.semibold) : l == 2 ? .headline : .subheadline.weight(.semibold)).foregroundStyle(Theme.text).padding(.top, 4)
-    case .bullet(let t, let depth):
-      HStack(alignment: .firstTextBaseline, spacing: 8) {
-        Text("•").foregroundStyle(Theme.faint)
-        Text(inline(t)).foregroundStyle(Theme.text)
-      }
-      .padding(.leading, CGFloat(depth) * 14)
-    case .numbered(let n, let t):
-      HStack(alignment: .firstTextBaseline, spacing: 8) {
-        Text(n).foregroundStyle(Theme.faint).monospacedDigit()
-        Text(inline(t)).foregroundStyle(Theme.text)
-      }
-    case .quote(let t):
-      HStack(spacing: 10) {
-        Rectangle().fill(Theme.border).frame(width: 3)
-        Text(inline(t)).foregroundStyle(Theme.dim)
-      }
-    case .code(let c):
-      ScrollView(.horizontal, showsIndicators: false) {
-        Text(c).font(.caption.monospaced()).foregroundStyle(Theme.text).padding(10).textSelection(.enabled)
-      }
-      .background(Theme.raised.opacity(0.7), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-    case .para(let t):
-      Text(inline(t)).foregroundStyle(Theme.text).textSelection(.enabled)
-    case .rule:
-      Divider().overlay(Theme.border)
-    }
-  }
-
-  private func inline(_ s: String) -> AttributedString {
-    (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
-  }
-
-  static func blocks(_ text: String) -> [Block] {
-    var out: [Block] = []
-    var para: [String] = []
-    var code: [String]?
-    func flush() {
-      if !para.isEmpty { out.append(.para(para.joined(separator: " "))); para = [] }
-    }
-    for raw in text.components(separatedBy: "\n") {
-      let line = raw.trimmingCharacters(in: .whitespaces)
-      if line.hasPrefix("```") {
-        if let c = code { out.append(.code(c.joined(separator: "\n"))); code = nil } else { flush(); code = [] }
-        continue
-      }
-      if code != nil { code!.append(raw); continue }
-      if line.isEmpty { flush(); continue }
-      if line == "---" || line == "***" { flush(); out.append(.rule); continue }
-      if let m = line.firstIndex(where: { $0 != "#" }), line.hasPrefix("#"), line[m] == " " {
-        flush(); out.append(.heading(line.distance(from: line.startIndex, to: m), String(line[m...]).trimmingCharacters(in: .whitespaces))); continue
-      }
-      if line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("+ ") {
-        flush()
-        let depth = (raw.prefix { $0 == " " }.count) / 2
-        var t = String(line.dropFirst(2))
-        if t.hasPrefix("[ ] ") { t = "☐ " + t.dropFirst(4) } else if t.hasPrefix("[x] ") { t = "☑ " + t.dropFirst(4) }
-        out.append(.bullet(t, depth)); continue
-      }
-      if let dot = line.firstIndex(of: "."), line[..<dot].allSatisfy(\.isNumber), !line[..<dot].isEmpty, line[line.index(after: dot)...].hasPrefix(" ") {
-        flush(); out.append(.numbered(String(line[...dot]), String(line[line.index(dot, offsetBy: 2)...]))); continue
-      }
-      if line.hasPrefix(">") { flush(); out.append(.quote(String(line.dropFirst()).trimmingCharacters(in: .whitespaces))); continue }
-      para.append(line)
-    }
-    if let c = code { out.append(.code(c.joined(separator: "\n"))) }
-    flush()
-    return out
-  }
-}
-
-// ---------------------------------------------------------------- images
-
-/// An image of a chat (an attachment, by its key): asked for once, shown as it arrives; a tap opens it full screen.
-struct ChatImage: View {
-  let session: String
-  let ref: ImageRef
-  var side: CGFloat = 120
-  @Environment(RemoteStore.self) private var store
-  @State private var open = false
-
-  var body: some View {
-    Button { if store.images[ref.key] != nil { open = true } } label: {
-      ZStack {
-        RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.raised)
-        if let img = store.images[ref.key] {
-          Image(uiImage: img).resizable().scaledToFill()
-        } else {
-          ProgressView().tint(Theme.faint)
-        }
-      }
-      .frame(width: side, height: side)
-      .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-      .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.border, lineWidth: 0.5))
-    }
-    .buttonStyle(PressStyle())
-    .onAppear { store.wantImage(session, ref.key) }
-    .fullScreenCover(isPresented: $open) {
-      if let img = store.images[ref.key] { Lightbox(image: img, title: ref.name ?? "Image") }
-    }
-    .accessibilityLabel("Image \(ref.name ?? ""), opens full screen")
-    .accessibilityIdentifier("chat.image|\(ref.key)")
-  }
-}
-
-/// An image full screen: pinch to zoom, double tap to fit, swipe down or Done to close.
-struct Lightbox: View {
-  let image: UIImage
-  let title: String
-  @Environment(\.dismiss) private var dismiss
-  @State private var scale: CGFloat = 1
-  @State private var last: CGFloat = 1
-  @State private var drag: CGSize = .zero
-
-  var body: some View {
-    ZStack(alignment: .topTrailing) {
-      Color.black.opacity(max(0.4, 1 - abs(drag.height) / 600)).ignoresSafeArea()
-      Image(uiImage: image).resizable().scaledToFit()
-        .scaleEffect(scale)
-        .offset(y: scale == 1 ? drag.height : 0)
-        .gesture(MagnifyGesture().onChanged { scale = max(1, min(5, last * $0.magnification)) }.onEnded { _ in last = scale })
-        .simultaneousGesture(DragGesture().onChanged { if scale == 1 { drag = $0.translation } }.onEnded { v in
-          if abs(v.translation.height) > 120 { dismiss() } else { withAnimation(Theme.spring) { drag = .zero } }
-        })
-        .onTapGesture(count: 2) { withAnimation(Theme.spring) { scale = scale > 1 ? 1 : 2.5; last = scale } }
-        .accessibilityLabel(title)
-      Button { dismiss() } label: {
-        Image(systemName: "xmark").font(.body.weight(.semibold)).foregroundStyle(.white)
-          .frame(width: 40, height: 40).background(.ultraThinMaterial, in: Circle())
-      }
-      .padding(16)
-      .accessibilityLabel("Close")
-      .accessibilityIdentifier("lightbox.close")
-    }
-    .statusBarHidden()
   }
 }
 

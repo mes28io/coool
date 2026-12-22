@@ -1,6 +1,6 @@
 // The chat's message box, with what the Mac's composer has, in a form for a phone: a compact bar (add, the field with
-// the microphone, one button that morphs between send and stop), a row of the chat's state above it (model, mode,
-// context, Ladder, commands) and a tray for the rest.
+// the microphone, send; stop beside it for as long as a turn runs), under it the chat's state in one line that always
+// fits (model, mode, context) and a tray for the rest (pictures, files, commands, the model).
 //
 // - Sending while the agent works queues a note, as Enter does on the Mac: it goes in at the agent's next step, or
 //   (Interrupt) cuts the step and goes in now. Queued notes show in a strip above the field, with the Mac's own
@@ -22,7 +22,10 @@ struct Composer: View {
   let session: String
   let info: SessionInfo?
   let log: LiveLog?
+  /// In a turn: working, or stopped in the middle of it for the person's answer.
   let working: Bool
+  /// It waits for an answer: a note can be written, and goes in after it.
+  let asked: Bool
   /// Something was sent: the transcript goes to the bottom.
   let sent: () -> Void
   @Environment(RemoteStore.self) private var store
@@ -46,8 +49,7 @@ struct Composer: View {
   private var notes: [LiveNote] { log?.live?.notes ?? [] }
   private var pending: [Outgoing] { (store.outbox[session] ?? []).filter(\.isNote) }
   private var hasText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-  private var blocked: Bool { working && store.need(for: session) != nil }
-  private var canSend: Bool { (hasText || !atts.isEmpty) && !(blocked && !text.hasPrefix("/")) }
+  private var canSend: Bool { hasText || !atts.isEmpty }
   private var slashQuery: String? {
     guard text.hasPrefix("/"), !text.contains(" "), !text.contains("\n") else { return nil }
     return String(text.dropFirst())
@@ -56,13 +58,9 @@ struct Composer: View {
   var body: some View {
     VStack(spacing: 8) {
       if let error {
-        Label(error, systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(Theme.error)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .onTapGesture { withAnimation(Theme.settle) { self.error = nil } }
-          .accessibilityIdentifier("chat.error")
-          .transition(.opacity)
+        ErrorLine(text: error) { self.error = nil }.accessibilityIdentifier("chat.error").transition(.opacity)
       }
-      NotesStrip(session: session, notes: notes.filter { !dismissed.contains($0.id) }, pending: pending, working: working, edit: edit, dismiss: { dismissed.insert($0) }, resend: resend)
+      NotesStrip(session: session, notes: notes.filter { !dismissed.contains($0.id) }, pending: pending, working: working, edit: edit, dismiss: { dismissed.insert($0) }, resend: resend, failed: { error = $0 })
       if voice.phase == .idle, let q = slashQuery, let list = meta?.commands, !list.isEmpty {
         SlashList(commands: list, query: q) { pick($0) }
           .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -75,7 +73,7 @@ struct Composer: View {
           .frame(maxWidth: .infinity, alignment: .leading)
           .accessibilityIdentifier("voice.note")
       }
-      if working && canSend && !text.hasPrefix("/") {
+      if working && !asked && canSend && !text.hasPrefix("/") {
         WhenToggle(when: $when).transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
       }
       if voice.phase != .idle {
@@ -85,12 +83,12 @@ struct Composer: View {
         bar
       }
       if !focused && voice.phase == .idle {
-        MetaRow(meta: meta, info: info, switching: switching, model: { m in Task { await switchModel(m) } }, mode: { modeInfo = true }, context: { context = true }, commands: { commands = true })
+        MetaRow(meta: meta, info: info, switching: switching, model: { m in Task { await switchModel(m) } }, mode: { modeInfo = true }, context: { context = true })
           .transition(.opacity)
       }
     }
     .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 6)
-    .background(.bar)
+    .background(Theme.bg)
     .animation(Theme.settle, value: working)
     .animation(Theme.settle, value: atts.count)
     .animation(Theme.settle, value: focused)
@@ -162,21 +160,26 @@ struct Composer: View {
       .padding(.trailing, hasText ? 10 : 2)
       .background(Theme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
       .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Theme.border, lineWidth: 0.5))
-      ActionButton(kind: (working && !canSend) ? .stop : .send, enabled: working && !canSend ? !stopping : canSend, busy: stopping, label: actionLabel) {
-        if working && !canSend { Task { await stop() } } else { send() }
+      // Stop is there for as long as a turn runs, also with a note half written; Send only when there is something.
+      if working {
+        ActionButton(kind: .stop, enabled: !stopping, busy: stopping, label: "Stop") { Task { await stop() } }
+          .transition(.scale(scale: 0.7).combined(with: .opacity))
+      }
+      if !working || canSend {
+        ActionButton(kind: .send, enabled: canSend, busy: false, label: actionLabel) { send() }
+          .transition(.scale(scale: 0.7).combined(with: .opacity))
       }
     }
   }
 
   private var placeholder: String {
-    if blocked { return "Answer the request first" }
-    if working { return "Add a note for the agent…" }
+    if asked { return "Note for after your answer" }
+    if working { return "Add a note" }
     return "Message \(info?.cli == .codex ? "Codex" : "Claude")"
   }
 
   private var actionLabel: String {
-    if working && !canSend { return "Stop" }
-    if working { return when == .interrupt ? "Interrupt and send" : "Send at its next step" }
+    if working { return asked ? "Send after your answer" : when == .interrupt ? "Interrupt and send" : "Send at its next step" }
     return "Send"
   }
 
@@ -189,14 +192,16 @@ struct Composer: View {
       text = ""
       switch native {
       case "model": tray = true
-      case "context", "usage", "status", "cost": context = true
+      case "context", "usage", "status", "cost":
+        focused = false
+        context = true
       case "clear": error = "To start over, start a new chat from the list."
       default: break
       }
       return
     }
     let a = atts
-    let how: Delivery = working ? when : .send
+    let how: Delivery = working ? (asked ? .next : when) : .send
     UIImpactFeedbackGenerator(style: .light).impactOccurred()
     withAnimation(Theme.settle) {
       text = ""
@@ -220,13 +225,8 @@ struct Composer: View {
   private func stop() async {
     stopping = true
     error = nil
-    let r = await store.perform(.stop(session: session))
+    if let e = await store.stop(session) { withAnimation(Theme.settle) { error = e } }
     stopping = false
-    switch r {
-    case .success(let res) where res.ok: UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-    case .success(let res): error = res.error ?? "Your Mac refused to stop the chat."
-    case .failure(let e): error = e.localizedDescription
-    }
   }
 
   private func edit(_ n: LiveNote) {
@@ -381,6 +381,7 @@ struct NotesStrip: View {
   let edit: (LiveNote) -> Void
   let dismiss: (String) -> Void
   let resend: (LiveNote) -> Void
+  let failed: (String) -> Void
   @Environment(RemoteStore.self) private var store
 
   var body: some View {
@@ -391,13 +392,13 @@ struct NotesStrip: View {
         if !queued.isEmpty || !pending.isEmpty {
           HStack(spacing: 6) {
             Pulse(color: Theme.working, size: 5)
-            Text(queued.count + pending.count > 1 ? "\(queued.count + pending.count) queued" : "Queued").font(.caption.weight(.semibold)).foregroundStyle(Theme.working)
-            Text("· goes in at the next step").font(.caption).foregroundStyle(Theme.faint)
+            Text(queued.isEmpty ? (pending.contains { if case .failed = $0.state { true } else { false } } ? "Note" : "Sending") : queued.count > 1 ? "\(queued.count) queued" : "Queued").font(.caption.weight(.semibold)).foregroundStyle(Theme.working)
+            Text(store.need(for: session) != nil ? "· goes in after your answer" : "· goes in at the next step").font(.caption).foregroundStyle(Theme.faint)
           }
         }
         ForEach(queued) { n in
           row(n.text, atts: n.atts ?? 0) {
-            Button { Task { if let e = await store.note(session, n.id, .now) { _ = e } else { UIImpactFeedbackGenerator(style: .medium).impactOccurred() } } } label: {
+            Button { Task { if let e = await store.note(session, n.id, .now) { failed(e) } else { UIImpactFeedbackGenerator(style: .medium).impactOccurred() } } } label: {
               Label("Now", systemImage: "bolt.fill").labelStyle(TightLabel()).font(.caption.weight(.semibold))
             }
             .accessibilityLabel("Deliver now: interrupt the current step")
@@ -405,7 +406,7 @@ struct NotesStrip: View {
             Button { edit(n) } label: { Image(systemName: "pencil") }
               .accessibilityLabel("Edit")
               .accessibilityIdentifier("note.edit|\(n.id)")
-            Button { Task { _ = await store.note(session, n.id, .cancel) } } label: { Image(systemName: "xmark") }
+            Button { Task { if let e = await store.note(session, n.id, .cancel) { failed(e) } } } label: { Image(systemName: "xmark") }
               .accessibilityLabel("Remove")
               .accessibilityIdentifier("note.remove|\(n.id)")
           }
@@ -419,14 +420,15 @@ struct NotesStrip: View {
             case .failed:
               Button { store.retry(o) } label: { Label("Retry", systemImage: "arrow.clockwise").labelStyle(TightLabel()).font(.caption.weight(.semibold)) }
                 .foregroundStyle(Theme.error)
-              Button { store.discard(o) } label: { Image(systemName: "xmark") }
-            default:
-              ProgressView().controlSize(.mini)
+              Button { store.discard(o) } label: { Image(systemName: "xmark") }.accessibilityLabel("Delete")
+            case .sending: ProgressView().controlSize(.mini)
+            case .sent: Label("Sent", systemImage: "checkmark").labelStyle(TightLabel()).font(.caption)
             }
           }
           .accessibilityElement(children: .contain)
           .accessibilityIdentifier("note|\(o.id)|\(o.state == .sending ? "sending" : "sent")")
           .transition(.opacity.combined(with: .move(edge: .bottom)))
+          if case .failed(let why) = o.state { Text("Not sent. \(why)").font(.caption).foregroundStyle(Theme.error).padding(.horizontal, 4) }
         }
         if !unused.isEmpty {
           HStack(spacing: 8) {
@@ -451,16 +453,24 @@ struct NotesStrip: View {
       Text(text).font(.subheadline).foregroundStyle(Theme.text).lineLimit(2)
       if atts > 0 { Label("\(atts)", systemImage: "paperclip").labelStyle(TightLabel()).font(.caption).foregroundStyle(Theme.dim) }
       Spacer(minLength: 4)
-      HStack(spacing: 14) { buttons() }.font(.footnote.weight(.semibold)).foregroundStyle(Theme.dim).buttonStyle(.plain)
+      HStack(spacing: 2) { buttons() }.font(.footnote.weight(.semibold)).foregroundStyle(Theme.dim).buttonStyle(NoteButtonStyle())
     }
-    .padding(.leading, 12).padding(.trailing, 12).padding(.vertical, 8)
+    .padding(.leading, 12).padding(.trailing, 6).padding(.vertical, 4)
     .background(Theme.working.opacity(0.07), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.working.opacity(0.22), lineWidth: 0.5))
   }
 }
 
-// ---------------------------------------------------------------- the chat's state, above the bar
+/// A note's small controls, each a full finger's height.
+struct NoteButtonStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label.frame(minWidth: 34, minHeight: 40).contentShape(Rectangle()).opacity(configuration.isPressed ? 0.5 : 1)
+  }
+}
 
+// ---------------------------------------------------------------- the chat's state, under the bar
+
+/// Model, mode, context: one line, always whole. A long mode name shortens; nothing runs off the edge.
 struct MetaRow: View {
   let meta: ChatMeta?
   let info: SessionInfo?
@@ -468,44 +478,51 @@ struct MetaRow: View {
   let model: (String) -> Void
   let mode: () -> Void
   let context: () -> Void
-  let commands: () -> Void
 
   var body: some View {
-    ScrollView(.horizontal, showsIndicators: false) {
-      HStack(spacing: 6) {
-        modelChip
-        if let m = meta?.mode {
-          chip(action: mode) {
-            Image(systemName: "lock.fill").imageScale(.small)
-            Text(meta?.modeLabel ?? m)
-          }
-          .accessibilityIdentifier("meta.mode|\(m)")
+    HStack(spacing: 6) {
+      modelChip.layoutPriority(1)
+      if let m = meta?.mode {
+        chip(action: mode) {
+          Image(systemName: "lock.fill").imageScale(.small)
+          Text(Self.short(m, meta?.modeLabel))
         }
-        if meta != nil {
-          chip(action: context) {
-            ContextRing(used: meta?.context, window: meta?.window).frame(width: 13, height: 13)
-            Text(tokens(meta?.context))
-          }
-          .accessibilityIdentifier("meta.context")
-        }
-        if let l = meta?.ladder {
-          chip(action: context) {
-            Image(systemName: "stairs").imageScale(.small)
-            Text(l.on ? "Ladder\(l.tiers.map { " · \($0.joined(separator: " → "))" } ?? "")" : "Ladder off")
-          }
-          .accessibilityIdentifier("meta.ladder|\(l.on)")
-        }
-        if let c = meta?.commands, !c.isEmpty {
-          chip(action: commands) { Text("/").fontWeight(.bold); Text("Commands") }
-            .accessibilityIdentifier("meta.commands")
-        }
+        .accessibilityLabel("Permission mode: \(meta?.modeLabel ?? m)")
+        .accessibilityIdentifier("meta.mode|\(m)")
       }
-      .padding(.horizontal, 2)
-      .padding(.trailing, 16)
+      Spacer(minLength: 0)
+      if meta != nil {
+        chip(action: context) {
+          ContextRing(used: meta?.context, window: meta?.window).frame(width: 13, height: 13)
+          Text(percent)
+        }
+        .fixedSize()
+        .accessibilityLabel("Context: \(tokens(meta?.context)) tokens used")
+        .accessibilityIdentifier("meta.context")
+      }
     }
-    .frame(height: 30)
-    // The row scrolls: its far end fades out instead of cutting a chip in half.
-    .mask(HStack(spacing: 0) { Color.black; LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: 20) })
+    .frame(minHeight: 32)
+    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    .accessibilityElement(children: .contain)
+    .accessibilityIdentifier("meta.row")
+  }
+
+  private var percent: String {
+    guard let w = meta?.window, w > 0 else { return tokens(meta?.context) }
+    return "\(Int(((meta?.context ?? 0) / w * 100).rounded()))%"
+  }
+
+  /// A mode in a word or two; the whole of it is a tap away.
+  static func short(_ mode: String, _ label: String?) -> String {
+    switch mode {
+    case "default", "untrusted": "Asks first"
+    case "acceptEdits": "Edits freely"
+    case "plan": "Plan"
+    case "on-request": "Asks if needed"
+    case "bypassPermissions": "Bypass"
+    case "danger-full-access", "never": "Full access"
+    default: label ?? mode
+    }
   }
 
   @ViewBuilder private var modelChip: some View {
@@ -553,7 +570,7 @@ struct MetaRow: View {
   private func chipLabel<C: View>(@ViewBuilder _ c: () -> C) -> some View {
     HStack(spacing: 5) { c() }
       .font(.caption.weight(.medium)).foregroundStyle(Theme.dim).lineLimit(1)
-      .padding(.horizontal, 10).frame(height: 28)
+      .padding(.horizontal, 10).frame(minHeight: 32)
       .background(Theme.raised, in: Capsule())
   }
 }
@@ -602,7 +619,8 @@ struct AttachStrip: View {
               .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.border, lineWidth: 0.5))
             }
             Button { _ = withAnimation(Theme.settle) { atts.remove(at: i) } } label: {
-              Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette).foregroundStyle(.white, .black.opacity(0.6))
+              Image(systemName: "xmark.circle.fill").font(.title3).symbolRenderingMode(.palette).foregroundStyle(.white, Color(white: 0.25))
+                .frame(width: 36, height: 36, alignment: .topTrailing).contentShape(Rectangle())
             }
             .offset(x: 6, y: -6)
             .accessibilityLabel("Remove \(a.name)")
@@ -623,6 +641,8 @@ struct AttachSources: View {
   @Binding var atts: [Attachment]
   @Binding var error: String?
   var done: () -> Void = {}
+  /// Glyphs only, in a field's corner.
+  var compact = false
   @State private var picking = false
   @State private var camera = false
   @State private var files = false
@@ -631,7 +651,7 @@ struct AttachSources: View {
   private var room: Int { max(0, Remote.maxAttach - atts.count) }
 
   var body: some View {
-    HStack(spacing: 10) {
+    HStack(spacing: compact ? 0 : 10) {
       source("Photos", "photo.on.rectangle", "attach.library") { picking = true }
       if UIImagePickerController.isSourceTypeAvailable(.camera) { source("Camera", "camera", "attach.camera") { camera = true } }
       source("Files", "doc", "attach.files") { files = true }
@@ -695,14 +715,17 @@ struct AttachSources: View {
 
   private func source(_ t: String, _ icon: String, _ id: String, _ action: @escaping () -> Void) -> some View {
     Button(action: action) {
-      VStack(spacing: 6) {
+      if compact {
+        Image(systemName: icon).font(.body.weight(.medium)).foregroundStyle(Theme.dim).frame(width: 42, height: 42).contentShape(Rectangle())
+      } else { VStack(spacing: 6) {
         Image(systemName: icon).font(.title3).frame(width: 52, height: 52).background(Theme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         Text(t).font(.caption).lineLimit(1)
       }
       .foregroundStyle(Theme.text)
-      .frame(maxWidth: .infinity)
+      .frame(maxWidth: .infinity) }
     }
     .buttonStyle(PressStyle())
+    .accessibilityLabel(t)
     .accessibilityIdentifier(id)
   }
 }
@@ -725,6 +748,21 @@ struct Tray: View {
         VStack(alignment: .leading, spacing: 18) {
           AttachSources(atts: $atts, error: $error) { dismiss() }
           Text("Up to \(Remote.maxAttach) per message: pictures, PDFs and text files up to \(Remote.maxUpload / 1_000_000) MB each.").font(.caption).foregroundStyle(Theme.faint)
+          if let c = meta?.commands, !c.isEmpty {
+            Button(action: commands) {
+              HStack {
+                Text("/").font(.body.weight(.bold).monospaced())
+                Text("Slash commands")
+                Spacer()
+                Text("\(c.count)").foregroundStyle(Theme.faint)
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Theme.faint)
+              }
+              .foregroundStyle(Theme.text).padding(14)
+              .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(PressStyle())
+            .accessibilityIdentifier("tray.commands")
+          }
           if let list = meta?.models, !list.isEmpty {
             SectionTitle("Model")
             if let l = meta?.modelLocked, !l.isEmpty { Text(l).font(.footnote).foregroundStyle(Theme.dim) }
@@ -736,11 +774,10 @@ struct Tray: View {
                 } label: {
                   HStack {
                     Text(m.label).foregroundStyle(Theme.text)
-                    Text(m.id == m.label ? "" : m.id).font(.caption.monospaced()).foregroundStyle(Theme.faint)
                     Spacer()
                     if m.id == meta?.model { Image(systemName: "checkmark").foregroundStyle(Theme.text) }
                   }
-                  .padding(.vertical, 11).padding(.horizontal, 14).contentShape(Rectangle())
+                  .padding(.horizontal, 14).frame(minHeight: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(PressStyle())
                 .disabled(!(meta?.modelLocked ?? "").isEmpty)
@@ -766,26 +803,11 @@ struct Tray: View {
             SectionTitle("Context")
             ContextSummary(meta: meta)
           }
-          if let c = meta?.commands, !c.isEmpty {
-            Button(action: commands) {
-              HStack {
-                Text("/").font(.body.weight(.bold).monospaced())
-                Text("Slash commands")
-                Spacer()
-                Text("\(c.count)").foregroundStyle(Theme.faint)
-                Image(systemName: "chevron.right").foregroundStyle(Theme.faint)
-              }
-              .foregroundStyle(Theme.text).padding(14)
-              .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            }
-            .buttonStyle(PressStyle())
-            .accessibilityIdentifier("tray.commands")
-          }
         }
         .padding(16)
       }
       .background(Theme.bg)
-      .navigationTitle("Add to the message")
+      .navigationTitle("Add")
       .navigationBarTitleDisplayMode(.inline)
     }
   }
@@ -820,7 +842,7 @@ struct ContextSheet: View {
     NavigationStack {
       VStack(alignment: .leading, spacing: 14) {
         ContextSummary(meta: meta)
-        if let m = meta?.model { Label("Model: \(modelName(m))", systemImage: "cpu").font(.footnote).foregroundStyle(Theme.dim) }
+        if let m = meta?.model { Label("Model: \(meta?.models?.first { $0.id == m }?.label ?? modelName(m))", systemImage: "cpu").font(.footnote).foregroundStyle(Theme.dim) }
         if let m = meta?.mode { Label("Mode: \(meta?.modeLabel ?? m) (change it on the Mac)", systemImage: "lock.fill").font(.footnote).foregroundStyle(Theme.dim) }
         Spacer()
       }
@@ -879,15 +901,14 @@ struct CommandRow: View {
   let pick: () -> Void
   var body: some View {
     Button(action: pick) {
-      HStack(alignment: .firstTextBaseline, spacing: 8) {
-        Text("/\(c.name)").font(.subheadline.monospaced().weight(.medium)).foregroundStyle(Theme.text)
-        if let h = c.hint, !h.isEmpty { Text(h).font(.caption.monospaced()).foregroundStyle(Theme.faint).lineLimit(1) }
-        Text(c.description ?? "").font(.caption).foregroundStyle(Theme.dim).lineLimit(1)
-        Spacer(minLength: 4)
-        if let k = c.kind, k != "command" {
-          Text(k == "app" ? "in app" : k).font(.caption2.weight(.semibold)).foregroundStyle(Theme.dim)
-            .padding(.horizontal, 6).padding(.vertical, 2).background(Theme.raised, in: Capsule())
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+          Text("/\(c.name)").font(.subheadline.monospaced().weight(.medium)).foregroundStyle(Theme.text).lineLimit(1)
+          if let h = c.hint, !h.isEmpty { Text(h).font(.caption.monospaced()).foregroundStyle(Theme.faint).lineLimit(1) }
+          Spacer(minLength: 4)
+          if c.kind == "terminal" { Text("terminal only").font(.caption).foregroundStyle(Theme.faint) }
         }
+        if let d = c.description, !d.isEmpty { Text(d).font(.footnote).foregroundStyle(Theme.dim).lineLimit(2).multilineTextAlignment(.leading) }
       }
       .padding(.horizontal, 12).padding(.vertical, 9).contentShape(Rectangle())
     }
