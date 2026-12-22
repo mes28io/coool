@@ -599,6 +599,9 @@ impl Core {
         let (sessions, rest) = self.collect();
         let collected = t0.elapsed();
         let loading = rest.loading;
+        if !loading {
+            remote::on_loaded();
+        }
         let t1 = Instant::now();
         let rest = serde_json::to_string(&rest).unwrap_or_else(|_| "{}".into());
         // Held through the emit, so payloads go out in `seq` order (`published`
@@ -2416,6 +2419,13 @@ fn expand_tilde(p: &str) -> String {
 /// `coool --coool-device-mcp`: the stdio MCP server a chat's CLI runs; it relays to the running app (device/mcp.rs).
 pub fn device_mcp_proxy() -> i32 {
     device::mcp::proxy()
+}
+
+pub const MOVIE_STILL_FLAG: &str = "--coool-movie-still";
+
+/// `coool --coool-movie-still <movie> <jpeg>`: one frame for the phone, in a process the app can kill (remote/shots.rs).
+pub fn movie_still(args: &[String]) -> i32 {
+    remote::movie_still(args)
 }
 
 /// `coool --coool-ladder-mcp`: a chat's `coool-ladder` MCP server process, relaying to the app (ladder.rs).

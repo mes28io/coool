@@ -222,7 +222,7 @@ export function newToken() {
 /** SHA-256 over the fields' own SHA-256s, so no field's content can pass for another field. */
 export const digest = (fields) => sha256Hex(fields.map(sha256Hex).join("\n"));
 /** What identifies a request (`need`) in an always-allow signature. */
-export const needDigest = (n) => digest([n.id, n.session, n.tool, n.summary, n.command ?? ""]);
+export const needDigest = (n) => digest([n.id, n.session, n.tool, n.summary, n.command ?? "", n.input ?? ""]);
 /** The exact words of one of its `always` rules. */
 export const ruleDigest = (r) => digest([r.id, r.label, r.detail, r.scope, r.file ?? "", ...(r.rules ?? [])]);
 /** What the phone sends first: a commitment to its key. `open` (32 random hex digits) is shown with the key, once the

@@ -156,6 +156,15 @@ public struct Question: Codable, Equatable, Sendable {
 }
 
 /// A pending request: kind "permission", "plan" or "question".
+/// Minor 3: one more field of a request, as text.
+public struct Detail: Codable, Equatable, Sendable {
+  public var name, value: String
+  public init(name: String, value: String) {
+    self.name = name
+    self.value = value
+  }
+}
+
 public struct Need: Codable, Equatable, Sendable, Identifiable {
   public var id: String
   public var session: String
@@ -175,8 +184,19 @@ public struct Need: Codable, Equatable, Sendable, Identifiable {
   /// and the nonce an always-allow answer signs. Show `label` and `detail` before asking for Face ID.
   public var always: [AlwaysRule]
   public var alwaysNonce: String?
+  /// Minor 3: what else the request says that no field above shows (a command's timeout, an MCP tool's arguments).
+  /// Show all of it, also before a plain "Allow".
+  public var details: [Detail]
+  /// Minor 3: the phone doesn't have all of the request: allowing it allows more than is shown. Say so, prominently;
+  /// `always` is empty then.
+  public var cut: Bool
+  /// Minor 3: the digest of the whole request on the Mac, which an always-allow answer signs. Nothing to show.
+  public var input: String?
 
-  public init(id: String, session: String, kind: String, tool: String, summary: String, command: String? = nil, questions: [Question] = [], explanation: String? = nil, risk: String? = nil, what: String? = nil, diff: Diff? = nil, plan: String? = nil, read: AiRead? = nil, always: [AlwaysRule] = [], alwaysNonce: String? = nil) {
+  public init(id: String, session: String, kind: String, tool: String, summary: String, command: String? = nil, questions: [Question] = [], explanation: String? = nil, risk: String? = nil, what: String? = nil, diff: Diff? = nil, plan: String? = nil, read: AiRead? = nil, always: [AlwaysRule] = [], alwaysNonce: String? = nil, details: [Detail] = [], cut: Bool = false, input: String? = nil) {
+    self.details = details
+    self.cut = cut
+    self.input = input
     self.always = always
     self.alwaysNonce = alwaysNonce
     self.what = what
@@ -212,6 +232,12 @@ public struct Need: Codable, Equatable, Sendable, Identifiable {
     // Rules this version can't read whole are not offered: what is signed is what was shown.
     always = (try? c.decodeIfPresent([AlwaysRule].self, forKey: .always)) ?? []
     alwaysNonce = try? c.decodeIfPresent(String.self, forKey: .alwaysNonce)
+    input = try? c.decodeIfPresent(String.self, forKey: .input)
+    // Something is there that this version can't read: the same as not having it.
+    let extra = c.contains(.details) ? try? c.decode([Detail].self, forKey: .details) : []
+    details = extra ?? []
+    let missed = extra == nil || (c.contains(.diff) && diff == nil)
+    cut = missed || ((try? c.decodeIfPresent(Bool.self, forKey: .cut)) ?? false)
   }
 }
 

@@ -309,10 +309,11 @@ and the Mac checks the signature.
 3. **What is offered.** `need` gains `always`: the "don't ask again" options of the Mac's own approval page for that
    request, in its words (`id`, `label`, `detail`, `scope`: `chat`, `project` or `user`, `file`, `rules`), and
    `always_nonce`, 128 random bits the Mac makes per request. Options that change the permission mode ("Allow all edits
-   in this chat") are left out. Plans, questions and requests with nothing to remember have none.
+   in this chat") are left out. Plans, questions and requests with nothing to remember have none, and neither has one the
+   phone can't show whole (`cut`, below).
 4. **The answer.** `answer` `{need, choice: "always", rule, nonce, at, sig}`: `rule` is the id of one of those options
    (there is no field for a rule's text). The signature covers `coool-remote/1`, `always-allow`, macId, deviceId, the
-   request's digest (id, session, tool, summary, command), the rule's digest (id, label, detail, scope, file, rules),
+   request's digest (id, session, tool, summary, command, input), the rule's digest (id, label, detail, scope, file, rules),
    the nonce and the time. A digest is the SHA-256 (hex) of its fields' SHA-256s (hex) joined by newlines. The Mac
    recomputes both digests from what it holds now, so the signature is good only for the rule and request the phone
    showed, on that Mac, from that device, once (the nonce is spent), within 60 seconds.
@@ -325,6 +326,17 @@ and the Mac checks the signature.
 6. **Seen and undone.** The chat gets a line ("Always allow `npm test` commands in this project · chosen from *iPhone*
    with Face ID or Touch ID"); Settings > Remote lists it, and turns always allow off per device (a key in force and a new one asking are shown apart). Removing the device
    removes the key. `unenrol_always` gives it up from the phone (no click needed: it only takes power away).
+
+**What a request shows** (every permission request, for "allow once" as well). The backend runs the whole request, so the
+phone must never look as if it showed all of it when it doesn't. Three more fields of `need`:
+- `details` `[{name, value}]`: every field of the tool's input that `command`, `explanation`, `diff` and `plan` don't show
+  (a timeout, `replace_all`, an MCP tool's arguments), as text; JSON when it isn't a string. At most 24, 2,000 characters
+  in all. The phone shows them.
+- `cut: true`: something didn't fit (a command or description over 2,000 characters, a summary over 500, a side of a
+  diff over 6,000, a plan over 16,000, `details` over its limit). The phone says so before any answer. A cut text also
+  ends with "… (cut: N more characters, only on the Mac)", which a phone from before minor 3 shows too. "Allow once"
+  still works; no `always` is offered, and the Mac refuses one.
+- `input`: SHA-256 over the tool and its full input as the Mac holds them. It is part of what an always-allow answer signs.
 
 Mac → phone: `always_key` `{confirmed, pending}` (SHA-256 hex of the key's base64url text, or null), after each
 `snapshot` and on every change: the phone compares with its own key.
@@ -349,15 +361,19 @@ the right one. Neither Apple nor the relay can tell what it stands for.
 - A request waits 5 s to be answered first, 30 s while the person is at the Mac (coool in front and the Mac touched in the
   last minute). A chat has finished when its turn ended and it is still not working 5 s later; nothing is sent for one
   that ends while the person is at the Mac, or if they are there at any moment before it would go.
-- What is due together goes out as one, requests first; at most one per 30 s and 30 an hour per phone. What was already
-  waiting when coool started is not news.
+- "Heard from" counts from when the phone said it (the earliest of its clock, the relay's and the Mac's): a message that
+  took its time says nothing of what came up after it was sent, or in the 5 s before.
+- What is due together goes out as one (what isn't due yet waits its turn), requests first; at most one per 30 s and 30 an hour per phone. What was already
+  waiting when coool started is not news: nothing counts as new until the sessions are read and the chats that kept
+  running are back with their requests (two minutes at most).
+- A push the relay didn't take stays due and is tried again every 30 s while it is still true, for half an hour at most.
 - `push_prefs` `{needs, done}` from the phone chooses which of the two it wants (both, unless it says).
 
 **The relay sends** (`convex/apns.ts`): `setPush` (signed by the device) stores the phone's token and whether it is a
 `sandbox` or `production` one; `push` (signed by the Mac) names the device, one of the two kinds and the opaque id, and
 can carry no text. Delivery is token-authenticated HTTP/2 to that token's own service, topic `sh.coool.remote`. The
 token is forgotten when the phone turns notifications off, when the Mac removes the phone, when the same phone pairs
-again, and when Apple answers 410 or BadDeviceToken. `macDevices` says per device whether it can be pushed to; a Mac
+again, and when Apple answers 410 or BadDeviceToken (not for DeviceTokenNotForTopic: that is a wrong `APNS_TOPIC` here). `macDevices` says per device whether it can be pushed to; a Mac
 asks for a push only then. The Mac never sees the token.
 
 **The newest change holds.** Every `setPush` carries `rev`, which the phone raises with each change and saves before
@@ -400,6 +416,9 @@ through `get_image` as before: JPEG, at most 1024 px and 600 KB.
   all), so a file written over later still reads as it was. Without a copy (dropped, or coool restarted), the file is used
   only if its key is still the same, else `get_image` answers "that picture has changed since it was shown". A key works
   only in a chat with an item that holds it.
+- **How much work**: a view reads no files, only the records. A picture's decoders (`sips`, and for a movie coool's own
+  executable as `--coool-movie-still`) run as processes of their own and are killed after 10 s; such a picture isn't tried
+  again. The copies of one `show` get 30 s together.
 - Only a phone that said minor 3 gets them.
 
 ### Messages say where they come from
@@ -408,7 +427,8 @@ A `send` or `start` reaches the agent as "[From iPhone]", a blank line, then the
 "[Code mode]"; slash commands stay as they are. The coool context tells agents that the person is then away: be brief,
 and end visual work by `show`ing a screenshot. These tags are for the agent only (`crates/core/src/tags.rs`): the Mac
 takes them off titles, messages and notes before the phone gets them, and its own bubbles and titles hide them. Only
-the exact tags coool writes, at the very start; the phone has nothing to strip.
+the exact tags coool writes, at the very start, and only one: a tag the person typed after it stays. The phone has
+nothing to strip.
 
 ### Mixed versions
 

@@ -23,6 +23,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 const EDGE: u32 = 1024;
 const MAX_JPEG: usize = 600_000;
@@ -30,6 +31,9 @@ const MAX_JPEG: usize = 600_000;
 const MAX_KEPT: usize = 32 * 1024 * 1024;
 /// A movie on another volume is copied to take its still: at most this large.
 const MAX_MOVIE_COPY: u64 = 200 * 1024 * 1024;
+/// All the copies of one `show` together; those left out are made when the phone asks.
+const COPY: Duration = Duration::from_secs(30);
+const SLOW: &str = "that picture takes too long to read";
 
 /// What one tool call put in the chat.
 #[derive(Clone, Debug, PartialEq)]
@@ -214,20 +218,43 @@ impl Drop for Temp {
     }
 }
 
+/// Keys whose decoder ran out of time: not tried again.
+static TOO_SLOW: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+
 fn jpeg(p: &ToolPicture) -> Result<Arc<Vec<u8>>, String> {
+    jpeg_within(p, super::DECODE)
+}
+
+fn jpeg_within(p: &ToolPicture, limit: Duration) -> Result<Arc<Vec<u8>>, String> {
     if let Some((_, b)) = JPEGS.lock().unwrap().iter().find(|(k, _)| *k == p.key) {
         return Ok(b.clone());
+    }
+    if TOO_SLOW.lock().unwrap().contains(&p.key) {
+        return Err(SLOW.into());
     }
     let real = Path::new(&p.path);
     let (key, content) = read(real, &p.name).ok_or("that picture is gone")?;
     if key != p.key {
         return Err("that picture has changed since it was shown".into());
     }
+    let until = Instant::now() + limit;
+    let slow = |e: String| {
+        if Instant::now() < until {
+            return e;
+        }
+        let mut s = TOO_SLOW.lock().unwrap();
+        s.push_back(p.key.clone());
+        if s.len() > 500 {
+            s.pop_front();
+        }
+        SLOW.to_string()
+    };
     let src = match content {
         Content::Image(bytes, mime) => Temp::write(mime.trim_start_matches("image/"), &bytes),
-        Content::Movie(f) => still(real, f, &key)?.and_then(|b| Temp::write("jpg", &b)),
+        Content::Movie(f) => still(real, f, &key, until)?,
     };
-    let b = Arc::new(super::phone_jpeg(&src.ok_or("couldn't read that picture")?.0, EDGE, MAX_JPEG)?);
+    let src = src.ok_or_else(|| slow("couldn't read that picture".into()))?;
+    let b = Arc::new(super::phone_jpeg(&src.0, EDGE, MAX_JPEG, until).map_err(slow)?);
     let mut kept = JPEGS.lock().unwrap();
     kept.push_back((p.key.clone(), b.clone()));
     while kept.iter().map(|(_, b)| b.len()).sum::<usize>() > MAX_KEPT {
@@ -237,11 +264,28 @@ fn jpeg(p: &ToolPicture) -> Result<Arc<Vec<u8>>, String> {
 }
 
 /// A frame a little way into a movie (the first is often black), as the Mac's thumbnail takes it. From a private copy
-/// of the open file: on one volume a clone, which is instant and costs nothing.
-fn still(real: &Path, f: std::fs::File, key: &str) -> Result<Option<Vec<u8>>, String> {
+/// of the open file: on one volume a clone, which is instant and costs nothing. Decoded in a process of its own.
+fn still(real: &Path, f: std::fs::File, key: &str, until: Instant) -> Result<Option<Temp>, String> {
     let Some(t) = copy_movie(real, f, key)? else { return Ok(None) };
-    let d = crate::media::native::video_info(&t.0).map_or(0.0, |i| i.duration);
-    Ok(crate::media::native::frames_at(&t.0, &[(d * 0.1).min(1.0)], EDGE, 0.8, false).into_iter().next().map(|(_, b)| b))
+    let out = Temp::new("jpg");
+    Ok(super::run_until(&mut still_command(&t.0, &out.0), until).then_some(out))
+}
+
+#[cfg(not(test))]
+fn still_command(movie: &Path, out: &Path) -> std::process::Command {
+    let mut c = std::process::Command::new(std::env::current_exe().unwrap_or_default());
+    c.arg(crate::MOVIE_STILL_FLAG).arg(movie).arg(out);
+    c
+}
+
+/// What [`still_command`] runs: `<movie> <jpeg>`. The exit code.
+pub(super) fn movie_still(args: &[String]) -> i32 {
+    let [movie, out] = args else { return 2 };
+    let movie = Path::new(movie);
+    let d = crate::media::native::video_info(movie).map_or(0.0, |i| i.duration);
+    let Some((_, b)) = crate::media::native::frames_at(movie, &[(d * 0.1).min(1.0)], EDGE, 0.8, false).into_iter().next() else { return 1 };
+    let f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(out);
+    if f.and_then(|mut f| f.write_all(&b)).is_ok() { 0 } else { 1 }
 }
 
 fn copy_movie(real: &Path, mut f: std::fs::File, key: &str) -> Result<Option<Temp>, String> {
@@ -308,7 +352,8 @@ pub(super) fn copy_shown(on: impl Fn() -> bool + Send + 'static) {
                 n
             };
             let Some(list) = next else { return };
-            for p in list.iter().filter(|_| on) {
+            let t0 = Instant::now();
+            for p in list.iter().take_while(|_| on && t0.elapsed() < COPY) {
                 let _ = jpeg(p);
             }
         }
@@ -319,10 +364,38 @@ pub(super) fn copy_shown(on: impl Fn() -> bool + Send + 'static) {
 }
 
 #[cfg(test)]
+use tests::still_command;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use base64::Engine;
     use coool_core::media::ToolPictures;
+
+    /// The test binary stands in for coool's own: it runs [`still_child`].
+    pub(super) fn still_command(movie: &Path, out: &Path) -> std::process::Command {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        c.args(["--exact", "remote::shots::tests::still_child"]).env("COOOL_TEST_STILL", format!("{}\n{}", movie.display(), out.display()));
+        c
+    }
+
+    #[test]
+    fn still_child() {
+        if let Ok(v) = std::env::var("COOOL_TEST_STILL") {
+            assert_eq!(movie_still(&v.lines().map(str::to_string).collect::<Vec<_>>()), 0);
+        }
+    }
+
+    #[test]
+    fn a_picture_that_takes_too_long_is_given_up_once() {
+        let d = Dir::new();
+        for (name, b) in [("slow.png", png("slow")), ("slow.mp4", include_bytes!("../capprobe/probe.mp4").to_vec())] {
+            let p = shown_in(&d.put(name, &b), None, &[]).unwrap();
+            assert_eq!(jpeg_within(&p, Duration::ZERO), Err(SLOW.into()));
+            // Asked again, it isn't decoded again.
+            assert_eq!(jpeg(&p), Err(SLOW.into()));
+        }
+    }
 
     /// A 1x1 PNG, with `tail` after it so each test has a picture (and so a key) of its own.
     fn png(tail: &str) -> Vec<u8> {

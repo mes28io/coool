@@ -5,7 +5,7 @@
 import * as P from "./../src/protocol.mjs";
 
 const ENROL_SIG = "7mudpmd7S7XbvKeb6iybKMpNm1WCc6ph6MXxY9eB8S7sDK7DdKOZy3pV5Wvejei1YhTck8hCsR_cq680x--JwA";
-const ALWAYS_SIG = "xFN8Mx_sEIwzr1QNdH54-V9G8gNrAeTAQih2DWTxnGh__xBdKUmGkz_kwjVHWTgNSFfX-tQbLBDkTVBOOEbDdQ";
+const ALWAYS_SIG = "gY0ILlQlKGRPFFYSESvPHpWovefF9gy8V4dJai22PtQl392ScASwuxG281kguetL1Is8vW0Qiv0Yli03xtJkhA";
 const raw = (n) => P.b64u(Buffer.alloc(32, n));
 export function vectors() {
   const mac = { boxPriv: raw(1), signPriv: raw(2) };
@@ -37,6 +37,8 @@ export function vectors() {
     tool: "Bash",
     summary: "Run the tests\n(all of them)",
     command: "npm test -- --watch=false",
+    details: [{ name: "timeout", value: "5000" }],
+    input: "5e".repeat(32),
     always: [{ id: "1", label: "Always allow `npm test` commands in this project", detail: "Saved to .claude/settings.local.json – für später", scope: "project", file: ".claude/settings.local.json", rules: ["Bash(npm test *)"] }],
     always_nonce: "00f1e2d3c4b5a69788796a5b4c3d2e1f",
   };

@@ -16,7 +16,10 @@ pub fn from_phone(text: &str) -> String {
 
 /// A sent message without coool's tag: the person's own words.
 pub fn message(t: &str) -> &str {
-    let t = t.strip_prefix(FROM_PHONE).and_then(|r| r.strip_prefix("\n\n")).unwrap_or(t);
+    // coool writes one tag: what follows the phone's, a tag's words too, is what the person typed there.
+    if let Some(r) = t.strip_prefix(FROM_PHONE).and_then(|r| r.strip_prefix("\n\n")) {
+        return r;
+    }
     if let Some(r) = CODE.iter().find_map(|c| t.strip_prefix(c)).and_then(|r| r.strip_prefix("\n\n")) {
         return r;
     }
@@ -41,11 +44,8 @@ pub fn title(t: &str) -> &str {
         return m.trim_start();
     }
     let after = |r: &'_ str| r.is_empty() || r.starts_with(char::is_whitespace);
-    let mut s = s;
-    for tag in std::iter::once(&FROM_PHONE).chain(CODE) {
-        if let Some(r) = s.strip_prefix(tag).filter(|r| after(r)) {
-            s = r.trim_start();
-        }
+    if let Some(r) = std::iter::once(&FROM_PHONE).chain(CODE).find_map(|tag| s.strip_prefix(tag).filter(|r| after(r))) {
+        return r.trim_start();
     }
     if let Some(r) = s.strip_prefix("[Design mode · ")
         && let Some(end) = r.find(']')
@@ -53,7 +53,7 @@ pub fn title(t: &str) -> &str {
         && after(&r[end + 1..])
         && !r[end + 1..].trim_start().starts_with("Selection:")
     {
-        s = r[end + 1..].trim_start();
+        return r[end + 1..].trim_start();
     }
     s
 }
@@ -70,6 +70,19 @@ mod tests {
             assert_eq!(from_phone(asis), asis);
         }
         assert_eq!(message(&from_phone("[From iPhone]\n\nis what I typed")), "[From iPhone]\n\nis what I typed", "one tag is coool's");
+    }
+
+    /// The same cases as app/src/lib/design/chatContext.test.ts.
+    #[test]
+    fn a_tag_typed_on_the_phone_is_the_persons() {
+        for typed in ["[Code mode]\n\nDo X", "[Design mode · a.json]\n\nDo X", "[From iPhone]\n\nDo X"] {
+            assert_eq!(message(&from_phone(typed)), typed);
+            assert_eq!(title(&from_phone(typed)), typed);
+        }
+        for (joined, want) in [("[From iPhone] [Code mode] Do X", "[Code mode] Do X"), ("[Code mode] [Code mode] Do X", "[Code mode] Do X"), ("[Code mode]\n\n[Code mode] Do X", "[Code mode] Do X")] {
+            assert_eq!(title(joined), want);
+        }
+        assert_eq!(message("[Code mode]\n\n[From iPhone]\n\nDo X"), "[From iPhone]\n\nDo X");
     }
 
     #[test]

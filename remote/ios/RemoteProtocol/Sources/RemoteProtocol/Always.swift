@@ -46,7 +46,7 @@ public struct AlwaysRule: Codable, Equatable, Sendable, Identifiable {
 
 extension Need {
   /// What identifies the request in an always-allow signature.
-  public var digest: String { RemoteProtocol.digest([id, session, tool, summary, command ?? ""]) }
+  public var digest: String { RemoteProtocol.digest([id, session, tool, summary, command ?? "", input ?? ""]) }
 }
 
 /// SHA-256 over the fields' own SHA-256s, so no field's content can pass for another field.
@@ -111,7 +111,7 @@ public struct SignedEnrol: Equatable, Sendable {
 public typealias P256Sign = (Data) throws -> Data
 
 public enum AlwaysError: Error, Equatable, Sendable {
-  /// The rule isn't one of this request's, or the Mac sent no nonce for it.
+  /// The rule isn't one of this request's, the Mac sent no nonce for it, or the phone doesn't have the whole request.
   case notOffered
   /// The Mac's answer isn't to this enrolment, or this one had its answer already: begin another.
   case otherEnrolment
@@ -150,7 +150,7 @@ extension Link {
   /// Asks for the signature (Face ID) over exactly this request and rule as shown. Send the answer at once: the Mac
   /// takes it for 60 seconds, once.
   public func signAlways(_ need: Need, rule: AlwaysRule, at: Int64 = nowMs(), sign: P256Sign) throws -> SignedAlways {
-    guard need.always.contains(rule), let nonce = need.alwaysNonce else { throw AlwaysError.notOffered }
+    guard !need.cut, need.input != nil, need.always.contains(rule), let nonce = need.alwaysNonce else { throw AlwaysError.notOffered }
     let sig = try sign(alwaysBytes(macId: mac.macId, deviceId: mac.deviceId, need: need, rule: rule, nonce: nonce, at: at))
     return SignedAlways(rule: rule.id, nonce: nonce, at: at, sig: B64U.encode(sig))
   }

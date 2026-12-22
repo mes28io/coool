@@ -27,6 +27,11 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some(coool_app_lib::DEVICE_MCP_FLAG) {
         std::process::exit(coool_app_lib::device_mcp_proxy());
     }
+    // A frame of a movie an agent showed, for a paired phone: decoded here, so it can be stopped.
+    if std::env::args().nth(1).as_deref() == Some(coool_app_lib::MOVIE_STILL_FLAG) {
+        let rest: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(coool_app_lib::movie_still(&rest));
+    }
     if std::env::args().nth(1).as_deref() == Some(coool_app_lib::LADDER_MCP_FLAG) {
         std::process::exit(coool_app_lib::ladder_mcp_proxy());
     }

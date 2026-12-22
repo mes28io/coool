@@ -131,6 +131,13 @@ impl AlwaysRule {
     }
 }
 
+/// Minor 3: one more field of a request, as text (JSON when it isn't a string).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Detail {
+    pub name: String,
+    pub value: String,
+}
+
 /// A pending request (`need`): what the Needs-you page shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Need {
@@ -160,6 +167,18 @@ pub struct Need {
     /// Minor 1: the AI read, when the Mac has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read: Option<Read>,
+    /// Minor 3: what else the request says, field by field, that nothing above shows (a command's timeout, an MCP
+    /// tool's arguments).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<Detail>,
+    /// Minor 3: some of it isn't here in full: allowing it from the phone allows more than the phone shows. Such a
+    /// request never offers `always`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
+    /// Minor 3: SHA-256 of the whole request as the Mac holds it (its tool and full input), which an always-allow
+    /// answer signs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
     /// Minor 3: the lasting permissions the Mac's page offers for it (empty: none).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub always: Vec<AlwaysRule>,
@@ -167,12 +186,12 @@ pub struct Need {
 
 impl Need {
     pub fn new(id: &str, session: &str, kind: &str, tool: &str, summary: &str) -> Self {
-        Need { id: id.into(), session: session.into(), kind: kind.into(), tool: tool.into(), summary: summary.into(), command: None, questions: vec![], explanation: None, risk: None, what: None, diff: None, plan: None, read: None, always: vec![] }
+        Need { id: id.into(), session: session.into(), kind: kind.into(), tool: tool.into(), summary: summary.into(), command: None, questions: vec![], explanation: None, risk: None, what: None, diff: None, plan: None, read: None, details: vec![], cut: false, input: None, always: vec![] }
     }
 
     /// What identifies the request in an always-allow signature.
     pub fn digest(&self) -> String {
-        crate::proto::digest(&[&self.id, &self.session, &self.tool, &self.summary, self.command.as_deref().unwrap_or("")])
+        crate::proto::digest(&[&self.id, &self.session, &self.tool, &self.summary, self.command.as_deref().unwrap_or(""), self.input.as_deref().unwrap_or("")])
     }
 }
 
@@ -205,7 +224,7 @@ pub enum Answer {
 pub fn check_always(need: &Need, body: &Value, mac_id: &str, device_id: &str, key: Option<&str>, nonce: Option<&str>, now: u64) -> Result<Answer, String> {
     let s = |k: &str| body.get(k).and_then(Value::as_str).unwrap_or("");
     let key = key.ok_or("always allow isn't turned on for this iPhone: confirm it on the Mac in Settings > Remote")?;
-    if need.kind != "permission" || need.always.is_empty() {
+    if need.kind != "permission" || need.always.is_empty() || need.cut || need.input.is_none() {
         return Err("the Mac offers no always allow for this request".into());
     }
     let rule = need.always.iter().find(|r| r.id == s("rule")).ok_or("not a rule the Mac offers for this request")?;

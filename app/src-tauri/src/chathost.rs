@@ -23,6 +23,13 @@ pub struct Hosts {
     failed_at: Mutex<Option<std::time::Instant>>,
     /// The person was told once that a chat runs inside coool because the host couldn't start.
     told: std::sync::atomic::AtomicBool,
+    /// At launch: every host was asked for its chats.
+    all_in: std::sync::atomic::AtomicBool,
+}
+
+/// Whether the chats that outlived the last run have been taken in (each host answered, or there was none).
+pub fn all_in(core: &Core) -> bool {
+    core.hosts.all_in.load(Ordering::SeqCst)
 }
 
 fn version(app: &AppHandle) -> String {
@@ -53,7 +60,10 @@ fn host_dir(app: &AppHandle, core: &Core) -> Option<PathBuf> {
 /// It talks to the hosts on a thread of its own (a host that doesn't answer must never hold the window at launch);
 /// a chat started meanwhile waits for it (`starting`), bounded by the hosts' own timeouts.
 pub fn init(app: &AppHandle, core: &Arc<Core>) {
-    let Some(dir) = host_dir(app, core) else { return };
+    let Some(dir) = host_dir(app, core) else {
+        core.hosts.all_in.store(true, Ordering::SeqCst);
+        return;
+    };
     *core.hosts.dir.lock().unwrap() = Some(dir.clone());
     let (app, core) = (app.clone(), core.clone());
     let (tx, rx) = std::sync::mpsc::channel();
@@ -61,6 +71,7 @@ pub fn init(app: &AppHandle, core: &Arc<Core>) {
         let _one = core.hosts.starting.lock().unwrap_or_else(|e| e.into_inner());
         let _ = tx.send(());
         take_in(&app, &core, &dir);
+        core.hosts.all_in.store(true, Ordering::SeqCst);
     });
     // Holding `starting` before setup goes on, so no chat can start a second host meanwhile.
     let _ = rx.recv_timeout(std::time::Duration::from_secs(2));

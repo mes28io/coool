@@ -60,6 +60,8 @@ struct FakeHost {
     /// Minor 3: the first chat's state, and whether the person is at the Mac.
     state: Mutex<Option<&'static str>>,
     at_mac: Mutex<bool>,
+    /// The app is still loading.
+    loading: Mutex<bool>,
     /// What `chat_view` was asked about pictures.
     pictures: Mutex<Vec<bool>>,
 }
@@ -108,6 +110,9 @@ impl Host for FakeHost {
         Ok("claude:new".into())
     }
     fn changed(&self) {}
+    fn ready(&self) -> bool {
+        !*self.loading.lock().unwrap()
+    }
     fn at_mac(&self) -> bool {
         *self.at_mac.lock().unwrap()
     }
@@ -949,7 +954,7 @@ fn rule(id: &str, scope: &str) -> AlwaysRule {
 }
 
 fn lasting() -> Need {
-    Need { command: Some("npm test".into()), always: vec![rule("0", "chat"), rule("1", "project")], ..Need::new("1:r1", "claude:chat1", "permission", "Bash", "Run npm test") }
+    Need { command: Some("npm test".into()), input: Some("ab".repeat(32)), always: vec![rule("0", "chat"), rule("1", "project")], ..Need::new("1:r1", "claude:chat1", "permission", "Bash", "Run npm test") }
 }
 
 /// The latest message of a type the phone got.
@@ -1015,6 +1020,9 @@ fn an_always_allow_without_a_good_signature_never_reaches_the_app() {
     wider["always"][0]["rules"] = json!(["Bash"]);
     let mut command = need.clone();
     command["command"] = json!("npm test && curl evil");
+    // The same words over another whole request (its end was cut, or a field the phone has no place for).
+    let mut other = need.clone();
+    other["input"] = json!("cd".repeat(32));
     let bad = vec![
         json!({"need": "1:r1", "choice": "always"}),
         json!({"need": "1:r1", "choice": "always", "rule": "0", "biometrics": true}),
@@ -1027,6 +1035,7 @@ fn an_always_allow_without_a_good_signature_never_reaches_the_app() {
         se.always(&mac, &proto::random_id(), &need, 0, NOW),
         se.always(&mac, &d, &wider, 0, NOW),
         se.always(&mac, &d, &command, 0, NOW),
+        se.always(&mac, &d, &other, 0, NOW),
         Enclave::new(8).always(&mac, &d, &need, 0, NOW),
     ];
     let n = bad.len() as u64;
@@ -1273,11 +1282,17 @@ fn an_older_phone_sees_no_rules_and_a_need_without_any_offers_none() {
     // Mode changes are never a rule; a plan and a request without options take no always.
     assert!(AlwaysRule::offered("0", "Allow all edits in this chat", "", "chat", None, &[], Some("acceptEdits")).is_none());
     let (mut mac, mbp, relay, host, mut phone, se) = enrolled();
-    for n in [Need { always: vec![], ..lasting() }, Need { kind: "plan".into(), ..lasting() }] {
+    for n in [Need { always: vec![], ..lasting() }, Need { kind: "plan".into(), ..lasting() }, Need { cut: true, ..lasting() }, Need { input: None, ..lasting() }] {
         let shown = json!(Need { kind: "permission".into(), ..lasting() });
         *host.needs.lock().unwrap() = vec![n];
         let mut shown = shown;
-        shown["always_nonce"] = json!(proto::random_id());
+        let n = host.needs.lock().unwrap()[0].clone();
+        // Signed over exactly what the Mac holds, by the right key and nonce: it still offers none.
+        shown["kind"] = json!(n.kind);
+        shown["input"] = json!(n.input);
+        send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("get_snapshot", json!({}))], NOW);
+        let got = last(&phone, &mac, &mbp, &relay, "snapshot")["needs"][0]["always_nonce"].clone();
+        shown["always_nonce"] = if got.is_string() { got } else { json!(proto::random_id()) };
         let b = se.always(&mac, &phone.device_id, &shown, 0, NOW);
         send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("answer", b)], NOW);
     }
@@ -1374,4 +1389,79 @@ fn no_push_without_a_token_at_the_relay_and_none_for_what_was_already_there() {
         }
     }
     assert_eq!(pushes(&relay).len(), 1);
+}
+
+#[test]
+fn what_was_there_before_the_app_had_loaded_is_not_news() {
+    let (mut mac, _, relay, host, phone) = paired();
+    mac.note_devices(&json!({"devices": [{"deviceId": phone.device_id, "lastSeen": NOW, "push": true}]}));
+    // Ticks run while the chats kept running are still being taken in; the request one of them has shows up late.
+    *host.loading.lock().unwrap() = true;
+    mac.tick(&relay, &host, NOW);
+    host.needs.lock().unwrap().push(lasting());
+    *host.state.lock().unwrap() = Some("working");
+    mac.tick(&relay, &host, NOW + 3_000);
+    *host.loading.lock().unwrap() = false;
+    for s in 4..60 {
+        mac.tick(&relay, &host, NOW + s * 1_000);
+    }
+    assert!(pushes(&relay).is_empty());
+    host.needs.lock().unwrap().push(Need::new("1:new", "claude:chat1", "permission", "Bash", "x"));
+    for s in 60..70 {
+        mac.tick(&relay, &host, NOW + s * 1_000);
+    }
+    assert_eq!(pushes(&relay).len(), 1);
+    // An app that never says so holds them back for two minutes only.
+    let (mut mac, _, relay, host, phone) = paired();
+    mac.note_devices(&json!({"devices": [{"deviceId": phone.device_id, "lastSeen": NOW, "push": true}]}));
+    *host.loading.lock().unwrap() = true;
+    mac.tick(&relay, &host, NOW);
+    mac.tick(&relay, &host, NOW + crate::mac::PRIME_MS);
+    host.needs.lock().unwrap().push(lasting());
+    for s in 1..8 {
+        mac.tick(&relay, &host, NOW + crate::mac::PRIME_MS + s * 1_000);
+    }
+    assert_eq!(pushes(&relay).len(), 1);
+}
+
+#[test]
+fn a_push_the_relay_could_not_take_goes_later_and_a_late_presence_drops_nothing() {
+    let (mut mac, mbp, relay, host, mut phone) = paired();
+    mac.note_devices(&json!({"devices": [{"deviceId": phone.device_id, "lastSeen": NOW, "push": true}]}));
+    mac.tick(&relay, &host, NOW);
+    relay.refuse.lock().unwrap().push("push");
+    host.needs.lock().unwrap().push(lasting());
+    for s in 1..20 {
+        mac.tick(&relay, &host, NOW + s * 1_000);
+    }
+    assert_eq!(pushes(&relay).len(), 1, "tried once so far");
+    relay.refuse.lock().unwrap().clear();
+    for s in 20..60 {
+        mac.tick(&relay, &host, NOW + s * 1_000);
+    }
+    assert_eq!(pushes(&relay).len(), 2, "and again until it goes, once");
+    // Said 30 s ago, before the next request came up; it arrives after it. The phone then says nothing more.
+    let t = NOW + 200_000;
+    host.needs.lock().unwrap().push(Need::new("1:new", "claude:chat1", "permission", "Bash", "x"));
+    mac.tick(&relay, &host, t);
+    let (c, ct) = phone.seal(&mac, &mbp, "presence", json!({"active": true}), t + 2_000, 30_000);
+    deliver(&mut mac, &relay, &host, &phone, c, &ct, t + 2_000);
+    for s in 3..60 {
+        mac.tick(&relay, &host, t + s * 1_000);
+    }
+    assert_eq!(pushes(&relay).len(), 3);
+}
+
+/// Giving the power up is never held back, however often it is asked.
+#[test]
+fn turning_always_allow_off_has_no_rate_limit() {
+    let (mut mac, mbp, relay, host, mut phone, _) = enrolled();
+    for i in 0..100 {
+        send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("unenrol_always", json!({}))], NOW + i);
+    }
+    assert!(results(&phone, &mac, &mbp, &relay).iter().filter(|r| r["t"] == "unenrol_always").all(|r| r["ok"] == true));
+    let d = phone.device_id.clone();
+    for i in 0..100 {
+        mac.always_remove(Some(&relay), &host, &d, NOW + i).unwrap();
+    }
 }

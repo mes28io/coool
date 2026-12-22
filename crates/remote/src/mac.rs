@@ -22,6 +22,8 @@ pub const PAIRING_TTL_MS: u64 = 120_000;
 pub const ACTIVE_MS: u64 = 10 * 60_000;
 /// An always-allow key waits this long for the click on the Mac: the person has both screens in front of them.
 pub const ENROL_MS: u64 = 15 * 60_000;
+/// What was there at the start counts as seen after this long, also if the app never says it has loaded it all.
+pub const PRIME_MS: u64 = 2 * 60_000;
 /// The phone has this long to answer the Mac's nonce with its key.
 pub const CHALLENGE_MS: u64 = 2 * 60_000;
 const MAX_SESSIONS: usize = 100;
@@ -129,6 +131,11 @@ pub trait Host: Send + Sync + 'static {
     /// The person is using coool on the Mac right now (it is in front, and they touched the Mac within a minute).
     fn at_mac(&self) -> bool {
         false
+    }
+    /// The app has loaded what was going on before it started (sessions, chats kept running and their requests), so
+    /// what comes up from here on is news.
+    fn ready(&self) -> bool {
+        true
     }
     /// Remote's status changed (devices, pairing, connection, a new action): the UI should look again.
     fn changed(&self);
@@ -347,8 +354,9 @@ pub struct Engine {
     planner: Planner,
     /// Devices the relay holds a push token for (`macDevices`).
     push_on: std::collections::HashSet<String>,
-    /// The first tick has passed: what it saw isn't news.
+    /// A tick has seen everything there was when the app started ([`Host::ready`]): what it saw isn't news.
     primed: bool,
+    first_tick: Option<u64>,
     pub actions: Vec<Action>,
     pub connected: bool,
     pub error: Option<String>,
@@ -372,7 +380,7 @@ impl Engine {
         if saved.mac_id.is_none() {
             saved.mac_id = Some(proto::random_id());
         }
-        Engine { saved, minor: HashMap::new(), uploads: Uploads::default(), uploaded: HashMap::new(), recordings: HashMap::new(), watches: HashMap::new(), frames: HashMap::new(), overview: (String::new(), 0), dir, identity, pairing: None, keys: HashMap::new(), limiter: Limiter::default(), last_sessions: HashMap::new(), last_needs: HashMap::new(), seen: HashMap::new(), nonces: HashMap::new(), resend: Vec::new(), challenges: HashMap::new(), requests: HashMap::new(), unsaved: None, planner: Planner::default(), push_on: Default::default(), primed: false, actions: Vec::new(), connected: false, error: None, access: None }
+        Engine { saved, minor: HashMap::new(), uploads: Uploads::default(), uploaded: HashMap::new(), recordings: HashMap::new(), watches: HashMap::new(), frames: HashMap::new(), overview: (String::new(), 0), dir, identity, pairing: None, keys: HashMap::new(), limiter: Limiter::default(), last_sessions: HashMap::new(), last_needs: HashMap::new(), seen: HashMap::new(), nonces: HashMap::new(), resend: Vec::new(), challenges: HashMap::new(), requests: HashMap::new(), unsaved: None, planner: Planner::default(), push_on: Default::default(), primed: false, first_tick: None, actions: Vec::new(), connected: false, error: None, access: None }
     }
 
     pub fn load_saved(dir: &std::path::Path) -> Saved {
@@ -759,7 +767,7 @@ impl Engine {
     // ------------------------------------------------------------ push notifications (minor 3)
 
     /// What the tick saw, to the phones that want it, as docs/REMOTE.md "Push notifications" says.
-    fn tick_push(&mut self, relay: &dyn RelayApi, host: &dyn Host, sessions: &HashMap<String, SessionInfo>, needs: &HashMap<String, Need>, now: u64) {
+    fn tick_push(&mut self, relay: &dyn RelayApi, host: &dyn Host, sessions: &HashMap<String, SessionInfo>, needs: &HashMap<String, Need>, ready: bool, now: u64) {
         let to: Vec<(String, bool, bool)> = self.saved.devices.iter().filter(|d| self.push_on.contains(&d.device_id)).map(|d| (d.device_id.clone(), d.push_needs, d.push_done)).collect();
         if self.primed && !to.is_empty() {
             let live = |s: &SessionInfo| matches!(s.state.as_str(), "working" | "waiting");
@@ -778,21 +786,25 @@ impl Engine {
                         self.planner.add(d, push::Kind::Done, id, id, now);
                     }
                 }
-                if let Some((kind, session)) = self.planner.due(d, &pending, &busy, at_mac, now) {
-                    self.send_push(relay, d, kind, &session, now);
+                if let Some(x) = self.planner.due(d, &pending, &busy, at_mac, now) {
+                    self.send_push(relay, d, &x, now);
                 }
             }
         }
-        self.primed = true;
+        self.primed |= ready || now.saturating_sub(*self.first_tick.get_or_insert(now)) >= PRIME_MS;
     }
 
-    fn send_push(&mut self, relay: &dyn RelayApi, device_id: &str, kind: push::Kind, session: &str, now: u64) {
-        let Ok(chat) = self.keys_for(device_id).map(|k| proto::push_ref(k.push.as_ref(), session)) else { return };
+    fn send_push(&mut self, relay: &dyn RelayApi, device_id: &str, x: &push::Due, now: u64) {
+        let Ok(chat) = self.keys_for(device_id).map(|k| proto::push_ref(k.push.as_ref(), &x.session)) else { return };
         let m = self.mac_id().to_string();
-        let k = kind.as_str();
-        if let Ok(r) = self.call(relay, "push", &[&m, device_id, k, &chat], json!({"macId": m, "deviceId": device_id, "kind": k, "chat": chat}), now)
-            && r.get("push").and_then(Value::as_str) != Some("queued")
-        {
+        let k = x.kind.as_str();
+        let r = self.call(relay, "push", &[&m, device_id, k, &chat], json!({"macId": m, "deviceId": device_id, "kind": k, "chat": chat}), now);
+        let Ok(r) = r else {
+            self.planner.failed(device_id, now);
+            return;
+        };
+        self.planner.sent(device_id, x, now);
+        if r.get("push").and_then(Value::as_str) != Some("queued") {
             // Off, or no key at the relay: nothing more until `macDevices` says otherwise.
             self.push_on.remove(device_id);
         }
@@ -1008,7 +1020,9 @@ impl Engine {
         // Any fresh message means the app is open on the phone (minor 3's push stays quiet), but for the one that
         // says it is closing.
         if !rules::expired(env.at, queued, now) {
-            self.planner.heard(device_id, t == "presence" && env.b.get("active").and_then(Value::as_bool) == Some(false), now);
+            // When it was said, by the earliest of the three clocks.
+            let sent = env.at.min(now).min(if queued > 0 { queued } else { now });
+            self.planner.heard(device_id, t == "presence" && env.b.get("active").and_then(Value::as_bool) == Some(false), sent);
         }
         match t {
             "hello" | "get_snapshot" => {
@@ -1438,10 +1452,12 @@ impl Engine {
                 host.changed();
             }
         }
+        // Asked first: what is read after a yes is all of it.
+        let ready = host.ready();
         let sessions: HashMap<String, SessionInfo> = host.sessions().into_iter().map(|s| (s.id.clone(), s)).collect();
         let needs: HashMap<String, Need> = host.needs().into_iter().map(|n| (n.id.clone(), n)).collect();
         self.nonces.retain(|id, _| needs.contains_key(id));
-        self.tick_push(relay, host, &sessions, &needs, now);
+        self.tick_push(relay, host, &sessions, &needs, ready, now);
         let mut out: Vec<(&str, Value)> = Vec::new();
         let mut new_needs: Vec<Need> = Vec::new();
         for (id, s) in &sessions {

@@ -55,6 +55,7 @@ test("minor 3: the kept always-allow signatures verify over exactly these bytes,
   const ok = (n, r, nonce, t, dev = v.deviceId) => P.p256Verify(key, sig, P.alwaysBytes(v.macId, dev, n, r, nonce, t));
   assert.ok(ok(need, rule, need.always_nonce, at));
   assert.ok(!ok({ ...need, command: "rm -rf /" }, rule, need.always_nonce, at));
+  assert.ok(!ok({ ...need, input: "5f".repeat(32) }, rule, need.always_nonce, at));
   assert.ok(!ok(need, { ...rule, rules: ["Bash"] }, need.always_nonce, at));
   assert.ok(!ok(need, { ...rule, scope: "user" }, need.always_nonce, at));
   assert.ok(!ok(need, rule, P.randomId(), at));

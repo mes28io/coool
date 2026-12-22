@@ -136,3 +136,15 @@ test("a message from the phone reads as typed; only coool's exact tags go", () =
   assert.equal(stripTitleTag("[From iPhone] Fix the build"), "Fix the build");
   for (const kept of ["[Code modes] list", "Fix [Code mode] tags", "[WIP] parser"]) assert.equal(stripTitleTag(kept), kept);
 });
+
+// The same cases as crates/core/src/tags.rs.
+test("a tag typed on the phone is the person's", () => {
+  for (const typed of ["[Code mode]\n\nDo X", "[Design mode · a.json]\n\nDo X", "[From iPhone]\n\nDo X"]) {
+    assert.equal(stripPreamble(`[From iPhone]\n\n${typed}`), typed);
+    assert.equal(stripTitleTag(`[From iPhone]\n\n${typed}`), typed);
+  }
+  assert.equal(stripTitleTag("[From iPhone] [Code mode] Do X"), "[Code mode] Do X");
+  assert.equal(stripTitleTag("[Code mode] [Code mode] Do X"), "[Code mode] Do X");
+  assert.equal(stripTitleTag("[Code mode]\n\n[Code mode] Do X"), "[Code mode] Do X");
+  assert.equal(stripPreamble("[Code mode]\n\n[From iPhone]\n\nDo X"), "[From iPhone]\n\nDo X");
+});

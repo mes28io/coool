@@ -74,6 +74,13 @@ final class MinorThreeTests: XCTestCase {
     var wider = rule
     wider.rules = ["Bash"]
     XCTAssertThrowsError(try link.signAlways(need, rule: wider) { _ in XCTFail("asked for Face ID"); return Data() })
+    // Nor for one the phone doesn't have whole.
+    var part = need!
+    part.cut = true
+    XCTAssertThrowsError(try link.signAlways(part, rule: rule) { _ in XCTFail("asked for Face ID"); return Data() })
+    part = need!
+    part.input = "5f"
+    XCTAssertNotEqual(part.digest, need.digest)
     other.alwaysNonce = nil
     XCTAssertThrowsError(try link.signAlways(other, rule: rule) { _ in XCTFail("asked for Face ID"); return Data() })
   }
@@ -134,6 +141,17 @@ final class MinorThreeTests: XCTestCase {
     XCTAssertEqual(SetPush(link.mac, token: nil, env: .sandbox, rev: 1).fields[2], "")
     XCTAssertEqual(Command.presence(active: false).body, ["active": false, "minor": 3])
     XCTAssertEqual(Command.pushPrefs(needs: true, done: false).body, ["needs": true, "done": false])
+  }
+
+  func testARequestSaysWhatIsNotShown() throws {
+    XCTAssertEqual(need.details, [Detail(name: "timeout", value: "5000")])
+    XCTAssertFalse(need.cut)
+    let get = { (extra: String) in try JSONDecoder().decode(Need.self, from: Data(#"{"id":"1:r","session":"s","kind":"permission","tool":"Bash","summary":"x"\#(extra)}"#.utf8)) }
+    XCTAssertFalse(try get("").cut)
+    XCTAssertTrue(try get(#","cut":true"#).cut)
+    // Parts this version can't read count as missing.
+    XCTAssertTrue(try get(#","details":[{"name":"a","value":1}]"#).cut)
+    XCTAssertTrue(try get(#","diff":{"path":1}"#).cut)
   }
 
   func testANeedFromAnOlderMacOffersNoRules() throws {

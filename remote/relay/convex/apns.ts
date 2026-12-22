@@ -117,7 +117,7 @@ export const deliver = internalAction({
       r = { status: 0, reason: "unreachable" };
     }
     if (r.status === 200) return "sent";
-    if (r.status === 410 || r.reason === "BadDeviceToken" || r.reason === "DeviceTokenNotForTopic") {
+    if (r.status === 410 || r.reason === "BadDeviceToken") {
       await ctx.runMutation(internal.push.gone, { id: a.id, token: t.token, at: r.status === 410 ? r.timestamp : undefined });
       return "gone";
     }
@@ -125,7 +125,8 @@ export const deliver = internalAction({
       await ctx.scheduler.runAfter(30_000, internal.apns.deliver, { ...a, attempt: a.attempt + 1 });
       return "retry";
     }
-    // Apple's own word for what is wrong (a bad key id, an expired key): no token, key or id in it.
+    // Apple's own word for what is wrong here (a bad key id, an expired key, APNS_TOPIC naming another app: the phone's
+    // token is good and stays): no token, key or id in it.
     console.error(`push: Apple answered ${r.status} ${r.reason.replace(/[^A-Za-z]/g, "").slice(0, 40)}`);
     return "failed";
   },

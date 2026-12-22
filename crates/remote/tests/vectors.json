@@ -62,6 +62,13 @@
       "tool": "Bash",
       "summary": "Run the tests\n(all of them)",
       "command": "npm test -- --watch=false",
+      "details": [
+        {
+          "name": "timeout",
+          "value": "5000"
+        }
+      ],
+      "input": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
       "always": [
         {
           "id": "1",
@@ -76,10 +83,10 @@
       ],
       "always_nonce": "00f1e2d3c4b5a69788796a5b4c3d2e1f"
     },
-    "needDigest": "ee56d2b68a107022d6e1b9deeac0ca224455b0d840055f0288574802ae57e92f",
+    "needDigest": "48a2b34cfc552e5ad1489d123178a2726390a75a85b209e210ba628f8354e6e2",
     "ruleDigest": "7f66c6b9a1c3be4a1edd61380feaaac5258973d267ab9f2e9542ca708e22fdcf",
-    "bytesSha256": "c92b732670d6747e0fd743b88660d28c752ee20cc279a0f95dd04cd355945d4f",
-    "sig": "xFN8Mx_sEIwzr1QNdH54-V9G8gNrAeTAQih2DWTxnGh__xBdKUmGkz_kwjVHWTgNSFfX-tQbLBDkTVBOOEbDdQ"
+    "bytesSha256": "c6942655507caf509d9c4b91910d9e29604ddd7ce4fe2444aaff69b9ca101149",
+    "sig": "gY0ILlQlKGRPFFYSESvPHpWovefF9gy8V4dJai22PtQl392ScASwuxG281kguetL1Is8vW0Qiv0Yli03xtJkhA"
   },
   "pushKey": "oekMbSAGUH7DgZxlA5SffF1P0sw1inec83lzTVHVunE",
   "pushRef": "490ded7721581a940df819e261f78743",

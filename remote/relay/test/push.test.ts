@@ -169,11 +169,17 @@ test("other refusals keep the token and log nothing secret", async () => {
   await p.push();
   await p.settle();
   expect((await p.tokens()).length).toBe(1);
+  // A wrong APNS_TOPIC here: put right, the same token works.
+  answer = { status: 400, body: { reason: "DeviceTokenNotForTopic" } };
+  await p.push();
+  await p.settle();
+  expect((await p.tokens()).length).toBe(1);
   vi.stubEnv("APNS_KEY_P8", "not a key");
   await p.push();
   await p.settle();
   const log = errors.mock.calls.flat().join("\n");
   expect(log).toContain("InvalidProviderToken");
+  expect(log).toContain("DeviceTokenNotForTopic");
   expect(log).toContain("not a readable");
   for (const s of [TOKEN, "KEYID12345", "TEAMID1234", "PRIVATE KEY", "bearer", "not a key"]) expect(log).not.toContain(s);
 });
