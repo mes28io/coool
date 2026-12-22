@@ -26,7 +26,7 @@ struct PictureGrid: View {
           ForEach(Array(shown.enumerated()), id: \.offset) { i, r in
             // A square tile that the picture fills from its top (the top of a screen says what it is).
             Color.clear.aspectRatio(1, contentMode: .fit)
-              .overlay(alignment: .top) { tile(r, i) { $0.resizable().scaledToFill() } }
+              .overlay(alignment: .top) { tile(r, i, .top) }
               .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
               .overlay {
                 if i == 3, images.count > 4 {
@@ -50,15 +50,18 @@ struct PictureGrid: View {
   @ViewBuilder private func single(_ r: ImageRef) -> some View {
     let size = store.images[r.key]?.size ?? CGSize(width: 4, height: 3)
     let ratio = max(0.4, min(3, size.width / max(1, size.height)))
-    tile(r, 0) { $0.resizable().scaledToFill() }
+    tile(r, 0)
       .aspectRatio(ratio, contentMode: .fit)
       .frame(maxHeight: 300)
       .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
       .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.border, lineWidth: 0.5))
   }
 
-  private func tile<V: View>(_ r: ImageRef, _ i: Int, @ViewBuilder _ picture: @escaping (Image) -> V) -> some View {
-    PictureButton(session: session, ref: r, picture: picture) { open = Opened(id: i) }
+  private func tile(_ r: ImageRef, _ i: Int, _ from: Alignment = .center) -> some View {
+    PictureButton(session: session, ref: r, picture: { img in
+      // (Overlaid, so what is cut off isn't there to tap: it would lie over the next picture.)
+      Color.clear.overlay(alignment: from) { img.resizable().scaledToFill() }.clipped().contentShape(Rectangle())
+    }) { open = Opened(id: i) }
   }
 }
 
@@ -108,7 +111,10 @@ struct ChatImage: View {
   @State private var open = false
 
   var body: some View {
-    PictureButton(session: session, ref: images[index], picture: { $0.resizable().scaledToFill().frame(width: side, height: side) }) { open = true }
+    PictureButton(session: session, ref: images[index], picture: { img in
+      // (Overlaid, so what is cut off isn't there to tap either.)
+      Color.clear.frame(width: side, height: side).overlay { img.resizable().scaledToFill() }.clipped().contentShape(Rectangle())
+    }) { open = true }
       .frame(width: side, height: side)
       .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
       .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.border, lineWidth: 0.5))

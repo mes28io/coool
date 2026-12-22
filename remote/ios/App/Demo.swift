@@ -53,7 +53,8 @@
     static func echo(_ s: RemoteStore, _ o: Outgoing) {
       let id = o.session
       Task { @MainActor in
-        try? await Task.sleep(for: .milliseconds(1200))
+        let paced = arg("--net") == "paced"  // slow enough for a test to see every stage
+        try? await Task.sleep(for: .milliseconds(paced ? 5000 : 1200))
         if o.isNote {
           var live = s.logs[id]?.live ?? ChatLive(state: "working")
           live.notes = (live.notes ?? []) + [LiveNote(id: randomId(), text: o.text, state: "queued")]
@@ -62,7 +63,7 @@
         }
         let k = "u:\(randomId())"
         s.took(ChatUpdate(session: id, items: [LiveItem(k: k, role: "user", text: o.text)], live: ChatLive(state: "working", thinking: true, tally: Tally(steps: 0, since: Double(nowMs())))))
-        try? await Task.sleep(for: .milliseconds(1500))
+        try? await Task.sleep(for: .milliseconds(paced ? 6000 : 1500))
         let reply = "Here is the plan:\n\n1. Add a `RetryPolicy` with exponential backoff (200 ms, doubling, at most 5 tries) and jitter.\n2. Wrap each upload attempt and log the attempt number, the status and the delay.\n3. Stop retrying on 4xx except 429, which honours `Retry-After`.\n\nI'll start with the policy and its tests, then wire it into the client so every call site gets it for free."
         let words = reply.split(separator: " ", omittingEmptySubsequences: false)
         var n = 0

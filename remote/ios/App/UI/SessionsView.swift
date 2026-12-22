@@ -30,6 +30,8 @@ struct SessionsView: View {
   @State private var query = ""
   @State private var error: String?
   @State private var moreChats = false
+  /// (A drawer that hides on scroll opens half shut, its words gone, when the text is larger than usual.)
+  @Environment(\.dynamicTypeSize) private var textSize
   @State private var moreEnded = false
 
   struct Fresh: Identifiable { let id = UUID(); let project: String? }
@@ -43,7 +45,7 @@ struct SessionsView: View {
       }
       .background(Theme.bg)
       .flatBar()
-      .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search chats")
+      .searchable(text: $query, placement: .navigationBarDrawer(displayMode: textSize > .large ? .always : .automatic), prompt: "Search chats")
       .navigationTitle("coool")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {

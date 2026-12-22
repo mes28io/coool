@@ -28,6 +28,7 @@ struct ChatView: View {
   /// arriving) keeps the bottom in view.
   @State private var grown: CGFloat = 0
   /// Shown before: coming back from a pushed screen leaves the list where it was.
+  @State private var openedAt = Date.distantPast
   @State private var opened = false
   /// It has been loading for a while: say so, and offer to ask again.
   @State private var slow = false
@@ -226,6 +227,7 @@ struct ChatView: View {
         .refreshable { _ = try? await store.send(.watch(session: liveId, reset: true)) }
         .onAppear {
           if !opened { proxy.scrollTo("bottom", anchor: .bottom) }
+          if !opened { openedAt = Date() }
           opened = true
         }
         .onChange(of: rows.count) { old, new in
@@ -236,7 +238,9 @@ struct ChatView: View {
           }
         }
         .onChange(of: grown) { old, new in
-          if atBottom, new > old { withAnimation(.easeOut(duration: 0.22)) { proxy.scrollTo("bottom", anchor: .bottom) } }
+          // The content grew, or the composer under it did: stay at the end (still while the chat is opening).
+          guard atBottom, new > old else { return }
+          if Date().timeIntervalSince(openedAt) < 1 { pin(proxy, animated: false) } else { withAnimation(.easeOut(duration: 0.22)) { proxy.scrollTo("bottom", anchor: .bottom) } }
         }
         .onChange(of: grew) { _, _ in
           // The stream grew by a line: glide down with it.
@@ -504,7 +508,7 @@ struct StickToBottom: ViewModifier {
     if #available(iOS 18.0, *) {
       content
         .defaultScrollAnchor(.bottom)
-        .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, h in grown = h }
+        .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height - $0.containerSize.height } action: { _, h in grown = h }
         .onScrollPhaseChange { old, phase, ctx in
           // Only the person's own scrolling decides whether they left the bottom (content growing, the keyboard
           // coming up, or a programmatic scroll never do).

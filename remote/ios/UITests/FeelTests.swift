@@ -34,10 +34,10 @@ final class FeelTests: XCTestCase {
   }
 
   func testSendAndStream() throws {
-    launch()
+    launch(["--net", "paced"])
     let row = any("session|chat:4|atlas-api")
-    XCTAssertTrue(row.waitForExistence(timeout: 10))
-    for _ in 0..<5 where !row.isHittable { app.swipeUp(velocity: .slow) }
+    XCTAssertTrue(any("home.list").waitForExistence(timeout: 10))
+    for _ in 0..<6 where !(row.exists && row.isHittable) { app.swipeUp(velocity: .slow) }
     row.tap()
     type("Add a retry with backoff to the upload client")
     app.buttons["chat.send"].tap()
@@ -47,9 +47,9 @@ final class FeelTests: XCTestCase {
     XCTAssertEqual((app.textFields["chat.input"].value as? String)?.contains("retry") ?? false, false, "the field still holds the text")
     XCTAssertTrue(any("chat.out.sent").waitForExistence(timeout: 3), "no Sent")
     // It settles (the Mac's copy, same row) and says the agent is on it, until the reply starts.
-    XCTAssertTrue(any("chat.out.working").waitForExistence(timeout: 5), "not said to be worked on")
+    XCTAssertTrue(any("chat.out.working").waitForExistence(timeout: 8), "not said to be worked on")
     let stream = any("chat.stream")
-    XCTAssertTrue(stream.waitForExistence(timeout: 6))
+    XCTAssertTrue(stream.waitForExistence(timeout: 12))
     XCTAssertTrue(wait("the line under the message gone", timeout: 2) { !self.any("chat.out.working").exists })
     XCTAssertTrue(wait("the reply", timeout: 20) { self.app.descendants(matching: .any).matching(identifier: "chat.assistant").count >= 2 || (self.any("chat.assistant").exists && !stream.exists) })
     XCTAssertTrue(any("copy").waitForExistence(timeout: 5), "no Copy under the reply")
@@ -155,7 +155,8 @@ final class FeelTests: XCTestCase {
   /// Scrolled up in a long chat there is always a way back down, and coming back to a chat keeps the place.
   func testLongChat() {
     launch(["--open", "chat:8"])
-    XCTAssertTrue(any("table").waitForExistence(timeout: 10), "not at the end")
+    XCTAssertTrue(any("copy").waitForExistence(timeout: 10))
+    XCTAssertTrue(wait("opened at its very end", timeout: 3) { self.any("copy").frame.maxY <= self.any("chat.attach").frame.minY })
     XCTAssertFalse(any("chat.jump").exists)
     for _ in 0..<4 { app.swipeDown(velocity: .fast) }
     XCTAssertTrue(any("chat.jump").waitForExistence(timeout: 3))
