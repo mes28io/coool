@@ -24,7 +24,7 @@ struct SettingsView: View {
           Toggle("Haptics", isOn: $haptics).tint(Theme.done).accessibilityIdentifier("settings.haptics")
           Toggle("Sound", isOn: $sound).tint(Theme.done).accessibilityIdentifier("settings.sound")
         } header: { Text("When an agent needs you") } footer: {
-          Text("Only while this app is open: it can't notify you when it's closed yet.")
+          Text("Only while this app is open: it can't notify you when it's closed.")
         }
         .listRowBackground(Theme.card)
 

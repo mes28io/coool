@@ -657,7 +657,7 @@ struct UserBubble: View {
             Text(t).font(.body).foregroundStyle(Theme.text)
           }
           .padding(.horizontal, 14).padding(.vertical, 10)
-          .background(Theme.raised, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+          .background(Theme.bubble, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
       }
       if let out, case .sending = out.state {

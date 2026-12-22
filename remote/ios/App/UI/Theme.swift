@@ -18,6 +18,8 @@ enum Theme {
   static let bg = Color(light: 0xF4F4F4, dark: 0x171717)
   static let card = Color(light: 0xFFFFFF, dark: 0x212121)
   static let raised = Color(light: 0xEFEFEF, dark: 0x2F2F2F)
+  /// The person's own bubble: `raised` all but vanishes on the light page.
+  static let bubble = Color(light: 0xE4E4E4, dark: 0x2F2F2F)
   static let border = Color(light: 0xE5E5E5, dark: 0x383838)
   static let text = Color(light: 0x0D0D0D, dark: 0xECECEC)
   static let dim = Color(light: 0x5D5D5D, dark: 0xB4B4B4)
