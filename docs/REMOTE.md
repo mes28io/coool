@@ -482,6 +482,12 @@ nothing to strip.
 - The key's blob is in the Keychain (this device only) with iOS's hash of the enrolled faces and fingers. When that
   changes, the key is dropped and the app says to turn it on again. Unpairing and turning it off delete it at once, whether
   or not the Mac answers.
+- Turning it on while an earlier request still waits on the Mac withdraws that one first (`unenrol_always` with `pending`).
+- A change is shown whole: 40 lines, then 400 more a tap, however many there are, with the file's path from the root and
+  whatever else the command says.
+- Everything awaited belongs to one pairing: a late answer, failure or "revoked" from a Mac the phone was unpaired from is
+  dropped, and nothing meant for it goes to the next. Drafts, recent prompts and consent to notifications end with the
+  pairing (`Tests/PairingTests.swift`).
 - iOS is asked about notifications only when the person turns them on. The token goes again on each launch. `env` comes
   from the build's embedded provisioning profile (`Signing.swift`); without one (TestFlight, App Store) it is production.
 - `project.yml` holds the `aps-environment` entitlement. Building for a device needs an App ID with Push Notifications on.

@@ -37,25 +37,36 @@
 
     /// The Mac's part in always allow (`--enrol silent|refused|expired|cancel|locked`, `--sign changed|cancel`; without
     /// one it works, and the click on the Mac comes after 4 s).
+    static var waiting = false
     static func always(_ s: RemoteStore, _ cmd: Command) async -> Result<CommandResult, Error>? {
       let how = arg("--enrol")
       func said(_ ok: Bool, _ e: String? = nil) -> Result<CommandResult, Error> { .success(CommandResult(of: "demo", t: cmd.type, ok: ok, error: e)) }
       switch cmd {
       case .enrolAlways(let commit):
         try? await Task.sleep(for: .milliseconds(600))
+        // As the Mac: no second request over one that waits.
+        if waiting { return said(false, "a request is already waiting on your Mac: answer it there, or cancel it first") }
         if how == "silent" { return .failure(RemoteStore.PerformError.noAnswer) }
         s.always.challenge(AlwaysChallenge(commit: commit, nonce: randomId()))
         return said(true)
       case .enrolAlwaysKey(let e):
         try? await Task.sleep(for: .milliseconds(300))
         if how == "refused" { return said(false, "that key can't be used") }
+        waiting = true
         s.always.take(AlwaysKeyState(pending: sha256Hex(e.key)))
         Task {
           try? await Task.sleep(for: .seconds(4))
+          guard waiting else { return }
+          waiting = false
           s.always.take(how == "expired" ? AlwaysKeyState() : AlwaysKeyState(confirmed: sha256Hex(e.key)))
         }
         return said(true)
+      case .cancelEnrol:
+        waiting = false
+        s.always.take(AlwaysKeyState())
+        return said(true)
       case .unenrolAlways:
+        waiting = false
         s.always.take(AlwaysKeyState())
         return said(true)
       case .answer(let id, .always(let a), _) where arg("--sign") == "changed" && tried.insert("always").inserted:
@@ -214,7 +225,9 @@
         let k = signer(), h = sha256Hex(k.publicKey)
         switch arg("--always") {
         case "none": s.always.pretend(nil, nil, bio: false)
-        case "waiting": s.always.pretend(k, AlwaysKeyState(pending: h))
+        case "waiting":
+          waiting = true
+          s.always.pretend(k, AlwaysKeyState(pending: h))
         case "changed":
           s.always.pretend(nil, nil)
           s.always.trouble = "The faces or fingerprints on this iPhone changed, so its key for always allow stopped working. Turn it on again to make a new one."
@@ -228,6 +241,16 @@
         new[940] = "the last thing changed"
         s.needs[i].diff = Diff(path: "Users/ada/code/atlas-api/services/search/src/middleware/rate_limit.rs", before: old.joined(separator: "\n"), after: new.joined(separator: "\n"))
         s.needs[i].command = "/Users/ada/code/atlas-api/services/search/src/middleware/rate_limit.rs"
+      }
+      // `--words`: the Mac's own words about the first request come later than the request.
+      if ProcessInfo.processInfo.arguments.contains("--words") {
+        let whole = s.needs[0]
+        s.needs[0].read = nil
+        s.needs[0].risk = nil
+        Task {
+          try? await Task.sleep(for: .seconds(6))
+          s.apply(.need(whole))
+        }
       }
       // `--swap`: the CLI uses the first request's id again for another one, while it is read.
       if ProcessInfo.processInfo.arguments.contains("--swap") {

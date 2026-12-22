@@ -139,6 +139,18 @@ final class AlwaysAllow {
       return
     }
     guard let signer else { return }
+    if state?.pending != nil {
+      // One is still waiting there (asked before this app was restarted, say), and the Mac takes no second: that one is
+      // withdrawn. A key in force stays.
+      step = .asking
+      let r = await store.perform(.cancelEnrol, timeout: 15)
+      guard step == .asking, enrolment == nil else { return }
+      switch r {
+      case .success(let a) where a.ok: break
+      case .success(let a): return fail(RemoteStore.refusal(a.error, "Your Mac refused."))
+      case .failure(let x): return fail(x.localizedDescription)
+      }
+    }
     let e = link.beginEnrol(key: signer.publicKey)
     enrolment = e
     step = .asking

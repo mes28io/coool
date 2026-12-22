@@ -71,11 +71,21 @@ final class MinorThreeTests: XCTestCase {
     XCTAssertTrue(app.buttons["always.sign"].isEnabled)
     // The options go away by themselves, and the request says why.
     has("need.changed", 12)
-    XCTAssertFalse(app.buttons["always.sign"].exists)
+    XCTAssertTrue(wait("the options gone", timeout: 4) { !self.app.buttons["always.sign"].exists })
     XCTAssertFalse(app.buttons["need.allow"].exists)
     save("28-changed-request")
     any("need.read.again").tap()
     has("need.allow", 3)
+  }
+
+  /// The Mac's reading of a request, or its risk, a moment after the request: still the one being read.
+  func testWordsThatComeLate() {
+    request(["--words"])
+    XCTAssertFalse(any("need.risk").exists)
+    has("need.risk", 10)
+    XCTAssertFalse(any("need.changed").exists, "said to have changed")
+    app.buttons["need.allow"].tap()
+    has("chat.state", 6)
   }
 
   /// However long a change is, all of it can be read, and the file is named from the root.
@@ -191,7 +201,8 @@ final class MinorThreeTests: XCTestCase {
     has("always.settings", 5); save("12-no-biometrics")
     page(["--always", "changed"])
     has("always.on", 5); says("the page", "changed, so its key"); save("13-changed")
-    // Restarted while the Mac was asked: the code is gone, so it starts again.
+    // Restarted while the Mac was asked: the code is gone, so it starts again. (The Mac takes no second request while
+    // one waits: the first is withdrawn.)
     page(["--always", "waiting"])
     has("always.on", 5); XCTAssertEqual(app.buttons["always.on"].label, "Start again"); save("14-restarted")
     any("always.on").tap()

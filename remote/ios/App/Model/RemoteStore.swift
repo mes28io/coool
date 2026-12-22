@@ -816,7 +816,7 @@ final class RemoteStore {
       UINotificationFeedbackGenerator().notificationOccurred(.success)
       // Answered: gone here at once (the Mac's own word for it follows).
       // Only that one: a new request can have its id already.
-      withAnimation(Theme.settle) { needs.removeAll { $0 == n } }
+      withAnimation(Theme.settle) { needs.removeAll { $0.id == n.id && $0.asked == n.asked } }
       unseen.remove(n.id)
       return nil
     case .success(let res):

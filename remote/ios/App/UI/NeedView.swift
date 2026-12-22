@@ -21,7 +21,8 @@ struct NeedView: View {
   @State private var noting = false
   @State private var always = false
   @State private var setUp = false
-  /// The digest of the request the person is reading: another one under the same id is read before it is answered.
+  /// Which request the person is reading (`Need.asked`): another in its place is read before it is answered. (The Mac's
+  /// own words about it can come later, and don't make it another.)
   @State private var reading: String?
   @FocusState private var writing: Bool
 
@@ -50,7 +51,7 @@ struct NeedView: View {
     .flatBar()
     .onAppear {
       kept = need
-      reading = need?.digest
+      reading = need?.asked
       store.markSeen(needId)
     }
   }
@@ -67,10 +68,10 @@ struct NeedView: View {
       } else if gone {
         Text("This was answered or withdrawn on your Mac.").font(.subheadline).foregroundStyle(Theme.dim).accessibilityIdentifier("need.gone")
         Button("Open the chat") { answered(n.session) }.buttonStyle(SecondaryButtonStyle())
-      } else if let reading, reading != n.digest {
+      } else if let reading, reading != n.asked {
         Text("This request changed on your Mac. Look at it again before you answer.").font(.subheadline).foregroundStyle(Theme.needsText)
           .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("need.changed")
-        Button("I've read it") { self.reading = n.digest; picks = [:]; other = [:] }.buttonStyle(SecondaryButtonStyle()).accessibilityIdentifier("need.read.again")
+        Button("I've read it") { self.reading = n.asked; picks = [:]; other = [:] }.buttonStyle(SecondaryButtonStyle()).accessibilityIdentifier("need.read.again")
       } else {
         if n.partial {
           Label("This isn't the whole request. The rest is only on your Mac.", systemImage: "scissors")
