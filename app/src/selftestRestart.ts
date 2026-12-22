@@ -188,7 +188,7 @@ export function restartScenarios(k: RestartKit): Record<string, () => Promise<vo
         if (during !== "ok") throw new Error(`the message sent during the restart was ${during}`);
         const answered = (text: string) => {
           const its = items(id);
-          const i = its.findIndex((x) => x.kind === "prompt" && (x as Extract<ChatItem, { kind: "prompt" }>).text === text);
+          const i = its.findIndex((x) => x.kind === "prompt" && (x as Extract<ChatItem, { kind: "prompt" }>).text.replace(/^\[Code mode\]\n\n/, "") === text); // the composer's header
           return i >= 0 && its.slice(i + 1).some((x) => x.kind === "text" && !x.parent && !x.streaming && /Done\./.test(x.text));
         };
         await k.waitFor("the message sent during the restart, shown and answered", () => answered("sent during the restart"), 20_000);
