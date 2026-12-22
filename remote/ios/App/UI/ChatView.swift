@@ -459,7 +459,7 @@ struct NeedDock: View {
           if whole {
             button("Allow once", "allow", .allowOnce).buttonStyle(DockButtonStyle(primary: true)).accessibilityIdentifier("dock.allow")
           } else {
-            NavigationLink(value: Route.need(need.id)) { Text(need.diff != nil ? "Review the edit" : "Review it") }
+            NavigationLink(value: Route.need(need.id)) { Text("Review") }
               .buttonStyle(DockButtonStyle(primary: true)).accessibilityIdentifier("dock.review")
           }
         }

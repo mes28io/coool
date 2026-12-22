@@ -501,18 +501,18 @@ struct MetaRow: View {
   let model: (String) -> Void
   let mode: () -> Void
   let context: () -> Void
+  @Environment(\.dynamicTypeSize) private var textSize
 
   var body: some View {
     HStack(spacing: 6) {
-      modelChip.layoutPriority(1)
+      modelChip.layoutPriority(2)
       if let m = meta?.mode {
         chip(action: mode) {
-          // No room for the words (large text): the lock alone, never "Asks…".
-          ViewThatFits(in: .horizontal) {
-            HStack(spacing: 5) { Image(systemName: "lock.fill").imageScale(.small); Text(Self.short(m, meta?.modeLabel)).fixedSize() }
-            Image(systemName: "lock.fill").imageScale(.small)
-          }
+          // No room for the words at large text: the lock alone, never "Asks…".
+          Image(systemName: "lock.fill").imageScale(.small)
+          if textSize <= .xLarge { Text(Self.short(m, meta?.modeLabel)).minimumScaleFactor(0.8) }
         }
+        .layoutPriority(1)  // before the empty space, or the words lose their room to it
         .accessibilityLabel("Permission mode: \(meta?.modeLabel ?? m)")
         .accessibilityIdentifier("meta.mode|\(m)")
       }
