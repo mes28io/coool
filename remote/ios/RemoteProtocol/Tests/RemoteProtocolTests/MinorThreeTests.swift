@@ -119,4 +119,18 @@ final class MinorThreeTests: XCTestCase {
     guard case .need(let m) = Inbound.from(try Envelope.parse(Data(odd.utf8))) else { return XCTFail() }
     XCTAssertEqual(m.always, [])
   }
+
+  func testAgentPictures() throws {
+    let json = #"{"k":"t:1","role":"tool","tool":"mcp__coool-device__show","text":"after.png","ok":true,"ts":5,"caption":"The new page","images":[{"key":"0123456789abcdef","name":"after.png"},{"key":"0123456789abcdee","name":"run.mp4","video":true}]}"#
+    let it = try JSONDecoder().decode(LiveItem.self, from: Data(json.utf8))
+    XCTAssertEqual(it.caption, "The new page")
+    XCTAssertNil(it.shot)
+    XCTAssertEqual(it.images, [ImageRef(key: "0123456789abcdef", name: "after.png"), ImageRef(key: "0123456789abcdee", name: "run.mp4", video: true)])
+    let own = try JSONDecoder().decode(LiveItem.self, from: Data(#"{"k":"t:2","role":"tool","shot":true,"images":[{"key":"0123456789abcdef"}]}"#.utf8))
+    XCTAssertEqual(own.shot, true)
+    // A Mac before minor 3.
+    let old = try JSONDecoder().decode(LiveItem.self, from: Data(#"{"k":"u:1","role":"user","text":"hi","images":[{"key":"k","name":"n"}]}"#.utf8))
+    XCTAssertNil(old.caption)
+    XCTAssertNil(old.images?[0].video)
+  }
 }

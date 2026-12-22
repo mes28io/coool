@@ -441,7 +441,7 @@ pub struct Limiter {
 
 impl Limiter {
     /// Per minute: answers 30, sends 20, stops 20, starts 5; minor 1: image parts from the phone 90, images asked
-    /// for 12, watch renewals 30.
+    /// for 24, watch renewals 30.
     pub fn allow(&mut self, device: &str, kind: &'static str, now: u64) -> bool {
         let max = match kind {
             "answer" => 30,
@@ -453,7 +453,7 @@ impl Limiter {
             "transcribe" => 6,
             "always" => 6,
             "enrol" => 5,
-            "get_image" => 12,
+            "get_image" => 24,
             "watch" => 30,
             _ => 60,
         };

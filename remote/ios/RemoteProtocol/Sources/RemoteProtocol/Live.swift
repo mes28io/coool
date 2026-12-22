@@ -110,9 +110,12 @@ public struct AiRead: Codable, Equatable, Sendable {
 public struct ImageRef: Codable, Equatable, Sendable, Hashable {
   public var key: String
   public var name: String?
-  public init(key: String, name: String? = nil) {
+  /// Minor 3: a still of a movie the agent showed (the movie itself stays on the Mac).
+  public var video: Bool?
+  public init(key: String, name: String? = nil, video: Bool? = nil) {
     self.key = key
     self.name = name
+    self.video = video
   }
 }
 
@@ -126,10 +129,15 @@ public struct LiveItem: Codable, Equatable, Sendable, Identifiable {
   public var steps: Int?
   public var steer: Bool?
   public var diff: Diff?
+  /// The person's images, or (minor 3) what the agent showed: then `role` is "tool".
   public var images: [ImageRef]?
+  /// Minor 3: the agent's line under its pictures.
+  public var caption: String?
+  /// Minor 3: the picture is the last screenshot the agent took for itself in a turn that showed none.
+  public var shot: Bool?
   public var ts: Double?
   public var id: String { k }
-  public init(k: String, role: String, text: String? = nil, tool: String? = nil, ok: Bool? = nil, steps: Int? = nil, steer: Bool? = nil, diff: Diff? = nil, images: [ImageRef]? = nil, ts: Double? = nil) {
+  public init(k: String, role: String, text: String? = nil, tool: String? = nil, ok: Bool? = nil, steps: Int? = nil, steer: Bool? = nil, diff: Diff? = nil, images: [ImageRef]? = nil, ts: Double? = nil, caption: String? = nil, shot: Bool? = nil) {
     self.k = k
     self.role = role
     self.text = text
@@ -140,6 +148,8 @@ public struct LiveItem: Codable, Equatable, Sendable, Identifiable {
     self.diff = diff
     self.images = images
     self.ts = ts
+    self.caption = caption
+    self.shot = shot
   }
 }
 

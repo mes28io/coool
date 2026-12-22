@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { attachmentCount, buildPreamble, fileChip, nodeLine, selectionDetails, sendList, snapshotName, snapshotTarget, SNAPSHOT_MAX, stripPreamble, codeHeader, withCodeHeader, layerChip, pinChip, pinText, selectionText, withDesignContext } from "./chatContext.ts";
+import { attachmentCount, buildPreamble, fileChip, nodeLine, selectionDetails, sendList, snapshotName, snapshotTarget, SNAPSHOT_MAX, stripPreamble, stripTitleTag, codeHeader, withCodeHeader, layerChip, pinChip, pinText, selectionText, withDesignContext } from "./chatContext.ts";
 
 const REL = "design/main.coool-design.json";
 
@@ -126,4 +126,13 @@ test("switching modes between messages: each message carries the mode it was sen
   const sent = [withCodeHeader("one"), withDesignContext("two", ctx), withCodeHeader("three", "device"), withDesignContext("four", ctx)];
   assert.deepEqual(sent.map((m) => m.split("\n")[0]), ["[Code mode]", `[Design mode · ${REL}]`, "[Code mode · iPhone panel open]", `[Design mode · ${REL}]`]);
   assert.deepEqual(sent.map(stripPreamble), ["one", "two", "three", "four"]);
+});
+
+test("a message from the phone reads as typed; only coool's exact tags go", () => {
+  assert.equal(stripPreamble("[From iPhone]\n\nfix it"), "fix it");
+  for (const kept of ["[From iPhone] fix it", "fix [From iPhone]\n\nit", "[Code mode · my notes]\n\nx", "[From iPad]\n\nx"]) assert.equal(stripPreamble(kept), kept);
+  assert.equal(stripTitleTag("[Code mode] Fix the build"), "Fix the build");
+  assert.equal(stripTitleTag("[Code mode · Mac panel open] Fix the build"), "Fix the build");
+  assert.equal(stripTitleTag("[From iPhone] Fix the build"), "Fix the build");
+  for (const kept of ["[Code modes] list", "Fix [Code mode] tags", "[WIP] parser"]) assert.equal(stripTitleTag(kept), kept);
 });

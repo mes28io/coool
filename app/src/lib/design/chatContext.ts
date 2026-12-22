@@ -145,5 +145,16 @@ export function withCodeHeader(text: string, panel?: string): string {
   return `${codeHeader(panel)}\n\n${text}`;
 }
 
-/** A prompt as the person sees it: without the header coool added (Code or Design mode; the floating chat's turns read as typed). */
-export const stripPreamble = (t: string) => t.replace(/^\[Code mode(?: · [^\n]*)?\]\n\n/, "").replace(/^\[Design mode · [^\n]*\]\n\n(?:Selection:\n(?:- [^\n]*\n)+\n)?/, "");
+const CODE_TAG = String.raw`\[Code mode(?: · (?:Browser|iPhone|Mac|3D) panel open)?\]`;
+const PHONE = /^\[From iPhone\]\n\n/;
+const CODE = new RegExp(`^${CODE_TAG}\\n\\n`);
+const TITLE = new RegExp(`^(?:\\[From iPhone\\](?:\\s+|$))?(?:${CODE_TAG}(?:\\s+|$))?`);
+
+/**
+ * A prompt as the person sees it: without the tag coool added (Code or Design mode; "[From iPhone]", which the Mac's
+ * side of Remote puts before a message from the phone, crates/core/src/tags.rs). Only those tags, at the very start.
+ */
+export const stripPreamble = (t: string) => t.replace(PHONE, "").replace(CODE, "").replace(/^\[Design mode · [^\n]*\]\n\n(?:Selection:\n(?:- [^\n]*\n)+\n)?/, "");
+
+/** A title without the tag: a CLI that names a chat after its first message joins the lines. */
+export const stripTitleTag = (t: string) => stripPreamble(t).replace(TITLE, "");

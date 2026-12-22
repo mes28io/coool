@@ -56,11 +56,7 @@ impl AgentContext {
 /// The text for a chat. `helpers`: Ladder is on with at least one cheaper tier.
 pub fn text(cli: Cli, c: &AgentContext, helpers: bool) -> String {
     let mut s = String::from("# coool\n");
-    s.push_str(if c.remote {
-        "You run in coool, a Mac app where the person watches this chat, steers it and answers or approves you."
-    } else {
-        "You run in coool, a Mac app where the person watches this chat, steers it and answers or approves you."
-    });
+    s.push_str("You run in coool, a Mac app where the person watches this chat, steers it and answers or approves you.");
     s.push_str(match cli {
         Cli::Claude => " Approvals show your command's `description` and a risk tag: say what it does and why.",
         Cli::Codex => " Approvals show your command's justification and a risk tag: say what it does and why.",
@@ -70,6 +66,9 @@ pub fn text(cli: Cli, c: &AgentContext, helpers: bool) -> String {
     s.push_str(" Replies are often read on a phone: answer first, in a few plain sentences; lists and detail only if asked or needed (long work still gets a proper report).");
     if c.show {
         s.push_str(" `show` screenshots, recordings, images or an .html/.svg animation when one explains best.");
+    }
+    if c.remote {
+        s.push_str(if c.show { " `[From iPhone]`: they're away; be brief, end visual work by `show`ing a screenshot." } else { " `[From iPhone]`: they're away; be brief." });
     }
     // The CLI reads its settings, MCP config, permissions and instructions only at start: coool restarts it in place.
     s.push_str(match cli {
@@ -134,6 +133,11 @@ mod tests {
         for present in ["`show` screenshots", "Browser panel", "is done only once you have opened it there", "a project file's path", "iPhone simulator", "Sandboxed Mac", "never to the person's desktop", "pilot_run", "`success`", "Jobs panel", "git worktree", "one emoji", "answer first", "3D (`davids` tools)", "any 3D request", "use them directly", "opens the 3D panel by itself", "`get_view_context`", "PROJECT.md, HISTORY.md, skills/", "done once seen there"] {
             assert!(full.contains(present), "{present} missing");
         }
+        // The phone: only while one is paired, and `show` only where the chat has it.
+        assert!(full.contains("`[From iPhone]`") && full.contains("`show`ing a screenshot") && !bare.contains("[From iPhone]"));
+        assert!(full.contains(crate::tags::FROM_PHONE));
+        let phone = text(Cli::Codex, &all().without_devices(), false);
+        assert!(phone.contains("[From iPhone]") && !phone.contains("`show`"));
         // Only the browser: no iPhone or Mac line, the pilot still (it drives the browser too).
         let web = text(Cli::Codex, &AgentContext { browser: true, ..Default::default() }, false);
         assert!(web.contains("Browser panel") && web.contains("pilot_run") && !web.contains("iPhone") && !web.contains("mac_"));
@@ -150,9 +154,9 @@ mod tests {
         let full = text(Cli::Claude, &all(), true);
         let bare = text(Cli::Claude, &AgentContext::default(), false);
         // 340 until the `show` sentence (about 15 tokens, only with the device server); the 3D paragraph about 70 more
-        // (only while Davids is installed).
-        assert!(approx_tokens(&full) < 480, "{} tokens", approx_tokens(&full));
-        assert!(approx_tokens(&text(Cli::Claude, &all().without_view3d(), true)) < 400);
+        // (only while Davids is installed); the phone line about 20 more (only while a phone is paired).
+        assert!(approx_tokens(&full) < 500, "{} tokens", approx_tokens(&full));
+        assert!(approx_tokens(&text(Cli::Claude, &all().without_view3d(), true)) < 420);
         assert!(approx_tokens(&bare) < 190, "{} tokens", approx_tokens(&bare));
     }
 

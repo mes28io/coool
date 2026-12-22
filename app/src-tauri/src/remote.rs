@@ -12,9 +12,12 @@
 //! during a run), its private keys in the Keychain item `coool-remote-identity` (a file in the self-test's folder
 //! during a run, so no test touches the Keychain).
 
+mod shots;
+
 use crate::{Core, Res, err};
 use coool_core::chat::{ChatEvent, ChatEventKind, ChatState, RememberOption, RememberScope};
 use coool_core::model::{Activity, ActivityKind};
+use coool_core::tags;
 use coool_remote::overview::{self, Step, StepKind};
 use coool_remote::rules::{AlwaysRule, Answer, Cli, Delivery, Diff, Need, Project, QuestionInfo, Read, SessionInfo, Start, project_id};
 use coool_remote::{ChatView, Remote, Status};
@@ -139,7 +142,7 @@ pub(crate) fn on_sessions(core: &Core, rows: &[(String, coool_core::model::Sessi
                 }
             };
             let updated = s.updated.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-            let title: String = s.name.as_ref().map(|n| n.title.clone()).unwrap_or_else(|| s.title.clone()).chars().take(120).collect();
+            let title: String = tags::title(s.name.as_ref().map_or(&s.title, |n| &n.title)).chars().take(120).collect();
             let mut info = SessionInfo::new(key, &title, &base(&s.project), cli, state, &s.model, updated, s.chat.is_some());
             // Minor 1: what it does right now, and the turn so far.
             if s.status == S::Busy {
@@ -345,7 +348,8 @@ impl coool_remote::Host for AppHost {
                 // Attachments go to the phone by name only (the protocol has no field for them).
                 ChatEventKind::UserMessage { text, attachments, .. } => {
                     let names: Vec<&str> = attachments.iter().map(|a| a.name.as_str()).collect();
-                    let text = if names.is_empty() { text.clone() } else { format!("{}{}[Attached: {}]", text, if text.is_empty() { "" } else { "\n" }, names.join(", ")) };
+                    let text = tags::message(text);
+                    let text = if names.is_empty() { text.to_string() } else { format!("{}{}[Attached: {}]", text, if text.is_empty() { "" } else { "\n" }, names.join(", ")) };
                     Some(json!({"role": "user", "text": text}))
                 }
                 ChatEventKind::AssistantMessage { text, parent_tool_id: None, .. } if !text.is_empty() => Some(json!({"role": "assistant", "text": text})),
@@ -408,6 +412,8 @@ impl coool_remote::Host for AppHost {
         let core = self.core()?;
         let chat = self.chat_of(&core, session).ok_or("only chats coool runs can be reached from the phone")?;
         let atts = attachments(atts)?;
+        // The agent is told the person writes from the phone (agent_context says what that means).
+        let text = &tags::from_phone(text);
         // As the Mac's composer: a message, or a steering note (next step, or interrupting the one in progress).
         let note = match how {
             Delivery::Send => core.with_chat(chat, |c| c.send_with(text, &atts)).map(|_| None)?,
@@ -487,7 +493,7 @@ impl coool_remote::Host for AppHost {
         let opts = coool_core::chat::ChatOptions { provider, cwd: s.project.path.clone(), resume: None, model, permission_mode: Some(s.mode.to_string()), ladder: None, context, account: None, fork: None, safe_commands: None };
         let id = crate::start_chat_with(&self.app, &core, opts)?;
         self.note(&core, id, &format!("Started from {by}"));
-        core.with_chat(id, |c| c.send_with(&s.text, &atts))?;
+        core.with_chat(id, |c| c.send_with(&tags::from_phone(&s.text), &atts))?;
         Ok(format!("chat:{id}"))
     }
 
@@ -530,7 +536,7 @@ impl coool_remote::Host for AppHost {
         let handle = core.chats.lock().unwrap().get(&chat).map(|c| c.handle.clone()).ok_or("no such chat")?;
         let cwd = core.hub.lock().unwrap().chats().into_iter().find(|x| x.id == chat).map(|x| x.cwd).unwrap_or_default();
         let (events, _) = handle.events_since(0);
-        let mut v = build_view(&events, &cwd, since);
+        let mut v = build_view(&events, &cwd, since, &|tool, s| shots::images(chat, tool, s, std::path::Path::new(&cwd)));
         v.meta = meta_of(&core, chat, &events);
         let devices = self.app.state::<Arc<crate::device::Devices>>();
         let mut panels = Vec::new();
@@ -547,7 +553,8 @@ impl coool_remote::Host for AppHost {
     fn chat_image(&self, session: &str, key: &str) -> Result<Vec<u8>, String> {
         let core = self.core()?;
         let chat = self.chat_of(&core, session).ok_or("only chats coool runs can be shown on the phone")?;
-        // Only a key this chat holds (an attachment it was sent), found in coool's own store: never a path.
+        // Only a key this chat holds: an attachment it was sent, found in coool's own store, or a picture its agent
+        // showed (`shots`). Never a path.
         if !coool_core::attach::valid_key(key) {
             return Err("no such image".into());
         }
@@ -558,7 +565,7 @@ impl coool_remote::Host for AppHost {
             _ => false,
         });
         if !has {
-            return Err("no such image".into());
+            return shots::image(chat, key, &shots::pictures(&events)).unwrap_or_else(|| Err("no such image".into()));
         }
         let dir = coool_core::attach::store_dir().ok_or("no attachment store")?;
         let (path, _) = coool_core::attach::stored(&dir, key).ok_or("that image is no longer stored")?;
@@ -720,8 +727,8 @@ fn frame_for(app: &AppHandle, chat: usize, device: &str) -> Result<Option<Vec<u8
 }
 
 /// A chat's live view from its events (only what the chat itself holds): the items changed after `since`, and
-/// what happens now.
-fn build_view(events: &[ChatEvent], cwd: &str, since: Option<u64>) -> ChatView {
+/// what happens now. `images`: the keys of what a tool call showed.
+fn build_view(events: &[ChatEvent], cwd: &str, since: Option<u64>, images: &dyn Fn(&str, &shots::Shown) -> Vec<Value>) -> ChatView {
     let mut items: Vec<(u64, Value)> = Vec::new();
     let mut at: HashMap<String, usize> = HashMap::new();
     let mut stream = String::new();
@@ -745,7 +752,7 @@ fn build_view(events: &[ChatEvent], cwd: &str, since: Option<u64>) -> ChatView {
         match &e.kind {
             ChatEventKind::UserMessage { id, text, steer, attachments, .. } => {
                 let images: Vec<Value> = attachments.iter().filter(|a| a.kind == coool_core::attach::AttachKind::Image).filter_map(|a| a.key.as_ref().map(|k| json!({"key": k, "name": a.name}))).collect();
-                let mut v = json!({"k": format!("u:{id}"), "role": "user", "text": clip(text, 4000), "ts": e.ts});
+                let mut v = json!({"k": format!("u:{id}"), "role": "user", "text": clip(tags::message(text), 4000), "ts": e.ts});
                 if *steer {
                     v["steer"] = json!(true);
                 }
@@ -841,7 +848,7 @@ fn build_view(events: &[ChatEvent], cwd: &str, since: Option<u64>) -> ChatView {
                 coool_core::chat::SteerState::Cancelled => "cancelled",
             };
             notes.retain(|n| &n.0 != note_id);
-            notes.push((note_id.clone(), clip(text, 600), st, attachments.len()));
+            notes.push((note_id.clone(), clip(tags::message(text), 600), st, attachments.len()));
         }
     }
     notes.retain(|n| n.2 == "queued" || n.2 == "unused");
@@ -861,11 +868,32 @@ fn build_view(events: &[ChatEvent], cwd: &str, since: Option<u64>) -> ChatView {
         "tally": {"steps": steps, "edits": edits, "since": turn_start},
         "notes": notes,
     });
+    // Minor 3: the agent's pictures. An item is sent again at the event that gave it some.
+    let shown = shots::pictures(events);
+    for (id, s) in &shown {
+        if let Some(&i) = at.get(&format!("t:{id}")) {
+            items[i].0 = items[i].0.max(s.seq);
+        }
+    }
     let mut out: Vec<Value> = items.into_iter().filter(|(q, _)| since.is_none_or(|c| *q > c)).map(|(_, v)| v).collect();
     if since.is_none() {
         // The whole view: the newest 80 items.
         let skip = out.len().saturating_sub(80);
         out.drain(..skip);
+    }
+    // Only for the items sent: a picture's key takes reading its file once.
+    for v in &mut out {
+        let Some((id, s)) = v["k"].as_str().and_then(|k| k.strip_prefix("t:")).and_then(|id| shown.get_key_value(id)) else { continue };
+        let pics = images(id, s);
+        if let Some(c) = &s.caption {
+            v["caption"] = json!(c);
+        }
+        if !pics.is_empty() {
+            v["images"] = json!(pics);
+            if s.own {
+                v["shot"] = json!(true);
+            }
+        }
     }
     ChatView { items: out, cursor, live, meta: Value::Null }
 }
@@ -1184,6 +1212,25 @@ pub fn init(app: &AppHandle, core: &Arc<Core>) {
     }
 }
 
+/// From the chat pump, with its locks held: true when an agent just showed something ([`copy_shown`] then keeps it).
+pub(crate) fn on_shown(chat: usize, ev: &ChatEventKind) -> bool {
+    shots::on_event(chat, ev)
+}
+
+/// Keeps what was just shown for the phone, when one is paired. Off the caller's thread and locks.
+pub(crate) fn copy_shown(app: &AppHandle, core: &Arc<Core>) {
+    let (app, core) = (app.clone(), Arc::downgrade(core));
+    shots::copy_shown(
+        move || {
+            app.try_state::<RemoteState>().is_some_and(|r| {
+                let s = r.0.status();
+                s.enabled && !s.devices.is_empty()
+            })
+        },
+        move |chat| core.upgrade()?.hub.lock().unwrap().chat(chat).map(|c| c.cwd.clone().into()),
+    );
+}
+
 /// The engine wants an early look (a request arrived, a chat changed).
 pub(crate) fn nudge(app: &AppHandle) {
     if let Some(r) = app.try_state::<RemoteState>() {
@@ -1328,5 +1375,41 @@ mod tests {
         for c in 0..3 {
             on_chat_event(chat + c, &ChatEventKind::State { state: ChatState::Idle });
         }
+    }
+
+    #[test]
+    fn the_view_has_the_agents_pictures_and_no_tags() {
+        let ev = |seq: u64, kind| ChatEvent { seq, ts: seq, kind };
+        let said = |id: &str, text: &str| ChatEventKind::UserMessage { id: id.into(), text: text.into(), steer: false, note_id: None, attachments: vec![] };
+        let tool = |id: &str, name: &str, input: Value| ChatEventKind::ToolStart { id: id.into(), name: name.into(), summary: "s".into(), input, parent_tool_id: None };
+        let end = |id: &str, output: &str| ChatEventKind::ToolEnd { id: id.into(), ok: true, output: output.into(), artifact: None };
+        let done = || ChatEventKind::TurnEnd { duration_ms: 1, ok: true };
+        let events = vec![
+            ev(1, said("u1", &tags::from_phone("Show me"))),
+            ev(2, tool("a", "mcp__coool-device__show", json!({"paths": ["a.png"], "caption": "The new page"}))),
+            ev(3, end("a", "Shown")),
+            ev(4, done()),
+            ev(5, said("u2", "[Code mode]\n\nAnd now?")),
+            ev(6, tool("b", "mcp__coool-device__browser_screenshot", json!({}))),
+            ev(7, end("b", "Screenshot saved: /c/shot-1.png")),
+            ev(8, ChatEventKind::Steer { note_id: "n".into(), text: tags::from_phone("faster"), state: coool_core::chat::SteerState::Queued, tool_id: None, attachments: vec![] }),
+        ];
+        let images = |id: &str, s: &shots::Shown| s.paths.iter().map(|p| json!({"key": format!("{id}-key"), "name": p})).collect::<Vec<_>>();
+        let v = build_view(&events, "/p", None, &images);
+        let item = |v: &ChatView, k: &str| v.items.iter().find(|i| i["k"] == k).cloned().unwrap();
+        assert_eq!((item(&v, "u:u1")["text"].clone(), item(&v, "u:u2")["text"].clone()), (json!("Show me"), json!("And now?")));
+        assert_eq!(v.live["notes"][0]["text"], json!("faster"));
+        let a = item(&v, "t:a");
+        assert_eq!((a["images"].clone(), a["caption"].clone(), a["ok"].clone()), (json!([{"key": "a-key", "name": "a.png"}]), json!("The new page"), json!(true)));
+        assert!(a.get("shot").is_none() && item(&v, "t:b").get("images").is_none(), "the turn still runs");
+        // Its own last screenshot comes when the turn ends, marked, and the item is sent again for it.
+        let mut more = events.clone();
+        more.push(ev(9, done()));
+        let v = build_view(&more, "/p", Some(8), &images);
+        assert_eq!(v.items.len(), 1);
+        assert_eq!((v.items[0]["k"].clone(), v.items[0]["shot"].clone(), v.items[0]["images"][0]["key"].clone()), (json!("t:b"), json!(true), json!("b-key")));
+        // Nothing the phone can use: no field.
+        let v = build_view(&more, "/p", None, &|_, _| vec![]);
+        assert!(item(&v, "t:a").get("images").is_none() && item(&v, "t:b").get("shot").is_none());
     }
 }

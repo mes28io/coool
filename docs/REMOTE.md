@@ -193,10 +193,10 @@ Rules (crates/remote `rules.rs`, `live.rs`, `mac.rs`, all tested):
   stores them with `attach::store_bytes` in coool's own attachment store, named by hash, as a pasted image. A finished
   upload is usable once, by the device that sent it, for ten minutes. Recorded as "sent an image (N KB)".
 - `watch`, `watch_device`, `get_image` reach only chats coool runs. Images go only by a key that chat's own messages
-  hold, from the attachment store; diffs and plans come only from that chat's requests and steps; never from a path
+  hold, from the attachment store (minor 3: or its agent's pictures, below); diffs and plans come only from that chat's requests and steps; never from a path
   the phone names. Frames are view only: there is no message that sends input to a device, and a new frame stream is
   recorded ("watched the Browser panel (view only)").
-- Per device per minute on the Mac: image parts 90, images asked for 12, watch renewals 30. Uploads are commands:
+- Per device per minute on the Mac: image parts 90, images asked for 24 (12 before minor 3), watch renewals 30. Uploads are commands:
   older than 60 seconds, dropped.
 
 Sizes and rates (the relay takes a ciphertext of at most 131 072 base64url characters per message, about 98 KB):
@@ -274,7 +274,7 @@ recognition.
 
 No relay function or limit changed for minor 2.
 
-## Minor 3: always allow with Face ID, push notifications
+## Minor 3: always allow with Face ID, push notifications, the agent's pictures
 
 The phone says `minor: 3` in `hello`. Still envelope `v: 1`, new types and optional fields only.
 
@@ -352,12 +352,43 @@ nothing needs storing and Apple's limit on changing it is kept.
 
 A key file goes in without touching the shell history: `npx convex env set APNS_KEY_P8 --prod < AuthKey_XXXXXXXXXX.p8`.
 
+### Pictures the agent shows
+
+Away from the Mac, the person sees what the agent did in the Browser, the Simulator or the sandbox Mac. A `chat` item of
+role `tool` can now carry `images`, in the shape of the person's own: `[{key, name}]`, with `video: true` for the still of a
+movie (the movie stays on the Mac), and `caption`, the agent's line under them (at most 600 characters). Bytes come
+through `get_image` as before: JPEG, at most 1024 px and 600 KB.
+
+- **Shown on purpose**: each `show` call of the chat's main agent that worked. The item is the call's own (`t:<id>`),
+  sent again with the pictures when the call ends. Pictures and movies only: a PDF, a sound or an animation has no image
+  (its caption still comes).
+- **Taken for itself**: only the last screenshot of coool's device tools in a finished turn that showed no picture or
+  movie, on that tool's item, marked `shot: true`. So at most one a turn, and none while the turn runs.
+- **Which files** (`app/src-tauri/src/remote/shots.rs`): the path comes from the agent and is checked as the Mac's own
+  rendering checks it (`coool_core::media::allowed`), more strictly for links: one counts only where it leads into the
+  chat's folder or coool's stores. A screenshot must be a file in coool's capture folder. The file is opened once,
+  without following a link put there since; its first bytes must be a picture's (at most 40 MB) or a movie's.
+- **As it was shown**: a key is a hash of the picture's bytes (of a movie: which file it is, its size and time). While a
+  phone is paired, the scaled copy is made when `show` ends and kept in memory (32 MB in all), so a file written over
+  later still reads as it was. Without a copy, the file is used only if its key is still the same, else `get_image`
+  answers "that picture has changed since it was shown". A key works only in a chat with an item that holds it.
+
+### Messages say where they come from
+
+A `send` or `start` reaches the agent as "[From iPhone]", a blank line, then the text, as the Mac's composer writes
+"[Code mode]"; slash commands stay as they are. The coool context tells agents that the person is then away: be brief,
+and end visual work by `show`ing a screenshot. These tags are for the agent only (`crates/core/src/tags.rs`): the Mac
+takes them off titles, messages and notes before the phone gets them, and its own bubbles and titles hide them. Only
+the exact tags coool writes, at the very start; the phone has nothing to strip.
+
 ### Mixed versions
 
 - A new phone with an older Mac: no `always` on a need and no `always_key`, so nothing to offer (an `always` answer
   would be refused: "a remote answer can only allow once or deny"). `presence`, `push_prefs` and `enrol_always` are
   ignored. No push is ever asked for.
 - An older phone with a new Mac gets none of the new fields or messages, and has no token, so no push.
+- `caption`, `shot` and `video` are extra fields and `images` sits on a role that had none: an older phone shows the
+  tool's line as before. An older Mac sends none of them.
 - A relay without `setPush` answers the phone with an error: it shows notifications as unavailable. `macDevices` there
   has no `push`, so the Mac asks for none.
 
