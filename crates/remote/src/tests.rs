@@ -1343,7 +1343,6 @@ fn a_waiting_request_is_not_replaced() {
     let (mut mac, mbp, relay, host, mut phone, se) = enrolled();
     let d = phone.device_id.clone();
     let (a, b) = (Enclave::new(8), Enclave::new(9));
-    // Two challenges can't both become requests either.
     let c = b.commit(&mac, &d);
     a.enrol(&mut mac, &mbp, &relay, &host, &mut phone, NOW + 1);
     let shown = asked(&mac, NOW + 1);
