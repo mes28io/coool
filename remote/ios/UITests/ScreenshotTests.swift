@@ -41,6 +41,7 @@ final class ScreenshotTests: XCTestCase {
     open("pairing"); has("pair.scan"); save("1-pairing")
     open("revoked"); has("pair.revoked"); save("2-revoked")
     open("code"); has("pair.code"); save("3-code")
+    open("locked"); has("locked.again"); XCTAssertFalse(any("pair.scan").exists); save("4-locked")
   }
 
   func testHome() {

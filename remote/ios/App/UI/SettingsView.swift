@@ -72,6 +72,7 @@ struct SettingsView: View {
     case .on: "On"
     case .waiting, .asking, .scanning: "Waiting for your Mac"
     case .oldMac: "Needs an update"
+    case .unreadable: "Not available now"
     case .off, .noBiometrics: "Off"
     }
   }

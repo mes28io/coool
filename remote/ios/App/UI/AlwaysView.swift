@@ -24,6 +24,9 @@ struct AlwaysPage: View {
         case .noBiometrics:
           head("\(AlwaysAllow.biometry) isn't ready", "Always allow is signed with \(AlwaysAllow.biometry). Set it up in the iPhone's Settings, and check that coool Remote may use it.")
           Button("Open iPhone Settings") { openSettings() }.buttonStyle(SecondaryButtonStyle()).accessibilityIdentifier("always.settings")
+        case .unreadable:
+          head("The key can't be read just now", "It's still on this iPhone, and nothing changed. Unlock the iPhone, or try again in a moment.")
+          Button("Try again") { a.check() }.buttonStyle(SecondaryButtonStyle()).accessibilityIdentifier("always.again")
         case .off:
           about
           Button("Turn on") { Task { await a.turnOn() } }.buttonStyle(PrimaryButtonStyle()).accessibilityIdentifier("always.on")

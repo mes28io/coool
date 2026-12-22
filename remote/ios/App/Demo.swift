@@ -144,6 +144,7 @@
       s.demo = true
       switch screen {
       case "pairing": s.phase = .unpaired
+      case "locked": s.phase = .locked
       case "revoked":
         s.phase = .unpaired
         s.revokedNotice = "This iPhone was removed in coool on your Mac, so it can no longer see or steer your sessions. To use Remote again, pair it once more: on the Mac, open Settings > Remote > Pair an iPhone."

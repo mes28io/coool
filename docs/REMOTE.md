@@ -488,6 +488,9 @@ nothing to strip.
 - Everything awaited belongs to one pairing: a late answer, failure or "revoked" from a Mac the phone was unpaired from is
   dropped, and nothing meant for it goes to the next. Drafts, recent prompts and consent to notifications end with the
   pairing (`Tests/PairingTests.swift`).
+- Only iOS's "no such item" means unpaired. When the Keychain can't be read (before the iPhone is unlocked, or an error),
+  nothing is deleted: the app says so and looks again when the keys become available and every 2 s while open. The
+  always-allow key likewise: one that can't be read is never replaced by a new one.
 - iOS is asked about notifications only when the person turns them on. The token goes again on each launch. `env` comes
   from the build's embedded provisioning profile (`Signing.swift`); without one (TestFlight, App Store) it is production.
 - `project.yml` holds the `aps-environment` entitlement. Building for a device needs an App ID with Push Notifications on.

@@ -14,10 +14,15 @@ enum Vault {
      kSecAttrSynchronizable as String: kCFBooleanFalse!]
   }
 
-  static func load() -> PairedMac? {
-    guard let data = read(account) else { return nil }
-    return try? JSONDecoder().decode(PairedMac.self, from: data)
+  /// What a look in the Keychain found. "Not there" is only ever iOS's own word for it (errSecItemNotFound): before the
+  /// iPhone is unlocked, or on a passing error, the item can't be read and is still there.
+  enum Read<T> {
+    case found(T)
+    case none
+    case failed(OSStatus)
   }
+
+  static func load() -> Read<PairedMac> { decode(account) }
 
   @discardableResult
   static func save(_ m: PairedMac) -> Bool {
@@ -36,7 +41,7 @@ enum Vault {
     var domain: Data?
   }
 
-  static var alwaysKey: AlwaysKey? { read("always").flatMap { try? JSONDecoder().decode(AlwaysKey.self, from: $0) } }
+  static var alwaysKey: Read<AlwaysKey> { decode("always") }
 
   /// Keeps the key, or (nil) deletes it; whether it is kept.
   @discardableResult
@@ -50,13 +55,34 @@ enum Vault {
     return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
   }
 
-  private static func read(_ account: String) -> Data? {
+  /// (errSecDecode: it is there, and isn't what this app writes.)
+  private static func decode<T: Decodable>(_ account: String) -> Read<T> {
+    switch read(account) {
+    case .found(let d): (try? JSONDecoder().decode(T.self, from: d)).map(Read.found) ?? .failed(errSecDecode)
+    case .none: .none
+    case .failed(let s): .failed(s)
+    }
+  }
+
+  #if DEBUG
+    /// Tests: what the Keychain answers instead, by account.
+    static var pretend: [String: OSStatus] = [:]
+  #endif
+
+  private static func read(_ account: String) -> Read<Data> {
+    #if DEBUG
+      if let s = pretend[account] { return .failed(s) }
+    #endif
     var q = query
     q[kSecAttrAccount as String] = account
     q[kSecReturnData as String] = true
     q[kSecMatchLimit as String] = kSecMatchLimitOne
     var out: CFTypeRef?
-    return SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess ? out as? Data : nil
+    switch SecItemCopyMatching(q as CFDictionary, &out) {
+    case errSecSuccess: return (out as? Data).map(Read.found) ?? .failed(errSecDecode)
+    case errSecItemNotFound: return .none
+    case let s: return .failed(s)
+    }
   }
 
   static func forget() {

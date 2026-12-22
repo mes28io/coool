@@ -394,11 +394,11 @@
 /* Begin PBXTargetDependency section */
 		98E8D8058BC089FBCC4382C4 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
-			productRef = "TEMP_1146B7E0-4CB8-4AFA-853E-9AC9363EB1D5" /* RemoteProtocol */;
+			productRef = "TEMP_DD275591-A391-4B3A-9286-F231C6E11647" /* RemoteProtocol */;
 		};
 		E33D64F02BA98987288678C3 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
-			productRef = "TEMP_5285873A-996C-468F-A541-DFC73A38739C" /* ConvexMobile */;
+			productRef = "TEMP_F417286A-1AB1-4513-A83F-9E09719159E0" /* ConvexMobile */;
 		};
 		F56BC17320F870DA539CB5F3 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -715,11 +715,11 @@
 			package = 48F3F186947E193DBBB1F7EB /* XCRemoteSwiftPackageReference "convex-swift" */;
 			productName = ConvexMobile;
 		};
-		"TEMP_1146B7E0-4CB8-4AFA-853E-9AC9363EB1D5" /* RemoteProtocol */ = {
+		"TEMP_DD275591-A391-4B3A-9286-F231C6E11647" /* RemoteProtocol */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = RemoteProtocol;
 		};
-		"TEMP_5285873A-996C-468F-A541-DFC73A38739C" /* ConvexMobile */ = {
+		"TEMP_F417286A-1AB1-4513-A83F-9E09719159E0" /* ConvexMobile */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 48F3F186947E193DBBB1F7EB /* XCRemoteSwiftPackageReference "convex-swift" */;
 			productName = ConvexMobile;

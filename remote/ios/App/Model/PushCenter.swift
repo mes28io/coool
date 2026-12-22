@@ -41,13 +41,26 @@ final class PushCenter {
 
   init(_ store: RemoteStore) {
     self.store = store
+    wanted = false
+    needs = true
+    done = true
+    owesOff = false
+    load()
+  }
+
+  /// What was chosen for the pairing in force. (Again when its keys could only be read later: while they can't, nothing
+  /// is changed.)
+  func load() {
+    guard store.phase != .locked else { return }
     // Consent is to one Mac, from one pairing: under another (or a backup's settings without the keys) it is off.
     let d = UserDefaults.standard, owner = Self.owner(store.mac)
     let real = !store.demo && owner != nil && d.string(forKey: "push.for") == owner
-    wanted = real && d.bool(forKey: "push.on")
-    needs = real ? d.object(forKey: "push.needs") as? Bool ?? true : true
-    done = real ? d.object(forKey: "push.done") as? Bool ?? true : true
-    owesOff = real && d.bool(forKey: "push.owesOff")
+    let on = real && d.bool(forKey: "push.on"), owes = real && d.bool(forKey: "push.owesOff")
+    let n = real ? d.object(forKey: "push.needs") as? Bool ?? true : true, f = real ? d.object(forKey: "push.done") as? Bool ?? true : true
+    wanted = on
+    needs = n
+    done = f
+    owesOff = owes
     if wanted { state = .working }
   }
 

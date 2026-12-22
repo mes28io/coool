@@ -42,6 +42,7 @@ final class PairingTests: XCTestCase {
   private var a: LateRelay!, b: LateRelay!
 
   override func setUp() async throws {
+    Vault.pretend = [:]
     Vault.forget()
     for k in UserDefaults.standard.dictionaryRepresentation().keys where k.hasPrefix("draft.") || k.hasPrefix("push.") || ["unsent", "recents", "seenAt"].contains(k) { UserDefaults.standard.removeObject(forKey: k) }
     a = LateRelay()
@@ -51,10 +52,13 @@ final class PairingTests: XCTestCase {
   }
 
   override func tearDown() async throws {
+    Vault.pretend = [:]
     store.setActive(false)
     store.unpair()
     Vault.forget()
   }
+
+  private var kept: PairedMac? { if case .found(let m) = Vault.load() { m } else { nil } }
 
   private func mac(_ n: String) -> PairedMac {
     let far = Identity.generate()
@@ -86,7 +90,7 @@ final class PairingTests: XCTestCase {
   private func stillPaired(_ m: PairedMac, line: UInt = #line) {
     XCTAssertEqual(store.phase, .paired, line: line)
     XCTAssertEqual(store.mac, m, line: line)
-    XCTAssertEqual(Vault.load(), m, "its keys are gone", line: line)
+    XCTAssertEqual(kept, m, "its keys are gone", line: line)
     XCTAssertNil(store.revokedNotice, line: line)
   }
 
@@ -148,7 +152,8 @@ final class PairingTests: XCTestCase {
     a.opens[0].resume(returning: (nil, RelayAnswer(ok: false, code: "revoked")))
     try await soon("unpaired") { self.store.phase == .unpaired }
     XCTAssertNotNil(store.revokedNotice)
-    XCTAssertNil(Vault.load())
+    XCTAssertNil(kept)
+    guard case .none = Vault.load() else { return XCTFail("keys left") }
   }
 
   // ---------------------------------------------------------------- what is kept for a pairing
@@ -178,6 +183,104 @@ final class PairingTests: XCTestCase {
     XCTAssertEqual(again.mac, m)
     XCTAssertEqual(Drafts.get("new"), "half")
     XCTAssertNil(UserDefaults.standard.string(forKey: "draft.new"))
+  }
+
+  // ---------------------------------------------------------------- keys that can't be read are not keys that are gone
+
+  /// Everything a pairing keeps beside its keys, written under `m`.
+  private func write(_ m: PairedMac) async {
+    store.complete(m, a)
+    store.push.authorize = { _ in true }
+    await store.push.turnOn()
+    await store.push.choose(done: false)
+    Drafts.set("chat:1", "half written")
+    Unsent.save(["chat:1": [Outgoing(id: "o", session: "chat:1", text: "not sent", attachments: [], how: .send, known: [])]])
+    store.remember(.init(text: "a prompt", project: "p", projectName: "P", cli: .claude, at: 0))
+    UserDefaults.standard.set(["chat:1": 5.0], forKey: "seenAt")
+  }
+
+  private func allThere(_ s: RemoteStore, _ m: PairedMac, line: UInt = #line) {
+    XCTAssertEqual(s.phase, .paired, line: line)
+    XCTAssertEqual(s.mac, m, line: line)
+    XCTAssertEqual(Drafts.get("chat:1"), "half written", line: line)
+    XCTAssertEqual(s.outbox["chat:1"]?.first?.text, "not sent", line: line)
+    XCTAssertEqual(s.recents.first?.text, "a prompt", line: line)
+    XCTAssertEqual(s.seenAt["chat:1"], 5, line: line)
+    XCTAssertTrue(s.push.wanted, line: line)
+    XCTAssertFalse(s.push.done, line: line)
+  }
+
+  func testStartedBeforeTheIPhoneIsUnlocked() async throws {
+    let m = mac("a")
+    await write(m)
+    for s in [errSecInteractionNotAllowed, errSecNotAvailable, errSecInternalError, errSecDecode] {
+      Vault.pretend = ["pairing": s, "always": s]
+      let next = RemoteStore()
+      XCTAssertEqual(next.phase, .locked, "\(s)")
+      XCTAssertFalse(next.push.wanted)
+      XCTAssertNil(next.revokedNotice)
+      // A pairing link can't take the place of a pairing that is only unreadable.
+      next.pair(text: "coool://pair?x", name: "x")
+      XCTAssertEqual(next.phase, .locked)
+      Vault.pretend = [:]
+      NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+      try await settle()
+      allThere(next, m)
+    }
+  }
+
+  func testAPassingKeychainErrorIsTriedAgain() async throws {
+    let m = mac("a")
+    await write(m)
+    Vault.pretend = ["pairing": errSecInternalError]
+    let next = RemoteStore()
+    next.makeRelay = { [a] _ in a! }
+    next.setActive(true)
+    XCTAssertEqual(next.phase, .locked)
+    // No word comes from iOS: it looks again by itself, and connects.
+    Vault.pretend = [:]
+    for _ in 0..<40 where next.phase == .locked { try await Task.sleep(for: .milliseconds(100)) }
+    allThere(next, m)
+    try await soon("connects") { self.a.opens.count == 1 }
+    next.setActive(false)
+  }
+
+  func testLockedAndThenReallyGone() async throws {
+    await write(mac("a"))
+    Vault.pretend = ["pairing": errSecInteractionNotAllowed]
+    let next = RemoteStore()
+    XCTAssertEqual(next.phase, .locked)
+    Vault.forget()
+    Vault.pretend = [:]
+    next.unlocked()
+    XCTAssertEqual(next.phase, .unpaired)
+    XCTAssertNil(UserDefaults.standard.data(forKey: "unsent"))
+    XCTAssertTrue(next.recents.isEmpty)
+  }
+
+  func testPairingAgainInsteadOfWaiting() async throws {
+    await write(mac("a"))
+    Vault.pretend = ["pairing": errSecDecode]
+    let next = RemoteStore()
+    next.giveUpLocked()
+    XCTAssertEqual(next.phase, .unpaired)
+    Vault.pretend = [:]
+    guard case .none = Vault.load() else { return XCTFail("keys left") }
+    XCTAssertTrue(next.recents.isEmpty)
+  }
+
+  func testAnAlwaysAllowKeyThatCantBeReadIsKept() async throws {
+    store.complete(mac("a"), a)
+    let k = Vault.AlwaysKey(blob: Data([1, 2, 3]), domain: nil)
+    XCTAssertTrue(Vault.keepAlways(k))
+    Vault.pretend = ["always": errSecInteractionNotAllowed]
+    let next = RemoteStore()
+    await next.always.turnOn()
+    // (Without biometrics set up in this simulator the page says that first; the key matters here.)
+    XCTAssertTrue([.unreadable, .noBiometrics].contains(next.always.standing), "\(next.always.standing)")
+    Vault.pretend = [:]
+    guard case .found(let still) = Vault.alwaysKey else { return XCTFail("the key was replaced or deleted") }
+    XCTAssertEqual(still.blob, k.blob)
   }
 
   /// Picked for A; by the time it is made smaller, the phone is paired with B.
@@ -287,14 +390,20 @@ final class PairingTests: XCTestCase {
     let n = edit("Users/x/app/a.ts", "/Users/x/app/a.ts")
     XCTAssertEqual(n.target, "/Users/x/app/a.ts")
     XCTAssertNil(n.beyondDiff)
-    XCTAssertFalse(n.partial)
+    XCTAssertFalse(n.partial(2) || n.partial(3))
     // From the root, though the change has it from the project.
     XCTAssertEqual(edit("src/a.ts", "/Users/x/app/src/a.ts").target, "/Users/x/app/src/a.ts")
     // Anything else in the command is shown beside the change.
     let other = edit("src/a.ts", "src/a.ts --force")
     XCTAssertEqual(other.target, "src/a.ts")
     XCTAssertEqual(other.beyondDiff, "src/a.ts --force")
-    XCTAssertTrue(edit("a.ts", "a.ts", cut: true).partial, "a Mac that says it only on the change")
-    XCTAssertTrue(edit(String(repeating: "p", count: 400), nil).partial, "a path that may have been cut")
+    XCTAssertTrue(edit("a.ts", "a.ts", cut: true).partial(2), "a Mac that says it only on the change")
+    // A path at an older Mac's limit may have been cut there; a newer one says so itself.
+    for n in [400, 450, 1024] {
+      let p = "/" + String(repeating: "p", count: n - 1)
+      XCTAssertTrue(edit(p, p).partial(2), "\(n)")
+      XCTAssertFalse(edit(p, p).partial(3), "\(n)")
+      XCTAssertTrue(edit(p, p, cut: true).partial(3), "\(n)")
+    }
   }
 }

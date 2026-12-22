@@ -29,6 +29,8 @@ final class AlwaysAllow {
     /// The Mac's coool is from before this.
     case oldMac
     case noBiometrics
+    /// The key is there and can't be read just now.
+    case unreadable
     case off
     /// Asking the Mac for its part.
     case asking
@@ -47,6 +49,7 @@ final class AlwaysAllow {
   private var state: AlwaysKeyState?
   private var signer: AlwaysSigner?
   private var bio = true
+  private var unreadable = false
   @ObservationIgnored private var enrolment: AlwaysEnrolment?
   /// The key was sent, and the Mac listed the request since (so its going away means something).
   @ObservationIgnored private var sent = false
@@ -58,7 +61,6 @@ final class AlwaysAllow {
     self.store = store
     guard !store.demo else { return }
     state = UserDefaults.standard.data(forKey: "alwaysMac").flatMap { try? JSONDecoder().decode(AlwaysKeyState.self, from: $0) }
-    if let k = Vault.alwaysKey { signer = (try? AlwaysAllowKey(blob: k.blob)).map(AlwaysSigner.init) }
     check()
   }
 
@@ -82,6 +84,7 @@ final class AlwaysAllow {
     case .none: break
     }
     if !bio { return .noBiometrics }
+    if unreadable { return .unreadable }
     switch state?.standing(of: signer?.publicKey) ?? .off {
     case .off: return .off
     case .waiting: return .waiting(code: nil)
@@ -105,7 +108,19 @@ final class AlwaysAllow {
     let ok = c.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &e)
     // Locked after too many tries: still set up.
     bio = ok || e?.code == LAError.biometryLockout.rawValue
-    guard let k = Vault.alwaysKey else { return }
+    let k: Vault.AlwaysKey
+    switch Vault.alwaysKey {
+    case .found(let x): k = x
+    case .none:
+      unreadable = false
+      return
+    case .failed(let s):
+      // Not the same as none: making another would end the one the Mac takes. (One that is damaged can only be replaced.)
+      unreadable = signer == nil && s != errSecDecode
+      return
+    }
+    unreadable = false
+    if signer == nil { signer = (try? AlwaysAllowKey(blob: k.blob)).map(AlwaysSigner.init) }
     let now = c.evaluatedPolicyDomainState
     if (now != nil && k.domain != nil && now != k.domain) || e?.code == LAError.biometryNotEnrolled.rawValue { changed() }
   }
@@ -130,7 +145,7 @@ final class AlwaysAllow {
   func turnOn() async {
     trouble = nil
     check()
-    guard bio, store.macMinor == 0 || store.macMinor >= 3, step == .none || isWaiting, let link = store.link else { return }
+    guard bio, !unreadable, store.macMinor == 0 || store.macMinor >= 3, step == .none || isWaiting, let link = store.link else { return }
     reset()
     do {
       if signer == nil { signer = try make() }
@@ -255,6 +270,7 @@ final class AlwaysAllow {
 
   private func forgetKey() {
     signer = nil
+    unreadable = false
     if !store.demo { Vault.keepAlways(nil) }
   }
 
@@ -274,7 +290,7 @@ final class AlwaysAllow {
   /// Signs exactly the request and rule on screen, and sends the answer at once (the Mac takes it for a minute, once).
   func answer(_ n: Need, _ rule: AlwaysRule) async -> Outcome {
     check()
-    guard standing == .on, let link = store.link, let signer else { return .failed(trouble ?? "Always allow isn't on for this iPhone.") }
+    guard standing == .on, let link = store.link, let signer else { return .failed(trouble ?? (unreadable ? "This iPhone's key can't be read just now. Try again in a moment." : "Always allow isn't on for this iPhone.")) }
     let p = store.pairing
     let s: SignedAlways
     do {

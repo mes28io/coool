@@ -16,7 +16,12 @@ import UserNotifications
 @MainActor
 @Observable
 final class RemoteStore {
-  enum Phase: Equatable { case unpaired, claiming, paired }
+  enum Phase: Equatable {
+    case unpaired, claiming, paired
+    /// There may be a pairing, but its keys can't be read now (the iPhone wasn't unlocked yet, or a passing error):
+    /// nothing is shown, sent or deleted until they can, or iOS says there are none.
+    case locked
+  }
   enum ClaimState: Equatable {
     case sending
     case waiting(code: String)
@@ -121,19 +126,13 @@ final class RemoteStore {
   @ObservationIgnored private var pendingStarts: [String: (project: String, cli: Cli, at: Date)] = [:]
 
   init() {
-    if let m = Vault.load(), let l = try? RemoteProtocol.Link(m, recvHighWater: Vault.recvHighWater, sendCounter: Vault.sendCounter) {
-      mac = m
-      link = l
-      phase = .paired
-      outbox = Unsent.load()
-      Drafts.use(m)
-    } else {
-      clearKept()  // of a pairing that is gone (a restored backup has the settings, never the keys)
-    }
-    if UserDefaults.standard.object(forKey: "seenBase") == nil { UserDefaults.standard.set(Double(nowMs()), forKey: "seenBase") }
+    restore()
     #if DEBUG
       if ProcessInfo.processInfo.arguments.contains("--demo") { return }
     #endif
+    NotificationCenter.default.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated { self?.unlocked() }
+    }
     path.pathUpdateHandler = { [weak self] p in
       let on = p.status == .satisfied
       Task { @MainActor in
@@ -146,6 +145,49 @@ final class RemoteStore {
       }
     }
     path.start(queue: .global(qos: .utility))
+  }
+
+  /// The pairing as the Keychain has it.
+  private func restore() {
+    switch Vault.load() {
+    case .found(let m):
+      guard let l = try? RemoteProtocol.Link(m, recvHighWater: Vault.recvHighWater, sendCounter: Vault.sendCounter) else {
+        phase = .locked
+        return
+      }
+      mac = m
+      link = l
+      phase = .paired
+      outbox = Unsent.load()
+      seenAt = (UserDefaults.standard.dictionary(forKey: "seenAt") as? [String: Double]) ?? [:]
+      Drafts.use(m)
+    case .none:
+      phase = .unpaired
+      clearKept()  // of a pairing that is gone (a restored backup has the settings, never the keys)
+    case .failed:
+      phase = .locked
+      return
+    }
+    if UserDefaults.standard.object(forKey: "seenBase") == nil { UserDefaults.standard.set(Double(nowMs()), forKey: "seenBase") }
+  }
+
+  /// The keys may be readable now: the pairing, if it couldn't be read, and the always-allow key.
+  func unlocked() {
+    guard !demo else { return }
+    if phase == .locked {
+      restore()
+      guard phase == .paired else { return }
+      push.load()
+      Task { await push.again() }
+      Task { await connect() }
+    }
+    if phase == .paired { always.check() }
+  }
+
+  /// The keys can't be read, and the person would rather pair again than wait.
+  func giveUpLocked() {
+    guard phase == .locked else { return }
+    forget()
   }
 
   // ---------------------------------------------------------------- read and unread
@@ -192,6 +234,7 @@ final class RemoteStore {
   // ---------------------------------------------------------------- pairing
 
   func pair(text: String, name: String) {
+    guard phase != .locked else { return }  // it would end a pairing that is only unreadable
     pairError = nil
     let link: PairLink
     do {
@@ -356,7 +399,16 @@ final class RemoteStore {
     guard !demo else { return }  // invented data: there is no link to open or close
     active = on
     if on {
-      always.check()
+      unlocked()
+      // (No word comes for a passing error, so it is looked at again while the person waits.)
+      if phase == .locked {
+        Task {
+          while active, phase == .locked {
+            try? await Task.sleep(for: .seconds(2))
+            if active { unlocked() }
+          }
+        }
+      }
       UNUserNotificationCenter.current().removeAllDeliveredNotifications()
       Task { await push.again() }
       Task { await connect() }
@@ -394,8 +446,9 @@ final class RemoteStore {
 
   /// A notification was tapped: its chat, now or once the Mac has sent its list.
   func tapped(_ chat: String?) {
-    guard phase == .paired else { return }
+    guard phase == .paired || phase == .locked else { return }
     tap = chat
+    if phase == .locked { return }
     guard let chat else {
       goTo = GoTo(session: nil)
       return

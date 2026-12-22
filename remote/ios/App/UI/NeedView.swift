@@ -73,7 +73,7 @@ struct NeedView: View {
           .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("need.changed")
         Button("I've read it") { self.reading = n.asked; picks = [:]; other = [:] }.buttonStyle(SecondaryButtonStyle()).accessibilityIdentifier("need.read.again")
       } else {
-        if n.partial {
+        if n.partial(store.macMinor) {
           Label("This isn't the whole request. The rest is only on your Mac.", systemImage: "scissors")
             .font(.footnote.weight(.semibold)).foregroundStyle(Theme.needsText)
             .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
@@ -269,7 +269,7 @@ struct NeedView: View {
     let s = store.always.standing
     if s == .oldMac {
       Text("To always allow something, use coool on your Mac.").font(.footnote).foregroundStyle(Theme.faint)
-    } else if !n.always.isEmpty, n.alwaysNonce != nil, !n.partial {
+    } else if !n.always.isEmpty, n.alwaysNonce != nil, !n.partial(store.macMinor) {
       let on = s == .on
       Button { if on { always = true } else { setUp = true } } label: {
         HStack(spacing: 5) {

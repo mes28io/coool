@@ -49,6 +49,7 @@ struct RootView: View {
     ZStack {
       Theme.bg.ignoresSafeArea()
       switch store.phase {
+      case .locked: LockedView().transition(.opacity)
       case .unpaired: PairingView().transition(.opacity)
       case .claiming: ClaimView().transition(.opacity)
       case .paired: SessionsView().transition(.opacity)
@@ -57,5 +58,25 @@ struct RootView: View {
     // Behind the keyboard's round corners too.
     .background { Theme.bg.ignoresSafeArea(.all) }
     .animation(Theme.calm, value: store.phase)
+  }
+}
+
+/// The pairing's keys can't be read yet: not the pairing page, which would say there is none.
+struct LockedView: View {
+  @Environment(RemoteStore.self) private var store
+  @State private var sure = false
+
+  var body: some View {
+    EmptyState(icon: "lock", title: "Can't open your pairing yet", hint: "This iPhone isn't giving out its keys just now. Nothing was deleted. It's tried again by itself.") {
+      VStack(spacing: 10) {
+        Button("Try again") { store.unlocked() }.buttonStyle(SecondaryButtonStyle()).accessibilityIdentifier("locked.again")
+        Button("Pair again\u{2026}") { sure = true }.font(.footnote).foregroundStyle(Theme.dim).frame(minHeight: 40).accessibilityIdentifier("locked.pair")
+      }
+    }
+    .confirmationDialog("Pair again?", isPresented: $sure, titleVisibility: .visible) {
+      Button("Forget this pairing", role: .destructive) { store.giveUpLocked() }
+    } message: {
+      Text("The pairing, your drafts and messages that weren't sent are deleted from this iPhone.")
+    }
   }
 }

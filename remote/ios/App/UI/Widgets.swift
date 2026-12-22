@@ -196,9 +196,11 @@ struct DiffView: View {
 }
 
 extension Need {
-  /// Something of it isn't on this phone, by the Mac's word or by its own texts (a Mac from before `cut` said it only
-  /// on the change; a path is sent up to 400 characters).
-  var partial: Bool { cut || diff?.cut == true || (diff?.path.count ?? 0) >= 400 && target == diff?.path }
+  /// Something of it isn't on this phone. A Mac of minor 3 says so itself, of a path too. One from before said it only of
+  /// a change's text, and cut a path at 400 characters without a word.
+  func partial(_ macMinor: Int) -> Bool {
+    cut || diff?.cut == true || macMinor < 3 && (diff?.path.count ?? 0) >= 400 && target == diff?.path
+  }
 
   /// The file a change is to, as whole as the Mac sent it: `command` has it from the root.
   var target: String? {
