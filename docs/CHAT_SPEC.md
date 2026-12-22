@@ -50,6 +50,7 @@ impl Chat {
     pub fn set_permission_mode(&mut self, mode: &str) -> Result<()>;
     pub fn respond_permission(&mut self, request_id: &str, allow: bool, always: bool) -> Result<()>;
     pub fn respond_permission_remember(&mut self, request_id: &str, remember: &str) -> Result<()>; // allow + apply one remember option
+    pub fn respond_permission_exact(&mut self, request_id: &str, ask: &str, option: &RememberOption) -> Result<()>; // the same, only if that request (`ask_digest`) is the one pending and offers exactly that option (coool Remote)
     pub fn steer(&mut self, text: &str, now: bool) -> Result<String>;   // a note for the running turn -> note id (see "Steering")
     pub fn cancel_steer(&mut self, note_id: &str) -> Result<()>;      // withdraw a note that is still queued
     pub fn stop(&mut self);                                   // end the process
@@ -72,7 +73,7 @@ Every event also carries `seq: u64` and `ts: u64` (epoch ms). This JSON is exact
 | `thinking_delta` | `message_id`, `text`, `parent_tool_id` | streamed reasoning, when the provider exposes it |
 | `assistant_message` | `id`, `text`, `model`, `parent_tool_id` | a completed text block (authoritative; replaces deltas) |
 | `tool_start` | `id`, `name`, `summary`, `input` (json), `parent_tool_id` | `parent_tool_id` set means it belongs to a subagent launched by that tool call |
-| `tool_end` | `id`, `ok: bool`, `output: string` (truncated to ~4k) | |
+| `tool_end` | `id`, `ok: bool`, `output: string` (truncated to ~4k), `pictures?: {own?, list: [{key, name, path, video?}]}` | `pictures`: what a call of coool's device server showed or took, from the result's `_meta` (REMOTE.md "Pictures the agent shows") |
 | `permission_request` | `request_id`, `tool`, `summary`, `input`, `remember: [RememberOption]` | UI must answer with `respond_permission` / `respond_permission_remember`; see "Remember options" |
 | `auto_allowed` | `request_id`, `tool`, `command`, `reason` | coool's judge allowed a harmless command once in place of the person (it replaces that request's `permission_request`); the UI shows "coool allowed: <command> · <reason>". See "Harmless file commands" |
 | `usage` | `model`, `tokens: {input, cached, output, context}`, `context_window: number \| null` | after each model response |

@@ -75,6 +75,7 @@ async function paired() {
   });
   const signed = (k: Uint8Array, fn: string, fields: string[], ts = Date.now()) => ({ ts, sig: b64u(ed25519.sign(signedBytes(fn, fields, ts), k)) });
   type Env = "sandbox" | "production";
+  let rev = 0;
   return {
     t,
     macId,
@@ -83,9 +84,11 @@ async function paired() {
     dev,
     row,
     signed,
-    setPush: (token = TOKEN, env: Env = "sandbox", k = dev, d = deviceId) => t.mutation(api.relay.setPush, { macId, deviceId: d, token, env, ...signed(k, "setPush", [macId, d, token, env]) }),
+    setPush: (token = TOKEN, env: Env = "sandbox", k = dev, d = deviceId, at = ++rev) => t.mutation(api.relay.setPush, { macId, deviceId: d, token, env, rev: at, ...signed(k, "setPush", [macId, d, token, env, String(at)]) }),
     push: (kind: "need" | "done" = "need", chat = "", k = mac) => t.mutation(api.relay.push, { macId, deviceId, kind, chat, ...signed(k, "push", [macId, deviceId, kind, chat]) }),
-    tokens: () => t.run((ctx) => ctx.db.query("pushTokens").collect()),
+    rows: () => t.run((ctx) => ctx.db.query("pushTokens").collect()),
+    /** The rows that hold a token. */
+    tokens: async () => (await t.run((ctx) => ctx.db.query("pushTokens").collect())).filter((x) => x.token !== ""),
     /** Runs what was scheduled now (not the retry half a minute later). */
     async settle() {
       await new Promise((r) => setTimeout(r, 20));
@@ -213,6 +216,37 @@ test("off, revoked and re-paired phones have no token here", async () => {
   expect(await p.push()).toEqual({ ok: false, code: "revoked" });
 });
 
+test("an older registration that arrives late can't undo turning notifications off", async () => {
+  const p = await paired();
+  const at = (rev: number, token = TOKEN) => p.setPush(token, "sandbox", p.dev, p.deviceId, rev);
+  // Signed and fresh, held back on the way: turned off first, then the older "on" lands. Sent again, the same.
+  expect(await at(8, "")).toEqual({ ok: true, push: "off" });
+  for (let i = 0; i < 2; i++) expect(await at(7)).toEqual({ ok: false, code: "superseded" });
+  expect(await p.tokens()).toEqual([]);
+  expect(await p.push()).toEqual({ ok: true, push: "off" });
+  expect(await p.macDevices()).toMatchObject({ devices: [{ push: false }] });
+  // The same revision may not say something else; said again word for word (a lost answer) it is fine.
+  expect(await at(8)).toEqual({ ok: false, code: "superseded" });
+  expect(await at(8, "")).toEqual({ ok: true, push: "off" });
+  expect(await at(9)).toEqual({ ok: true, push: "on" });
+  expect(await at(9)).toEqual({ ok: true, push: "on" });
+  expect(await at(8, "")).toEqual({ ok: false, code: "superseded" });
+  expect((await p.rows()).map((x) => [x.token, x.rev])).toEqual([[TOKEN, 9]]);
+  // The revision outlives a token Apple calls gone and a relay without its key, and counts under the signature.
+  answer = { status: 400, body: { reason: "BadDeviceToken" } };
+  await p.push();
+  await p.settle();
+  expect((await p.rows()).map((x) => [x.token, x.rev])).toEqual([["", 9]]);
+  expect(await at(9)).toEqual({ ok: false, code: "superseded" });
+  vi.stubEnv("APNS_KEY_P8", "");
+  expect(await at(10)).toEqual({ ok: true, push: "unavailable" });
+  vi.stubEnv("APNS_KEY_P8", P8);
+  expect(await at(10)).toEqual({ ok: false, code: "superseded" });
+  const s = p.signed(p.dev, "setPush", [p.macId, p.deviceId, TOKEN, "sandbox", "10"]);
+  expect(await p.t.mutation(api.relay.setPush, { macId: p.macId, deviceId: p.deviceId, token: TOKEN, env: "sandbox", rev: 11, ...s })).toEqual({ ok: false, code: "bad_signature" });
+  for (const bad of [0, 1.5, 2 ** 53]) expect(await at(bad)).toEqual({ ok: false, code: "bad_args" });
+});
+
 test("only the phone sets its token and only its Mac asks for a push", async () => {
   const p = await paired();
   const stranger = ed25519.utils.randomSecretKey();
@@ -224,8 +258,8 @@ test("only the phone sets its token and only its Mac asks for a push", async () 
   // The signature covers what is said: another kind, chat or environment under it is refused, and so is an old one.
   const s = p.signed(p.mac, "push", [p.macId, p.deviceId, "need", ""]);
   expect(await p.t.mutation(api.relay.push, { macId: p.macId, deviceId: p.deviceId, kind: "done", chat: "", ...s })).toEqual({ ok: false, code: "bad_signature" });
-  const e = p.signed(p.dev, "setPush", [p.macId, p.deviceId, TOKEN, "sandbox"]);
-  expect(await p.t.mutation(api.relay.setPush, { macId: p.macId, deviceId: p.deviceId, token: TOKEN, env: "production", ...e })).toEqual({ ok: false, code: "bad_signature" });
+  const e = p.signed(p.dev, "setPush", [p.macId, p.deviceId, TOKEN, "sandbox", "9"]);
+  expect(await p.t.mutation(api.relay.setPush, { macId: p.macId, deviceId: p.deviceId, token: TOKEN, env: "production", rev: 9, ...e })).toEqual({ ok: false, code: "bad_signature" });
   const old = p.signed(p.mac, "push", [p.macId, p.deviceId, "need", ""], Date.now() - 200_000);
   expect(await p.t.mutation(api.relay.push, { macId: p.macId, deviceId: p.deviceId, kind: "need", chat: "", ...old })).toEqual({ ok: false, code: "stale" });
   // Nothing readable fits in `chat`, and a token is hex.

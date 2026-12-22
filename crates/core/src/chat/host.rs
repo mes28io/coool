@@ -63,6 +63,13 @@ pub enum Call {
         request_id: String,
         remember: String,
     },
+    /// [`Chat::respond_permission_exact`]. A call of its own: a host from before it refuses it instead of answering
+    /// without the check.
+    RespondPermissionExact {
+        request_id: String,
+        ask: String,
+        option: RememberOption,
+    },
     RespondQuestion {
         request_id: String,
         answers: Vec<Vec<String>>,
@@ -722,6 +729,7 @@ impl Server {
             Call::SetPermissionMode { mode } => c.set_permission_mode(&mode).map(|_| Value::Null),
             Call::RespondPermission { request_id, allow, always } => c.respond_permission(&request_id, allow, always).map(|_| Value::Null),
             Call::RespondPermissionRemember { request_id, remember } => c.respond_permission_remember(&request_id, &remember).map(|_| Value::Null),
+            Call::RespondPermissionExact { request_id, ask, option } => c.respond_permission_exact(&request_id, &ask, &option).map(|_| Value::Null),
             Call::RespondQuestion { request_id, answers } => c.respond_question(&request_id, &answers).map(|_| Value::Null),
             Call::Stop => {
                 c.stop();

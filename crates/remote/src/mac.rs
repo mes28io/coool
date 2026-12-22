@@ -20,8 +20,10 @@ pub const PAIRING_TTL_MS: u64 = 120_000;
 /// Live changes (`session`, `need`, `need_gone`) go to devices the relay saw within this long; others get a fresh
 /// `snapshot` when they next say `hello`.
 pub const ACTIVE_MS: u64 = 10 * 60_000;
-/// An always-allow key waits this long for the click on the Mac.
-pub const ENROL_MS: u64 = 24 * 3_600_000;
+/// An always-allow key waits this long for the click on the Mac: the person has both screens in front of them.
+pub const ENROL_MS: u64 = 15 * 60_000;
+/// The phone has this long to answer the Mac's nonce with its key.
+pub const CHALLENGE_MS: u64 = 2 * 60_000;
 const MAX_SESSIONS: usize = 100;
 const MAX_ACTIONS: usize = 100;
 /// The overview (minor 1) is looked at again at most this often.
@@ -83,7 +85,8 @@ pub trait Host: Send + Sync + 'static {
         Value::Null
     }
     /// A chat's live view after `since` (None: from the start). Only chats coool runs.
-    fn chat_view(&self, _session: &str, _since: Option<u64>) -> Result<ChatView, String> {
+    /// `pictures`: the phone takes those the agent shows (minor 3).
+    fn chat_view(&self, _session: &str, _since: Option<u64>, _pictures: bool) -> Result<ChatView, String> {
         Err("this Mac can't show a live chat".into())
     }
     /// An image of that chat (an attachment by its key), scaled for the phone. Never a path: only keys the chat holds.
@@ -166,9 +169,6 @@ pub struct Device {
     /// Minor 3: the key whose signatures may choose always allow, confirmed on this Mac.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub always: Option<DeviceKey>,
-    /// Minor 3: a key the phone asked to use, waiting for the click on this Mac. Good for nothing until then.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub always_pending: Option<DeviceKey>,
     /// Minor 3: what this phone wants to be notified of.
     #[serde(default = "yes")]
     pub push_needs: bool,
@@ -180,7 +180,7 @@ fn yes() -> bool {
     true
 }
 
-/// A phone's P-256 key (65-byte point, base64url) and when it was asked for or confirmed.
+/// A phone's P-256 key (65-byte point, base64url) and when it was confirmed.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct DeviceKey {
     pub key: String,
@@ -188,18 +188,25 @@ pub struct DeviceKey {
 }
 
 impl Device {
-    fn pending(&self, now: u64) -> Option<&DeviceKey> {
-        self.always_pending.as_ref().filter(|k| now.saturating_sub(k.at) < ENROL_MS)
+    /// "on" (a confirmed key is in force) or "off".
+    pub fn always_state(&self) -> &'static str {
+        if self.always.is_some() { "on" } else { "off" }
     }
+}
 
-    /// "pending" (a key waits for the click), "on" or "off".
-    pub fn always_state(&self, now: u64) -> &'static str {
-        match (self.pending(now), &self.always) {
-            (Some(_), _) => "pending",
-            (None, Some(_)) => "on",
-            _ => "off",
-        }
-    }
+/// The Mac's nonce for a key the phone has committed to but not shown yet. Used once.
+struct Challenge {
+    commit: String,
+    nonce: String,
+    at: u64,
+}
+
+/// A key the phone asked to use, waiting for the click on this Mac. Good for nothing until then, and never saved.
+struct Request {
+    id: String,
+    key: String,
+    code: String,
+    at: u64,
 }
 
 /// What `remote.json` holds. No private key: those are in the key store.
@@ -260,12 +267,20 @@ pub struct DeviceView {
     pub name: String,
     pub added: u64,
     pub last_seen: u64,
-    /// Minor 3: "off", "pending" (waiting for the click here) or "on".
+    /// Minor 3: "on" (a confirmed key is in force) or "off".
     pub always: String,
-    /// The code to compare, while pending.
-    pub always_code: Option<String>,
+    /// A key waiting for the click here, whether or not another is in force.
+    pub always_request: Option<AlwaysRequest>,
     /// The relay holds a push token for it.
     pub push: bool,
+}
+
+/// What the click on the Mac names: this one request and the whole key (its SHA-256), not only the code compared.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct AlwaysRequest {
+    pub id: String,
+    pub key: String,
+    pub code: String,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -324,6 +339,11 @@ pub struct Engine {
     nonces: HashMap<String, (String, String)>,
     /// Requests to send a device again (its always-allow answer didn't go through).
     resend: Vec<(String, String)>,
+    /// Always-allow keys on their way in, by device: committed to, then shown.
+    challenges: HashMap<String, Challenge>,
+    requests: HashMap<String, Request>,
+    /// Why the state in memory isn't on disk (retried every tick, and shown).
+    unsaved: Option<String>,
     planner: Planner,
     /// Devices the relay holds a push token for (`macDevices`).
     push_on: std::collections::HashSet<String>,
@@ -334,6 +354,11 @@ pub struct Engine {
     pub error: Option<String>,
     /// The relay's access key, when the relay is a private one.
     pub access: Option<String>,
+}
+
+/// Taking something away that couldn't be saved: gone from memory, but still on the disk.
+pub(crate) fn off_unsaved(e: anyhow::Error) -> anyhow::Error {
+    anyhow!("it is off now, but that couldn't be saved on this Mac ({e}), so it may be back when coool restarts: try again")
 }
 
 fn now_ms() -> u64 {
@@ -347,30 +372,52 @@ impl Engine {
         if saved.mac_id.is_none() {
             saved.mac_id = Some(proto::random_id());
         }
-        Engine { saved, minor: HashMap::new(), uploads: Uploads::default(), uploaded: HashMap::new(), recordings: HashMap::new(), watches: HashMap::new(), frames: HashMap::new(), overview: (String::new(), 0), dir, identity, pairing: None, keys: HashMap::new(), limiter: Limiter::default(), last_sessions: HashMap::new(), last_needs: HashMap::new(), seen: HashMap::new(), nonces: HashMap::new(), resend: Vec::new(), planner: Planner::default(), push_on: Default::default(), primed: false, actions: Vec::new(), connected: false, error: None, access: None }
+        Engine { saved, minor: HashMap::new(), uploads: Uploads::default(), uploaded: HashMap::new(), recordings: HashMap::new(), watches: HashMap::new(), frames: HashMap::new(), overview: (String::new(), 0), dir, identity, pairing: None, keys: HashMap::new(), limiter: Limiter::default(), last_sessions: HashMap::new(), last_needs: HashMap::new(), seen: HashMap::new(), nonces: HashMap::new(), resend: Vec::new(), challenges: HashMap::new(), requests: HashMap::new(), unsaved: None, planner: Planner::default(), push_on: Default::default(), primed: false, actions: Vec::new(), connected: false, error: None, access: None }
     }
 
     pub fn load_saved(dir: &std::path::Path) -> Saved {
         std::fs::read(dir.join("remote.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
 
-    pub fn save(&self) {
-        let Some(dir) = &self.dir else { return };
-        let _ = std::fs::create_dir_all(dir);
-        let tmp = dir.join("remote.json.tmp");
-        if let Ok(b) = serde_json::to_vec_pretty(&self.saved) {
+    /// Saves the state; a failure is shown in the status and tried again every tick.
+    pub fn save(&mut self) {
+        self.unsaved = self.write(false).err().map(|e| e.to_string());
+    }
+
+    /// The same for what decides who may do what (a pairing, an always-allow key, and taking either away): it is on
+    /// the disk when this returns Ok, and the caller must not say it is done otherwise.
+    pub(crate) fn save_now(&mut self) -> Result<()> {
+        let r = self.write(true);
+        self.unsaved = r.as_ref().err().map(|e| e.to_string());
+        r
+    }
+
+    /// Whole or not at all: a file of its own, renamed over the old one.
+    fn write(&self, sync: bool) -> Result<()> {
+        use std::io::Write;
+        let Some(dir) = &self.dir else { return Ok(()) };
+        std::fs::create_dir_all(dir)?;
+        let tmp = dir.join(format!("remote.json.{}.tmp", proto::random_id()));
+        let r = (|| {
+            let mut o = std::fs::OpenOptions::new();
+            o.write(true).create_new(true);
             #[cfg(unix)]
-            {
-                use std::io::Write;
-                use std::os::unix::fs::OpenOptionsExt;
-                if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp) {
-                    let _ = f.write_all(&b);
-                }
+            std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+            let mut f = o.open(&tmp)?;
+            f.write_all(&serde_json::to_vec_pretty(&self.saved)?)?;
+            if sync {
+                f.sync_all()?;
             }
-            #[cfg(not(unix))]
-            let _ = std::fs::write(&tmp, &b);
-            let _ = std::fs::rename(&tmp, dir.join("remote.json"));
+            std::fs::rename(&tmp, dir.join("remote.json"))?;
+            if sync {
+                std::fs::File::open(dir)?.sync_all()?;
+            }
+            Ok(())
+        })();
+        if r.is_err() {
+            let _ = std::fs::remove_file(&tmp);
         }
+        r
     }
 
     pub fn mac_id(&self) -> &str {
@@ -393,7 +440,7 @@ impl Engine {
         Status {
             enabled: self.saved.enabled,
             connected: self.connected,
-            error: self.error.clone(),
+            error: self.unsaved.as_ref().map(|e| format!("Couldn't save Remote's settings on this Mac ({e}). A change made now may be lost when coool restarts; coool keeps trying.")).or_else(|| self.error.clone()),
             relay: self.saved.relay.clone(),
             devices: self.saved.devices.iter().map(|d| self.device_view(d, now)).collect(),
             pairing: self.pairing.as_ref().filter(|p| p.expires_at > now || p.claim.is_some()).map(|p| PairingView { url: p.url.clone(), expires_at: p.expires_at, claim: p.claim.as_ref().map(|(_, name, code)| ClaimView { name: name.clone(), code: code.clone() }) }),
@@ -407,8 +454,8 @@ impl Engine {
             name: d.name.clone(),
             added: d.added,
             last_seen: self.seen.get(&d.device_id).copied().unwrap_or(d.last_seen).max(d.last_seen),
-            always: d.always_state(now).into(),
-            always_code: d.pending(now).map(|k| proto::enrol_code(self.mac_id(), &d.device_id, &k.key)),
+            always: d.always_state().into(),
+            always_request: self.request(&d.device_id, now).map(|r| AlwaysRequest { id: r.id.clone(), key: proto::sha256_hex(&r.key), code: r.code.clone() }),
             push: self.push_on.contains(&d.device_id),
         }
     }
@@ -506,12 +553,21 @@ impl Engine {
         let Some((c, name, _)) = p.claim.clone() else { bail!("no phone has scanned the code yet") };
         let m = self.mac_id().to_string();
         self.call(relay, "confirmPairing", &[&m, &p.pairing_id, &c.device_id], json!({"macId": m, "pairingId": p.pairing_id, "deviceId": c.device_id}), now)?;
-        let d = Device { device_id: c.device_id.clone(), name: name.clone(), sign_pub: c.sign_pub, box_pub: c.box_pub, added: now, last_seen: now, send_counter: 0, recv_high_water: 0, always: None, always_pending: None, push_needs: true, push_done: true };
+        let d = Device { device_id: c.device_id.clone(), name: name.clone(), sign_pub: c.sign_pub, box_pub: c.box_pub, added: now, last_seen: now, send_counter: 0, recv_high_water: 0, always: None, push_needs: true, push_done: true };
         let view = self.device_view(&d, now);
+        let before = self.saved.devices.clone();
         self.saved.devices.retain(|x| x.device_id != d.device_id);
         self.saved.devices.push(d);
         self.pairing = None;
-        self.save();
+        if let Err(e) = self.save_now() {
+            // Not paired after all: the relay forgets it too (now, or on the next connect).
+            self.saved.devices = before;
+            if self.revoke_at_relay(relay, &c.device_id, now).is_err() {
+                self.saved.pending_revokes.push(c.device_id);
+            }
+            self.save();
+            bail!("couldn't save the pairing on this Mac ({e}): pair again");
+        }
         Ok(view)
     }
 
@@ -529,8 +585,14 @@ impl Engine {
         let before = self.saved.devices.len();
         self.saved.devices.retain(|d| d.device_id != device_id);
         if self.saved.devices.len() == before {
+            // Removed already, but that isn't on the disk yet: this is the click again.
+            if self.unsaved.is_some() {
+                return self.save_now().map_err(off_unsaved);
+            }
             bail!("no such device");
         }
+        self.challenges.remove(device_id);
+        self.requests.remove(device_id);
         self.keys.remove(device_id);
         self.seen.remove(device_id);
         self.watches.remove(device_id);
@@ -544,8 +606,7 @@ impl Engine {
         if !revoked && !self.saved.pending_revokes.iter().any(|x| x == device_id) {
             self.saved.pending_revokes.push(device_id.to_string());
         }
-        self.save();
-        Ok(())
+        self.save_now().map_err(off_unsaved)
     }
 
     // ------------------------------------------------------------ always allow (minor 3)
@@ -554,69 +615,109 @@ impl Engine {
         self.saved.devices.iter_mut().find(|d| d.device_id == device_id).ok_or_else(|| anyhow!("no such device"))
     }
 
-    /// `enrol_always`: the phone asks to use a key, signed by that key. It waits for the click on this Mac; a key
-    /// already confirmed stays in force until then.
-    fn enrol(&mut self, device_id: &str, b: &Value, now: u64) -> Result<(), String> {
+    /// The key waiting for the click, if it hasn't lapsed.
+    fn request(&self, device_id: &str, now: u64) -> Option<&Request> {
+        self.requests.get(device_id).filter(|r| now.saturating_sub(r.at) < ENROL_MS)
+    }
+
+    /// `enrol_always`: the phone commits to a key without showing it, and gets a nonce to sign with it.
+    fn enrol(&mut self, device_id: &str, b: &Value, now: u64) -> Result<Value, String> {
+        let commit = b.get("commit").and_then(Value::as_str).filter(|c| c.len() == 64 && c.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).ok_or("missing commitment (update coool on the iPhone)")?;
+        let nonce = proto::random_id();
+        self.challenges.insert(device_id.into(), Challenge { commit: commit.into(), nonce: nonce.clone(), at: now });
+        Ok(json!({"commit": commit, "nonce": nonce}))
+    }
+
+    /// `enrol_always_key`: the key it committed to, signed by itself over the nonce. It waits for the click on this
+    /// Mac; a key already confirmed stays in force until then. The nonce is spent whatever comes of it.
+    fn enrol_key(&mut self, device_id: &str, b: &Value, now: u64) -> Result<(), String> {
+        let c = self.challenges.remove(device_id).filter(|c| now.saturating_sub(c.at) < CHALLENGE_MS).ok_or("expired: ask again on the iPhone")?;
         let s = |k: &str| b.get(k).and_then(Value::as_str).unwrap_or("");
         let at = b.get("at").and_then(Value::as_u64).ok_or("missing time")?;
         if rules::expired(at, now, now) {
             return Err("expired".into());
         }
-        if !proto::verify_p256(s("key"), s("sig"), &proto::enrol_bytes(self.mac_id(), device_id, s("key"), at)) {
+        let (key, open) = (s("key"), s("open"));
+        if !proto::is_id(open) || proto::enrol_commit(self.mac_id(), device_id, key, open) != c.commit {
+            return Err("not the key the iPhone committed to".into());
+        }
+        if !proto::verify_p256(key, s("sig"), &proto::enrol_bytes(self.mac_id(), device_id, key, open, &c.nonce, at)) {
             return Err("the Face ID signature doesn't match".into());
         }
-        let d = self.device_mut(device_id).map_err(|e| e.to_string())?;
-        if d.always.as_ref().is_none_or(|k| k.key != s("key")) {
-            d.always_pending = Some(DeviceKey { key: s("key").into(), at: now });
+        let code = proto::enrol_code(self.mac_id(), device_id, key, open, &c.nonce);
+        if self.device_mut(device_id).map_err(|e| e.to_string())?.always.as_ref().is_some_and(|k| k.key == key) {
+            self.requests.remove(device_id);
+        } else {
+            self.requests.insert(device_id.into(), Request { id: proto::random_id(), key: key.into(), code, at: now });
         }
-        self.save();
         Ok(())
     }
 
-    /// The click on this Mac. `code`: the one the person compared, so a key that arrived since is not the one confirmed.
-    pub fn always_confirm(&mut self, relay: Option<&dyn RelayApi>, host: &dyn Host, device_id: &str, code: &str, now: u64) -> Result<()> {
-        let mac_id = self.mac_id().to_string();
-        let d = self.device_mut(device_id)?;
-        let Some(k) = d.pending(now).cloned() else { bail!("this iPhone isn't asking for that (ask again on the iPhone)") };
-        if proto::enrol_code(&mac_id, device_id, &k.key) != code {
+    /// The click on this Mac. `request` and `key`: the ones shown with the code the person compared, so another key
+    /// is never the one confirmed, whatever its code.
+    pub fn always_confirm(&mut self, relay: Option<&dyn RelayApi>, host: &dyn Host, device_id: &str, request: &str, key: &str, now: u64) -> Result<()> {
+        let Some(r) = self.request(device_id, now) else { bail!("this iPhone isn't asking for that (ask again on the iPhone)") };
+        if r.id != request || proto::sha256_hex(&r.key) != key {
             bail!("the iPhone asked again since: compare the new code");
         }
-        d.always = Some(DeviceKey { key: k.key, at: now });
-        d.always_pending = None;
-        let name = d.name.clone();
-        self.save();
-        self.record(host, Action { at: now, device_id: device_id.into(), device: name, kind: "always".into(), session: None, detail: "always allow turned on, on this Mac".into(), ok: true });
-        if let Some(r) = relay {
-            self.send_always(r, device_id, now);
-        }
-        Ok(())
-    }
-
-    /// Off: the confirmed key and any waiting one are forgotten.
-    pub fn always_remove(&mut self, relay: Option<&dyn RelayApi>, host: &dyn Host, device_id: &str, now: u64) -> Result<()> {
+        let k = DeviceKey { key: r.key.clone(), at: now };
         let d = self.device_mut(device_id)?;
-        d.always = None;
-        d.always_pending = None;
-        let name = d.name.clone();
-        self.save();
-        self.record(host, Action { at: now, device_id: device_id.into(), device: name, kind: "always".into(), session: None, detail: "always allow turned off, on this Mac".into(), ok: true });
-        if let Some(r) = relay {
-            self.send_always(r, device_id, now);
+        let before = d.always.replace(k);
+        let r = self.save_now();
+        if r.is_err() {
+            // Not on: it still waits, for the click again.
+            self.device_mut(device_id)?.always = before;
+            self.save();
+        } else {
+            self.requests.remove(device_id);
         }
-        Ok(())
+        self.always_done(relay, host, device_id, "always allow turned on, on this Mac", r.map_err(|e| anyhow!("couldn't save it on this Mac ({e}), so it isn't on: try again")), now)
     }
 
-    /// `always_key`: which key the Mac takes signatures from and which one waits, by their SHA-256.
+    /// "Don't Allow" on this Mac: that request goes, and a key already in force stays.
+    pub fn always_refuse(&mut self, relay: Option<&dyn RelayApi>, host: &dyn Host, device_id: &str, request: &str, now: u64) -> Result<()> {
+        self.device_mut(device_id)?;
+        if self.requests.get(device_id).is_none_or(|r| r.id != request) {
+            bail!("the iPhone asked again since, or stopped asking");
+        }
+        self.requests.remove(device_id);
+        self.always_done(relay, host, device_id, "a request to turn on always allow refused, on this Mac", Ok(()), now)
+    }
+
+    /// Off: the confirmed key and any on its way in are forgotten at once. An error: that isn't on the disk yet.
+    pub fn always_remove(&mut self, relay: Option<&dyn RelayApi>, host: &dyn Host, device_id: &str, now: u64) -> Result<()> {
+        let r = self.always_off(device_id);
+        self.always_done(relay, host, device_id, "always allow turned off, on this Mac", r, now)
+    }
+
+    fn always_off(&mut self, device_id: &str) -> Result<()> {
+        self.device_mut(device_id)?.always = None;
+        self.challenges.remove(device_id);
+        self.requests.remove(device_id);
+        self.save_now().map_err(off_unsaved)
+    }
+
+    /// Records what was done here (or that it failed) and tells the phone where its keys stand.
+    fn always_done(&mut self, relay: Option<&dyn RelayApi>, host: &dyn Host, device_id: &str, what: &str, r: Result<()>, now: u64) -> Result<()> {
+        let device = self.device_mut(device_id)?.name.clone();
+        let detail = r.as_ref().map_or_else(|e| format!("{what}: {e}"), |_| what.to_string());
+        self.record(host, Action { at: now, device_id: device_id.into(), device, kind: "always".into(), session: None, detail, ok: r.is_ok() });
+        if let Some(relay) = relay {
+            self.send_always(relay, device_id, now);
+        }
+        r
+    }
+
+    /// `always_key`: which key the Mac takes signatures from and which one waits, by their SHA-256. Never the code:
+    /// the phone shows the one it worked out itself, or comparing them would prove nothing.
     fn send_always(&mut self, relay: &dyn RelayApi, device_id: &str, now: u64) {
         if self.minor_of(device_id) < 3 {
             return;
         }
         let Some(d) = self.saved.devices.iter().find(|d| d.device_id == device_id) else { return };
-        let p = d.pending(now);
         let b = json!({
             "confirmed": d.always.as_ref().map(|k| proto::sha256_hex(&k.key)),
-            "pending": p.map(|k| proto::sha256_hex(&k.key)),
-            "code": p.map(|k| proto::enrol_code(self.mac_id(), device_id, &k.key)),
+            "pending": self.request(device_id, now).map(|r| proto::sha256_hex(&r.key)),
         });
         let _ = self.send_to(relay, device_id, "always_key", b, now);
     }
@@ -864,7 +965,7 @@ impl Engine {
     fn send_chat(&mut self, relay: &dyn RelayApi, host: &dyn Host, device_id: &str, now: u64, reset: bool) -> Result<(), String> {
         let Some(w) = self.watches.get(device_id) else { return Ok(()) };
         let (session, since) = (w.session.clone(), if reset { None } else { w.cursor });
-        let v = host.chat_view(&session, since)?;
+        let v = host.chat_view(&session, since, self.minor_of(device_id) >= 3)?;
         let meta = if v.meta.is_null() { String::new() } else { v.meta.to_string() };
         let meta_changed = reset || w.meta != meta;
         let changed = reset || !v.items.is_empty() || v.live != w.live || meta_changed;
@@ -897,7 +998,7 @@ impl Engine {
 
     fn dispatch(&mut self, relay: &dyn RelayApi, host: &dyn Host, device_id: &str, env: Envelope, queued: u64, now: u64) -> bool {
         let t = env.t.as_str();
-        let acting = matches!(t, "answer" | "send" | "stop" | "start" | "upload" | "note" | "set_model" | "transcribe" | "enrol_always");
+        let acting = matches!(t, "answer" | "send" | "stop" | "start" | "upload" | "note" | "set_model" | "transcribe" | "enrol_always" | "enrol_always_key");
         if acting && rules::expired(env.at, queued, now) {
             self.refuse(host, device_id, &format!("an expired {t} (older than 60 seconds)"), now);
             self.reply(relay, device_id, &env.id, t, Err("expired".into()), now);
@@ -986,24 +1087,28 @@ impl Engine {
                 self.reply(relay, device_id, &env.id, t, Ok(json!({})), now);
                 true
             }
-            // Minor 3: the phone asks to use a key for always allow (it waits for the click here), or gives it up.
-            "enrol_always" | "unenrol_always" => {
-                let on = t == "enrol_always";
-                let r = if !self.limiter.allow(device_id, "enrol", now) {
-                    Err("rate_limited".to_string())
-                } else if on {
-                    self.enrol(device_id, &env.b, now)
+            // Minor 3: the phone asks to use a key for always allow (it waits for the click here), in two steps, or
+            // gives it up, which no limit on asking may hold back.
+            "enrol_always" => {
+                let r = if self.limiter.allow(device_id, "enrol", now) { self.enrol(device_id, &env.b, now) } else { Err("rate_limited".into()) };
+                let ok = r.is_ok();
+                match &r {
+                    Ok(c) => {
+                        let _ = self.send_to(relay, device_id, "always_challenge", c.clone(), now);
+                    }
+                    Err(e) => self.refuse(host, device_id, &format!("always allow change refused: {e}"), now),
+                }
+                self.reply(relay, device_id, &env.id, t, r.map(|_| json!({})), now);
+                ok
+            }
+            "enrol_always_key" | "unenrol_always" => {
+                let (r, what) = if t == "enrol_always_key" {
+                    (self.enrol_key(device_id, &env.b, now), "asked to turn on always allow (confirm it in Settings > Remote)")
                 } else {
-                    let r = self.device_mut(device_id).map(|d| (d.always, d.always_pending) = (None, None)).map_err(|e| e.to_string());
-                    self.save();
-                    r
+                    (self.always_off(device_id).map_err(|e| e.to_string()), "turned off always allow")
                 };
                 let ok = r.is_ok();
-                let detail = match (&r, on) {
-                    (Ok(()), true) => "asked to turn on always allow (confirm it in Settings > Remote)".to_string(),
-                    (Ok(()), false) => "turned off always allow".to_string(),
-                    (Err(e), _) => format!("always allow change refused: {e}"),
-                };
+                let detail = r.as_ref().map_or_else(|e| format!("always allow change refused: {e}"), |_| what.to_string());
                 self.record(host, Action { at: now, device_id: device_id.into(), device: name, kind: "always".into(), session: None, detail, ok });
                 self.reply(relay, device_id, &env.id, t, r.map(|_| json!({})), now);
                 self.send_always(relay, device_id, now);
@@ -1327,6 +1432,12 @@ impl Engine {
 
     /// Sends what changed since the last tick (`session`, `need`, `need_gone`) to the devices in use.
     pub fn tick(&mut self, relay: &dyn RelayApi, host: &dyn Host, now: u64) {
+        if self.unsaved.is_some() {
+            self.save();
+            if self.unsaved.is_none() {
+                host.changed();
+            }
+        }
         let sessions: HashMap<String, SessionInfo> = host.sessions().into_iter().map(|s| (s.id.clone(), s)).collect();
         let needs: HashMap<String, Need> = host.needs().into_iter().map(|n| (n.id.clone(), n)).collect();
         self.nonces.retain(|id, _| needs.contains_key(id));

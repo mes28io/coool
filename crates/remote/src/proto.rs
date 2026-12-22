@@ -378,14 +378,21 @@ pub fn verify_p256(key: &str, sig: &str, bytes: &[u8]) -> bool {
     k.verify(bytes, &s).is_ok()
 }
 
-/// What a new always-allow key signs to be enrolled (which shows the phone holds it).
-pub fn enrol_bytes(mac_id: &str, device_id: &str, key: &str, at: u64) -> Vec<u8> {
-    [PROTOCOL, "enrol-always", mac_id, device_id, key, &at.to_string()].join("\n").into_bytes()
+/// What the phone sends first to enrol an always-allow key: a commitment to the key (`open`: 32 hex digits it picks
+/// at random and shows later). Only then does it get the Mac's nonce, so neither end can choose its part of the code
+/// ([`enrol_code`]) knowing the other's: a key can't be tried out until its six digits match.
+pub fn enrol_commit(mac_id: &str, device_id: &str, key: &str, open: &str) -> String {
+    sha256_hex(&[PROTOCOL, "enrol-commit", mac_id, device_id, key, open].join("\n"))
 }
 
-/// The 6-digit code both ends show for an enrolment waiting for the Mac's click.
-pub fn enrol_code(mac_id: &str, device_id: &str, key: &str) -> String {
-    let h = Sha256::digest([PROTOCOL, "enrol-code", mac_id, device_id, key].join("\n").as_bytes());
+/// What the new key signs to be enrolled (which shows the phone holds it), once the phone has the Mac's nonce.
+pub fn enrol_bytes(mac_id: &str, device_id: &str, key: &str, open: &str, nonce: &str, at: u64) -> Vec<u8> {
+    [PROTOCOL, "enrol-always", mac_id, device_id, key, open, nonce, &at.to_string()].join("\n").into_bytes()
+}
+
+/// The 6-digit code each end works out for an enrolment waiting for the Mac's click, and the person compares.
+pub fn enrol_code(mac_id: &str, device_id: &str, key: &str, open: &str, nonce: &str) -> String {
+    let h = Sha256::digest([PROTOCOL, "enrol-code", mac_id, device_id, key, open, nonce].join("\n").as_bytes());
     format!("{:06}", u32::from_be_bytes([h[0], h[1], h[2], h[3]]) % 1_000_000)
 }
 

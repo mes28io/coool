@@ -11,9 +11,10 @@ export interface RemoteDevice {
   name: string;
   added: number;
   last_seen: number;
-  /** Whether it may choose "always allow" with Face ID: "pending" waits for the click here, with a code to compare. */
-  always: "off" | "pending" | "on";
-  always_code: string | null;
+  /** Whether it may choose "always allow" with Face ID now. */
+  always: "off" | "on";
+  /** A key of its that waits for the click here, whether or not another is in force: `code` is the one to compare. */
+  always_request: { id: string; key: string; code: string } | null;
   /** It gets push notifications. */
   push: boolean;
 }
@@ -54,8 +55,10 @@ export interface RemoteApi {
   pairConfirm(): Promise<RemoteDevice>;
   pairCancel(): Promise<void>;
   removeDevice(id: string): Promise<RemoteStatus>;
-  /** Lets this phone choose "always allow" with its Face ID; `code` is the one compared. */
-  alwaysConfirm(id: string, code: string): Promise<RemoteStatus>;
+  /** Lets this phone choose "always allow" with its Face ID: that request and that whole key, as shown. */
+  alwaysConfirm(id: string, request: string, key: string): Promise<RemoteStatus>;
+  /** Turns down that request; what is on stays on. */
+  alwaysRefuse(id: string, request: string): Promise<RemoteStatus>;
   alwaysRemove(id: string): Promise<RemoteStatus>;
   /** Calls `f` when the backend says Remote's status changed (a phone scanned the code, an action, a connection). */
   onChange(f: () => void): () => void;
@@ -70,7 +73,8 @@ function tauriRemote(): RemoteApi {
     pairConfirm: () => invoke("remote_pair_confirm"),
     pairCancel: () => invoke("remote_pair_cancel"),
     removeDevice: (id) => invoke("remote_remove_device", { id }),
-    alwaysConfirm: (id, code) => invoke("remote_always_confirm", { id, code }),
+    alwaysConfirm: (id, request, key) => invoke("remote_always_confirm", { id, request, key }),
+    alwaysRefuse: (id, request) => invoke("remote_always_refuse", { id, request }),
     alwaysRemove: (id) => invoke("remote_always_remove", { id }),
     onChange(f) {
       let off: (() => void) | null = null;

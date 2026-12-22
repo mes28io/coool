@@ -2230,7 +2230,7 @@ fn spawn_pump(app: AppHandle, core: Arc<Core>) {
                             rewind::on_event(id, &e.kind, e.ts, e.seq);
                         }
                         remote_changed |= remote::on_chat_event(id, &e.kind);
-                        remote_shown |= e.seq > c.quiet_until && remote::on_shown(id, &e.kind);
+                        remote_shown |= e.seq > c.quiet_until && remote::on_shown(&e.kind);
                         match e.kind {
                             ChatEventKind::Exited { .. } => {
                                 c.exit_sent = true;
@@ -2263,7 +2263,7 @@ fn spawn_pump(app: AppHandle, core: Arc<Core>) {
                 remote::nudge(&app);
             }
             if remote_shown {
-                remote::copy_shown(&app, &core);
+                remote::copy_shown(&app);
             }
             for o in out {
                 let _ = app.emit("pty-output", o);
@@ -3008,6 +3008,7 @@ pub fn run() {
             remote::remote_remove_device,
             remote::remote_always_confirm,
             remote::remote_always_remove,
+            remote::remote_always_refuse,
             remote::remote_set_defaults,
             remote::remote_set_need_notes,
             remote::remote_voice_run,

@@ -18,8 +18,8 @@ export function mockRemote(): RemoteApi {
     relay: "https://example.convex.cloud",
     devices: demo
       ? [
-          { id: "7f3a0c9e2b41d6a85e0f1c3b9d2a4e67", name: "Ada’s iPhone", added: now - 9 * 86_400_000, last_seen: now - 4 * 60_000, always: "pending", always_code: "255604", push: true },
-          { id: "c41e9a07b3d25f6e8a1b0c9d7e3f2a54", name: "Ada’s iPad", added: now - 30 * 86_400_000, last_seen: now - 3 * 86_400_000, always: "on", always_code: null, push: false },
+          { id: "7f3a0c9e2b41d6a85e0f1c3b9d2a4e67", name: "Ada’s iPhone", added: now - 9 * 86_400_000, last_seen: now - 4 * 60_000, always: "on", always_request: { id: "5d0c", key: "9b1e", code: "255604" }, push: true },
+          { id: "c41e9a07b3d25f6e8a1b0c9d7e3f2a54", name: "Ada’s iPad", added: now - 30 * 86_400_000, last_seen: now - 3 * 86_400_000, always: "on", always_request: null, push: false },
         ]
       : [],
     pairing: null,
@@ -66,7 +66,7 @@ export function mockRemote(): RemoteApi {
       await wait(300);
       const c = s.pairing?.claim;
       if (!c) throw new Error("no phone has scanned the code yet");
-      const d: RemoteDevice = { id: crypto.randomUUID().replace(/-/g, ""), name: c.name, added: Date.now(), last_seen: Date.now(), always: "off", always_code: null, push: false };
+      const d: RemoteDevice = { id: crypto.randomUUID().replace(/-/g, ""), name: c.name, added: Date.now(), last_seen: Date.now(), always: "off", always_request: null, push: false };
       s.devices.push(d);
       s.pairing = null;
       return d;
@@ -80,17 +80,23 @@ export function mockRemote(): RemoteApi {
       s.devices = s.devices.filter((d) => d.id !== id);
       return copy();
     },
-    async alwaysConfirm(id, code) {
+    async alwaysConfirm(id, request, key) {
       await wait(250);
       const d = s.devices.find((d) => d.id === id);
-      if (d?.always !== "pending" || d.always_code !== code) throw new Error("the iPhone asked again since: compare the new code");
-      Object.assign(d, { always: "on", always_code: null });
+      if (!d || d.always_request?.id !== request || d.always_request.key !== key) throw new Error("the iPhone asked again since: compare the new code");
+      Object.assign(d, { always: "on", always_request: null });
+      return copy();
+    },
+    async alwaysRefuse(id, request) {
+      await wait(250);
+      const d = s.devices.find((d) => d.id === id);
+      if (d?.always_request?.id === request) d.always_request = null;
       return copy();
     },
     async alwaysRemove(id) {
       await wait(250);
       const d = s.devices.find((d) => d.id === id);
-      if (d) Object.assign(d, { always: "off", always_code: null });
+      if (d) Object.assign(d, { always: "off", always_request: null });
       return copy();
     },
     onChange(f) {

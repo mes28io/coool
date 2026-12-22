@@ -641,7 +641,7 @@ impl Acp {
                 let plan: Vec<Value> = u["entries"].as_array().into_iter().flatten().map(|e| json!({"step": e["content"].as_str().unwrap_or(""), "status": e["status"].as_str().unwrap_or("pending")})).collect();
                 let n = plan.len();
                 o.ev(ChatEventKind::ToolStart { id: id.clone(), name: "update_plan".into(), summary: format!("update_plan · {n} steps"), input: json!({"plan": plan}), parent_tool_id: None });
-                o.ev(ChatEventKind::ToolEnd { id, ok: true, output: String::new(), artifact: None });
+                o.ev(ChatEventKind::ToolEnd { id, ok: true, output: String::new(), artifact: None, pictures: None });
             }
             "available_commands_update" => {
                 self.commands = u["availableCommands"]
@@ -801,7 +801,7 @@ impl Acp {
         }
         t.ended = true;
         let ok = t.call["status"] == "completed";
-        o.ev(ChatEventKind::ToolEnd { id: id.to_string(), ok, output: clip(&tool_output(&t.call), MAX_OUTPUT), artifact: None });
+        o.ev(ChatEventKind::ToolEnd { id: id.to_string(), ok, output: clip(&tool_output(&t.call), MAX_OUTPUT), artifact: None, pictures: None });
     }
 
     fn on_response(&mut self, v: &Value, o: &mut Out) {
@@ -934,7 +934,7 @@ impl Acp {
             if let Some(t) = self.tools.get_mut(&id) {
                 t.ended = true;
             }
-            o.ev(ChatEventKind::ToolEnd { id, ok: false, output: "stopped".into(), artifact: None });
+            o.ev(ChatEventKind::ToolEnd { id, ok: false, output: "stopped".into(), artifact: None, pictures: None });
         }
         self.tools.clear();
         // Approvals are for this turn's calls only.

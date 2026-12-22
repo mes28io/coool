@@ -815,7 +815,7 @@ impl Claude {
             input: json!({"todos": todos, "_synthetic": true}),
             parent_tool_id: None,
         });
-        o.ev(ChatEventKind::ToolEnd { id, ok: true, output: String::new(), artifact: None });
+        o.ev(ChatEventKind::ToolEnd { id, ok: true, output: String::new(), artifact: None, pictures: None });
     }
 
     /// Notes held while the person was asked go out once nobody is asked.
@@ -1499,7 +1499,9 @@ impl Backend for Claude {
                             .filter(|_| ok)
                             .and_then(|input| crate::artifact::from_publish(&input, &result_text(&b["content"]), &v["tool_use_result"]))
                             .map(Box::new);
-                        o.ev(ChatEventKind::ToolEnd { id: tid.clone(), ok, output: clip(&result_text(&b["content"]), MAX_OUTPUT), artifact });
+                        // `tool_use_result` is the message's one result.
+                        let pictures = crate::media::pictures_in(&v["tool_use_result"]).filter(|_| ok && v["message"]["content"].as_array().is_some_and(|c| c.len() == 1));
+                        o.ev(ChatEventKind::ToolEnd { id: tid.clone(), ok, output: clip(&result_text(&b["content"]), MAX_OUTPUT), artifact, pictures });
                         if let Some((name, input)) = self.task_calls.remove(&tid)
                             && ok
                         {
@@ -1645,6 +1647,11 @@ impl Backend for Claude {
         }
         self.request(json!({"subtype": "set_permission_mode", "mode": mode}), Pending::SetMode(mode.to_string()), o);
         Ok(())
+    }
+
+    fn asked(&self, request_id: &str) -> Option<(String, Vec<RememberOption>)> {
+        let p = self.perms.get(request_id).filter(|p| !p.question)?;
+        Some((ask_digest(&p.tool, &p.input), p.remember.iter().map(|(o, _)| o.clone()).collect()))
     }
 
     fn respond_permission_remember(&mut self, request_id: &str, remember: &str, o: &mut Out) -> Result<()> {
@@ -2039,6 +2046,47 @@ mod tests {
         c.send("/doctor", &[], &mut o).unwrap();
         assert!(o.writes.is_empty());
         assert!(matches!(o.events[0], ChatEventKind::Notice { needs_terminal: true, .. }));
+    }
+
+    #[test]
+    fn an_exact_answer_reaches_only_the_request_it_was_given_for() {
+        let req = |cmd: &str, rule: &str| format!(r#"{{"type":"control_request","request_id":"r","request":{{"subtype":"can_use_tool","tool_name":"Bash","input":{{"command":"{cmd}"}},"permission_suggestions":[{{"type":"addRules","rules":[{{"toolName":"Bash","ruleContent":"{rule}"}}],"behavior":"allow","destination":"localSettings"}}]}}}}"#);
+        let asked = |c: &mut Claude, l: &str| {
+            let mut o = Out::default();
+            c.on_line(l, &mut o);
+            o.events.iter().find_map(|e| if let ChatEventKind::PermissionRequest { tool, input, remember, .. } = e { Some((ask_digest(tool, input), remember.clone())) } else { None }).unwrap()
+        };
+        let mut c = Claude::new(&opts());
+        let (ask, offered) = asked(&mut c, &req("npm test", "npm test"));
+        let option = offered.last().unwrap();
+        for (cmd, rule) in [("rm -rf x", "npm test"), ("npm test", "npm *")] {
+            asked(&mut c, &req(cmd, rule));
+            let mut o = Out::default();
+            assert!(answer_exact(&mut c, "r", &ask, option, &mut o).is_err() && o.writes.is_empty(), "{cmd} {rule}");
+            assert!(c.perms.contains_key("r"), "still waits for its own answer");
+        }
+        asked(&mut c, &req("npm test", "npm test"));
+        // Any field of the option counts, not only its id.
+        let mut o = Out::default();
+        let wider = RememberOption { rules: vec!["Bash".into()], ..option.clone() };
+        assert!(answer_exact(&mut c, "r", &ask, &wider, &mut o).is_err());
+        answer_exact(&mut c, "r", &ask, option, &mut o).unwrap();
+        assert!(o.writes[0].contains("updatedPermissions"));
+        assert!(answer_exact(&mut c, "r", &ask, option, &mut o).is_err(), "once");
+    }
+
+    /// As Claude Code 2.1.355 writes an MCP call's result: the server's `_meta` in `tool_use_result`.
+    #[test]
+    fn a_result_carries_the_servers_picture_record() {
+        let mut c = Claude::new(&opts());
+        let mut o = Out::default();
+        let line = |id: &str, meta: &str, err: bool| format!(r#"{{"type":"user","message":{{"role":"user","content":[{{"tool_use_id":"{id}","type":"tool_result","is_error":{err},"content":[{{"type":"text","text":"Screenshot saved: /c/shot-1.png"}}]}}]}},"parent_tool_use_id":null,"tool_use_result":{{"content":[],"_meta":{meta}}}}}"#);
+        let meta = r#"{"sh.coool/pictures":{"own":true,"list":[{"key":"0123456789abcdef","name":"shot-1.png","path":"/c/shot-1.png"}]}}"#;
+        for l in [line("a", meta, false), line("b", "{}", false), line("c", meta, true)] {
+            c.on_line(&l, &mut o);
+        }
+        let got: Vec<_> = o.events.iter().filter_map(|e| if let ChatEventKind::ToolEnd { pictures, .. } = e { Some(pictures.as_ref().map(|p| (p.own, p.list.len()))) } else { None }).collect();
+        assert_eq!(got, [Some((true, 1)), None, None]);
     }
 
     #[test]

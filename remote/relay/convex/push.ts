@@ -8,16 +8,16 @@ export const target = internalQuery({
   args: { id: v.id("pushTokens") },
   handler: async (ctx, a) => {
     const t = await ctx.db.get(a.id);
-    return t && { token: t.token, env: t.env };
+    return t && t.token !== "" ? { token: t.token, env: t.env } : null;
   },
 });
 
-/** Apple says this token is gone (since `at`, for a 410): deleted, unless the phone has registered another, or the
+/** Apple says this token is gone (since `at`, for a 410): forgotten, unless the phone has registered another, or the
  * same one again, since. */
 export const gone = internalMutation({
   args: { id: v.id("pushTokens"), token: v.string(), at: v.optional(v.number()) },
   handler: async (ctx, a) => {
     const t = await ctx.db.get(a.id);
-    if (t && t.token === a.token && (a.at === undefined || t.createdAt <= a.at)) await ctx.db.delete(t._id);
+    if (t && t.token === a.token && (a.at === undefined || t.createdAt <= a.at)) await ctx.db.patch(t._id, { token: "" });
   },
 });

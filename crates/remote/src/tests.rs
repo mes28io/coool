@@ -60,6 +60,8 @@ struct FakeHost {
     /// Minor 3: the first chat's state, and whether the person is at the Mac.
     state: Mutex<Option<&'static str>>,
     at_mac: Mutex<bool>,
+    /// What `chat_view` was asked about pictures.
+    pictures: Mutex<Vec<bool>>,
 }
 
 const PROJECT: &str = "/private/tmp/coool-remote-test/app";
@@ -121,7 +123,8 @@ impl Host for FakeHost {
     fn overview(&self) -> Value {
         json!({"projects": [{"name": "app", "working": 1}], "usage": {"claude": {"windows": [{"label": "Session", "percent": 40}]}}})
     }
-    fn chat_view(&self, session: &str, since: Option<u64>) -> Result<ChatView, String> {
+    fn chat_view(&self, session: &str, since: Option<u64>, pictures: bool) -> Result<ChatView, String> {
+        self.pictures.lock().unwrap().push(pictures);
         if session != "claude:chat1" {
             return Err("only chats coool runs".into());
         }
@@ -506,10 +509,11 @@ fn matches_the_shared_vectors() {
     let bytes = proto::always_bytes(&s("macId"), &s("deviceId"), &need.digest(), &need.always[0].digest(), nonce, at);
     assert_eq!(proto::sha256_hex(std::str::from_utf8(&bytes).unwrap()), t("bytesSha256"));
     assert!(proto::verify_p256(t("key"), t("sig"), &bytes));
-    let enrol = proto::enrol_bytes(&s("macId"), &s("deviceId"), t("key"), at);
+    let enrol = proto::enrol_bytes(&s("macId"), &s("deviceId"), t("key"), t("open"), t("nonce"), a["at"].as_u64().unwrap());
     assert_eq!(proto::sha256_hex(std::str::from_utf8(&enrol).unwrap()), t("enrolBytesSha256"));
     assert!(proto::verify_p256(t("key"), t("enrolSig"), &enrol) && !proto::verify_p256(t("key"), t("sig"), &enrol));
-    assert_eq!(proto::enrol_code(&s("macId"), &s("deviceId"), t("key")), t("code"));
+    assert_eq!(proto::enrol_commit(&s("macId"), &s("deviceId"), t("key"), t("open")), t("commit"));
+    assert_eq!(proto::enrol_code(&s("macId"), &s("deviceId"), t("key"), t("open"), t("nonce")), t("code"));
     let body = json!({"choice": "always", "rule": "1", "nonce": nonce, "at": at, "sig": t("sig")});
     assert_eq!(rules::check_always(&need, &body, &s("macId"), &s("deviceId"), Some(t("key")), Some(nonce), at), Ok(Answer::Always(need.always[0].clone())));
     let counter = v["counter"].as_u64().unwrap();
@@ -899,6 +903,8 @@ fn files_and_recordings_cross_the_relay_only_sealed() {
 use crate::rules::AlwaysRule;
 use p256::ecdsa::signature::Signer;
 
+const OPEN: &str = "0a1b2c3d4e5f60718293a4b5c6d7e8f9";
+
 /// The key the iPhone's Secure Enclave would hold.
 struct Enclave(p256::ecdsa::SigningKey);
 
@@ -913,8 +919,21 @@ impl Enclave {
         let s: p256::ecdsa::Signature = self.0.sign(bytes);
         proto::b64u(&s.to_bytes())
     }
-    fn enrol(&self, mac: &Engine, device: &str, at: u64) -> Value {
-        json!({"key": self.key(), "at": at, "sig": self.sign(&proto::enrol_bytes(mac.mac_id(), device, &self.key(), at))})
+    fn commit(&self, mac: &Engine, device: &str) -> Value {
+        json!({"commit": proto::enrol_commit(mac.mac_id(), device, &self.key(), OPEN)})
+    }
+    fn shown(&self, mac: &Engine, device: &str, nonce: &str, at: u64) -> Value {
+        json!({"key": self.key(), "open": OPEN, "at": at, "sig": self.sign(&proto::enrol_bytes(mac.mac_id(), device, &self.key(), OPEN, nonce, at))})
+    }
+    /// Both steps, as the phone takes them. Returns the code the phone works out.
+    fn enrol(&self, mac: &mut Engine, mbp: &str, relay: &FakeRelay, host: &FakeHost, phone: &mut TestPhone, now: u64) -> String {
+        let d = phone.device_id.clone();
+        let c = self.commit(mac, &d);
+        send_all(mac, mbp, relay, host, phone, vec![("enrol_always", c)], now);
+        let nonce = last(phone, mac, mbp, relay, "always_challenge")["nonce"].as_str().unwrap().to_string();
+        let b = self.shown(mac, &d, &nonce, now);
+        send_all(mac, mbp, relay, host, phone, vec![("enrol_always_key", b)], now);
+        proto::enrol_code(mac.mac_id(), &d, &self.key(), OPEN, &nonce)
     }
     /// An always-allow answer to `need` as the phone got it, for one of its rules.
     fn always(&self, mac: &Engine, device: &str, need: &Value, rule: usize, at: u64) -> Value {
@@ -943,18 +962,28 @@ fn enrolled() -> (Engine, String, FakeRelay, FakeHost, TestPhone, Enclave) {
     let (mut mac, mbp, relay, host, mut phone) = paired();
     host.needs.lock().unwrap().push(lasting());
     let se = Enclave::new(7);
-    let b = se.enrol(&mac, &phone.device_id, NOW);
-    send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("hello", json!({"minor": 3})), ("enrol_always", b)], NOW);
-    let code = last(&phone, &mac, &mbp, &relay, "always_key")["code"].as_str().unwrap().to_string();
-    mac.always_confirm(Some(&relay), &host, &phone.device_id, &code, NOW).unwrap();
+    send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("hello", json!({"minor": 3}))], NOW);
+    se.enrol(&mut mac, &mbp, &relay, &host, &mut phone, NOW);
+    confirm(&mut mac, &relay, &host, &phone.device_id, NOW).unwrap();
     (mac, mbp, relay, host, phone, se)
+}
+
+/// The request the Mac shows for its only device.
+fn asked(mac: &Engine, now: u64) -> crate::AlwaysRequest {
+    mac.status(now).devices[0].always_request.clone().expect("a request")
+}
+
+/// The click on what the Mac shows.
+fn confirm(mac: &mut Engine, relay: &FakeRelay, host: &FakeHost, device: &str, now: u64) -> anyhow::Result<()> {
+    let r = asked(mac, now);
+    mac.always_confirm(Some(relay), host, device, &r.id, &r.key, now)
 }
 
 #[test]
 fn a_signed_always_allow_applies_the_macs_own_rule_once() {
     let (mut mac, mbp, relay, host, mut phone, se) = enrolled();
     let state = last(&phone, &mac, &mbp, &relay, "always_key");
-    assert_eq!(state, json!({"confirmed": proto::sha256_hex(&se.key()), "pending": null, "code": null}));
+    assert_eq!(state, json!({"confirmed": proto::sha256_hex(&se.key()), "pending": null}));
     let need = last(&phone, &mac, &mbp, &relay, "snapshot")["needs"][0].clone();
     assert_eq!(need["always"][1]["label"], "Always allow `npm test` (project)");
     let b = se.always(&mac, &phone.device_id, &need, 1, NOW);
@@ -1021,37 +1050,192 @@ fn a_key_is_good_for_nothing_until_the_click_on_the_mac() {
     host.needs.lock().unwrap().push(lasting());
     let d = phone.device_id.clone();
     let (a, b) = (Enclave::new(7), Enclave::new(8));
-    // Someone else's key, or one the sender can't sign with, isn't even listed.
-    let mut stolen = a.enrol(&mac, &d, NOW);
-    stolen["key"] = json!(b.key());
-    send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("hello", json!({"minor": 3})), ("enrol_always", stolen)], NOW);
+    send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("hello", json!({"minor": 3}))], NOW);
+    let code = a.enrol(&mut mac, &mbp, &relay, &host, &mut phone, NOW);
+    let first = asked(&mac, NOW);
+    assert_eq!((&first.code, &first.key), (&code, &proto::sha256_hex(&a.key())));
     assert_eq!(mac.status(NOW).devices[0].always, "off");
-    let body = a.enrol(&mac, &d, NOW);
-    send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("enrol_always", body)], NOW);
-    let v = mac.status(NOW).devices[0].clone();
-    assert_eq!(v.always, "pending");
-    let code = v.always_code.unwrap();
-    assert_eq!(last(&phone, &mac, &mbp, &relay, "always_key")["code"], code.as_str());
+    // The phone is told which key waits, never the code: it shows its own.
+    assert_eq!(last(&phone, &mac, &mbp, &relay, "always_key"), json!({"confirmed": null, "pending": first.key}));
     let need = last(&phone, &mac, &mbp, &relay, "snapshot")["needs"][0].clone();
     let ans = a.always(&mac, &d, &need, 0, NOW);
     send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("answer", ans.clone())], NOW);
     assert!(host.answers.lock().unwrap().is_empty());
-    // Another key asked for between the look and the click: that code no longer confirms.
-    let body = b.enrol(&mac, &d, NOW);
-    send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("enrol_always", body)], NOW);
-    assert!(mac.always_confirm(Some(&relay), &host, &d, &code, NOW).is_err());
-    // A day later the request to turn it on has lapsed.
-    let code = mac.status(NOW).devices[0].always_code.clone().unwrap();
-    assert!(mac.always_confirm(Some(&relay), &host, &d, &code, NOW + crate::mac::ENROL_MS).is_err());
-    mac.always_confirm(Some(&relay), &host, &d, &code, NOW + 1).unwrap();
+    // Another key asked for between the look and the click: what was shown no longer confirms, in whole or in part.
+    b.enrol(&mut mac, &mbp, &relay, &host, &mut phone, NOW);
+    let second = asked(&mac, NOW);
+    for (id, key) in [(&first.id, &first.key), (&second.id, &first.key), (&first.id, &second.key), (&second.id, &second.code)] {
+        assert!(mac.always_confirm(Some(&relay), &host, &d, id, key, NOW).is_err());
+    }
+    // Later the request to turn it on has lapsed.
+    assert!(mac.always_confirm(Some(&relay), &host, &d, &second.id, &second.key, NOW + crate::mac::ENROL_MS).is_err());
+    assert!(mac.status(NOW + crate::mac::ENROL_MS).devices[0].always_request.is_none());
+    confirm(&mut mac, &relay, &host, &d, NOW + 1).unwrap();
     assert_eq!(mac.status(NOW).devices[0].always, "on");
     // The first key was never confirmed; a new one waiting doesn't unseat the confirmed one.
     send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("answer", ans)], NOW + 2);
     assert!(host.answers.lock().unwrap().is_empty());
-    let body = a.enrol(&mac, &d, NOW + 3);
+    a.enrol(&mut mac, &mbp, &relay, &host, &mut phone, NOW + 3);
     let ans = b.always(&mac, &d, &need, 0, NOW + 3);
-    send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("enrol_always", body), ("answer", ans)], NOW + 3);
+    send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("answer", ans)], NOW + 3);
     assert_eq!(host.answers.lock().unwrap().len(), 1);
+}
+
+/// With the device's own keys stolen, a key of the thief's can't be picked to match the code the person expects: the
+/// phone commits to its key before the Mac draws the nonce the code hangs on, each nonce serves once, and tries are few.
+#[test]
+fn a_code_cannot_be_ground_by_trying_keys() {
+    let (mut mac, mbp, relay, host, mut phone) = paired();
+    let d = phone.device_id.clone();
+    let (a, b) = (Enclave::new(7), Enclave::new(8));
+    let c = a.commit(&mac, &d);
+    send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("hello", json!({"minor": 3})), ("enrol_always", c)], NOW);
+    let nonce = last(&phone, &mac, &mbp, &relay, "always_challenge")["nonce"].as_str().unwrap().to_string();
+    // Having seen the nonce, another key: refused, and the nonce is spent for the right one too.
+    let (theirs, ours) = (b.shown(&mac, &d, &nonce, NOW), a.shown(&mac, &d, &nonce, NOW));
+    send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("enrol_always_key", theirs), ("enrol_always_key", ours)], NOW);
+    assert_eq!(results(&phone, &mac, &mbp, &relay).iter().rev().take(2).filter(|r| r["ok"] == false).count(), 2);
+    assert!(mac.status(NOW).devices[0].always_request.is_none());
+    // Without a commitment (the first design), with someone else's signature, or too late: nothing waits.
+    let old = json!({"key": a.key(), "at": NOW, "sig": a.sign(b"x")});
+    let c = a.commit(&mac, &d);
+    send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("enrol_always", old), ("enrol_always", c.clone())], NOW);
+    let nonce = last(&phone, &mac, &mbp, &relay, "always_challenge")["nonce"].as_str().unwrap().to_string();
+    let mut forged = a.shown(&mac, &d, &nonce, NOW);
+    forged["sig"] = b.shown(&mac, &d, &nonce, NOW)["sig"].clone();
+    send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("enrol_always_key", forged), ("enrol_always", c.clone())], NOW);
+    let nonce = last(&phone, &mac, &mbp, &relay, "always_challenge")["nonce"].as_str().unwrap().to_string();
+    let late = NOW + crate::mac::CHALLENGE_MS;
+    let shown = a.shown(&mac, &d, &nonce, late);
+    send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("enrol_always_key", shown)], late);
+    assert!(mac.status(late).devices[0].always_request.is_none());
+    // The same key and opening get another code each time: the nonce is the Mac's.
+    let one = a.enrol(&mut mac, &mbp, &relay, &host, &mut phone, late);
+    // Five an hour, however they are spread, and turning it off is never held back.
+    assert_eq!(challenges(&phone, &mac, &mbp, &relay), 4, "and one try without a commitment");
+    for i in 1..20 {
+        send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("enrol_always", c.clone())], late + i * 120_000);
+    }
+    assert_eq!(challenges(&phone, &mac, &mbp, &relay), 4);
+    send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("unenrol_always", json!({}))], late + 2_400_001);
+    assert_eq!(results(&phone, &mac, &mbp, &relay).last().unwrap()["ok"], true);
+    mac.reset_limits();
+    let two = a.enrol(&mut mac, &mbp, &relay, &host, &mut phone, late + 2_400_002);
+    mac.reset_limits();
+    let three = a.enrol(&mut mac, &mbp, &relay, &host, &mut phone, late + 2_400_003);
+    assert!(one != two || two != three);
+}
+
+fn challenges(phone: &TestPhone, mac: &Engine, mbp: &str, relay: &FakeRelay) -> usize {
+    phone.received(mac, mbp, relay).iter().filter(|e| e.t == "always_challenge").count()
+}
+
+/// "Don't Allow" for a new key says nothing about the one in force, and the Mac shows both.
+#[test]
+fn refusing_a_new_key_leaves_the_confirmed_one() {
+    let (mut mac, mbp, relay, host, mut phone, se) = enrolled();
+    let d = phone.device_id.clone();
+    Enclave::new(8).enrol(&mut mac, &mbp, &relay, &host, &mut phone, NOW + 1);
+    let v = mac.status(NOW + 1).devices[0].clone();
+    assert_eq!(v.always, "on", "still in force, and shown to be");
+    let r = v.always_request.unwrap();
+    assert!(mac.always_refuse(Some(&relay), &host, &d, "another", NOW + 1).is_err());
+    mac.always_refuse(Some(&relay), &host, &d, &r.id, NOW + 1).unwrap();
+    let v = mac.status(NOW + 1).devices[0].clone();
+    assert!(v.always == "on" && v.always_request.is_none());
+    assert_eq!(last(&phone, &mac, &mbp, &relay, "always_key"), json!({"confirmed": proto::sha256_hex(&se.key()), "pending": null}));
+    assert!(mac.always_confirm(Some(&relay), &host, &d, &r.id, &r.key, NOW + 1).is_err());
+}
+
+/// What the disk refuses is not said to be done, neither turning on nor turning off, and trying again works.
+#[test]
+fn a_change_that_cannot_be_saved_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("coool-remote-save-{}", proto::random_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let id = Identity::generate();
+    let mbp = id.box_pub();
+    let mut mac = Engine::new(Saved { enabled: true, relay: "https://example.convex.cloud".into(), ..Default::default() }, id, Some(dir.clone()));
+    let (relay, host, mut phone) = (FakeRelay::default(), FakeHost::default(), TestPhone::new());
+    let d = phone.device_id.clone();
+    let lock = |on: bool| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(if on { 0o500 } else { 0o700 })).unwrap();
+    let disk = || Engine::load_saved(&dir);
+    let claim = |mac: &mut Engine, phone: &TestPhone| {
+        let v = mac.pair_start(&relay, NOW).unwrap();
+        mac.handle_inbox(&relay, &host, &json!({"ok": true, "claims": [claim_for(&v.url, phone, "Phone", None)], "messages": []}), NOW);
+    };
+    // Pairing: not paired, and the relay is told to forget it.
+    claim(&mut mac, &phone);
+    lock(true);
+    assert!(mac.pair_confirm(&relay, NOW).unwrap_err().to_string().contains("couldn't save"));
+    assert!(mac.saved.devices.is_empty() && mac.status(NOW).error.is_some());
+    assert!(relay.calls.lock().unwrap().iter().any(|(n, _)| n == "revokeDevice"));
+    lock(false);
+    claim(&mut mac, &phone);
+    mac.pair_confirm(&relay, NOW).unwrap();
+    assert!(mac.status(NOW).error.is_none() && disk().devices.len() == 1);
+    // On: it isn't, and the same request can be confirmed again.
+    send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("hello", json!({"minor": 3}))], NOW);
+    Enclave::new(7).enrol(&mut mac, &mbp, &relay, &host, &mut phone, NOW);
+    lock(true);
+    assert!(confirm(&mut mac, &relay, &host, &d, NOW).is_err());
+    assert_eq!(mac.status(NOW).devices[0].always, "off");
+    assert!(!mac.actions.last().unwrap().ok);
+    lock(false);
+    confirm(&mut mac, &relay, &host, &d, NOW).unwrap();
+    assert!(disk().devices[0].always.is_some());
+    // Off, from the Mac and from the phone: the key is good for nothing at once, but it isn't called done.
+    lock(true);
+    assert!(mac.always_remove(Some(&relay), &host, &d, NOW).is_err());
+    assert!(mac.saved.devices[0].always.is_none() && !mac.actions.last().unwrap().ok && disk().devices[0].always.is_some());
+    send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("unenrol_always", json!({}))], NOW);
+    assert_eq!(results(&phone, &mac, &mbp, &relay).last().unwrap()["ok"], false);
+    assert!(mac.status(NOW).error.unwrap().contains("Couldn't save"));
+    lock(false);
+    // The disk is back: the next tick saves it by itself.
+    mac.tick(&relay, &host, NOW + 1_000);
+    assert!(disk().devices[0].always.is_none() && mac.status(NOW).error.is_none());
+    // Remove: the same, and the click again finishes it.
+    lock(true);
+    assert!(mac.remove_device(Some(&relay), &d, NOW).is_err());
+    assert!(mac.saved.devices.is_empty() && disk().devices.len() == 1);
+    lock(false);
+    mac.remove_device(Some(&relay), &d, NOW).unwrap();
+    assert!(disk().devices.is_empty());
+    assert!(mac.remove_device(Some(&relay), &d, NOW).is_err(), "no such device");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().filter(|f| f.as_ref().unwrap().file_name().to_string_lossy().ends_with(".tmp")).count(), 0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Only a minor 3 phone gets the pictures the agent shows.
+#[test]
+fn the_agents_pictures_are_only_for_minor_3() {
+    for (minor, want) in [(1, false), (2, false), (3, true)] {
+        let (mut mac, mbp, relay, host, mut phone) = paired();
+        send_all(&mut mac, &mbp, &relay, &host, &mut phone, vec![("hello", json!({"minor": minor})), ("watch", json!({"session": "claude:chat1"}))], NOW);
+        mac.tick(&relay, &host, NOW + 1_000);
+        let asked = host.pictures.lock().unwrap().clone();
+        assert!(asked.len() >= 2 && asked.iter().all(|p| *p == want), "{minor} {asked:?}");
+    }
+}
+
+/// A turn that ends while the person is at the Mac is seen there, also when they leave before the push falls due.
+#[test]
+fn an_end_seen_at_the_mac_is_not_pushed_once_they_leave() {
+    for (at_mac, want) in [(true, 0), (false, 1)] {
+        let (mut mac, _, relay, host, phone) = paired();
+        mac.note_devices(&json!({"devices": [{"deviceId": phone.device_id, "lastSeen": NOW, "push": true}]}));
+        *host.state.lock().unwrap() = Some("working");
+        mac.tick(&relay, &host, NOW);
+        *host.at_mac.lock().unwrap() = at_mac;
+        *host.state.lock().unwrap() = Some("idle");
+        mac.tick(&relay, &host, NOW + 1_000);
+        *host.at_mac.lock().unwrap() = false;
+        for s in 2..30 {
+            mac.tick(&relay, &host, NOW + s * 1_000);
+        }
+        assert_eq!(pushes(&relay).len(), want);
+    }
 }
 
 #[test]
@@ -1061,7 +1245,7 @@ fn always_allow_ends_with_the_device_the_mac_or_the_phone_and_survives_a_restart
     assert!(serde_json::from_str::<Saved>(&saved).unwrap().devices[0].always.is_some());
     // A pairing saved before minor 3 loads with it off.
     let mut old: Value = serde_json::from_str(&saved).unwrap();
-    for k in ["always", "always_pending", "push_needs", "push_done"] {
+    for k in ["always", "push_needs", "push_done"] {
         old["devices"][0].as_object_mut().unwrap().remove(k);
     }
     let old: Saved = serde_json::from_value(old).unwrap();

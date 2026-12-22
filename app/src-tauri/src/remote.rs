@@ -12,10 +12,10 @@
 //! during a run), its private keys in the Keychain item `coool-remote-identity` (a file in the self-test's folder
 //! during a run, so no test touches the Keychain).
 
-mod shots;
+pub(crate) mod shots;
 
 use crate::{Core, Res, err};
-use coool_core::chat::{ChatEvent, ChatEventKind, ChatState, RememberOption, RememberScope};
+use coool_core::chat::{ChatEvent, ChatEventKind, ChatState, RememberOption, RememberScope, ask_digest};
 use coool_core::model::{Activity, ActivityKind};
 use coool_core::tags;
 use coool_remote::overview::{self, Step, StepKind};
@@ -82,6 +82,21 @@ struct Pending {
     diff: Option<Diff>,
     plan: Option<String>,
     always: Vec<AlwaysRule>,
+    /// What the backend holds for it: its [`ask_digest`] and the options as they came, for an always-allow answer.
+    ask: String,
+    options: Vec<RememberOption>,
+}
+
+/// The option an always-allow answer chose, whole, with the digest of its request: from the request pending now under
+/// that id, only if it is still the one the answer was checked against. The backend compares both again as it answers.
+fn chosen(chat: usize, need: &Need, r: &AlwaysRule) -> Option<(String, RememberOption)> {
+    let request = need.id.split_once(':')?.1;
+    view(|v| {
+        let p = v.needs.get(&chat)?.iter().find(|p| p.request_id == request)?;
+        let same = (&p.tool, &p.summary, &p.command, &p.always) == (&need.tool, &need.summary, &need.command, &need.always);
+        let o = p.options.iter().find(|o| same && always_of(std::slice::from_ref(o)).first() == Some(r))?;
+        Some((p.ask.clone(), o.clone()))
+    })
 }
 
 /// Minor 3: the approval page's own "don't ask again" options, in its words, without any that changes the mode.
@@ -209,6 +224,12 @@ fn diff_of(tool: &str, input: &Value, cwd: &str) -> Option<Diff> {
 
 /// From the chat pump, for every event: keeps each chat's pending requests.
 pub(crate) fn on_chat_event(chat: usize, ev: &ChatEventKind) -> bool {
+    // A CLI may use an id again: the newer request is the one waiting under it.
+    fn put(v: &mut View, chat: usize, p: Pending) {
+        let ps = v.needs.entry(chat).or_default();
+        ps.retain(|x| x.request_id != p.request_id);
+        ps.push(p);
+    }
     view(|v| match ev {
         ChatEventKind::PermissionRequest { request_id, tool, summary, input, remember } => {
             let always = if tool == "ExitPlanMode" { vec![] } else { always_of(remember) };
@@ -217,13 +238,13 @@ pub(crate) fn on_chat_event(chat: usize, ev: &ChatEventKind) -> bool {
             let kind = if tool == "ExitPlanMode" { "plan" } else { "permission" };
             let plan = input.get("plan").and_then(Value::as_str).filter(|_| kind == "plan").map(|p| p.chars().take(coool_remote::rules::MAX_PLAN).collect());
             let diff = diff_of(tool, input, "");
-            v.needs.entry(chat).or_default().push(Pending { request_id: request_id.clone(), kind, tool: tool.clone(), summary: summary.chars().take(500).collect(), command, explanation, questions: vec![], diff, plan, always });
+            put(v, chat, Pending { request_id: request_id.clone(), kind, tool: tool.clone(), summary: summary.chars().take(500).collect(), command, explanation, questions: vec![], diff, plan, always, ask: ask_digest(tool, input), options: remember.clone() });
             true
         }
         ChatEventKind::Question { request_id, questions } => {
             let qs = questions.iter().map(|q| QuestionInfo { question: q.question.clone(), options: q.options.iter().map(|o| o.label.clone()).collect(), multi: q.multi_select, allow_other: q.allow_other && !q.secret }).collect();
             let summary = questions.first().map(|q| q.question.clone()).unwrap_or_default();
-            v.needs.entry(chat).or_default().push(Pending { request_id: request_id.clone(), kind: "question", tool: "Question".into(), summary, command: None, explanation: None, questions: qs, diff: None, plan: None, always: vec![] });
+            put(v, chat, Pending { request_id: request_id.clone(), kind: "question", tool: "Question".into(), summary, command: None, explanation: None, questions: qs, diff: None, plan: None, always: vec![], ask: String::new(), options: vec![] });
             true
         }
         ChatEventKind::State { state } if *state != ChatState::WaitingPermission => v.needs.remove(&chat).is_some(),
@@ -378,10 +399,8 @@ impl coool_remote::Host for AppHost {
             Answer::AllowOnce => core.with_chat(chat, |c| c.respond_permission(request, true, false))?,
             Answer::Deny => core.with_chat(chat, |c| c.respond_permission(request, false, false))?,
             Answer::Always(r) => {
-                if !need.always.contains(r) {
-                    return Err("not a rule the Mac offers for this request".into());
-                }
-                core.with_chat(chat, |c| c.respond_permission_remember(request, &r.id))?
+                let (ask, option) = chosen(chat, need, r).ok_or("the request changed since it was shown")?;
+                core.with_chat(chat, |c| c.respond_permission_exact(request, &ask, &option))?
             }
             Answer::Picks(p) => core.with_chat(chat, |c| c.respond_question(request, p))?,
             // The Mac's "Keep planning": the plan isn't approved; the note goes in as the next step's note.
@@ -529,14 +548,14 @@ impl coool_remote::Host for AppHost {
         overview_of(&core)
     }
 
-    fn chat_view(&self, session: &str, since: Option<u64>) -> Result<ChatView, String> {
+    fn chat_view(&self, session: &str, since: Option<u64>, pictures: bool) -> Result<ChatView, String> {
         let core = self.core()?;
         let chat = self.chat_of(&core, session).ok_or("only chats coool runs can be shown on the phone")?;
         // One lock at a time (never `chats` and `hub` together: the app takes them in its own order).
         let handle = core.chats.lock().unwrap().get(&chat).map(|c| c.handle.clone()).ok_or("no such chat")?;
         let cwd = core.hub.lock().unwrap().chats().into_iter().find(|x| x.id == chat).map(|x| x.cwd).unwrap_or_default();
         let (events, _) = handle.events_since(0);
-        let mut v = build_view(&events, &cwd, since, &|tool, s| shots::images(chat, tool, s, std::path::Path::new(&cwd)));
+        let mut v = build_view(&events, &cwd, since, pictures);
         v.meta = meta_of(&core, chat, &events);
         let devices = self.app.state::<Arc<crate::device::Devices>>();
         let mut panels = Vec::new();
@@ -565,7 +584,7 @@ impl coool_remote::Host for AppHost {
             _ => false,
         });
         if !has {
-            return shots::image(chat, key, &shots::pictures(&events)).unwrap_or_else(|| Err("no such image".into()));
+            return shots::image(key, &shots::pictures(&events)).unwrap_or_else(|| Err("no such image".into()));
         }
         let dir = coool_core::attach::store_dir().ok_or("no attachment store")?;
         let (path, _) = coool_core::attach::stored(&dir, key).ok_or("that image is no longer stored")?;
@@ -727,8 +746,8 @@ fn frame_for(app: &AppHandle, chat: usize, device: &str) -> Result<Option<Vec<u8
 }
 
 /// A chat's live view from its events (only what the chat itself holds): the items changed after `since`, and
-/// what happens now. `images`: the keys of what a tool call showed.
-fn build_view(events: &[ChatEvent], cwd: &str, since: Option<u64>, images: &dyn Fn(&str, &shots::Shown) -> Vec<Value>) -> ChatView {
+/// what happens now. `pictures`: the phone takes the agent's (minor 3).
+fn build_view(events: &[ChatEvent], cwd: &str, since: Option<u64>, pictures: bool) -> ChatView {
     let mut items: Vec<(u64, Value)> = Vec::new();
     let mut at: HashMap<String, usize> = HashMap::new();
     let mut stream = String::new();
@@ -869,7 +888,7 @@ fn build_view(events: &[ChatEvent], cwd: &str, since: Option<u64>, images: &dyn 
         "notes": notes,
     });
     // Minor 3: the agent's pictures. An item is sent again at the event that gave it some.
-    let shown = shots::pictures(events);
+    let shown = if pictures { shots::pictures(events) } else { HashMap::new() };
     for (id, s) in &shown {
         if let Some(&i) = at.get(&format!("t:{id}")) {
             items[i].0 = items[i].0.max(s.seq);
@@ -881,10 +900,9 @@ fn build_view(events: &[ChatEvent], cwd: &str, since: Option<u64>, images: &dyn 
         let skip = out.len().saturating_sub(80);
         out.drain(..skip);
     }
-    // Only for the items sent: a picture's key takes reading its file once.
     for v in &mut out {
-        let Some((id, s)) = v["k"].as_str().and_then(|k| k.strip_prefix("t:")).and_then(|id| shown.get_key_value(id)) else { continue };
-        let pics = images(id, s);
+        let Some(s) = v["k"].as_str().and_then(|k| k.strip_prefix("t:")).and_then(|id| shown.get(id)) else { continue };
+        let pics = shots::images(s);
         if let Some(c) = &s.caption {
             v["caption"] = json!(c);
         }
@@ -1213,22 +1231,19 @@ pub fn init(app: &AppHandle, core: &Arc<Core>) {
 }
 
 /// From the chat pump, with its locks held: true when an agent just showed something ([`copy_shown`] then keeps it).
-pub(crate) fn on_shown(chat: usize, ev: &ChatEventKind) -> bool {
-    shots::on_event(chat, ev)
+pub(crate) fn on_shown(ev: &ChatEventKind) -> bool {
+    shots::on_event(ev)
 }
 
 /// Keeps what was just shown for the phone, when one is paired. Off the caller's thread and locks.
-pub(crate) fn copy_shown(app: &AppHandle, core: &Arc<Core>) {
-    let (app, core) = (app.clone(), Arc::downgrade(core));
-    shots::copy_shown(
-        move || {
-            app.try_state::<RemoteState>().is_some_and(|r| {
-                let s = r.0.status();
-                s.enabled && !s.devices.is_empty()
-            })
-        },
-        move |chat| core.upgrade()?.hub.lock().unwrap().chat(chat).map(|c| c.cwd.clone().into()),
-    );
+pub(crate) fn copy_shown(app: &AppHandle) {
+    let app = app.clone();
+    shots::copy_shown(move || {
+        app.try_state::<RemoteState>().is_some_and(|r| {
+            let s = r.0.status();
+            s.enabled && !s.devices.is_empty()
+        })
+    });
 }
 
 /// The engine wants an early look (a request arrived, a chat changed).
@@ -1284,14 +1299,22 @@ pub fn remote_remove_device(remote: State<'_, RemoteState>, id: String) -> Res<S
     Ok(status_of(&remote.0))
 }
 
-/// Minor 3: the click that lets a phone choose always allow with its Face ID. `code`: the one the person compared.
+/// Minor 3: the click that lets a phone choose always allow with its Face ID. `request`, `key`: the request
+/// shown with the code the person compared, and its whole key.
 #[tauri::command(async)]
-pub fn remote_always_confirm(remote: State<'_, RemoteState>, id: String, code: String) -> Res<Status> {
-    remote.0.always_confirm(&id, &code).map_err(err)?;
+pub fn remote_always_confirm(remote: State<'_, RemoteState>, id: String, request: String, key: String) -> Res<Status> {
+    remote.0.always_confirm(&id, &request, &key).map_err(err)?;
     Ok(status_of(&remote.0))
 }
 
-/// Turns that off again, or refuses the phone's request.
+/// Refuses the phone's request; a key confirmed before stays.
+#[tauri::command(async)]
+pub fn remote_always_refuse(remote: State<'_, RemoteState>, id: String, request: String) -> Res<Status> {
+    remote.0.always_refuse(&id, &request).map_err(err)?;
+    Ok(status_of(&remote.0))
+}
+
+/// Turns that off again.
 #[tauri::command(async)]
 pub fn remote_always_remove(remote: State<'_, RemoteState>, id: String) -> Res<Status> {
     remote.0.always_remove(&id).map_err(err)?;
@@ -1382,34 +1405,64 @@ mod tests {
         let ev = |seq: u64, kind| ChatEvent { seq, ts: seq, kind };
         let said = |id: &str, text: &str| ChatEventKind::UserMessage { id: id.into(), text: text.into(), steer: false, note_id: None, attachments: vec![] };
         let tool = |id: &str, name: &str, input: Value| ChatEventKind::ToolStart { id: id.into(), name: name.into(), summary: "s".into(), input, parent_tool_id: None };
-        let end = |id: &str, output: &str| ChatEventKind::ToolEnd { id: id.into(), ok: true, output: output.into(), artifact: None };
+        let pic = |name: &str| coool_core::media::ToolPicture { key: format!("{name}-key"), name: name.into(), path: format!("/p/{name}"), video: false };
+        let end = |id: &str, own: bool, name: &str| ChatEventKind::ToolEnd { id: id.into(), ok: true, output: String::new(), artifact: None, pictures: Some(Box::new(coool_core::media::ToolPictures { own, list: vec![pic(name)] })) };
         let done = || ChatEventKind::TurnEnd { duration_ms: 1, ok: true };
         let events = vec![
             ev(1, said("u1", &tags::from_phone("Show me"))),
             ev(2, tool("a", "mcp__coool-device__show", json!({"paths": ["a.png"], "caption": "The new page"}))),
-            ev(3, end("a", "Shown")),
+            ev(3, end("a", false, "a.png")),
             ev(4, done()),
             ev(5, said("u2", "[Code mode]\n\nAnd now?")),
             ev(6, tool("b", "mcp__coool-device__browser_screenshot", json!({}))),
-            ev(7, end("b", "Screenshot saved: /c/shot-1.png")),
+            ev(7, end("b", true, "shot-1.png")),
             ev(8, ChatEventKind::Steer { note_id: "n".into(), text: tags::from_phone("faster"), state: coool_core::chat::SteerState::Queued, tool_id: None, attachments: vec![] }),
         ];
-        let images = |id: &str, s: &shots::Shown| s.paths.iter().map(|p| json!({"key": format!("{id}-key"), "name": p})).collect::<Vec<_>>();
-        let v = build_view(&events, "/p", None, &images);
+        let v = build_view(&events, "/p", None, true);
         let item = |v: &ChatView, k: &str| v.items.iter().find(|i| i["k"] == k).cloned().unwrap();
         assert_eq!((item(&v, "u:u1")["text"].clone(), item(&v, "u:u2")["text"].clone()), (json!("Show me"), json!("And now?")));
         assert_eq!(v.live["notes"][0]["text"], json!("faster"));
         let a = item(&v, "t:a");
-        assert_eq!((a["images"].clone(), a["caption"].clone(), a["ok"].clone()), (json!([{"key": "a-key", "name": "a.png"}]), json!("The new page"), json!(true)));
+        assert_eq!((a["images"].clone(), a["caption"].clone(), a["ok"].clone()), (json!([{"key": "a.png-key", "name": "a.png"}]), json!("The new page"), json!(true)));
         assert!(a.get("shot").is_none() && item(&v, "t:b").get("images").is_none(), "the turn still runs");
         // Its own last screenshot comes when the turn ends, marked, and the item is sent again for it.
         let mut more = events.clone();
         more.push(ev(9, done()));
-        let v = build_view(&more, "/p", Some(8), &images);
+        let v = build_view(&more, "/p", Some(8), true);
         assert_eq!(v.items.len(), 1);
-        assert_eq!((v.items[0]["k"].clone(), v.items[0]["shot"].clone(), v.items[0]["images"][0]["key"].clone()), (json!("t:b"), json!(true), json!("b-key")));
-        // Nothing the phone can use: no field.
-        let v = build_view(&more, "/p", None, &|_, _| vec![]);
-        assert!(item(&v, "t:a").get("images").is_none() && item(&v, "t:b").get("shot").is_none());
+        assert_eq!((v.items[0]["k"].clone(), v.items[0]["shot"].clone(), v.items[0]["images"][0]["key"].clone()), (json!("t:b"), json!(true), json!("shot-1.png-key")));
+        // A phone before minor 3 gets the tools' lines as before, and no item again for a picture.
+        let v = build_view(&more, "/p", None, false);
+        for k in ["images", "caption", "shot"] {
+            assert!(item(&v, "t:a").get(k).is_none() && item(&v, "t:b").get(k).is_none(), "{k}");
+        }
+        assert!(build_view(&more, "/p", Some(8), false).items.is_empty());
+    }
+
+    #[test]
+    fn a_signed_choice_is_the_whole_option_of_the_request_waiting_now() {
+        let chat = 990_010;
+        let ev = |cmd: &str, label: &str, tail: &str| ChatEventKind::PermissionRequest {
+            request_id: "0".into(),
+            tool: "Bash".into(),
+            summary: "Run it".into(),
+            input: json!({"command": cmd, "note": tail}),
+            remember: vec![opt("0", label, RememberScope::Project, Some(".claude/settings.local.json"), None)],
+        };
+        let need = || view(|v| { let p = &v.needs[&chat][0]; Need { command: p.command.clone(), always: p.always.clone(), ..Need::new(&format!("{chat}:0"), "s", p.kind, &p.tool, &p.summary) } });
+        on_chat_event(chat, &ev("npm test", "Always allow npm test", ""));
+        let (n, r) = (need(), need().always[0].clone());
+        let (ask, option) = chosen(chat, &n, &r).unwrap();
+        assert_eq!((ask, option.label.as_str()), (ask_digest("Bash", &json!({"command": "npm test", "note": ""})), "Always allow npm test"));
+        // Another request under the same id takes its place, and the old choice is good for neither.
+        for (cmd, label) in [("rm -rf x", "Always allow npm test"), ("npm test", "Always allow npm")] {
+            on_chat_event(chat, &ev(cmd, label, ""));
+            assert_eq!(view(|v| v.needs[&chat].len()), 1);
+            assert!(chosen(chat, &n, &r).is_none(), "{cmd} {label}");
+        }
+        // What the phone wasn't sent (a long command's end) still tells two requests apart, in the backend.
+        on_chat_event(chat, &ev("npm test", "Always allow npm test", "else"));
+        assert_ne!(chosen(chat, &n, &r).unwrap().0, ask_digest("Bash", &json!({"command": "npm test", "note": ""})));
+        on_chat_event(chat, &ChatEventKind::State { state: ChatState::Idle });
     }
 }

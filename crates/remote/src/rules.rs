@@ -441,8 +441,9 @@ pub struct Limiter {
 
 impl Limiter {
     /// Per minute: answers 30, sends 20, stops 20, starts 5; minor 1: image parts from the phone 90, images asked
-    /// for 24, watch renewals 30.
+    /// for 24, watch renewals 30. An hour: requests to turn on always allow 5 (each is one try at its code).
     pub fn allow(&mut self, device: &str, kind: &'static str, now: u64) -> bool {
+        let window = if kind == "enrol" { 3_600_000 } else { 60_000 };
         let max = match kind {
             "answer" => 30,
             "send" | "stop" => 20,
@@ -458,7 +459,7 @@ impl Limiter {
             _ => 60,
         };
         let q = self.hits.entry((device.to_string(), kind)).or_default();
-        while q.front().is_some_and(|t| now.saturating_sub(*t) >= 60_000) {
+        while q.front().is_some_and(|t| now.saturating_sub(*t) >= window) {
             q.pop_front();
         }
         if q.len() >= max {

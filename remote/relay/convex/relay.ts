@@ -376,35 +376,45 @@ export const heartbeat = mutation({
 // ---------------------------------------------------------------- push notifications (minor 3)
 
 /**
- * Fields signed (by the device): macId, deviceId, token, env. This phone's APNs token ("" : notifications off, the
- * token is deleted). Answers `push`: "on", "off", or "unavailable" when this relay has no APNs key (nothing is kept).
- * One phone, one row: the same token under an earlier pairing goes.
+ * Fields signed (by the device): macId, deviceId, token, env, rev. This phone's APNs token ("" : notifications off,
+ * the token is forgotten). `rev` rises with every change the phone makes, and the newest is kept through "off": an
+ * older change, delayed or replayed, is refused (`superseded`) whatever its time. Answers `push`: "on", "off", or "unavailable" when this relay has no APNs key (no token is kept).
+ * One phone, one token: the same one under an earlier pairing goes.
  */
 export const setPush = mutation({
-  args: { macId: v.string(), deviceId: v.string(), token: v.string(), env: v.union(v.literal("sandbox"), v.literal("production")), ts: v.number(), sig: v.string() },
+  args: { macId: v.string(), deviceId: v.string(), token: v.string(), env: v.union(v.literal("sandbox"), v.literal("production")), rev: v.number(), ts: v.number(), sig: v.string() },
   handler: async (ctx, a) => {
     const now = Date.now();
-    if (!isId(a.macId) || !isId(a.deviceId) || (a.token !== "" && !isPushToken(a.token))) return refuse("bad_args");
+    if (!isId(a.macId) || !isId(a.deviceId) || !Number.isSafeInteger(a.rev) || a.rev < 1 || (a.token !== "" && !isPushToken(a.token))) return refuse("bad_args");
     if (!fresh(a.ts, now)) return refuse("stale");
     const d = await deviceRow(ctx, a.macId, a.deviceId);
     if (!d || d.revoked) return refuse("revoked");
-    if (!verifySig(d.signPub, a.sig, signedBytes("setPush", [a.macId, a.deviceId, a.token, a.env], a.ts))) return refuse("bad_signature");
+    if (!verifySig(d.signPub, a.sig, signedBytes("setPush", [a.macId, a.deviceId, a.token, a.env, a.rev], a.ts))) return refuse("bad_signature");
     const row = await pushRow(ctx, a.macId, a.deviceId);
+    if (row && a.rev <= row.rev) {
+      // The newest one sent again (its answer was lost) changes nothing; anything else is older than what holds.
+      if (a.rev < row.rev || a.token !== row.token || a.env !== row.env) return refuse("superseded");
+      return { ok: true as const, push: a.token === "" ? ("off" as const) : pushConfigured() ? ("on" as const) : ("unavailable" as const) };
+    }
+    const keep = async (token: string) => {
+      const r = { token, env: a.env, rev: a.rev, createdAt: now };
+      if (row) await ctx.db.patch(row._id, r);
+      else await ctx.db.insert("pushTokens", { macId: a.macId, deviceId: a.deviceId, ...r });
+    };
     // Turning off always works, whatever the rate limit says.
     if (a.token === "") {
-      if (row) await ctx.db.delete(row._id);
+      await keep("");
       return { ok: true as const, push: "off" as const };
     }
     if (!(await hit(ctx, `setPush:${a.deviceId}`, 3_600_000, 60, now))) return refuse("rate_limited");
     if (!pushConfigured()) {
-      if (row) await ctx.db.delete(row._id);
+      await keep("");
       return { ok: true as const, push: "unavailable" as const };
     }
     for (const o of await ctx.db.query("pushTokens").withIndex("by_token", (q) => q.eq("token", a.token)).collect()) {
-      if (o._id !== row?._id) await ctx.db.delete(o._id);
+      if (o._id !== row?._id) await ctx.db.patch(o._id, { token: "" });
     }
-    if (!row) await ctx.db.insert("pushTokens", { macId: a.macId, deviceId: a.deviceId, token: a.token, env: a.env, createdAt: now });
-    else await ctx.db.patch(row._id, { token: a.token, env: a.env, createdAt: now });
+    await keep(a.token);
     return { ok: true as const, push: "on" as const };
   },
 });
@@ -425,7 +435,7 @@ export const push = mutation({
     if (!d || d.revoked) return refuse("revoked");
     if (!pushConfigured()) return { ok: true as const, push: "unavailable" as const };
     const row = await pushRow(ctx, a.macId, a.deviceId);
-    if (!row) return { ok: true as const, push: "off" as const };
+    if (!row?.token) return { ok: true as const, push: "off" as const };
     // The Mac sends far fewer (crates/remote/src/push.rs); this holds whatever a Mac does.
     if (!(await hit(ctx, `push:${a.deviceId}`, 60_000, 6, now)) || !(await hit(ctx, `pushH:${a.deviceId}`, 3_600_000, 60, now))) return refuse("rate_limited");
     await ctx.scheduler.runAfter(0, internal.apns.deliver, { id: row._id, kind: a.kind, chat: a.chat, attempt: 0 });
@@ -478,7 +488,7 @@ export const macDevices = query({
     const devices = await ctx.db.query("devices").withIndex("by_mac", (q) => q.eq("macId", s.macId)).collect();
     const tokens = pushConfigured() ? await ctx.db.query("pushTokens").withIndex("by_mac_device", (q) => q.eq("macId", s.macId)).collect() : [];
     // `push` (minor 3): this relay can notify that phone, and it wants to be.
-    return { ok: true as const, devices: devices.map((d) => ({ deviceId: d.deviceId, revoked: d.revoked, lastSeen: d.lastSeen, push: tokens.some((t) => t.deviceId === d.deviceId) })) };
+    return { ok: true as const, devices: devices.map((d) => ({ deviceId: d.deviceId, revoked: d.revoked, lastSeen: d.lastSeen, push: tokens.some((t) => t.deviceId === d.deviceId && t.token !== "") })) };
   },
 });
 

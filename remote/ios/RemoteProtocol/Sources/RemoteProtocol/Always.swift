@@ -54,17 +54,23 @@ func digest(_ fields: [String]) -> String { sha256Hex(fields.map(sha256Hex).join
 
 // ---------------------------------------------------------------- what is signed
 
-public func enrolBytes(macId: String, deviceId: String, key: String, at: Int64) -> Data {
-  utf8([Remote.proto, "enrol-always", macId, deviceId, key, String(at)].joined(separator: "\n"))
+/// The commitment to a new key the phone sends first. `open` (32 random hex digits) and the key follow once the Mac's
+/// nonce is here, so neither end can choose its part of the code knowing the other's.
+public func enrolCommit(macId: String, deviceId: String, key: String, open: String) -> String {
+  sha256Hex([Remote.proto, "enrol-commit", macId, deviceId, key, open].joined(separator: "\n"))
+}
+
+public func enrolBytes(macId: String, deviceId: String, key: String, open: String, nonce: String, at: Int64) -> Data {
+  utf8([Remote.proto, "enrol-always", macId, deviceId, key, open, nonce, String(at)].joined(separator: "\n"))
 }
 
 public func alwaysBytes(macId: String, deviceId: String, need: Need, rule: AlwaysRule, nonce: String, at: Int64) -> Data {
   utf8([Remote.proto, "always-allow", macId, deviceId, need.digest, rule.digest, nonce, String(at)].joined(separator: "\n"))
 }
 
-/// The 6-digit code both ends show while an enrolment waits for the Mac's click.
-public func enrolCode(macId: String, deviceId: String, key: String) -> String {
-  let h = SHA256.hash(data: utf8([Remote.proto, "enrol-code", macId, deviceId, key].joined(separator: "\n")))
+/// The 6-digit code each end works out and shows while an enrolment waits for the Mac's click.
+public func enrolCode(macId: String, deviceId: String, key: String, open: String, nonce: String) -> String {
+  let h = SHA256.hash(data: utf8([Remote.proto, "enrol-code", macId, deviceId, key, open, nonce].joined(separator: "\n")))
   return String(format: "%06u", h.prefix(4).reduce(UInt32(0)) { $0 << 8 | UInt32($1) } % 1_000_000)
 }
 
@@ -75,11 +81,30 @@ public struct SignedAlways: Equatable, Sendable {
   public let sig: String
 }
 
-/// `Command.enrolAlways`'s fields.
+/// An enrolment this phone began (`Link.beginEnrol`): send `Command.enrolAlways(commit)`, and give the Mac's answer to
+/// `Link.finishEnrol`. Keep it in memory only; if anything goes wrong, begin another.
+public struct AlwaysEnrolment: Equatable, Sendable {
+  public let key, commit: String
+  let open: String
+  var used = false
+}
+
+/// The Mac's answer to `enrol_always` (`InboxOutcome.alwaysChallenge`).
+public struct AlwaysChallenge: Codable, Equatable, Sendable {
+  public var commit, nonce: String
+
+  public init(commit: String, nonce: String) {
+    self.commit = commit
+    self.nonce = nonce
+  }
+}
+
+/// `Command.enrolAlwaysKey`'s fields, and the code to show beside "confirm it on your Mac". Worked out here: the Mac
+/// never sends one, and the person compares the two.
 public struct SignedEnrol: Equatable, Sendable {
-  public let key: String
+  public let key, open: String
   public let at: Int64
-  public let sig: String
+  public let sig, code: String
 }
 
 /// Signs with the phone's P-256 key: raw r ‖ s, 64 bytes. The app passes `AlwaysAllowKey.sign`.
@@ -88,26 +113,26 @@ public typealias P256Sign = (Data) throws -> Data
 public enum AlwaysError: Error, Equatable, Sendable {
   /// The rule isn't one of this request's, or the Mac sent no nonce for it.
   case notOffered
+  /// The Mac's answer isn't to this enrolment, or this one had its answer already: begin another.
+  case otherEnrolment
 }
 
 /// Which key the Mac accepts (`always_key`), by SHA-256 of the public key as sent.
 public struct AlwaysKeyState: Codable, Equatable, Sendable {
   public var confirmed: String?
   public var pending: String?
-  /// The code to compare with the Mac's while pending.
-  public var code: String?
 
-  public init(confirmed: String? = nil, pending: String? = nil, code: String? = nil) {
+  public init(confirmed: String? = nil, pending: String? = nil) {
     self.confirmed = confirmed
     self.pending = pending
-    self.code = code
   }
 
   public enum Standing: Equatable, Sendable {
-    /// Ask with `Command.enrolAlways`.
+    /// Ask with `Link.beginEnrol`.
     case off
-    /// Waiting for the click on the Mac, which shows this code.
-    case waiting(code: String)
+    /// Waiting for the click on the Mac (15 minutes): show `SignedEnrol.code`. Without it any more (the app was
+    /// restarted), begin another enrolment.
+    case waiting
     case on
   }
 
@@ -116,7 +141,7 @@ public struct AlwaysKeyState: Codable, Equatable, Sendable {
     guard let key else { return .off }
     let h = sha256Hex(key)
     if confirmed == h { return .on }
-    if pending == h, let code { return .waiting(code: code) }
+    if pending == h { return .waiting }
     return .off
   }
 }
@@ -130,9 +155,21 @@ extension Link {
     return SignedAlways(rule: rule.id, nonce: nonce, at: at, sig: B64U.encode(sig))
   }
 
-  /// `key`: `AlwaysAllowKey.publicKey`.
-  public func enrolAlways(key: String, at: Int64 = nowMs(), sign: P256Sign) throws -> SignedEnrol {
-    SignedEnrol(key: key, at: at, sig: B64U.encode(try sign(enrolBytes(macId: mac.macId, deviceId: mac.deviceId, key: key, at: at))))
+  /// Step 1 of asking the Mac to accept a key; `key`: `AlwaysAllowKey.publicKey`. No Face ID yet.
+  public func beginEnrol(key: String) -> AlwaysEnrolment { beginEnrol(key: key, open: randomId()) }
+
+  func beginEnrol(key: String, open: String) -> AlwaysEnrolment {
+    AlwaysEnrolment(key: key, commit: enrolCommit(macId: mac.macId, deviceId: mac.deviceId, key: key, open: open), open: open)
+  }
+
+  /// Step 2, on the Mac's `always_challenge` (it waits two minutes): asks for the one signature (Face ID). Send the
+  /// result at once with `Command.enrolAlwaysKey` and show its `code`. An enrolment takes one challenge, whatever
+  /// comes of it.
+  public func finishEnrol(_ e: inout AlwaysEnrolment, challenge c: AlwaysChallenge, at: Int64 = nowMs(), sign: P256Sign) throws -> SignedEnrol {
+    guard !e.used, c.commit == e.commit, isId(c.nonce) else { throw AlwaysError.otherEnrolment }
+    e.used = true
+    let sig = try sign(enrolBytes(macId: mac.macId, deviceId: mac.deviceId, key: e.key, open: e.open, nonce: c.nonce, at: at))
+    return SignedEnrol(key: e.key, open: e.open, at: at, sig: B64U.encode(sig), code: enrolCode(macId: mac.macId, deviceId: mac.deviceId, key: e.key, open: e.open, nonce: c.nonce))
   }
 
   /// The opaque name a chat has in a push notification.
@@ -198,17 +235,25 @@ public struct AlwaysAllowKey: Sendable {
 /// TestFlight and the App Store.
 public enum PushEnv: String, Sendable, Equatable { case sandbox, production }
 
-/// The relay's `setPush` request: `fields` in the order it signs them, `args` by name.
+/// The relay's `setPush` request: `fields` in the order it signs them, and the arguments by name: `args`, and `rev`,
+/// which goes as a number (a `Double` to Convex; an `Int64` there is another type, which the relay refuses).
 public struct SetPush: Equatable, Sendable {
   public let fields: [String]
   public let args: [String: String]
+  public let rev: Double
 
-  /// `token`: what `didRegisterForRemoteNotificationsWithDeviceToken` gave; nil turns notifications off.
-  public init(_ mac: PairedMac, token: Data?, env: PushEnv) {
+  /// `token`: what `didRegisterForRemoteNotificationsWithDeviceToken` gave; nil turns notifications off. `rev`: from
+  /// `nextRev`, saved before it is sent. The relay refuses (`superseded`) any but the newest, so an "on" held back on
+  /// its way can't undo a later "off". Only the very same request may be sent again under one `rev`.
+  public init(_ mac: PairedMac, token: Data?, env: PushEnv, rev: Int64) {
     let t = token.map { hex($0) } ?? ""
-    fields = [mac.macId, mac.deviceId, t, env.rawValue]
+    self.rev = Double(rev)
+    fields = [mac.macId, mac.deviceId, t, env.rawValue, String(rev)]
     args = ["macId": mac.macId, "deviceId": mac.deviceId, "token": t, "env": env.rawValue]
   }
+
+  /// The revision for the next change: above the last one used with this Mac, and above any lost one by the clock.
+  public static func nextRev(after last: Int64, now: Int64 = nowMs()) -> Int64 { max(last + 1, now) }
 }
 
 /// The chat's opaque id in a notification's `userInfo` (key `c`), for `Link.session(forPush:among:)`.

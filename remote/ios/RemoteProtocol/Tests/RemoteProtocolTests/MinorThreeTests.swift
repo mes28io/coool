@@ -9,7 +9,7 @@ import XCTest
 
 private struct V3: Decodable {
   struct Always: Decodable {
-    var priv, key, enrolBytesSha256, enrolSig, code, needDigest, ruleDigest, bytesSha256, sig: String
+    var priv, key, open, commit, nonce, enrolBytesSha256, enrolSig, code, needDigest, ruleDigest, bytesSha256, sig: String
     var at: Int64
     var need: JSONValue
   }
@@ -44,11 +44,12 @@ final class MinorThreeTests: XCTestCase {
     let bytes = alwaysBytes(macId: v.macId, deviceId: v.deviceId, need: need, rule: rule, nonce: nonce, at: a.always.at)
     XCTAssertEqual(hex(SHA256.hash(data: bytes)), a.always.bytesSha256)
     XCTAssertTrue(try valid(a.always.sig, bytes))
-    let enrol = enrolBytes(macId: v.macId, deviceId: v.deviceId, key: a.always.key, at: a.always.at)
+    let enrol = enrolBytes(macId: v.macId, deviceId: v.deviceId, key: a.always.key, open: a.always.open, nonce: a.always.nonce, at: a.always.at)
     XCTAssertEqual(hex(SHA256.hash(data: enrol)), a.always.enrolBytesSha256)
     XCTAssertTrue(try valid(a.always.enrolSig, enrol))
     XCTAssertFalse(try valid(a.always.sig, enrol))
-    XCTAssertEqual(enrolCode(macId: v.macId, deviceId: v.deviceId, key: a.always.key), a.always.code)
+    XCTAssertEqual(enrolCommit(macId: v.macId, deviceId: v.deviceId, key: a.always.key, open: a.always.open), a.always.commit)
+    XCTAssertEqual(enrolCode(macId: v.macId, deviceId: v.deviceId, key: a.always.key, open: a.always.open, nonce: a.always.nonce), a.always.code)
     XCTAssertEqual(B64U.encode(link.keys.push), a.pushKey)
     XCTAssertEqual(link.pushRef("claude:abc"), a.pushRef)
   }
@@ -75,9 +76,32 @@ final class MinorThreeTests: XCTestCase {
     XCTAssertThrowsError(try link.signAlways(need, rule: wider) { _ in XCTFail("asked for Face ID"); return Data() })
     other.alwaysNonce = nil
     XCTAssertThrowsError(try link.signAlways(other, rule: rule) { _ in XCTFail("asked for Face ID"); return Data() })
-    let e = try link.enrolAlways(key: a.always.key, at: a.always.at) { try soft.signature(for: $0).rawRepresentation }
-    XCTAssertEqual(Command.enrolAlways(e).type, "enrol_always")
-    XCTAssertEqual(Command.enrolAlways(e).body["key"], .string(a.always.key))
+  }
+
+  func testEnrolmentCommitsBeforeItSeesTheMacsNonce() throws {
+    let soft = try P256.Signing.PrivateKey(rawRepresentation: B64U.decode(a.always.priv, length: 32))
+    let sign: P256Sign = { try soft.signature(for: $0).rawRepresentation }
+    var e = link.beginEnrol(key: a.always.key, open: a.always.open)
+    let first = Command.enrolAlways(commit: e.commit)
+    XCTAssertEqual(first.type, "enrol_always")
+    // Neither the key nor what opens the commitment is in the first message.
+    XCTAssertEqual(first.body, ["commit": .string(a.always.commit)])
+    // Another enrolment's challenge: no Face ID, and this one can still go on.
+    XCTAssertThrowsError(try link.finishEnrol(&e, challenge: AlwaysChallenge(commit: sha256Hex("x"), nonce: a.always.nonce)) { _ in XCTFail("asked for Face ID"); return Data() })
+    // The challenge arrives beside the messages.
+    let env = Envelope(t: "always_challenge", b: ["commit": .string(e.commit), "nonce": .string(a.always.nonce)])
+    let ct = try seal(key: B64U.decode(v.m2d), dir: .m2d, macId: v.macId, deviceId: v.deviceId, counter: 5, plaintext: env.json())
+    let out = link.take(InboxResult(ok: true, messages: [Queued(counter: 5, ciphertext: ct)]))
+    XCTAssertEqual(out.messages, [])
+    let s = try link.finishEnrol(&e, challenge: try XCTUnwrap(out.alwaysChallenge), at: a.always.at, sign: sign)
+    XCTAssertEqual(s.code, a.always.code)
+    XCTAssertTrue(try valid(s.sig, enrolBytes(macId: v.macId, deviceId: v.deviceId, key: s.key, open: s.open, nonce: a.always.nonce, at: s.at)))
+    let c = Command.enrolAlwaysKey(s)
+    XCTAssertEqual(c.type, "enrol_always_key")
+    XCTAssertEqual(c.body, ["key": .string(a.always.key), "open": .string(a.always.open), "at": .number(Double(a.always.at)), "sig": .string(s.sig)])
+    // A second nonce for the same commitment (someone trying for a code) gets nothing.
+    XCTAssertThrowsError(try link.finishEnrol(&e, challenge: AlwaysChallenge(commit: e.commit, nonce: randomId())) { _ in XCTFail("asked for Face ID"); return Data() }) { XCTAssertEqual($0 as? AlwaysError, .otherEnrolment) }
+    XCTAssertNotEqual(link.beginEnrol(key: a.always.key).commit, link.beginEnrol(key: a.always.key).commit)
   }
 
   func testWhereAKeyStands() throws {
@@ -85,10 +109,10 @@ final class MinorThreeTests: XCTestCase {
     XCTAssertEqual(AlwaysKeyState().standing(of: key), .off)
     XCTAssertEqual(AlwaysKeyState(confirmed: h).standing(of: nil), .off)
     XCTAssertEqual(AlwaysKeyState(confirmed: h).standing(of: key), .on)
-    XCTAssertEqual(AlwaysKeyState(confirmed: "other", pending: h, code: "255604").standing(of: key), .waiting(code: "255604"))
+    XCTAssertEqual(AlwaysKeyState(confirmed: "other", pending: h).standing(of: key), .waiting)
     XCTAssertEqual(AlwaysKeyState(confirmed: "other").standing(of: key), .off)
     // It arrives beside the messages, so a screen that doesn't know it isn't handed an unknown one.
-    let env = Envelope(t: "always_key", b: ["confirmed": .string(h), "pending": .null, "code": .null])
+    let env = Envelope(t: "always_key", b: ["confirmed": .string(h), "pending": .null])
     let ct = try seal(key: B64U.decode(v.m2d), dir: .m2d, macId: v.macId, deviceId: v.deviceId, counter: 5, plaintext: env.json())
     let out = link.take(InboxResult(ok: true, messages: [Queued(counter: 5, ciphertext: ct)]))
     XCTAssertEqual(out.alwaysKey, AlwaysKeyState(confirmed: h))
@@ -102,10 +126,12 @@ final class MinorThreeTests: XCTestCase {
     XCTAssertNil(link.session(forPush: nil, among: ["claude:abc"]))
     XCTAssertEqual(pushChat(["aps": ["alert": ["body": "A chat needs you"]], "c": a.pushRef]), a.pushRef)
     XCTAssertNil(pushChat(["c": "claude:abc"]))
-    let on = SetPush(link.mac, token: Data([0xAB, 0x01]), env: .production)
-    XCTAssertEqual(on.fields, [v.macId, v.deviceId, "ab01", "production"])
+    let on = SetPush(link.mac, token: Data([0xAB, 0x01]), env: .production, rev: 1_763_640_000_001)
+    XCTAssertEqual(on.fields, [v.macId, v.deviceId, "ab01", "production", "1763640000001"])
+    XCTAssertEqual(on.rev, 1_763_640_000_001)
+    XCTAssertEqual([SetPush.nextRev(after: 7, now: 5), SetPush.nextRev(after: 7, now: 20)], [8, 20])
     XCTAssertEqual(on.args["token"], "ab01")
-    XCTAssertEqual(SetPush(link.mac, token: nil, env: .sandbox).fields[2], "")
+    XCTAssertEqual(SetPush(link.mac, token: nil, env: .sandbox, rev: 1).fields[2], "")
     XCTAssertEqual(Command.presence(active: false).body, ["active": false, "minor": 3])
     XCTAssertEqual(Command.pushPrefs(needs: true, done: false).body, ["needs": true, "done": false])
   }

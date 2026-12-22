@@ -87,7 +87,8 @@ impl Planner {
             now.saturating_sub(i.at) < STALE_MS
                 && match i.kind {
                     Kind::Need => pending.contains(i.key.as_str()),
-                    Kind::Done => !busy.contains(i.session.as_str()) && !(at_mac && now.saturating_sub(i.at) >= DELAY_MS),
+                    // At the Mac at any moment since it ended: they saw it, wherever they are when it falls due.
+                    Kind::Done => !busy.contains(i.session.as_str()) && !at_mac,
                 }
         });
         while d.sent.front().is_some_and(|t| now.saturating_sub(*t) >= 3_600_000) {
@@ -156,6 +157,17 @@ mod tests {
         assert_eq!(p.due("d", &set(&["n1"]), &set(&[]), true, T + 10_000), None);
         assert_eq!(p.due("d", &set(&["n1"]), &set(&[]), true, T + 30_000), Some((Kind::Need, "s1".into())));
         assert_eq!(p.due("d", &set(&[]), &set(&[]), false, T + 90_000), None, "the end was seen on the Mac");
+    }
+
+    #[test]
+    fn an_end_seen_on_the_mac_says_nothing_later() {
+        let mut p = Planner::default();
+        // At the Mac when it ends, gone from it before it falls due.
+        p.add("d", Kind::Done, "s1", "s1", T);
+        assert_eq!(p.due("d", &set(&[]), &set(&[]), true, T), None);
+        assert_eq!(p.due("d", &set(&[]), &set(&[]), false, T + 6_000), None);
+        p.add("d", Kind::Done, "s1", "s1", T + 10_000);
+        assert_eq!(p.due("d", &set(&[]), &set(&[]), false, T + 15_000), Some((Kind::Done, "s1".into())), "away: told");
     }
 
     #[test]

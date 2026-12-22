@@ -142,10 +142,24 @@ export class Phone {
   presence(active, minor = 3) {
     return this.send("presence", { active, minor });
   }
-  /** Minor 3: asks to use a P-256 key (`P.p256Key()`) for always allow; it waits for the click on the Mac. */
-  enrolAlways(key, at = Date.now()) {
+  /** Minor 3: asks to use a P-256 key (`P.p256Key()`) for always allow. The Mac answers `always_challenge` with this
+   * `commit` and a nonce, for `finishEnrol`. */
+  enrolAlways(key) {
     const s = this.s;
-    return this.send("enrol_always", { key: key.pub, at, sig: P.p256Sign(key, P.enrolBytes(s.mac.macId, s.deviceId, key.pub, at)) });
+    const open = P.randomId();
+    this.enrolment = { key, open, commit: P.enrolCommit(s.mac.macId, s.deviceId, key.pub, open) };
+    return this.send("enrol_always", { commit: this.enrolment.commit });
+  }
+  /** Shows the key, signed over the Mac's nonce; it then waits for the click there. `code`: for the person to compare. */
+  async finishEnrol(challenge, at = Date.now()) {
+    const s = this.s;
+    const e = this.enrolment;
+    if (!e || e.commit !== challenge.commit) throw new Error("not an answer to this phone's request");
+    // One nonce for each commitment.
+    this.enrolment = null;
+    const of = [s.mac.macId, s.deviceId, e.key.pub, e.open, challenge.nonce];
+    await this.send("enrol_always_key", { key: e.key.pub, open: e.open, at, sig: P.p256Sign(e.key, P.enrolBytes(...of, at)) });
+    return { code: P.enrolCode(...of) };
   }
   unenrolAlways() {
     return this.send("unenrol_always");

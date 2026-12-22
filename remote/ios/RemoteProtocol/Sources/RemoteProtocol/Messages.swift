@@ -372,8 +372,10 @@ public enum Command: Equatable, Sendable {
   case transcribe(upload: String, session: String?)
   /// Minor 3: the app is open (say so on connect and every 30 s: the Mac then sends no push) or closing.
   case presence(active: Bool)
-  /// Minor 3: asks the Mac to accept this phone's Face ID key (`Link.enrolAlways` makes it); it waits for the click there.
-  case enrolAlways(SignedEnrol)
+  /// Minor 3: asks the Mac to accept this phone's Face ID key: its commitment (`Link.beginEnrol`), then, on the Mac's
+  /// challenge, the key (`Link.finishEnrol`). It waits for the click there.
+  case enrolAlways(commit: String)
+  case enrolAlwaysKey(SignedEnrol)
   /// Minor 3: gives that up, at once.
   case unenrolAlways
   /// Minor 3: which notifications this phone wants.
@@ -399,6 +401,7 @@ public enum Command: Equatable, Sendable {
     case .transcribe: "transcribe"
     case .presence: "presence"
     case .enrolAlways: "enrol_always"
+    case .enrolAlwaysKey: "enrol_always_key"
     case .unenrolAlways: "unenrol_always"
     case .pushPrefs: "push_prefs"
     }
@@ -438,7 +441,8 @@ public enum Command: Equatable, Sendable {
     case .setModel(let s, let m): ["session": .string(s), "model": .string(m)]
     case .transcribe(let u, let s): Self.object(["upload": .string(u)], s.map { ("session", .string($0)) })
     case .presence(let on): ["active": .bool(on), "minor": .number(Double(Remote.minor))]
-    case .enrolAlways(let e): ["key": .string(e.key), "at": .number(Double(e.at)), "sig": .string(e.sig)]
+    case .enrolAlways(let commit): ["commit": .string(commit)]
+    case .enrolAlwaysKey(let e): ["key": .string(e.key), "open": .string(e.open), "at": .number(Double(e.at)), "sig": .string(e.sig)]
     case .unenrolAlways: [:]
     case .pushPrefs(let n, let d): ["needs": .bool(n), "done": .bool(d)]
     }
@@ -549,6 +553,8 @@ public struct InboxOutcome: Equatable, Sendable {
   public var macLastSeen: Int64?
   /// Minor 3: which always-allow key the Mac accepts now, when it said so (`always_key`; kept out of `messages`).
   public var alwaysKey: AlwaysKeyState?
+  /// Minor 3: the Mac's answer to `enrolAlways`, for `Link.finishEnrol` (also kept out of `messages`).
+  public var alwaysChallenge: AlwaysChallenge?
 }
 
 public struct Link: Sendable {
@@ -597,6 +603,10 @@ public struct Link: Sendable {
       _ = recv.accept(c)
       if env.t == "always_key", let s = try? env.b.decode(AlwaysKeyState.self) {
         out.alwaysKey = s
+        continue
+      }
+      if env.t == "always_challenge", let c = try? env.b.decode(AlwaysChallenge.self) {
+        out.alwaysChallenge = c
         continue
       }
       out.messages.append(Inbound.from(env))

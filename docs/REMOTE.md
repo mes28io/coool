@@ -52,7 +52,7 @@ Remote can run commands on the Mac (by approving them or starting chats), so it 
 | A lost or stolen phone | Keep access after the Mac revokes that device |
 | A second device that pairs silently | Exist: every pairing needs a confirm click on the Mac with a matching 6-digit code |
 
-| Someone holding the unlocked, paired phone | Make a lasting permission (minor 3: that needs the owner's face or finger each time) |
+| Someone holding the unlocked, paired phone, or its stored keys | Make a lasting permission (minor 3: that needs the owner's face or finger each time), or have a key of their own confirmed by matching the code the owner compares |
 | Apple, or someone who sees a notification | Learn anything but that a chat needs you or finished |
 
 Out of scope: an attacker who already runs code as the user on the Mac. Someone with the unlocked phone in hand can do
@@ -102,13 +102,13 @@ All of these are enforced in Rust (`crates/remote/src/rules.rs` and `mac.rs`), b
 - `start` only accepts a project id from the Mac's own `projects` list (folders coool already knows), never a path (a body naming `path`, `cwd`, `dir` or `folder` is refused outright). The new chat uses that CLI's default mode with Bypass and full-access excluded: if the default is one of those, the chat starts in the asking mode instead. As built this is a list of allowed modes rather than a list of excluded ones: Claude `default`, `acceptEdits`, `plan`; Codex `untrusted`, `on-request`. Anything else (Bypass, `danger-full-access`, `never`, an unknown or empty mode) becomes Claude `default` / Codex `untrusted`. Ladder stays off; the model is the app's default for new chats.
 - `send`, `stop` and `get_chat` reach only chats coool runs, not terminal sessions or ones from other tools.
 - Every remote action is recorded with the device name and shown where it happened: a line in the chat ("Allowed Bash from *iPhone name*", "Sent from …", "Stopped from …", "Started from …"), the recent ones in Settings > Remote, and all of them in `remote-actions.jsonl` beside the Mac's Remote state. Refused messages are recorded too.
-- Rate limits: on the Mac, per device per minute: answers 30, sends 20, stops 20, starts 5. At the relay: messages from a phone 120 per minute; pairings per Mac 20 per hour; claims per Mac 30 per hour, five attempts per pairing; read sessions 60 per hour; pushes 6 per minute and 60 per hour per phone, push token changes 60 per hour.
-- Removing a device deletes its keys on the Mac and marks it revoked at the relay; anything it sends afterwards is refused at both. If the relay can't be reached, the Mac still forgets the device at once and retries the revocation on its next connect.
+- Rate limits: on the Mac, per device per minute: answers 30, sends 20, stops 20, starts 5; requests to turn on always allow 5 per hour. At the relay: messages from a phone 120 per minute; pairings per Mac 20 per hour; claims per Mac 30 per hour, five attempts per pairing; read sessions 60 per hour; pushes 6 per minute and 60 per hour per phone, push token changes 60 per hour.
+- Removing a device deletes its keys on the Mac and marks it revoked at the relay; anything it sends afterwards is refused at both. If the relay can't be reached, the Mac still forgets the device at once and retries the revocation on its next connect. If the Mac can't save the change to its disk, it says so instead of "done" (the device stays removed while coool runs, and coool keeps trying): otherwise it would be back after a restart. The same holds for pairing and for turning always allow on or off.
 - If coool isn't running, or the Mac is asleep, the phone shows the Mac as offline with the time it was last seen. Nothing is queued for later execution on the Mac: a command older than 60 seconds when it arrives is dropped and reported as expired. "Older" by either clock: the phone's `at`, or when the relay took it (`createdAt`); one more than 60 seconds ahead of the Mac's clock is dropped too.
 
 ## Relay (Convex)
 
-Tables: `macs` (macId, signing key, encryption key, created), `devices` (macId, deviceId, signing key, encryption key, revoked, lastSeen, the highest counter accepted each way), `pairings` (pairingId, macId, relayKey, expiry, state open / claimed / used / cancelled, attempts, the claim), `messages` (macId, deviceId, direction, counter, ciphertext, createdAt), `sessions` (token hash, role, macId, deviceId, expiry), `presence` (macId, lastSeen), `pushTokens` (macId, deviceId, token, environment; minor 3), `rateLimits`.
+Tables: `macs` (macId, signing key, encryption key, created), `devices` (macId, deviceId, signing key, encryption key, revoked, lastSeen, the highest counter accepted each way), `pairings` (pairingId, macId, relayKey, expiry, state open / claimed / used / cancelled, attempts, the claim), `messages` (macId, deviceId, direction, counter, ciphertext, createdAt), `sessions` (token hash, role, macId, deviceId, expiry), `presence` (macId, lastSeen), `pushTokens` (macId, deviceId, token, environment, revision; minor 3), `rateLimits`.
 
 - Messages are deleted when acknowledged, and by a scheduled sweep after 24 hours. The sweep (every 30 minutes) also clears pairings an hour past expiry, expired read sessions and old rate-limit windows.
 - Both clients subscribe to their own queue (Convex live queries). **Changed in step 1:** a live query can't carry a fresh signature on each update, so a client first opens a read session with a signed `openSession`, presenting the SHA-256 of a random 32-byte token only it knows (no randomness is needed on the relay); its subscription (`macInbox` / `deviceInbox`) then passes the token. Sessions last 12 hours; revoking a device deletes its sessions, which ends its subscription at once. `macInbox` holds the devices' messages and the claims waiting for the click; the devices' last-seen times are a separate query (`macDevices`), which the Mac reads at connect and every minute, so its own sends don't re-run its live query.
@@ -131,7 +131,7 @@ Every mutation is signed: Ed25519 over the UTF-8 of `coool-remote/1`, the functi
 | `openSession` | Mac or device | role, macId, deviceId ("" for the Mac), tokenHash |
 | `send` | Mac for `m2d`, device for `d2m` | macId, deviceId, dir, counter, SHA-256 hex of the ciphertext |
 | `ack` | the receiver of `dir` | macId, deviceId, dir, upTo |
-| `setPush` (minor 3) | device | macId, deviceId, token (hex, "" for off), env (`sandbox` / `production`) |
+| `setPush` (minor 3) | device | macId, deviceId, token (hex, "" for off), env (`sandbox` / `production`), rev (a whole number, higher with every change) |
 | `push` (minor 3) | Mac | macId, deviceId, kind (`need` / `done`), chat (the opaque id, or "") |
 
 `debug:dump` is an internal query (no client can call it; the Convex CLI's admin access can). The tests use it to check that the stored rows hold no plaintext.
@@ -287,12 +287,25 @@ and the Mac checks the signature.
 1. **The key.** P-256, made in the phone's Secure Enclave (`AlwaysAllowKey` in RemoteProtocol) with the access control
    `biometryCurrentSet` and no passcode fallback: every use needs a face or finger that was enrolled when the key was
    made; adding one (which the passcode allows) makes the key unusable for good.
-2. **Enrolment.** `enrol_always` `{key, at, sig}`: the 65-byte public point and the key's own signature over
-   `coool-remote/1`, `enrol-always`, macId, deviceId, key, at. The key is good for nothing until the person clicks Allow
-   in Settings > Remote on the Mac, where the row shows the same 6-digit code as the phone (from the key and both ids);
-   the click carries that code, so a key that arrived after the look is not the one confirmed. A request lapses after 24
-   hours. A key already confirmed stays in force until a new one is. This is the same step for existing and new
-   pairings: pairing alone never turns it on.
+2. **Enrolment**, in two steps, so that the 6 digits the person compares can't be aimed for. Both ends know the key's
+   text `key` (the 65-byte public point, base64url) and the two ids:
+   - Phone → Mac `enrol_always` `{commit}`: SHA-256 (hex) of `coool-remote/1`, `enrol-commit`, macId, deviceId, key, open,
+     joined by newlines; `open` is 32 random hex digits. The key itself isn't sent yet.
+   - Mac → phone `always_challenge` `{commit, nonce}`: 128 random bits, good for one answer within two minutes.
+   - Phone → Mac `enrol_always_key` `{key, open, at, sig}`: the key's own signature (the one Face ID prompt) over
+     `coool-remote/1`, `enrol-always`, macId, deviceId, key, open, nonce, at. A phone answers one challenge per commitment.
+   - Each end works out the code itself: the first 4 bytes (big-endian) of the SHA-256 of `coool-remote/1`, `enrol-code`,
+     macId, deviceId, key, open, nonce, modulo 1,000,000. The Mac never sends it.
+
+   The key is good for nothing until the person clicks Allow in Settings > Remote on the Mac, where the row shows the code.
+   The click names that one request and the SHA-256 of the whole key, not the code. A request lapses after 15 minutes (it is
+   kept in memory only). A key already confirmed stays in force until a new one is, and "Don't allow" leaves it alone.
+   This is the same step for existing and new pairings: pairing alone never turns it on.
+
+   Why a commitment and not a longer code: a code made from the key alone can be ground offline by someone who has the
+   device's stored keys (about a million tries for 6 digits), and a longer code is one people don't compare. Here whoever
+   sends the key fixes it before the Mac draws its nonce, and the Mac draws before it sees the key, so each try is one
+   chance in a million, with a new code on the Mac's screen, five times an hour.
 3. **What is offered.** `need` gains `always`: the "don't ask again" options of the Mac's own approval page for that
    request, in its words (`id`, `label`, `detail`, `scope`: `chat`, `project` or `user`, `file`, `rules`), and
    `always_nonce`, 128 random bits the Mac makes per request. Options that change the permission mode ("Allow all edits
@@ -303,14 +316,17 @@ and the Mac checks the signature.
    the nonce and the time. A digest is the SHA-256 (hex) of its fields' SHA-256s (hex) joined by newlines. The Mac
    recomputes both digests from what it holds now, so the signature is good only for the rule and request the phone
    showed, on that Mac, from that device, once (the nonce is spent), within 60 seconds.
-5. **On the Mac** (`rules::check_always`): only this function makes `Answer::Always`, and the app applies it as the
-   request's own option (`respond_permission_remember`), checking again that the request offers it. Any failure reaches
-   nothing, is recorded as refused, and sends the phone the request again with its current nonce. Six a minute.
+5. **On the Mac** (`rules::check_always`): only this function makes `Answer::Always`. The app then applies it as the request's
+   own option, whole: when the answer is consumed, the backend (Claude Code's and Codex's alike,
+   `respond_permission_exact`) compares the request (its tool and full input) and the complete option (label, detail,
+   scope, file, rules, mode) with what was signed for. A CLI may use a request id again after a restart; a signature for
+   the older one then reaches nothing. Any failure reaches nothing, is recorded as refused, and sends the phone the
+   request again with its current nonce. Six a minute.
 6. **Seen and undone.** The chat gets a line ("Always allow `npm test` commands in this project · chosen from *iPhone*
-   with Face ID or Touch ID"); Settings > Remote lists it, and turns always allow off per device. Removing the device
+   with Face ID or Touch ID"); Settings > Remote lists it, and turns always allow off per device (a key in force and a new one asking are shown apart). Removing the device
    removes the key. `unenrol_always` gives it up from the phone (no click needed: it only takes power away).
 
-Mac → phone: `always_key` `{confirmed, pending, code}` (SHA-256 hex of the key's base64url text, or null), after each
+Mac → phone: `always_key` `{confirmed, pending}` (SHA-256 hex of the key's base64url text, or null), after each
 `snapshot` and on every change: the phone compares with its own key.
 
 What the Mac can't check: that the key really is in a Secure Enclave behind biometrics (Apple's App Attest could, with a
@@ -332,7 +348,7 @@ the right one. Neither Apple nor the relay can tell what it stands for.
   since the phone was last heard from is then sent.
 - A request waits 5 s to be answered first, 30 s while the person is at the Mac (coool in front and the Mac touched in the
   last minute). A chat has finished when its turn ended and it is still not working 5 s later; nothing is sent for one
-  that ends while the person is at the Mac.
+  that ends while the person is at the Mac, or if they are there at any moment before it would go.
 - What is due together goes out as one, requests first; at most one per 30 s and 30 an hour per phone. What was already
   waiting when coool started is not news.
 - `push_prefs` `{needs, done}` from the phone chooses which of the two it wants (both, unless it says).
@@ -340,13 +356,18 @@ the right one. Neither Apple nor the relay can tell what it stands for.
 **The relay sends** (`convex/apns.ts`): `setPush` (signed by the device) stores the phone's token and whether it is a
 `sandbox` or `production` one; `push` (signed by the Mac) names the device, one of the two kinds and the opaque id, and
 can carry no text. Delivery is token-authenticated HTTP/2 to that token's own service, topic `sh.coool.remote`. The
-token is deleted when the phone turns notifications off, when the Mac removes the phone, when the same phone pairs
+token is forgotten when the phone turns notifications off, when the Mac removes the phone, when the same phone pairs
 again, and when Apple answers 410 or BadDeviceToken. `macDevices` says per device whether it can be pushed to; a Mac
 asks for a push only then. The Mac never sees the token.
 
+**The newest change holds.** Every `setPush` carries `rev`, which the phone raises with each change and saves before
+sending; it is signed. The relay keeps the highest per pairing, also after "off" (the row stays, without a token, until
+the Mac removes the phone), and refuses an older one as `superseded`: a registration held back or replayed can't turn
+notifications on again. The very same request sent again is answered as before.
+
 **The key** lives only in the relay deployment's environment variables: `APNS_KEY_P8` (the .p8 file's text),
 `APNS_KEY_ID`, `APNS_TEAM_ID`, and `APNS_TOPIC` for an app with another bundle id. Without them `setPush` and `push`
-answer `unavailable`, no token is kept, and everything else works. The key is never logged, returned or sent anywhere.
+answer `unavailable`, no token is kept (only the revision), and everything else works. The key is never logged, returned or sent anywhere.
 The provider token made from it is the same for 40 minutes (its time rounded down, a deterministic signature), so
 nothing needs storing and Apple's limit on changing it is kept.
 
@@ -364,14 +385,22 @@ through `get_image` as before: JPEG, at most 1024 px and 600 KB.
   (its caption still comes).
 - **Taken for itself**: only the last screenshot of coool's device tools in a finished turn that showed no picture or
   movie, on that tool's item, marked `shot: true`. So at most one a turn, and none while the turn runs.
-- **Which files** (`app/src-tauri/src/remote/shots.rs`): the path comes from the agent and is checked as the Mac's own
-  rendering checks it (`coool_core::media::allowed`), more strictly for links: one counts only where it leads into the
-  chat's folder or coool's stores. A screenshot must be a file in coool's capture folder. The file is opened once,
-  without following a link put there since; its first bytes must be a picture's (at most 40 MB) or a movie's.
-- **As it was shown**: a key is a hash of the picture's bytes (of a movie: which file it is, its size and time). While a
-  phone is paired, the scaled copy is made when `show` ends and kept in memory (32 MB in all), so a file written over
-  later still reads as it was. Without a copy, the file is used only if its key is still the same, else `get_image`
-  answers "that picture has changed since it was shown". A key works only in a chat with an item that holds it.
+- **What counts as shown**: only what coool's device server opened and showed when the call ran. It puts a record in the
+  tool result's `_meta` (`sh.coool/pictures`: per picture its name, resolved path and key), which both CLIs hand to the
+  Mac beside the text and never to the model; the chat's event keeps it. Nothing is worked out from a call's input or its
+  output text: a file that failed to show, a page that prints coool's own words, or a call without a record gives no
+  picture. So calls from before this version have none.
+- **Which files** (`app/src-tauri/src/remote/shots.rs`): the Mac's own check of a `show` path, and more strictly for links:
+  if any part of the path, a parent folder included, is a link, the file it leads to must be in the chat's folder or
+  coool's stores. The file is opened once, without following a link put there since, and what is checked is the open
+  file; its first bytes must be a picture's (at most 40 MB) or a movie's. A movie's still is taken from a private copy
+  made from that same open file (a clone; at most 200 MB where the disk can't clone).
+- **As it was shown**: a key is a hash of the picture's bytes (of a movie: which file it is, its size, and its change
+  times), fixed when it was shown. While a phone is paired, the scaled copy is made at once and kept in memory (32 MB in
+  all), so a file written over later still reads as it was. Without a copy (dropped, or coool restarted), the file is used
+  only if its key is still the same, else `get_image` answers "that picture has changed since it was shown". A key works
+  only in a chat with an item that holds it.
+- Only a phone that said minor 3 gets them.
 
 ### Messages say where they come from
 
@@ -385,7 +414,7 @@ the exact tags coool writes, at the very start; the phone has nothing to strip.
 
 - A new phone with an older Mac: no `always` on a need and no `always_key`, so nothing to offer (an `always` answer
   would be refused: "a remote answer can only allow once or deny"). `presence`, `push_prefs` and `enrol_always` are
-  ignored. No push is ever asked for.
+  ignored (so no challenge comes: after some seconds, say the Mac needs an update). No push is ever asked for.
 - An older phone with a new Mac gets none of the new fields or messages, and has no token, so no push.
 - `caption`, `shot` and `video` are extra fields and `images` sits on a role that had none: an older phone shows the
   tool's line as before. An older Mac sends none of them.

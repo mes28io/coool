@@ -245,6 +245,35 @@ impl RememberOption {
     }
 }
 
+/// Which permission request this is, by what it asks: a digest of its tool and whole input. CLIs reuse request ids
+/// (Codex counts from 0 again after a restart), so an id alone doesn't say what is being allowed.
+pub fn ask_digest(tool: &str, input: &Value) -> String {
+    use sha2::Digest;
+    fn put(v: &Value, h: &mut sha2::Sha256) {
+        match v {
+            // Keys in one order, whatever carried the value here.
+            Value::Object(m) => {
+                let mut k: Vec<&String> = m.keys().collect();
+                k.sort();
+                h.update(format!("{{{}", k.len()));
+                for k in k {
+                    h.update(Value::String(k.clone()).to_string());
+                    put(&m[k], h);
+                }
+            }
+            Value::Array(a) => {
+                h.update(format!("[{}", a.len()));
+                a.iter().for_each(|v| put(v, h));
+            }
+            v => h.update(v.to_string()),
+        }
+        h.update(",");
+    }
+    let mut h = sha2::Sha256::new();
+    put(&json!([tool, input]), &mut h);
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// One event of a chat, exactly as the app receives it: `{"seq", "ts", "type", ...}`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChatEvent {
@@ -310,6 +339,9 @@ pub enum ChatEventKind {
         /// The page an `Artifact` publish call made (see [`crate::artifact`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         artifact: Option<Box<crate::artifact::ArtifactInfo>>,
+        /// The pictures a call of coool's device server showed or took, by its own record ([`crate::media::pictures_in`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pictures: Option<Box<crate::media::ToolPictures>>,
     },
     PermissionRequest {
         request_id: String,
@@ -556,6 +588,10 @@ pub(crate) trait Backend: Send {
     /// Allow, and apply one of the request's [`RememberOption`]s.
     fn respond_permission_remember(&mut self, request_id: &str, _remember: &str, _o: &mut Out) -> Result<()> {
         bail!("no pending permission request {request_id}")
+    }
+    /// The pending permission request with this id: its [`ask_digest`] and options.
+    fn asked(&self, _request_id: &str) -> Option<(String, Vec<RememberOption>)> {
+        None
     }
     /// A steering note for the running turn (see [`Chat::steer`]).
     fn steer(&mut self, _note_id: &str, _text: &str, _now: bool, _atts: &[crate::attach::Attachment], _o: &mut Out) -> Result<()> {
@@ -980,7 +1016,7 @@ impl ChatHandle {
         }
         let id = format!("coool-{}", uuid_v4());
         let (tx, rx) = mpsc::channel();
-        sh.external.push(External { id: id.clone(), tx, remember: remember.clone() });
+        sh.external.push(External { id: id.clone(), tx, ask: ask_digest(tool, &input), remember: remember.clone() });
         sh.push(ChatEventKind::PermissionRequest { request_id: id.clone(), tool: tool.into(), summary: summary.into(), input, remember });
         sh.refresh_state();
         Some((id, rx))
@@ -1025,14 +1061,15 @@ pub enum ExternalAnswer {
 struct External {
     id: String,
     tx: mpsc::Sender<ExternalAnswer>,
+    ask: String,
     remember: Vec<RememberOption>,
 }
 
 /// Answers coool's own request `request_id` if it is one: Some(result), else None (the CLI's).
-fn answer_external(shared: &Mutex<Shared>, request_id: &str, answer: impl FnOnce(&[RememberOption]) -> Result<ExternalAnswer>) -> Option<Result<()>> {
+fn answer_external(shared: &Mutex<Shared>, request_id: &str, answer: impl FnOnce(&External) -> Result<ExternalAnswer>) -> Option<Result<()>> {
     let mut sh = lock(shared);
     let i = sh.external.iter().position(|x| x.id == request_id)?;
-    let a = match answer(&sh.external[i].remember) {
+    let a = match answer(&sh.external[i]) {
         Ok(a) => a,
         Err(e) => return Some(Err(e)),
     };
@@ -1040,6 +1077,21 @@ fn answer_external(shared: &Mutex<Shared>, request_id: &str, answer: impl FnOnce
     let _ = x.tx.send(a);
     sh.refresh_state();
     Some(Ok(()))
+}
+
+/// The request pending now (its digest and options) is the one answered, and offers exactly that option.
+fn same_ask(now: (&str, &[RememberOption]), ask: &str, option: &RememberOption) -> Result<()> {
+    if now.0 != ask || now.1.iter().filter(|o| o.id == option.id).ne([option]) {
+        bail!("the request changed since it was shown");
+    }
+    Ok(())
+}
+
+/// [`Chat::respond_permission_exact`] on a backend.
+fn answer_exact(b: &mut dyn Backend, request_id: &str, ask: &str, option: &RememberOption, o: &mut Out) -> Result<()> {
+    let (now, offered) = b.asked(request_id).with_context(|| format!("no pending permission request {request_id}"))?;
+    same_ask((&now, &offered), ask, option)?;
+    b.respond_permission_remember(request_id, &option.id, o)
 }
 
 /// After a restart's `stop()`: waits for the chat's CLI to exit, up to the kill grace, then `kill` (SIGKILL) and a
@@ -1926,8 +1978,8 @@ impl Chat {
         if let Some(r) = self.host_call(host::Call::RespondPermission { request_id: request_id.into(), allow, always }) {
             return r.map(|_| ());
         }
-        let ext = answer_external(&self.shared, request_id, |opts| {
-            Ok(match (allow, always, opts.first().filter(|o| !o.persistent())) {
+        let ext = answer_external(&self.shared, request_id, |x| {
+            Ok(match (allow, always, x.remember.first().filter(|o| !o.persistent())) {
                 (false, _, _) => ExternalAnswer::Deny,
                 (true, true, Some(o)) => ExternalAnswer::Remember(o.id.clone()),
                 (true, _, _) => ExternalAnswer::Allow,
@@ -1946,8 +1998,8 @@ impl Chat {
         if let Some(r) = self.host_call(host::Call::RespondPermissionRemember { request_id: request_id.into(), remember: remember.into() }) {
             return r.map(|_| ());
         }
-        let ext = answer_external(&self.shared, request_id, |opts| {
-            if !opts.iter().any(|o| o.id == remember) {
+        let ext = answer_external(&self.shared, request_id, |x| {
+            if !x.remember.iter().any(|o| o.id == remember) {
                 bail!("no remember option {remember} for request {request_id}");
             }
             Ok(ExternalAnswer::Remember(remember.to_string()))
@@ -1957,6 +2009,21 @@ impl Chat {
         }
         let call = json!({"call": "respond_permission", "request_id": request_id, "allow": true, "remember": remember});
         self.with_backend(call, |b, o| b.respond_permission_remember(request_id, remember, o))
+    }
+
+    /// [`Chat::respond_permission_remember`] for an answer given elsewhere (coool Remote): only if the request pending
+    /// under that id right now is the one asked (`ask`, its [`ask_digest`]) and offers exactly `option`, every field
+    /// of it. Checked under the lock the answer is given under; anything else is refused and stays pending.
+    pub fn respond_permission_exact(&mut self, request_id: &str, ask: &str, option: &RememberOption) -> Result<()> {
+        if let Some(r) = self.host_call(host::Call::RespondPermissionExact { request_id: request_id.into(), ask: ask.into(), option: option.clone() }) {
+            return r.map(|_| ());
+        }
+        let ext = answer_external(&self.shared, request_id, |x| same_ask((&x.ask, &x.remember), ask, option).map(|_| ExternalAnswer::Remember(option.id.clone())));
+        if let Some(r) = ext {
+            return r;
+        }
+        let call = json!({"call": "respond_permission", "request_id": request_id, "allow": true, "remember": option.id});
+        self.with_backend(call, |b, o| answer_exact(b, request_id, ask, option, o))
     }
 
     /// CHAT_SPEC "Harmless file commands": turns the safe-commands judge on or off for this chat from now on (the

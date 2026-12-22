@@ -133,10 +133,9 @@ function Pairing({ s, reload }: { s: RemoteStatus; reload: () => void }) {
 }
 
 /** A phone asking to choose "always allow" with its Face ID: nothing changes until the click here. */
-function AlwaysRequest({ d, done }: { d: RemoteDevice; done: (s: RemoteStatus) => void }) {
+function AlwaysRequest({ d, r, done }: { d: RemoteDevice; r: NonNullable<RemoteDevice["always_request"]>; done: (s: RemoteStatus) => void }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const code = d.always_code ?? "";
   const run = (f: () => Promise<RemoteStatus>) => {
     setBusy(true);
     setErr(null);
@@ -153,12 +152,12 @@ function AlwaysRequest({ d, done }: { d: RemoteDevice; done: (s: RemoteStatus) =
       k="always allow face id touch id"
     >
       <div className="flex items-center gap-4 pb-1">
-        <span className="font-mono text-[28px] leading-none tracking-[0.08em] text-fg">{`${code.slice(0, 3)} ${code.slice(3)}`}</span>
+        <span className="font-mono text-[28px] leading-none tracking-[0.08em] text-fg">{`${r.code.slice(0, 3)} ${r.code.slice(3)}`}</span>
         <div className="ml-auto flex items-center gap-2">
-          <Button variant="ghost" disabled={busy} onClick={() => run(async () => (await remoteApi()).alwaysRemove(d.id))}>
+          <Button variant="ghost" disabled={busy} onClick={() => run(async () => (await remoteApi()).alwaysRefuse(d.id, r.id))}>
             Don’t allow
           </Button>
-          <Button variant="primary" disabled={busy || !code} onClick={() => run(async () => (await remoteApi()).alwaysConfirm(d.id, code))} data-remote-always-confirm={d.id}>
+          <Button variant="primary" disabled={busy} onClick={() => run(async () => (await remoteApi()).alwaysConfirm(d.id, r.id, r.key))} data-remote-always-confirm={d.id}>
             Allow
           </Button>
         </div>
@@ -185,6 +184,7 @@ export function RemoteSettings() {
       setS(await (await remoteApi()).removeDevice(id));
     } catch (e) {
       setErr(errText(e));
+      reload();
     }
   };
   const alwaysOff = async (id: string) => {
@@ -192,6 +192,7 @@ export function RemoteSettings() {
       setS(await (await remoteApi()).alwaysRemove(id));
     } catch (e) {
       setErr(errText(e));
+      reload();
     }
   };
   const state = !s.enabled ? null : s.connected ? <Tag tone="ok">Connected</Tag> : s.error ? <Tag tone="err">Offline</Tag> : <Tag>Connecting</Tag>;
@@ -210,16 +211,14 @@ export function RemoteSettings() {
             </>
           }
         >
-          {s.enabled && s.error && <Note tone="warn">{s.error}</Note>}
+          {s.error && <Note tone="warn">{s.error}</Note>}
           <ErrorLine>{err}</ErrorLine>
         </Row>
         {s.enabled && <Pairing s={s} reload={reload} />}
       </Group>
       {s.devices.length > 0 && (
         <Group label="Paired devices" footer="Removing a device deletes its keys here and at the relay: anything it sends afterwards is refused.">
-          {s.devices.filter((d) => d.always === "pending").map((d) => (
-            <AlwaysRequest key={`${d.id}-${d.always_code}`} d={d} done={setS} />
-          ))}
+          {s.devices.map((d) => d.always_request && <AlwaysRequest key={d.always_request.id} d={d} r={d.always_request} done={setS} />)}
           {s.devices.map((d) => (
             <Row
               key={d.id}

@@ -4,7 +4,7 @@
 
 import * as P from "./../src/protocol.mjs";
 
-const ENROL_SIG = "_MgN1jGglEH2Vh3nLBvz_vUSvof-TmyDn2XWWDEIR80UaJojPgPhZXC7VAAh31TeD3pEV7uXUB7UUJLnEqforw";
+const ENROL_SIG = "7mudpmd7S7XbvKeb6iybKMpNm1WCc6ph6MXxY9eB8S7sDK7DdKOZy3pV5Wvejei1YhTck8hCsR_cq680x--JwA";
 const ALWAYS_SIG = "xFN8Mx_sEIwzr1QNdH54-V9G8gNrAeTAQih2DWTxnGh__xBdKUmGkz_kwjVHWTgNSFfX-tQbLBDkTVBOOEbDdQ";
 const raw = (n) => P.b64u(Buffer.alloc(32, n));
 export function vectors() {
@@ -41,13 +41,19 @@ export function vectors() {
     always_nonce: "00f1e2d3c4b5a69788796a5b4c3d2e1f",
   };
   const at = 1763640000000;
+  const open = "0a1b2c3d4e5f60718293a4b5c6d7e8f9";
+  const nonce = "f0e1d2c3b4a5968778695a4b3c2d1e0f";
+  const enrol = [macId, deviceId, p256.pub, open, nonce];
   const always = {
     priv: p256.priv,
     key: p256.pub,
     at,
-    enrolBytesSha256: P.sha256Hex(P.enrolBytes(macId, deviceId, p256.pub, at).toString()),
+    open,
+    commit: P.enrolCommit(macId, deviceId, p256.pub, open),
+    nonce,
+    enrolBytesSha256: P.sha256Hex(P.enrolBytes(...enrol, at).toString()),
     enrolSig: ENROL_SIG,
-    code: P.enrolCode(macId, deviceId, p256.pub),
+    code: P.enrolCode(...enrol),
     need,
     needDigest: P.needDigest(need),
     ruleDigest: P.ruleDigest(need.always[0]),

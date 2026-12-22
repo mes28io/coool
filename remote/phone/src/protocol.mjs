@@ -225,12 +225,15 @@ export const digest = (fields) => sha256Hex(fields.map(sha256Hex).join("\n"));
 export const needDigest = (n) => digest([n.id, n.session, n.tool, n.summary, n.command ?? ""]);
 /** The exact words of one of its `always` rules. */
 export const ruleDigest = (r) => digest([r.id, r.label, r.detail, r.scope, r.file ?? "", ...(r.rules ?? [])]);
-export const enrolBytes = (macId, deviceId, key, at) => utf8([PROTOCOL, "enrol-always", macId, deviceId, key, String(at)].join("\n"));
+/** What the phone sends first: a commitment to its key. `open` (32 random hex digits) is shown with the key, once the
+ * Mac's nonce is here, so neither end can choose its part of the code knowing the other's. */
+export const enrolCommit = (macId, deviceId, key, open) => sha256Hex([PROTOCOL, "enrol-commit", macId, deviceId, key, open].join("\n"));
+export const enrolBytes = (macId, deviceId, key, open, nonce, at) => utf8([PROTOCOL, "enrol-always", macId, deviceId, key, open, nonce, String(at)].join("\n"));
 export const alwaysBytes = (macId, deviceId, need, rule, nonce, at) =>
   utf8([PROTOCOL, "always-allow", macId, deviceId, needDigest(need), ruleDigest(rule), nonce, String(at)].join("\n"));
-/** The 6-digit code both ends show while an enrolment waits for the Mac's click. */
-export const enrolCode = (macId, deviceId, key) =>
-  String(crypto.createHash("sha256").update([PROTOCOL, "enrol-code", macId, deviceId, key].join("\n")).digest().readUInt32BE(0) % 1_000_000).padStart(6, "0");
+/** The 6-digit code each end works out and shows while an enrolment waits for the Mac's click. */
+export const enrolCode = (macId, deviceId, key, open, nonce) =>
+  String(crypto.createHash("sha256").update([PROTOCOL, "enrol-code", macId, deviceId, key, open, nonce].join("\n")).digest().readUInt32BE(0) % 1_000_000).padStart(6, "0");
 /** The opaque name a chat has in a push notification. */
 export const pushRef = (pushKey, session) => hmac(pushKey, session).subarray(0, 16).toString("hex");
 

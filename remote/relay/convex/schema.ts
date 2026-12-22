@@ -89,13 +89,16 @@ export default defineSchema({
     .index("by_mac_device", ["macId", "deviceId"])
     .index("by_expiry", ["expiresAt"]),
 
-  // Minor 3: a phone's APNs token, only while it has notifications on: deleted when it turns them off, when the Mac
-  // removes it, and when Apple says the token is gone. Apart from `devices`, so a change wakes no subscription.
+  // Minor 3: a phone's APNs token, only while it has notifications on: blanked ("") when it turns them off and when
+  // Apple says the token is gone. The row then stays for `rev`, the phone's newest change, so an older one arriving
+  // late can't turn them on again; it goes when the Mac removes the phone. Apart from `devices`, so a change wakes no
+  // subscription.
   pushTokens: defineTable({
     macId: v.string(),
     deviceId: v.string(),
     token: v.string(),
     env: v.union(v.literal("sandbox"), v.literal("production")),
+    rev: v.number(),
     createdAt: v.number(),
   })
     .index("by_mac_device", ["macId", "deviceId"])
