@@ -786,8 +786,13 @@ const DECODE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Runs a decoder, a process of its own, and kills it when `until` comes. True: it finished well.
 fn run_until(cmd: &mut std::process::Command, until: std::time::Instant) -> bool {
+    run_into(cmd, std::process::Stdio::null(), until)
+}
+
+/// The same, with what it prints going to `out`.
+fn run_into(cmd: &mut std::process::Command, out: std::process::Stdio, until: std::time::Instant) -> bool {
     use std::process::Stdio;
-    let Ok(mut c) = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
+    let Ok(mut c) = cmd.stdin(Stdio::null()).stdout(out).stderr(Stdio::null()).spawn() else { return false };
     loop {
         match c.try_wait() {
             Ok(Some(s)) => return s.success(),
@@ -859,14 +864,25 @@ fn read_jpeg(p: &std::path::Path, max: usize) -> Result<Option<Vec<u8>>, String>
     Ok((b.len() <= max).then_some(b))
 }
 
-/// An image scaled for the phone (`sips`, built into macOS): JPEG, at most `edge` px, at most `max` bytes.
+/// An image's longer side in pixels, as `sips` reads it (None: it can't).
+fn longer_side(src: &std::path::Path, work: &Private, until: std::time::Instant) -> Option<u32> {
+    let said = work.join("size.txt");
+    let ok = run_into(std::process::Command::new("/usr/bin/sips").args(["-g", "pixelWidth", "-g", "pixelHeight"]).arg(src), std::fs::File::create(&said).ok()?.into(), until);
+    // The first line is the file's own path.
+    let text = std::fs::read(&said).ok().filter(|_| ok)?;
+    String::from_utf8_lossy(&text).lines().skip(1).filter_map(|l| l.trim().strip_prefix("pixel")?.split_once(": ")?.1.parse().ok()).max()
+}
+
+/// An image scaled for the phone (`sips`, built into macOS): JPEG, at most `edge` px, at most `max` bytes. A smaller one
+/// keeps its size (`sips -Z` would scale it up).
 fn phone_jpeg(src: &std::path::Path, edge: u32, max: usize, until: std::time::Instant) -> Result<Vec<u8>, String> {
     let work = Private::new().ok_or("couldn't scale the image")?;
     let dst = work.join("out.jpg");
     let mut out = Err("couldn't scale the image".to_string());
+    let edge = longer_side(src, &work, until).map_or(edge, |s| s.clamp(1, edge));
     for (e, q) in [(edge, 70), (edge * 3 / 4, 60), (edge / 2, 55)] {
         let mut sips = std::process::Command::new("/usr/bin/sips");
-        sips.args(["-Z", &e.to_string(), "-s", "format", "jpeg", "-s", "formatOptions", &q.to_string()]).arg(src).arg("--out").arg(&dst);
+        sips.args(["-Z", &e.max(1).to_string(), "-s", "format", "jpeg", "-s", "formatOptions", &q.to_string()]).arg(src).arg("--out").arg(&dst);
         if !run_until(&mut sips, until) {
             break;
         }
@@ -1712,6 +1728,21 @@ mod tests {
         }
         clean_work(&base);
         assert_eq!(["work-old", "work-new", "other"].map(|d| base.join(d).exists()), [false, true, true]);
+    }
+
+    #[test]
+    fn a_picture_for_the_phone_is_scaled_down_and_never_up() {
+        let d = Private::new().unwrap();
+        let until = || std::time::Instant::now() + DECODE;
+        std::fs::write(d.join("dot.png"), png()).unwrap();
+        for ((w, h), want) in [((640, 400), 640), ((200, 300), 300), ((3_000, 2_000), 1_024)] {
+            // A path that reads like an answer isn't one.
+            let (src, out) = (d.join("pixelWidth: 9000.png"), d.join("out.jpg"));
+            assert!(run_until(std::process::Command::new("/usr/bin/sips").args(["-z", &h.to_string(), &w.to_string()]).arg(d.join("dot.png")).arg("--out").arg(&src), until()));
+            assert_eq!(longer_side(&src, &d, until()), Some(w.max(h)));
+            std::fs::write(&out, phone_jpeg(&src, 1024, 600_000, until()).unwrap()).unwrap();
+            assert_eq!(longer_side(&out, &d, until()), Some(want), "{w}x{h}");
+        }
     }
 
     fn png() -> Vec<u8> {

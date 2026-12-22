@@ -36,8 +36,8 @@ export class Phone {
    * Claims the pairing in `qr` (the `coool://pair?...` payload). Returns the 6-digit code to show; the pairing is
    * complete only once the Mac's person clicks Pair (`waitPaired`).
    */
-  async claim(qr, name) {
-    const q = P.parsePairUrl(qr);
+  async claim(qr, name, opts) {
+    const q = P.parsePairUrl(qr, opts);
     const id = P.newIdentity();
     const deviceId = P.randomId();
     const k = P.pairingKeys(P.unb64u(q.secret, 32));
@@ -178,10 +178,12 @@ export class Phone {
   pushPrefs(needs, done) {
     return this.send("push_prefs", { needs, done });
   }
-  /** Minor 3: this phone's APNs token at the relay ("" turns notifications off). `env`: "sandbox" | "production". */
+  /** Minor 3: this phone's APNs token at the relay ("" turns notifications off). `env`: "sandbox" | "production". Each
+   * change has a higher `rev` than any before (kept with the pairing: `save` it before sending in earnest). */
   setPush(token, env = "sandbox") {
     const s = this.s;
-    return this.relay.setPush(s.id.signPriv, s.mac.macId, s.deviceId, token, env);
+    s.pushRev = Math.max((s.pushRev ?? 0) + 1, Date.now());
+    return this.relay.setPush(s.id.signPriv, s.mac.macId, s.deviceId, token, env, s.pushRev);
   }
   /** Minor 1: a chat's live view while it is on screen (renew within 30 s). `reset`: send it all again. */
   watch(sessionId, reset = false) {

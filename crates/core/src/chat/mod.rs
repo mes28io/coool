@@ -2068,13 +2068,15 @@ impl Chat {
             lock(&self.shared).check_instance(request_id, instance)?;
             let r = self.host_call(host::Call::AnswerPending { request_id: request_id.into(), instance, answer: answer.clone() }).expect("hosted");
             return match r {
-                // A host from before this call can only be answered by id, as it always was. What this app has heard of
-                // the request was checked above; a lasting permission needs the host's own check.
+                // A host from before this call can only be answered by id, and what this app has heard of the request
+                // (checked above) may be behind. So only where the id itself can't come to mean another request; a
+                // lasting permission needs the host's own check.
                 Err(e) if format!("{e:#}").contains("bad call") => match answer {
+                    PendingAnswer::Remember { .. } => bail!("this chat runs in an earlier coool: choose that on the Mac"),
+                    _ if !never_reused(request_id) => bail!("Restart this chat in coool to answer it from the phone, or answer on your Mac"),
                     PendingAnswer::Allow => self.respond_permission(request_id, true, false),
                     PendingAnswer::Deny => self.respond_permission(request_id, false, false),
                     PendingAnswer::Answers(a) => self.respond_question(request_id, a),
-                    PendingAnswer::Remember { .. } => bail!("this chat runs in an earlier coool: choose that on the Mac"),
                 },
                 r => r.map(|_| ()),
             };
@@ -2409,6 +2411,14 @@ pub(crate) fn now_ms() -> u64 {
 }
 
 /// A random UUID v4 (for `claude --session-id`), from the OS RNG.
+/// Whether a request id names one request for good: a random (v4) UUID, as every Claude Code control request has, or
+/// coool's own (`coool-<uuid>`). Codex and the ACP agents number theirs, from 0 again in each process. Judged by the
+/// id's shape, not by the CLI's name, so one that numbers its requests some day is not taken for unique.
+fn never_reused(id: &str) -> bool {
+    let b = id.strip_prefix("coool-").unwrap_or(id).as_bytes();
+    b.len() == 36 && b[14] == b'4' && matches!(b[19].to_ascii_lowercase(), b'8' | b'9' | b'a' | b'b') && b.iter().enumerate().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { *c == b'-' } else { c.is_ascii_hexdigit() })
+}
+
 pub(crate) fn uuid_v4() -> String {
     #[cfg(test)]
     if let Some(u) = testutil::PINNED_UUID.with(|p| p.borrow_mut().take()) {

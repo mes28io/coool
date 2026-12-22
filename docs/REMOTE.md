@@ -2,7 +2,7 @@
 
 Status: steps 1 and 2 built (the relay, the Mac side, a command-line stand-in phone, the iPhone app); TestFlight is next. This file is the contract between the three parts (relay, Mac app, iPhone app). Where building refined the first design, the change is marked **Changed in step 1** or **Changed in step 2**.
 
-Where things live: the relay is `remote/relay/` (Convex), the Mac side `crates/remote/` (protocol, rules, engine) and `app/src-tauri/src/remote.rs` (the app's side and Settings > Remote's commands), the stand-in phone `remote/phone/` (`src/protocol.mjs` is the reference the iPhone app follows; `crates/remote/tests/vectors.json` holds fixed-input results both implementations must reproduce), the end-to-end run `remote/e2e/run.sh`; the iPhone app `remote/ios/` (its protocol module `remote/ios/RemoteProtocol/` reproduces the same vectors; its end-to-end run `remote/ios/e2e/run.sh`).
+Where things live: the relay is `remote/relay/` (Convex), the Mac side `crates/remote/` (protocol, rules, engine) and `app/src-tauri/src/remote.rs` (the app's side and Settings > Remote's commands), the stand-in phone `remote/phone/` (`src/protocol.mjs` is the reference the iPhone app follows; `crates/remote/tests/vectors.json` holds fixed-input results both implementations must reproduce), the end-to-end runs `remote/e2e/run.sh` (dev deployment, real Claude) and `remote/e2e/sandbox.sh` (minor 3, all of it in the sandbox Mac: the relay's functions on a local Convex backend, stand-ins for Claude Code, the phone and Apple's push service); the iPhone app `remote/ios/` (its protocol module `remote/ios/RemoteProtocol/` reproduces the same vectors; its end-to-end run `remote/ios/e2e/run.sh`).
 
 ## What it is
 
@@ -364,8 +364,12 @@ that talks to the CLI), for allow, deny, picks and always allow alike, so nothin
 read arrives, a risk tag): the signature covers those words, so a phone that signs must hold the latest. Minor 3 phones
 only; for the ones before it a need comes once. The notification isn't sent again.
 
-A chat host left from an earlier coool can't check the number: there coool checks it itself and answers by the CLI's id
-(as every coool before this did), and always allow is refused with the words to choose it on the Mac.
+A chat host left from an earlier coool can't check the number, and what coool has heard from it may be a moment behind.
+There a phone's answer goes by the CLI's id only when that id is a random UUID, which never comes to name another request:
+Claude Code's control requests, so those chats keep working from the phone right after an update. Codex and the agents over
+ACP number their requests, from 0 again in each process: there every answer from a phone is refused ("Restart this chat in
+coool to answer it from the phone, or answer on your Mac"). Always allow is refused in both. Answers given on the Mac are
+as before.
 
 Mac → phone: `always_key` `{confirmed, pending}` (SHA-256 hex of the key's base64url text, or null), after each
 `snapshot` and on every change: the phone compares with its own key.

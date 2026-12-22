@@ -72,6 +72,7 @@ import { ladder2Scenarios } from "./selftestLadder2";
 import { contextScenarios } from "./selftestContext";
 import { newSessionScenarios } from "./selftestNewSession";
 import { remoteScenarios } from "./selftestRemote";
+import { remote3Scenarios } from "./selftestRemote3";
 import { attachScenarios } from "./selftestAttach";
 import { mediaScenarios } from "./selftestMedia";
 import { changesScenarios } from "./selftestChanges";
@@ -6929,6 +6930,7 @@ Object.assign(scenarios, contextScenarios({ step, shot: (n) => shot(n), sleep, w
 Object.assign(scenarios, newSessionScenarios({ step, shot: (n) => shot(n), sleep, waitFor, fail: (m) => new Fail(m), invoke: (c, a) => invoke(c, a) }));
 Object.assign(scenarios, attachScenarios({ step, shot: (n) => shot(n), sleep, waitFor, fail: (m) => new Fail(m), invoke: (c, a) => invoke(c, a), say }, { claude: CLAUDE_MODEL, codex: CODEX_MODEL }));
 Object.assign(scenarios, remoteScenarios({ step, shot: (n) => shot(n), sleep, waitFor, fail: (m) => new Fail(m), invoke: (c, a) => invoke(c, a), startIn: (cwd, mode) => startIn(cwd, mode), send }));
+Object.assign(scenarios, remote3Scenarios({ step, shot: (n) => shot(n), sleep, waitFor, fail: (m) => new Fail(m), invoke: (c, a) => invoke(c, a), startIn: (cwd, mode) => startIn(cwd, mode), send }));
 Object.assign(scenarios, voiceScenarios({ step, shot, log, sleep, waitFor, fail: (m) => new Fail(m) }, (cmd, args) => invoke(cmd, args)));
 
 // ---------- notification clicks (notify.rs, lib/notifyRoute.ts) ----------
