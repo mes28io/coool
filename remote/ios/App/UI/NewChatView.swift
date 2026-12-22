@@ -259,9 +259,10 @@ struct NewChatView: View {
     error = nil
     typing = false
     defer { busy = false }
+    let p = store.pairing
     var ids: [String] = []
     if !atts.isEmpty {
-      do { ids = try await store.upload(atts) } catch {
+      do { ids = try await store.upload(atts, for: p) } catch {
         self.error = error.localizedDescription
         return
       }
@@ -270,7 +271,7 @@ struct NewChatView: View {
     // Only what the Mac offered; a Mac that sent no options gets the old start (its default model and mode).
     let m = store.options == nil ? nil : model
     let md = force ?? (store.options == nil ? nil : (mode ?? opts?.mode))
-    let r = await store.perform(.start(project, cli, text: text, model: m, mode: md, attachments: ids), timeout: 65)
+    let r = await store.perform(.start(project, cli, text: text, model: m, mode: md, attachments: ids), timeout: 65, for: p)
     switch r {
     case .success(let res) where res.ok:
       guard let s = res.session else { error = "Your Mac started the chat but didn't say which."; return }

@@ -12,23 +12,33 @@ struct DiffLine: Equatable {
   let text: String
 }
 
-/// A line diff (LCS) of `before` -> `after`, with unchanged runs folded to two lines of context.
+/// A line diff of `before` -> `after`, with unchanged runs folded to two lines of context (and said so). Every changed
+/// line is in it, however many there are: a request is allowed on the strength of what this shows.
 func lineDiff(_ before: String, _ after: String, context: Int = 2) -> [DiffLine] {
   func lines(_ t: String) -> [String] {
     var l = t.isEmpty ? [] : t.components(separatedBy: "\n")
-    if l.last == "" { l.removeLast() }  // a final newline is not a line of its own
-    return Array(l.prefix(400))
+    if l.last == "" { l.removeLast() }  // a final newline is not a line of its own (see the end)
+    return l
   }
-  let a = lines(before), b = lines(after)
-  var t = Array(repeating: Array(repeating: 0, count: b.count + 1), count: a.count + 1)
-  for i in stride(from: a.count - 1, through: 0, by: -1) {
+  var a = lines(before), b = lines(after)
+  // What both begin and end with needs no table.
+  let first = zip(a, b).prefix { $0 == $1 }.count
+  let last = zip(a.dropFirst(first).reversed(), b.dropFirst(first).reversed()).prefix { $0 == $1 }.count
+  let top = a.prefix(first).map { DiffLine(op: .same, text: $0) }, end = a.suffix(last).map { DiffLine(op: .same, text: $0) }
+  a = Array(a.dropFirst(first).dropLast(last))
+  b = Array(b.dropFirst(first).dropLast(last))
+  // Too large to pair up line by line: all that goes, then all that comes. Longer to read, and still all of it.
+  let pair = a.count * b.count <= 400_000
+  var t = !pair ? [] : Array(repeating: Array(repeating: 0, count: b.count + 1), count: a.count + 1)
+  for i in stride(from: pair ? a.count - 1 : -1, through: 0, by: -1) {
     for j in stride(from: b.count - 1, through: 0, by: -1) {
       t[i][j] = a[i] == b[j] ? t[i + 1][j + 1] + 1 : max(t[i + 1][j], t[i][j + 1])
     }
   }
-  var out: [DiffLine] = []
+  var out: [DiffLine] = top
+  if !pair { out += a.map { .init(op: .del, text: $0) } + b.map { .init(op: .add, text: $0) } }
   var i = 0, j = 0
-  while i < a.count || j < b.count {
+  while pair, i < a.count || j < b.count {
     if i < a.count, j < b.count, a[i] == b[j] {
       out.append(.init(op: .same, text: a[i])); i += 1; j += 1
     } else if i < a.count, j == b.count || t[i + 1][j] >= t[i][j + 1] {
@@ -37,6 +47,7 @@ func lineDiff(_ before: String, _ after: String, context: Int = 2) -> [DiffLine]
       out.append(.init(op: .add, text: b[j])); j += 1
     }
   }
+  out += end
   // Fold long unchanged runs.
   var folded: [DiffLine] = []
   var k = 0
@@ -54,6 +65,9 @@ func lineDiff(_ before: String, _ after: String, context: Int = 2) -> [DiffLine]
       folded += run
     }
     k = e
+  }
+  if !before.isEmpty, !after.isEmpty, before.hasSuffix("\n") != after.hasSuffix("\n") {
+    folded.append(.init(op: .gap, text: after.hasSuffix("\n") ? "a newline added at the end" : "the newline at the end removed"))
   }
   return folded
 }
@@ -111,19 +125,24 @@ enum Syntax {
 struct DiffView: View {
   let diff: Diff
   var maxLines: Int = 60
-  @State private var all = false
+  /// The whole path of the file, over as many lines as it takes (a request); else the end of `diff.path` in one.
+  var path: String? = nil
+  @State private var more = 0
+  private static let page = 400
   /// The card's width: a short change's coloured lines still reach its edge.
   @State private var width: CGFloat = 0
 
   var body: some View {
     let lines = lineDiff(diff.before, diff.after)
     let added = lines.filter { $0.op == .add }.count, removed = lines.filter { $0.op == .del }.count
-    let shown = all ? lines : Array(lines.prefix(maxLines))
+    let most = maxLines + more, shown = Array(lines.prefix(most)), left = lines.count - shown.count
     let comment = Syntax.comment(for: diff.path), coded = Syntax.coded(diff.path)
     VStack(alignment: .leading, spacing: 0) {
-      HStack(spacing: 8) {
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
         Image(systemName: diff.before.isEmpty ? "doc.badge.plus" : "pencil").imageScale(.small).foregroundStyle(Theme.dim)
-        Text(diff.path).font(.caption.monospaced()).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.head)
+        Text(path ?? diff.path).font(.caption.monospaced()).foregroundStyle(Theme.text).lineLimit(path == nil ? 1 : nil).truncationMode(.head)
+          .fixedSize(horizontal: false, vertical: true)
+          .accessibilityIdentifier("diff.path")
         Spacer(minLength: 4)
         if added > 0 { Text("+\(added)").font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(Theme.doneText) }
         if removed > 0 { Text("−\(removed)").font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(Theme.error) }
@@ -146,7 +165,7 @@ struct DiffView: View {
             .font(.caption.monospaced())
             .padding(.vertical, 1.5).padding(.trailing, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(l.op == .add ? Theme.done.opacity(0.13) : l.op == .del ? Theme.error.opacity(0.12) : .clear)
+            .background(l.op == .add ? Theme.done.opacity(0.13) : l.op == .del ? Theme.error.opacity(0.12) : .clear, in: Rectangle())
           }
         }
         .padding(.vertical, 6)
@@ -154,21 +173,42 @@ struct DiffView: View {
         .textSelection(.enabled)
       }
       .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-      if lines.count > maxLines || diff.cut == true {
-        Button(all ? "Show less" : lines.count > maxLines ? "Show all \(lines.count) lines" : "Cut on the Mac: open it there to see all") {
-          withAnimation(Theme.calm) { all.toggle() }
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(shown.map { ($0.op == .add ? "added: " : $0.op == .del ? "removed: " : "") + $0.text }.joined(separator: "\n"))
+      .accessibilityIdentifier("diff.lines")
+      // In pages: thousands of lines at once would freeze the screen.
+      if left > 0 {
+        Button(left <= Self.page ? "Show all \(lines.count) lines" : "Show \(Self.page) more (\(shown.count) of \(lines.count) lines shown)") {
+          withAnimation(Theme.calm) { more += Self.page }
         }
         .font(.caption.weight(.medium)).foregroundStyle(Theme.dim)
-        .padding(10)
-        .disabled(lines.count <= maxLines)
+        .frame(minHeight: 40).padding(.horizontal, 10)
+        .accessibilityIdentifier("diff.more")
       }
+      if diff.cut == true { Text("Cut on the Mac: open it there to see all.").font(.caption.weight(.medium)).foregroundStyle(Theme.needsText).padding(10) }
     }
     .background(Theme.raised.opacity(0.55), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.border, lineWidth: 0.5))
-    .accessibilityElement(children: .ignore)
-    .accessibilityLabel("Change to \(diff.path): \(added) lines added, \(removed) removed. \(diff.after.prefix(300))")
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel("Change to \(path ?? diff.path): \(added) lines added, \(removed) removed")
     .accessibilityIdentifier("diff|\(diff.path)")
   }
+}
+
+extension Need {
+  /// Something of it isn't on this phone, by the Mac's word or by its own texts (a Mac from before `cut` said it only
+  /// on the change; a path is sent up to 400 characters).
+  var partial: Bool { cut || diff?.cut == true || (diff?.path.count ?? 0) >= 400 && target == diff?.path }
+
+  /// The file a change is to, as whole as the Mac sent it: `command` has it from the root.
+  var target: String? {
+    guard let d = diff else { return nil }
+    guard let c = command, c == "/" + d.path || c.hasPrefix("/") && c.hasSuffix("/" + d.path) else { return d.path }
+    return c
+  }
+
+  /// What the change doesn't say of the command.
+  var beyondDiff: String? { diff == nil || command == target ? nil : command }
 }
 
 // ---------------------------------------------------------------- device panels

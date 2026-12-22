@@ -78,6 +78,25 @@ final class MinorThreeTests: XCTestCase {
     has("need.allow", 3)
   }
 
+  /// However long a change is, all of it can be read, and the file is named from the root.
+  func testALongEditIsShownWhole() {
+    launch(["--long", "--open", "chat:2"])
+    has("dock.review")
+    any("dock.review").tap()
+    has("diff.path", 5)
+    XCTAssertEqual(any("diff.path").label, "/Users/ada/code/atlas-api/services/search/src/middleware/rate_limit.rs")
+    save("29-long-edit")
+    var pages = 0
+    while any("diff.more").exists, pages < 8 {
+      for _ in 0..<40 where !any("diff.more").isHittable { app.swipeUp(velocity: 6000) }
+      any("diff.more").tap()
+      Thread.sleep(forTimeInterval: 1)
+      pages += 1
+    }
+    XCTAssertEqual(pages, 5, "1,900 lines, 40 and then 400 at a time")
+    says("the change", "the last thing changed", 4)
+  }
+
   func testDetailsAreShown() {
     request([])
     for _ in 0..<4 where !(any("need.details").exists && any("need.details").isHittable) { app.swipeUp(velocity: .slow) }

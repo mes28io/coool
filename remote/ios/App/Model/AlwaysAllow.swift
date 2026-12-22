@@ -175,6 +175,7 @@ final class AlwaysAllow {
   func challenge(_ c: AlwaysChallenge) {
     guard step == .asking, let e = enrolment, e.commit == c.commit, let link = store.link, let signer else { return }
     step = .scanning
+    let p = store.pairing
     Task {
       do {
         let s = try await Self.aside {
@@ -183,9 +184,11 @@ final class AlwaysAllow {
         }
         guard step == .scanning, enrolment == e else { return }
         sent = true
-        switch await store.perform(.enrolAlwaysKey(s)) {
+        let answer = await store.perform(.enrolAlwaysKey(s), for: p)
+        // (Refused, withdrawn or unpaired meanwhile.)
+        guard step == .scanning, enrolment == e else { return }
+        switch answer {
         case .success(let r) where r.ok:
-          guard step == .scanning, enrolment == e else { return }
           // (Already accepted before: the Mac says so at once, with nothing to click.)
           if state?.standing(of: signer.publicKey) == .on { done(); return }
           step = .waiting(s.code)
@@ -196,7 +199,10 @@ final class AlwaysAllow {
         case .success(let r): fail(RemoteStore.refusal(r.error, "Your Mac refused."))
         case .failure(let x): fail(x.localizedDescription)
         }
-      } catch { fail(why(error)) }
+      } catch {
+        guard step == .scanning, enrolment == e else { return }
+        fail(why(error))
+      }
     }
   }
 
@@ -229,7 +235,9 @@ final class AlwaysAllow {
     reset()
     trouble = nil
     forgetKey()
+    let p = store.pairing
     if case .success(let r) = await store.perform(.unenrolAlways), r.ok { return }
+    guard store.pairing == p else { return }
     trouble = "It's off on this iPhone. Your Mac may still list it: you can turn it off there too, in Settings > Remote."
   }
 
@@ -255,6 +263,7 @@ final class AlwaysAllow {
   func answer(_ n: Need, _ rule: AlwaysRule) async -> Outcome {
     check()
     guard standing == .on, let link = store.link, let signer else { return .failed(trouble ?? "Always allow isn't on for this iPhone.") }
+    let p = store.pairing
     let s: SignedAlways
     do {
       s = try await Self.aside { try link.signAlways(n, rule: rule) { try signer.sign($0, rule.label) } }
@@ -263,7 +272,7 @@ final class AlwaysAllow {
     } catch {
       return why(error).map(Outcome.failed) ?? .cancelled
     }
-    return await store.answer(n, .always(s)).map(Outcome.failed) ?? .done
+    return await store.answer(n, .always(s), for: p).map(Outcome.failed) ?? .done
   }
 
   /// The prompt blocks until the person answers it: never on the main thread, nor on one of Swift's few.

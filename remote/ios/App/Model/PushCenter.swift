@@ -34,18 +34,24 @@ final class PushCenter {
   @ObservationIgnored private var token: Data?
   /// "Off" the relay hasn't taken yet.
   @ObservationIgnored private var owesOff: Bool { didSet { keep(owesOff, "push.owesOff") } }
+  /// Raised by every turn of the switch and every registration: what was awaited before is out of date.
   @ObservationIgnored private var asked = 0
+  @ObservationIgnored private var registering = false
   @ObservationIgnored private unowned let store: RemoteStore
 
   init(_ store: RemoteStore) {
     self.store = store
-    let d = UserDefaults.standard, real = !store.demo
+    // Consent is to one Mac, from one pairing: under another (or a backup's settings without the keys) it is off.
+    let d = UserDefaults.standard, owner = Self.owner(store.mac)
+    let real = !store.demo && owner != nil && d.string(forKey: "push.for") == owner
     wanted = real && d.bool(forKey: "push.on")
     needs = real ? d.object(forKey: "push.needs") as? Bool ?? true : true
     done = real ? d.object(forKey: "push.done") as? Bool ?? true : true
     owesOff = real && d.bool(forKey: "push.owesOff")
     if wanted { state = .working }
   }
+
+  private static func owner(_ m: PairedMac?) -> String? { m.map { "\($0.macId)/\($0.deviceId)" } }
 
   private func keep(_ v: Bool, _ k: String) { if !store.demo { UserDefaults.standard.set(v, forKey: k) } }
 
@@ -55,12 +61,19 @@ final class PushCenter {
   // ---------------------------------------------------------------- the switch
 
   func turnOn() async {
+    guard store.mac != nil else { return }
     state = .working
+    asked += 1
+    let p = store.pairing, n = asked
     // The one place iOS is asked. (It shows its question once; afterwards this only says what was chosen.)
-    guard await allowed(ask: true) else {
+    let ok = await authorize(true)
+    // The question can stay up for long: turned off, or paired with another Mac, meanwhile.
+    guard store.pairing == p, asked == n else { return }
+    guard ok else {
       state = .denied
       return
     }
+    if !store.demo { UserDefaults.standard.set(Self.owner(store.mac), forKey: "push.for") }
     wanted = true
     owesOff = false
     register()
@@ -70,6 +83,7 @@ final class PushCenter {
   func turnOff() async {
     wanted = false
     asked += 1
+    registering = false
     state = .off
     guard !store.demo else { return }
     // Nothing arrives from here on, whatever the relay does.
@@ -86,9 +100,10 @@ final class PushCenter {
 
   private func sendPrefs() async { _ = try? await store.send(.pushPrefs(needs: needs, done: done)) }
 
-  private func allowed(ask: Bool) async -> Bool {
+  /// Whether iOS lets the app notify, asking the person if told to. (Tests answer it themselves.)
+  @ObservationIgnored lazy var authorize: (_ ask: Bool) async -> Bool = { [demo = store.demo] ask in
     #if DEBUG
-      if store.demo, Demo.arg("--push") == "denied" { return false }
+      if demo, Demo.arg("--push") == "denied" { return false }
     #endif
     let c = UNUserNotificationCenter.current()
     if ask { return (try? await c.requestAuthorization(options: [.alert, .sound])) ?? false }
@@ -99,9 +114,10 @@ final class PushCenter {
 
   /// The link is up: the token again (iOS can change it), once per launch or while something is owed.
   func connected() async {
+    let p = store.pairing
     if wanted {
       if state != .on { await again() }
-      await sendPrefs()
+      if store.pairing == p, wanted { await sendPrefs() }
     } else if owesOff {
       await send(nil)
     }
@@ -109,20 +125,24 @@ final class PushCenter {
 
   /// Back in the app: what the person changed in iOS Settings counts.
   func again() async {
+    guard wanted || state == .denied else { return }
+    let p = store.pairing, n = asked, ok = await authorize(false)
+    guard store.pairing == p, asked == n else { return }
     guard wanted else {
-      if state == .denied, await allowed(ask: false) { state = .off }
+      if ok { state = .off }
       return
     }
-    guard await allowed(ask: false) else {
+    guard ok else {
       state = .denied
       return
     }
-    if state != .on, state != .working || asked == 0 { register() }
+    if state != .on, state != .working || !registering { register() }
   }
 
   private func register() {
     state = .working
     asked += 1
+    registering = true
     let n = asked
     #if DEBUG
       if store.demo {
@@ -177,12 +197,13 @@ final class PushCenter {
   private func send(_ token: Data?, again: Bool = true) async {
     // (As it is wanted now: the switch may have been turned since this was asked for.)
     guard !store.demo, let m = store.mac, wanted == (token != nil) else { return }
+    let mine = store.pairing
     let relay = store.relayNow(m), p = change(m, token)
     // Without a connection the relay client would hold the request for as long as that lasts. (Sent late, it is refused
     // for its time or its number.)
     let r = store.phoneOnline ? await within(20) { await Result { try await relay.setPush(m, p) } } : nil
     // Changed meanwhile: the newer request says how it stands.
-    guard store.mac == m, UserDefaults.standard.string(forKey: "push.rev") == String(Int64(p.rev)) else { return }
+    guard store.pairing == mine, UserDefaults.standard.string(forKey: "push.rev") == String(Int64(p.rev)) else { return }
     switch r {
     case .success(let a)? where a.ok:
       if token == nil { owesOff = false } else { state = a.push == "on" ? .on : .unavailable }
@@ -196,7 +217,7 @@ final class PushCenter {
   // ---------------------------------------------------------------- leaving
 
   /// Unpaired: the relay is told with the pairing's last use, and nothing of it is kept.
-  func leave(_ m: PairedMac?, _ relay: RelayClient?) {
+  func leave(_ m: PairedMac?, _ relay: (any Relaying)?) {
     if let m, let relay, wanted || owesOff {
       let p = change(m, nil)
       Task { _ = try? await relay.setPush(m, p) }
@@ -205,10 +226,14 @@ final class PushCenter {
   }
 
   func forget() {
+    registering = false
     if wanted, !store.demo { UIApplication.shared.unregisterForRemoteNotifications() }
     asked += 1
     wanted = false
     owesOff = false
+    needs = true
+    done = true
+    if !store.demo { UserDefaults.standard.removeObject(forKey: "push.for") }
     token = nil
     state = .off
     UNUserNotificationCenter.current().removeAllDeliveredNotifications()

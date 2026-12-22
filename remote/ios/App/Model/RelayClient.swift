@@ -17,7 +17,18 @@ struct RelayAnswer: Decodable {
   var push: String?
 }
 
-final class RelayClient: @unchecked Sendable {
+/// What the store asks of a relay (tests stand one in, to answer late).
+protocol Relaying: AnyObject, Sendable {
+  func claimPairing(_ id: Identity, _ c: Claim) async throws -> RelayAnswer
+  func claimStatus(_ id: Identity, pairingId: String, deviceId: String) async throws -> RelayAnswer
+  func openSession(_ m: PairedMac) async throws -> (token: String?, answer: RelayAnswer)
+  func send(_ m: PairedMac, counter: UInt64, ciphertext: String) async throws -> RelayAnswer
+  func ack(_ m: PairedMac, upTo: UInt64) async throws -> RelayAnswer
+  func setPush(_ m: PairedMac, _ p: SetPush) async throws -> RelayAnswer
+  func inbox(token: String) -> AnyPublisher<InboxResult, ClientError>
+}
+
+final class RelayClient: Relaying, @unchecked Sendable {
   let url: String
   private let client: ConvexClient
 

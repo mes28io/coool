@@ -94,7 +94,11 @@ final class RemoteStore {
   @ObservationIgnored private var uploadWaiters: [String: CheckedContinuation<CommandResult?, Never>] = [:]
   @ObservationIgnored private var uploadOf: [String: String] = [:]
 
-  @ObservationIgnored private var relay: RelayClient?
+  /// Which pairing this is: raised when one begins and when it ends. Whatever was asked for under another (a reply, a
+  /// failure, "revoked") is dropped, so a late answer from one Mac never touches the pairing with the next.
+  @ObservationIgnored private(set) var pairing = 0
+  @ObservationIgnored var makeRelay: (String) -> any Relaying = { RelayClient(url: $0) }
+  @ObservationIgnored private var relay: (any Relaying)?
   @ObservationIgnored var link: RemoteProtocol.Link?
   // Minor 3 (AlwaysAllow.swift, PushCenter.swift).
   @ObservationIgnored private(set) lazy var always = AlwaysAllow(self)
@@ -108,7 +112,8 @@ final class RemoteStore {
   struct GoTo: Equatable { let id = UUID(); let session: String? }
   @ObservationIgnored private var sub: AnyCancellable?
   @ObservationIgnored private var waiters: [String: CheckedContinuation<Result<CommandResult?, Error>, Never>] = [:]
-  @ObservationIgnored private var connecting = false
+  /// The pairing a connection is being opened for.
+  @ObservationIgnored private var connecting: Int?
   @ObservationIgnored private var active = false
   @ObservationIgnored private var retryDelay: Double = 2
   @ObservationIgnored private var claimTask: Task<Void, Never>?
@@ -121,6 +126,9 @@ final class RemoteStore {
       link = l
       phase = .paired
       outbox = Unsent.load()
+      Drafts.use(m)
+    } else {
+      clearKept()  // of a pairing that is gone (a restored backup has the settings, never the keys)
     }
     if UserDefaults.standard.object(forKey: "seenBase") == nil { UserDefaults.standard.set(Double(nowMs()), forKey: "seenBase") }
     #if DEBUG
@@ -205,7 +213,7 @@ final class RemoteStore {
   }
 
   private func claim(_ p: PendingClaim) async {
-    let relay = RelayClient(url: p.link.relay)
+    let relay = makeRelay(p.link.relay)
     do {
       let r = try await relay.claimPairing(p.paired.identity, p.claim)
       guard !Task.isCancelled else { return }
@@ -239,13 +247,18 @@ final class RemoteStore {
     }
   }
 
-  private func complete(_ paired: PairedMac, _ relay: RelayClient) {
+  func complete(_ paired: PairedMac, _ relay: any Relaying) {
+    pairing += 1
     Vault.forget()
+    clearKept()
+    always.forget()
+    push.forget()
     guard Vault.save(paired), let l = try? RemoteProtocol.Link(paired) else {
       claimState = .failed("This iPhone couldn't store the pairing keys.")
       return
     }
     mac = paired
+    Drafts.use(paired)
     link = l
     self.relay = relay
     phase = .paired
@@ -277,7 +290,14 @@ final class RemoteStore {
     revokedNotice = "This iPhone was removed in coool on your Mac, so it can no longer see or steer your sessions. To use Remote again, pair it once more: on the Mac, open Settings > Remote > Pair an iPhone."
   }
 
+  /// What is kept on this phone about a Mac, besides its keys.
+  private func clearKept() {
+    Drafts.use(nil)
+    for k in ["unsent", "seenAt", "recents"] { UserDefaults.standard.removeObject(forKey: k) }
+  }
+
   private func forget() {
+    pairing += 1
     disconnect()
     beat?.cancel()
     always.forget()
@@ -305,8 +325,19 @@ final class RemoteStore {
     askedImages = []
     chatErrors = [:]
     seenAt = [:]
-    Unsent.save([:])
-    UserDefaults.standard.removeObject(forKey: "seenAt")
+    clearKept()
+    watching = nil
+    pendingStarts = [:]
+    startedMode = [:]
+    alias = [:]
+    imageJoin = ChunkJoin()
+    imageAsks = []
+    askedWatch = [:]
+    askedImage = [:]
+    askedSend = [:]
+    uploadOf = [:]
+    frameErrors = [:]
+    retryDelay = 2
     unseen = []
     knownNeeds = []
     macLastSeen = nil
@@ -344,18 +375,19 @@ final class RemoteStore {
         bg = .invalid
       }
       bg = UIApplication.shared.beginBackgroundTask(expirationHandler: end)
+      let p = pairing
       Task {
-        _ = await within(4) { _ = try? await self.send(.presence(active: false)) }
-        if !active { relay = nil }
+        _ = await within(4) { _ = try? await self.send(.presence(active: false), for: p) }
+        if !active, pairing == p { relay = nil }
         end()
       }
     }
   }
 
   /// The relay's client, made when there is none.
-  func relayNow(_ m: PairedMac) -> RelayClient {
+  func relayNow(_ m: PairedMac) -> any Relaying {
     if let relay { return relay }
-    let r = RelayClient(url: m.relay)
+    let r = makeRelay(m.relay)
     relay = r
     return r
   }
@@ -375,43 +407,50 @@ final class RemoteStore {
   }
 
   func connect() async {
-    guard !demo, active, phase == .paired, let mac, sub == nil, !connecting else { return }
-    connecting = true
-    defer { connecting = false }
+    guard !demo, active, phase == .paired, let mac, sub == nil, connecting != pairing else { return }
+    let p = pairing
+    connecting = p
+    defer { if connecting == p { connecting = nil } }
     let relay = relayNow(mac)
     do {
       let (token, answer) = try await relay.openSession(mac)
+      guard pairing == p else { return }
       guard let token else {
         if isRevocation(answer.code) { revoked() } else { connError = Self.describeRelay(answer.code); retryLater() }
         return
       }
       // Left, or unpaired, while that was on its way: a link opened now would tell the Mac the app is in use.
-      guard active, phase == .paired, self.mac == mac else { return }
+      guard active, phase == .paired else { return }
       self.relay = relay
       sub = relay.inbox(token: token)
         .receive(on: DispatchQueue.main)
         .sink(receiveCompletion: { [weak self] _ in
           MainActor.assumeIsolated {
-            self?.sub = nil
-            self?.live = false
-            self?.retryLater()
+            guard let self, self.pairing == p else { return }
+            self.sub = nil
+            self.live = false
+            self.retryLater()
           }
         }, receiveValue: { [weak self] r in
-          MainActor.assumeIsolated { self?.take(r) }
+          MainActor.assumeIsolated {
+            guard let self, self.pairing == p else { return }
+            self.take(r)
+          }
         })
-      _ = try? await send(.hello(name: mac.name))
-      guard active, self.mac == mac else { return }
+      _ = try? await send(.hello(name: mac.name), for: p)
+      guard active, pairing == p else { return }
       beat?.cancel()
       beat = Task { [weak self] in
         while !Task.isCancelled {
-          _ = try? await self?.send(.presence(active: true))
+          _ = try? await self?.send(.presence(active: true), for: p)
           try? await Task.sleep(for: .seconds(30))
         }
       }
-      Task { await push.connected() }
+      Task { if pairing == p { await push.connected() } }
       // The chat on screen may have moved on while the link was closed: its whole view again.
       if let w = watching { _ = try? await send(.watch(session: w, reset: true)) { self.askedWatch[$0] = w } }
     } catch {
+      guard pairing == p else { return }
       connError = "Can't reach the relay."
       retryLater()
     }
@@ -427,9 +466,10 @@ final class RemoteStore {
     guard active, phase == .paired else { return }
     let d = retryDelay
     retryDelay = min(retryDelay * 2, 30)
+    let p = pairing
     Task {
       try? await Task.sleep(for: .seconds(d))
-      await connect()
+      if pairing == p { await connect() }
     }
   }
 
@@ -665,9 +705,11 @@ final class RemoteStore {
   }
 
   private func deliver(_ o: Outgoing) async {
+    guard mine(o) else { return }  // unpaired before this began
+    let p = pairing
     var ids: [String] = []
     if !o.attachments.isEmpty {
-      do { ids = try await upload(o.attachments) } catch {
+      do { ids = try await upload(o.attachments, for: p) } catch {
         update(o) { $0.state = .failed(error.localizedDescription) }
         UINotificationFeedbackGenerator().notificationOccurred(.error)
         return
@@ -675,7 +717,7 @@ final class RemoteStore {
     }
     // The Mac drops a command older than 60 s, so after that a message without an answer is known not to have run
     // (or its copy shows in the chat, which settles it).
-    let r = await perform(.send(session: o.session, text: o.text, when: o.how, attachments: ids), timeout: 65, demoText: o.text) { self.askedSend[$0] = (o.session, o.id) }
+    let r = await perform(.send(session: o.session, text: o.text, when: o.how, attachments: ids), timeout: 65, demoText: o.text, for: p) { self.askedSend[$0] = (o.session, o.id) }
     switch r {
     case .success(let res):
       if demo { answered(o.id, in: o.session, res) }  // else `apply` did, when it came
@@ -685,6 +727,8 @@ final class RemoteStore {
       UINotificationFeedbackGenerator().notificationOccurred(.error)
     }
   }
+
+  private func mine(_ o: Outgoing) -> Bool { (outbox[o.session] ?? alias[o.session].flatMap { outbox[$0] })?.contains { $0.id == o.id } == true }
 
   /// Demo only: the Mac's copy of a message arrives a moment later, then a reply streams in lumps as the Mac sends it.
   private func demoEcho(_ o: Outgoing) {
@@ -743,8 +787,9 @@ final class RemoteStore {
   func transcribe(_ audio: Data, session: String?) async throws -> (text: String, heard: String) {
     if demo { return ("Add a retry with backoff to the upload client, and log each attempt.", "words") }
     guard audio.count <= Remote.maxAudio, audioType(audio) != nil else { throw VoiceError.tooLong }
-    let id = try await sendParts(audio, kind: .audio, ext: nil)
-    switch await perform(.transcribe(upload: id, session: session), timeout: 120) {
+    let p = pairing
+    let id = try await sendParts(audio, kind: .audio, ext: nil, for: p)
+    switch await perform(.transcribe(upload: id, session: session), timeout: 120, for: p) {
     case .success(let r) where r.ok: return (r.text ?? "", r.heard ?? "words")
     case .success(let r): throw VoiceError.refused(r.error ?? "Your Mac couldn't transcribe it.")
     case .failure: throw VoiceError.noAnswer
@@ -763,9 +808,9 @@ final class RemoteStore {
   }
 
   /// Answers a request; returns why not, if it didn't work.
-  func answer(_ n: Need, _ c: Choice) async -> String? {
+  func answer(_ n: Need, _ c: Choice, for p: Int? = nil) async -> String? {
     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-    let r = await perform(.answer(need: n.id, c, input: n.input))
+    let r = await perform(.answer(need: n.id, c, input: n.input), for: p)
     switch r {
     case .success(let res) where res.ok:
       UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -810,9 +855,12 @@ final class RemoteStore {
     }
   }
 
-  /// Seals and sends one command; returns its envelope id (`before` has it first: the answer can be quick).
+  /// Seals and sends one command; returns its envelope id (`before` has it first: the answer can be quick). `p`: the
+  /// pairing it is meant for, when something was awaited since; under another one it isn't sent.
   @discardableResult
-  func send(_ cmd: Command, before: @MainActor (String) -> Void = { _ in }) async throws -> String {
+  func send(_ cmd: Command, for p: Int? = nil, before: @MainActor (String) -> Void = { _ in }) async throws -> String {
+    let now = pairing
+    guard p == nil || p == now else { throw SendError.notConnected }
     guard !demo else { return "demo" }
     guard phoneOnline else { throw SendError.offline }
     guard var l = link, let mac else { throw SendError.notConnected }
@@ -823,6 +871,7 @@ final class RemoteStore {
     link = l
     Vault.sendCounter = counter
     let r = try await relay.send(mac, counter: counter, ciphertext: ct)
+    guard pairing == now else { throw SendError.notConnected }
     if !r.ok {
       if isRevocation(r.code) { revoked() }
       throw SendError.refused(r.code ?? "unknown")
@@ -832,10 +881,12 @@ final class RemoteStore {
 
   /// Sends a command and waits for the Mac's `result`. The wait covers the sending too: without a connection the relay
   /// client would hold it for as long as that lasts.
-  func perform(_ cmd: Command, timeout: Double = 30, demoText: String = "", before: @escaping @MainActor (String) -> Void = { _ in }) async -> Result<CommandResult, Error> {
+  func perform(_ cmd: Command, timeout: Double = 30, demoText: String = "", for p: Int? = nil, before: @escaping @MainActor (String) -> Void = { _ in }) async -> Result<CommandResult, Error> {
     #if DEBUG
       if demo { return await Demo.perform(self, cmd, demoText) }
     #endif
+    let now = pairing
+    guard p == nil || p == now else { return .failure(SendError.notConnected) }
     guard phoneOnline else { return .failure(SendError.offline) }
     let r: Result<CommandResult?, Error> = await withCheckedContinuation { c in
       let id = randomId()
@@ -846,7 +897,7 @@ final class RemoteStore {
       }
       Task {
         do {
-          try await send(cmd) { env in
+          try await send(cmd, for: now) { env in
             self.waiters[env] = self.waiters.removeValue(forKey: id)
             key = env
             before(env)
@@ -858,6 +909,7 @@ final class RemoteStore {
         end(.success(nil))
       }
     }
+    guard pairing == now else { return .failure(SendError.notConnected) }
     switch r {
     case .success(let res?): return .success(res)
     case .success(nil): return .failure(PerformError.noAnswer)
@@ -883,7 +935,8 @@ final class RemoteStore {
     guard !demo else { return }
     var first = true
     watching = session
-    while !Task.isCancelled {
+    let p = pairing
+    while !Task.isCancelled, pairing == p {
       _ = try? await send(.watch(session: session, reset: first && logs[session] != nil)) { self.askedWatch[$0] = session }
       first = false
       // An older Mac: no live view comes, so ask for the tail now and then.
@@ -891,7 +944,7 @@ final class RemoteStore {
       try? await Task.sleep(for: .seconds(macMinor == 0 ? 4 : 10))
     }
     // (Another chat may be on screen by now: its lease is the one the Mac holds.)
-    guard watching == session else { return }
+    guard watching == session, pairing == p else { return }
     watching = nil
     _ = try? await send(.unwatch)
   }
@@ -899,11 +952,12 @@ final class RemoteStore {
   /// Device frames for one panel while its view is open (a lease renewed every 10 s; the Mac sends one every 2.5 s at most).
   func watchDevice(_ session: String, _ device: String) async {
     guard !demo else { return }
-    while !Task.isCancelled {
+    let p = pairing
+    while !Task.isCancelled, pairing == p {
       _ = try? await send(.watchDevice(session: session, device: device))
       try? await Task.sleep(for: .seconds(10))
     }
-    _ = try? await send(.unwatchDevice)
+    _ = try? await send(.unwatchDevice, for: p)
   }
 
   func frame(_ session: String, _ device: String) -> (image: UIImage, seq: Int, at: Date)? { frames["\(session)|\(device)"] }
@@ -919,16 +973,18 @@ final class RemoteStore {
     }
     guard !demo, images[key] == nil, !askedImages.contains(key) else { return }
     askedImages.insert(key)
+    let p = pairing
     Task {
-      while true {
+      while pairing == p {
         imageAsks.removeAll { Date().timeIntervalSince($0) > 61 }
         if imageAsks.count < 10 { break }
         try? await Task.sleep(for: .seconds(max(1, 61 - Date().timeIntervalSince(imageAsks[0]))))
       }
+      guard pairing == p else { return }
       imageAsks.append(Date())
-      do { try await send(.getImage(session: session, key: key)) { self.askedImage[$0] = key } } catch { imageFailed.insert(key) }
+      do { try await send(.getImage(session: session, key: key)) { self.askedImage[$0] = key } } catch { if pairing == p { imageFailed.insert(key) } }
       try? await Task.sleep(for: .seconds(30))
-      if images[key] == nil { imageFailed.insert(key) }
+      if pairing == p, images[key] == nil { imageFailed.insert(key) }
     }
   }
 
@@ -945,23 +1001,24 @@ final class RemoteStore {
 
   /// Sends pictures to the Mac (scaled down first, encrypted like everything else); returns their upload ids.
   func upload(_ pics: [UIImage]) async throws -> [String] {
-    try await upload(pics.map { Attachment(image: $0) })
+    try await upload(pics.map { Attachment(image: $0) }, for: pairing)
   }
 
   /// Sends pictures and files to the Mac (pictures scaled down first; files as they are, a PDF or text within the
   /// size limit; encrypted like everything else); returns their upload ids.
-  func upload(_ atts: [Attachment]) async throws -> [String] {
+  /// `p`: the pairing they were picked under (`pairing`, read before anything is awaited).
+  func upload(_ atts: [Attachment], for p: Int) async throws -> [String] {
     if demo { return atts.map { _ in randomId() } }
     var ids: [String] = []
     for a in atts.prefix(Remote.maxAttach) {
       switch a.kind {
       case .image:
         guard let img = a.image, let data = await Task.detached(operation: { Self.shrink(img) }).value else { throw UploadError.tooLarge }
-        ids.append(try await sendParts(data, kind: .image, ext: nil))
+        ids.append(try await sendParts(data, kind: .image, ext: nil, for: p))
       case .file:
         guard let data = a.data else { throw UploadError.tooLarge }
         if let why = Attachment.refusal(file: data) { throw UploadError.refused(why) }
-        ids.append(try await sendParts(data, kind: .file, ext: a.ext))
+        ids.append(try await sendParts(data, kind: .file, ext: a.ext, for: p))
       }
     }
     return ids
@@ -976,19 +1033,20 @@ final class RemoteStore {
   }
 
   /// One upload in parts; waits for the Mac's answer to the last one. Returns the upload id.
-  private func sendParts(_ data: Data, kind: UploadKind, ext: String?) async throws -> String {
+  private func sendParts(_ data: Data, kind: UploadKind, ext: String?, for p: Int) async throws -> String {
     let id = randomId()
+    // (A picture was being made smaller until now: its Mac may be gone.)
+    guard pairing == p else { throw SendError.notConnected }
     guard phoneOnline else { throw SendError.offline }
     let parts = uploadParts(id: id, data, kind: kind, ext: ext)
     let r: CommandResult? = await withCheckedContinuation { c in
       uploadWaiters[id] = c
       Task {
         do {
-          let to = self.mac
           for part in parts {
             // Unpaired meanwhile: the rest must not go to another Mac. Nor on, once nobody waits for it.
-            guard self.mac == to, self.uploadWaiters[id] != nil else { break }
-            try await self.send(.upload(part)) { self.uploadOf[$0] = id }
+            guard self.uploadWaiters[id] != nil else { break }
+            try await self.send(.upload(part), for: p) { self.uploadOf[$0] = id }
           }
         } catch {
           if let w = self.uploadWaiters.removeValue(forKey: id) { w.resume(returning: nil) }
@@ -1000,6 +1058,7 @@ final class RemoteStore {
         if let w = self.uploadWaiters.removeValue(forKey: id) { w.resume(returning: nil) }
       }
     }
+    guard pairing == p else { throw SendError.notConnected }
     guard let r else { throw UploadError.noAnswer }
     guard r.ok else { throw UploadError.refused(r.error ?? "unknown") }
     return id

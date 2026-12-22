@@ -36,6 +36,7 @@
 		BAF521DB6C00E5F62619FC2B /* EndToEndTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4948DE94D96C69B4605E35C3 /* EndToEndTests.swift */; };
 		BC03455D97B7E5080797150D /* CooolRemoteApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5297C596167079E74D28D47 /* CooolRemoteApp.swift */; };
 		E3D4E54CCBBD183C72416714 /* AlwaysView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 25931B28C60112C6DE8CAD5F /* AlwaysView.swift */; };
+		ED6159E23675F7B19EFCF63D /* PairingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9E8D951F65234300A1C435F /* PairingTests.swift */; };
 		F12B8E863BBAD0A68BD47FA1 /* AlwaysAllow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A6EF4328AA13A9AF870A15B /* AlwaysAllow.swift */; };
 		FA9B5E8F89542284A7C26E0F /* MarkdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8AF63EA6A207D1C0DEE68BE9 /* MarkdownView.swift */; };
 		FD738E4501E6BD3C5066B3D8 /* Pictures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43C01C8307B0BEDB20334980 /* Pictures.swift */; };
@@ -50,10 +51,18 @@
 			remoteGlobalIDString = DFD08D0D7768CB255A140CA7;
 			remoteInfo = CooolRemote;
 		};
+		722F6D1A7B72715B5B2055AE /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = C7B54C01C341E686228FADDA /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = DFD08D0D7768CB255A140CA7;
+			remoteInfo = CooolRemote;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
 		00D935561586B47BD0439EC0 /* PairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingView.swift; sourceTree = "<group>"; };
+		02FE07E9B228315D5BCC16C6 /* CooolRemoteTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = CooolRemoteTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		0A62A03E24167FFD46D12BF2 /* CooolRemoteUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = CooolRemoteUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		0C5F7E3E811359AB596B7B8D /* Steps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Steps.swift; sourceTree = "<group>"; };
 		1422249E4C9F3C00BCAF2CF4 /* RemoteProtocol */ = {isa = PBXFileReference; lastKnownFileType = folder; name = RemoteProtocol; path = RemoteProtocol; sourceTree = SOURCE_ROOT; };
@@ -82,6 +91,7 @@
 		A35BE51926F29F9867C38121 /* PushCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushCenter.swift; sourceTree = "<group>"; };
 		A5297C596167079E74D28D47 /* CooolRemoteApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CooolRemoteApp.swift; sourceTree = "<group>"; };
 		B15523836B91BEFF840A5511 /* NewChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NewChatView.swift; sourceTree = "<group>"; };
+		C9E8D951F65234300A1C435F /* PairingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingTests.swift; sourceTree = "<group>"; };
 		C9FE3E20237DF3A754DCA478 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		CCD276B01095FAAD81EDC391 /* CooolRemote.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = CooolRemote.entitlements; sourceTree = "<group>"; };
 		E1344D9BFC8F06994842F895 /* ChatParts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatParts.swift; sourceTree = "<group>"; };
@@ -117,6 +127,14 @@
 			path = Model;
 			sourceTree = "<group>";
 		};
+		54187A1AC27AAB43B10CA1B7 /* Tests */ = {
+			isa = PBXGroup;
+			children = (
+				C9E8D951F65234300A1C435F /* PairingTests.swift */,
+			);
+			path = Tests;
+			sourceTree = "<group>";
+		};
 		7104392EEC6CDF7E735DDE08 /* UITests */ = {
 			isa = PBXGroup;
 			children = (
@@ -133,6 +151,7 @@
 			isa = PBXGroup;
 			children = (
 				8A17960FC96F4F3E3AA448A1 /* CooolRemote.app */,
+				02FE07E9B228315D5BCC16C6 /* CooolRemoteTests.xctest */,
 				0A62A03E24167FFD46D12BF2 /* CooolRemoteUITests.xctest */,
 			);
 			name = Products;
@@ -157,6 +176,7 @@
 			children = (
 				A1A689B5B40C7C3A73C4EA35 /* App */,
 				F8C69D73533CFAC69191EEDA /* Packages */,
+				54187A1AC27AAB43B10CA1B7 /* Tests */,
 				7104392EEC6CDF7E735DDE08 /* UITests */,
 				99FE6C139DAEEAB12AB4527D /* Products */,
 			);
@@ -215,6 +235,26 @@
 			productReference = 0A62A03E24167FFD46D12BF2 /* CooolRemoteUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		576810D730919ED43A61997B /* CooolRemoteTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E064A954B988E3368FB05646 /* Build configuration list for PBXNativeTarget "CooolRemoteTests" */;
+			buildPhases = (
+				F35C9599A2CA14BB8094E88D /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				FF938AEF86A280C2883C4B98 /* PBXTargetDependency */,
+				98E8D8058BC089FBCC4382C4 /* PBXTargetDependency */,
+				E33D64F02BA98987288678C3 /* PBXTargetDependency */,
+			);
+			name = CooolRemoteTests;
+			packageProductDependencies = (
+			);
+			productName = CooolRemoteTests;
+			productReference = 02FE07E9B228315D5BCC16C6 /* CooolRemoteTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 		DFD08D0D7768CB255A140CA7 /* CooolRemote */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = DC4620AD7CC223E917FFFFCB /* Build configuration list for PBXNativeTarget "CooolRemote" */;
@@ -250,6 +290,10 @@
 						ProvisioningStyle = Automatic;
 						TestTargetID = DFD08D0D7768CB255A140CA7;
 					};
+					576810D730919ED43A61997B = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+					};
 					DFD08D0D7768CB255A140CA7 = {
 						DevelopmentTeam = "";
 						ProvisioningStyle = Automatic;
@@ -275,6 +319,7 @@
 			projectRoot = "";
 			targets = (
 				DFD08D0D7768CB255A140CA7 /* CooolRemote */,
+				576810D730919ED43A61997B /* CooolRemoteTests */,
 				2B766F43477BF7768AB15D09 /* CooolRemoteUITests */,
 			);
 		};
@@ -301,6 +346,14 @@
 				A965901E6C2009C3C2C93F35 /* MinorThreeTests.swift in Sources */,
 				B41040B7D4525F3A2452C33E /* ScreenshotTests.swift in Sources */,
 				87607EB52A3D51FE35D8B1D3 /* Support.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F35C9599A2CA14BB8094E88D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				ED6159E23675F7B19EFCF63D /* PairingTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -339,10 +392,23 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		98E8D8058BC089FBCC4382C4 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			productRef = "TEMP_1146B7E0-4CB8-4AFA-853E-9AC9363EB1D5" /* RemoteProtocol */;
+		};
+		E33D64F02BA98987288678C3 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			productRef = "TEMP_5285873A-996C-468F-A541-DFC73A38739C" /* ConvexMobile */;
+		};
 		F56BC17320F870DA539CB5F3 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = DFD08D0D7768CB255A140CA7 /* CooolRemote */;
 			targetProxy = 12DD8F517DF17E1D2B480B8C /* PBXContainerItemProxy */;
+		};
+		FF938AEF86A280C2883C4B98 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = DFD08D0D7768CB255A140CA7 /* CooolRemote */;
+			targetProxy = 722F6D1A7B72715B5B2055AE /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -433,6 +499,23 @@
 			};
 			name = Debug;
 		};
+		736901E185BD8FFB036A414B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = sh.coool.remote.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/CooolRemote.app/CooolRemote";
+			};
+			name = Debug;
+		};
 		8028561A92359A414D7994D5 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -447,6 +530,23 @@
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_TARGET_NAME = CooolRemote;
+			};
+			name = Release;
+		};
+		A2A944ACDDB40E2E8BACBB8E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = sh.coool.remote.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/CooolRemote.app/CooolRemote";
 			};
 			name = Release;
 		};
@@ -567,6 +667,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
 		};
+		E064A954B988E3368FB05646 /* Build configuration list for PBXNativeTarget "CooolRemoteTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				736901E185BD8FFB036A414B /* Debug */,
+				A2A944ACDDB40E2E8BACBB8E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		ECB07097DAC6A56AB2F856BC /* Build configuration list for PBXProject "CooolRemote" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -602,6 +711,15 @@
 			productName = RemoteProtocol;
 		};
 		F454D9F1B75C06E24D16CBDD /* ConvexMobile */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 48F3F186947E193DBBB1F7EB /* XCRemoteSwiftPackageReference "convex-swift" */;
+			productName = ConvexMobile;
+		};
+		"TEMP_1146B7E0-4CB8-4AFA-853E-9AC9363EB1D5" /* RemoteProtocol */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = RemoteProtocol;
+		};
+		"TEMP_5285873A-996C-468F-A541-DFC73A38739C" /* ConvexMobile */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 48F3F186947E193DBBB1F7EB /* XCRemoteSwiftPackageReference "convex-swift" */;
 			productName = ConvexMobile;

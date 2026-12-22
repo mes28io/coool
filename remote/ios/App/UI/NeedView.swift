@@ -72,7 +72,7 @@ struct NeedView: View {
           .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("need.changed")
         Button("I've read it") { self.reading = n.digest; picks = [:]; other = [:] }.buttonStyle(SecondaryButtonStyle()).accessibilityIdentifier("need.read.again")
       } else {
-        if n.cut {
+        if n.partial {
           Label("This isn't the whole request. The rest is only on your Mac.", systemImage: "scissors")
             .font(.footnote.weight(.semibold)).foregroundStyle(Theme.needsText)
             .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
@@ -116,7 +116,7 @@ struct NeedView: View {
           .background(Theme.error.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
           .accessibilityIdentifier("need.risk")
       }
-      if let cmd = n.command, n.diff == nil {
+      if let cmd = n.diff == nil ? n.command : n.beyondDiff {
         Text(cmd)
           .font(.callout.monospaced()).foregroundStyle(Theme.text)
           .textSelection(.enabled)
@@ -126,7 +126,7 @@ struct NeedView: View {
           .accessibilityLabel("Command: \(cmd)")
           .accessibilityIdentifier("need.command")
       }
-      if let d = n.diff { DiffView(diff: d, maxLines: 40) }
+      if let d = n.diff { DiffView(diff: d, maxLines: 40, path: n.target) }
       if let p = n.plan {
         MarkdownView(text: p)
           .font(.body)
@@ -268,7 +268,7 @@ struct NeedView: View {
     let s = store.always.standing
     if s == .oldMac {
       Text("To always allow something, use coool on your Mac.").font(.footnote).foregroundStyle(Theme.faint)
-    } else if !n.always.isEmpty, n.alwaysNonce != nil, !n.cut {
+    } else if !n.always.isEmpty, n.alwaysNonce != nil, !n.partial {
       let on = s == .on
       Button { if on { always = true } else { setUp = true } } label: {
         HStack(spacing: 5) {

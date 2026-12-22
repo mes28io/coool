@@ -90,11 +90,23 @@ enum Unsent {
   }
 }
 
+/// What is half written, per chat, for the Mac it is written to: another pairing never sees it.
 enum Drafts {
-  static func get(_ session: String) -> String { UserDefaults.standard.string(forKey: "draft.\(session)") ?? "" }
+  /// The pairing's own part of the keys; none while unpaired (then nothing is kept).
+  static private(set) var space: String?
+
+  /// The pairing in force: anything kept under another one is deleted.
+  static func use(_ m: PairedMac?) {
+    space = m.map { "draft.\($0.macId).\($0.deviceId)." }
+    let d = UserDefaults.standard
+    for k in d.dictionaryRepresentation().keys where k.hasPrefix("draft.") && !(space.map(k.hasPrefix) ?? false) { d.removeObject(forKey: k) }
+  }
+
+  static func get(_ session: String) -> String { space.flatMap { UserDefaults.standard.string(forKey: $0 + session) } ?? "" }
   static func set(_ session: String, _ text: String) {
+    guard let space else { return }
     let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    if t.isEmpty { UserDefaults.standard.removeObject(forKey: "draft.\(session)") } else { UserDefaults.standard.set(text, forKey: "draft.\(session)") }
+    if t.isEmpty { UserDefaults.standard.removeObject(forKey: space + session) } else { UserDefaults.standard.set(text, forKey: space + session) }
   }
 }
 

@@ -70,6 +70,21 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: sh.coool.remote.uitests
         TEST_TARGET_NAME: CooolRemote
         GENERATE_INFOPLIST_FILE: YES
+  CooolRemoteTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - Tests
+    dependencies:
+      - target: CooolRemote
+      - package: RemoteProtocol
+        link: false
+      - package: ConvexMobile
+        link: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: sh.coool.remote.tests
+        GENERATE_INFOPLIST_FILE: YES
 schemes:
   CooolRemote:
     build:
@@ -77,5 +92,6 @@ schemes:
         CooolRemote: all
     test:
       targets:
+        - CooolRemoteTests
         - CooolRemoteUITests
         - package: RemoteProtocol/RemoteProtocolTests

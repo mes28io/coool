@@ -44,6 +44,17 @@
             parallelizable = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
+               BlueprintIdentifier = "576810D730919ED43A61997B"
+               BuildableName = "CooolRemoteTests.xctest"
+               BlueprintName = "CooolRemoteTests"
+               ReferencedContainer = "container:CooolRemote.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
                BlueprintIdentifier = "2B766F43477BF7768AB15D09"
                BuildableName = "CooolRemoteUITests.xctest"
                BlueprintName = "CooolRemoteUITests"

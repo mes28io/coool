@@ -168,6 +168,7 @@
       let far = Identity.generate()
       s.phase = .paired
       s.mac = PairedMac(relay: "https://example.convex.cloud", name: "Ada's iPhone", deviceId: randomId(), identity: .generate(), macId: "00112233445566778899aabbccddeeff", macSignPub: far.signPub, macBoxPub: far.boxPub, pairedAt: Int64(now) - 86_400_000 * 3)
+      Drafts.use(s.mac)
       s.link = s.mac.flatMap { try? RemoteProtocol.Link($0) }
       s.live = true
       // `--mac old`: 0.12.6, which knows nothing of minor 3.
@@ -219,6 +220,14 @@
           s.always.trouble = "The faces or fingerprints on this iPhone changed, so its key for always allow stopped working. Turn it on again to make a new one."
         default: s.always.pretend(k, AlwaysKeyState(confirmed: h))
         }
+      }
+      // `--long`: an edit whose one real change is past line 900, and more in the command than the change says.
+      if ProcessInfo.processInfo.arguments.contains("--long"), let i = s.needs.firstIndex(where: { $0.id == "2:e" }) {
+        let old = (0..<950).map { "line \($0)" }
+        var new = old.map { $0 + "!" }
+        new[940] = "the last thing changed"
+        s.needs[i].diff = Diff(path: "Users/ada/code/atlas-api/services/search/src/middleware/rate_limit.rs", before: old.joined(separator: "\n"), after: new.joined(separator: "\n"))
+        s.needs[i].command = "/Users/ada/code/atlas-api/services/search/src/middleware/rate_limit.rs"
       }
       // `--swap`: the CLI uses the first request's id again for another one, while it is read.
       if ProcessInfo.processInfo.arguments.contains("--swap") {
