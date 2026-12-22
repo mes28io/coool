@@ -6,7 +6,7 @@ import Foundation
 
 extension Remote {
   /// Said in `hello`; the envelope's `v` stays 1, so an older Mac takes the messages it knows and ignores the rest.
-  public static let minor = 2
+  public static let minor = 3
   /// Raw bytes per image chunk, both ways.
   public static let chunk = 48 * 1024
   /// Largest image the phone may send (the app scales down first).

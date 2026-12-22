@@ -2,8 +2,8 @@
 //
 // Nothing here is readable session content: message bodies are ChaCha20-Poly1305 ciphertext the relay has no key
 // for, and a pairing's device name is sealed with a key derived from the pairing secret, which the relay never gets.
-// What the relay does know: which Mac id talks to which device id, when, and message sizes. It holds no push
-// token and never talks to Apple (docs/REMOTE.md "No push notifications").
+// What the relay does know: which Mac id talks to which device id, when, and message sizes; and, for a phone with
+// notifications on, its push token and when its Mac asked for one (docs/REMOTE.md "Push notifications").
 // No user table, no email addresses.
 
 import { defineSchema, defineTable } from "convex/server";
@@ -88,6 +88,18 @@ export default defineSchema({
     .index("by_token", ["tokenHash"])
     .index("by_mac_device", ["macId", "deviceId"])
     .index("by_expiry", ["expiresAt"]),
+
+  // Minor 3: a phone's APNs token, only while it has notifications on: deleted when it turns them off, when the Mac
+  // removes it, and when Apple says the token is gone. Apart from `devices`, so a change wakes no subscription.
+  pushTokens: defineTable({
+    macId: v.string(),
+    deviceId: v.string(),
+    token: v.string(),
+    env: v.union(v.literal("sandbox"), v.literal("production")),
+    createdAt: v.number(),
+  })
+    .index("by_mac_device", ["macId", "deviceId"])
+    .index("by_token", ["token"]),
 
   presence: defineTable({
     macId: v.string(),

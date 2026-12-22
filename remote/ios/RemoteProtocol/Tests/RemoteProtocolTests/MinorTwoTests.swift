@@ -6,9 +6,9 @@ import Foundation
 import XCTest
 
 final class MinorTwoTests: XCTestCase {
-  func testHelloSaysMinorTwo() {
-    XCTAssertEqual(Remote.minor, 2)
-    XCTAssertEqual(Command.hello(name: "x").body["minor"], .number(2))
+  func testHelloSaysItsMinor() {
+    XCTAssertGreaterThanOrEqual(Remote.minor, 2)
+    XCTAssertEqual(Command.hello(name: "x").body["minor"], .number(Double(Remote.minor)))
   }
 
   func testNoteModelAndTranscribeBodies() {

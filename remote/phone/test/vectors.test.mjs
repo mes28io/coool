@@ -47,3 +47,19 @@ test("a pairing URL round-trips and a malformed one is refused", () => {
   assert.throws(() => P.parsePairUrl(v.pairUrl.replace("v=1", "v=2")));
   assert.throws(() => P.parsePairUrl(v.pairUrl.replace("https%3A%2F%2F", "http%3A%2F%2F")));
 });
+
+test("minor 3: the kept always-allow signatures verify over exactly these bytes, and over nothing else", () => {
+  const v = vectors();
+  const { key, at, need, sig, enrolSig } = v.always;
+  const rule = need.always[0];
+  const ok = (n, r, nonce, t, dev = v.deviceId) => P.p256Verify(key, sig, P.alwaysBytes(v.macId, dev, n, r, nonce, t));
+  assert.ok(ok(need, rule, need.always_nonce, at));
+  assert.ok(!ok({ ...need, command: "rm -rf /" }, rule, need.always_nonce, at));
+  assert.ok(!ok(need, { ...rule, rules: ["Bash"] }, need.always_nonce, at));
+  assert.ok(!ok(need, { ...rule, scope: "user" }, need.always_nonce, at));
+  assert.ok(!ok(need, rule, P.randomId(), at));
+  assert.ok(!ok(need, rule, need.always_nonce, at + 1));
+  assert.ok(!ok(need, rule, need.always_nonce, at, P.randomId()));
+  assert.ok(P.p256Verify(key, enrolSig, P.enrolBytes(v.macId, v.deviceId, key, at)));
+  assert.ok(!P.p256Verify(key, sig, P.enrolBytes(v.macId, v.deviceId, key, at)));
+});

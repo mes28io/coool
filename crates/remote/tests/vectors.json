@@ -45,5 +45,40 @@
   ],
   "uploadEnvelope": "{\"v\":1,\"id\":\"1d2c3b4a-5f6e-4d7c-8b9a-0a1b2c3d4e5f\",\"t\":\"upload\",\"at\":1763640000000,\"b\":{\"upload\":\"0f0e0d0c0b0a09080706050403020100\",\"part\":1,\"parts\":2,\"size\":49160,\"data\":\"BwcHBwcHBwc\"}}",
   "sealedUpload": "URs_9tu4acgmMMB1DAFgGGfEu7MjgG1iX05Ww3r-uPv_I9MkB1bTv3lMxg-mWHfUF-mT89vvz1TjTmyWXd3rkqLh4m9jib0RCCVnRSvTvvkJ2xSGCAkN71gwBKgiUwl9fdC56ARMIzb_eWrc8YDnFR0sIxkex7BJZZmAp_7Il83pygLblBsiApOtQJwSeZCDDIAu_Fk32PPtPW1RG19_6zNMogq17PQ5okJbuueOUSe5J7VtRtZEAL0jueOHH52c3IqlymVCAc1F4g",
+  "always": {
+    "priv": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY",
+    "key": "BLBRTEwTVA8jl_VHGfMzLn7zjkKtncCLceZgzha56I0JTn863IiOlE1F1eRZTj--KJGAuxzX_FXRtcfLUBwJylA",
+    "at": 1763640000000,
+    "enrolBytesSha256": "b55396e2e78c0dd5c69d1b2e75bf306f0602308630e70072d700773f9df19f49",
+    "enrolSig": "_MgN1jGglEH2Vh3nLBvz_vUSvof-TmyDn2XWWDEIR80UaJojPgPhZXC7VAAh31TeD3pEV7uXUB7UUJLnEqforw",
+    "code": "255604",
+    "need": {
+      "id": "3:req-1",
+      "session": "claude:abc",
+      "kind": "permission",
+      "tool": "Bash",
+      "summary": "Run the tests\n(all of them)",
+      "command": "npm test -- --watch=false",
+      "always": [
+        {
+          "id": "1",
+          "label": "Always allow `npm test` commands in this project",
+          "detail": "Saved to .claude/settings.local.json – für später",
+          "scope": "project",
+          "file": ".claude/settings.local.json",
+          "rules": [
+            "Bash(npm test *)"
+          ]
+        }
+      ],
+      "always_nonce": "00f1e2d3c4b5a69788796a5b4c3d2e1f"
+    },
+    "needDigest": "ee56d2b68a107022d6e1b9deeac0ca224455b0d840055f0288574802ae57e92f",
+    "ruleDigest": "7f66c6b9a1c3be4a1edd61380feaaac5258973d267ab9f2e9542ca708e22fdcf",
+    "bytesSha256": "c92b732670d6747e0fd743b88660d28c752ee20cc279a0f95dd04cd355945d4f",
+    "sig": "xFN8Mx_sEIwzr1QNdH54-V9G8gNrAeTAQih2DWTxnGh__xBdKUmGkz_kwjVHWTgNSFfX-tQbLBDkTVBOOEbDdQ"
+  },
+  "pushKey": "oekMbSAGUH7DgZxlA5SffF1P0sw1inec83lzTVHVunE",
+  "pushRef": "490ded7721581a940df819e261f78743",
   "pairUrl": "coool://pair?v=1&r=https%3A%2F%2Fexample.convex.cloud&m=00112233445566778899aabbccddeeff&p=0123456789abcdef0123456789abcdef&s=CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk&ks=gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q&kx=pOCSkrZRwni5dyxWn1-puxPZBrRqtoyd-dwrRAn4ogk"
 }

@@ -135,8 +135,35 @@ export class Phone {
   }
 
   // The commands (docs/REMOTE.md "Messages").
-  hello() {
-    return this.send("hello", { name: this.s.name, minor: P.MINOR });
+  hello(minor = P.MINOR) {
+    return this.send("hello", { name: this.s.name, minor });
+  }
+  /** Minor 3: the app is open (say so every 30 s) or closing. */
+  presence(active, minor = 3) {
+    return this.send("presence", { active, minor });
+  }
+  /** Minor 3: asks to use a P-256 key (`P.p256Key()`) for always allow; it waits for the click on the Mac. */
+  enrolAlways(key, at = Date.now()) {
+    const s = this.s;
+    return this.send("enrol_always", { key: key.pub, at, sig: P.p256Sign(key, P.enrolBytes(s.mac.macId, s.deviceId, key.pub, at)) });
+  }
+  unenrolAlways() {
+    return this.send("unenrol_always");
+  }
+  /** Minor 3: allow, and one of the need's own `always` rules, signed by the enrolled key. */
+  answerAlways(need, ruleId, key, at = Date.now()) {
+    const s = this.s;
+    const rule = need.always.find((r) => r.id === ruleId);
+    return this.answer(need.id, "always", { rule: ruleId, nonce: need.always_nonce, at, sig: P.p256Sign(key, P.alwaysBytes(s.mac.macId, s.deviceId, need, rule, need.always_nonce, at)) });
+  }
+  /** Minor 3: what to be notified of. */
+  pushPrefs(needs, done) {
+    return this.send("push_prefs", { needs, done });
+  }
+  /** Minor 3: this phone's APNs token at the relay ("" turns notifications off). `env`: "sandbox" | "production". */
+  setPush(token, env = "sandbox") {
+    const s = this.s;
+    return this.relay.setPush(s.id.signPriv, s.mac.macId, s.deviceId, token, env);
   }
   /** Minor 1: a chat's live view while it is on screen (renew within 30 s). `reset`: send it all again. */
   watch(sessionId, reset = false) {

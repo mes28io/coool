@@ -18,6 +18,8 @@ chacha20poly1305 = "0.10.1"
 hkdf = "0.12.4"
 hmac = "0.12.1"
 sha2 = "0.10"
+# Minor 3: the phone's Secure Enclave signatures for "always allow" (P-256 ECDSA; verified here, never made).
+p256 = { version = "0.13.2", default-features = false, features = ["ecdsa", "std"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 zeroize = "1"
 # The relay (Convex): its official Rust client, for mutations and live queries over one WebSocket. `native-tls` on

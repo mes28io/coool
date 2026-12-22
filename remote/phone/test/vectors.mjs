@@ -4,6 +4,8 @@
 
 import * as P from "./../src/protocol.mjs";
 
+const ENROL_SIG = "_MgN1jGglEH2Vh3nLBvz_vUSvof-TmyDn2XWWDEIR80UaJojPgPhZXC7VAAh31TeD3pEV7uXUB7UUJLnEqforw";
+const ALWAYS_SIG = "xFN8Mx_sEIwzr1QNdH54-V9G8gNrAeTAQih2DWTxnGh__xBdKUmGkz_kwjVHWTgNSFfX-tQbLBDkTVBOOEbDdQ";
 const raw = (n) => P.b64u(Buffer.alloc(32, n));
 export function vectors() {
   const mac = { boxPriv: raw(1), signPriv: raw(2) };
@@ -26,6 +28,32 @@ export function vectors() {
   const uploadId = "0f0e0d0c0b0a09080706050403020100";
   const uploadBytes = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.alloc(P.CHUNK, 7)]);
   const uploadEnv = { v: 1, id: "1d2c3b4a-5f6e-4d7c-8b9a-0a1b2c3d4e5f", t: "upload", at: 1763640000000, b: P.uploadParts(uploadId, uploadBytes)[1] };
+  // Minor 3: always allow. ECDSA signatures are random, so these two are kept (each side verifies them).
+  const p256 = P.p256Key(raw(6));
+  const need = {
+    id: "3:req-1",
+    session: "claude:abc",
+    kind: "permission",
+    tool: "Bash",
+    summary: "Run the tests\n(all of them)",
+    command: "npm test -- --watch=false",
+    always: [{ id: "1", label: "Always allow `npm test` commands in this project", detail: "Saved to .claude/settings.local.json – für später", scope: "project", file: ".claude/settings.local.json", rules: ["Bash(npm test *)"] }],
+    always_nonce: "00f1e2d3c4b5a69788796a5b4c3d2e1f",
+  };
+  const at = 1763640000000;
+  const always = {
+    priv: p256.priv,
+    key: p256.pub,
+    at,
+    enrolBytesSha256: P.sha256Hex(P.enrolBytes(macId, deviceId, p256.pub, at).toString()),
+    enrolSig: ENROL_SIG,
+    code: P.enrolCode(macId, deviceId, p256.pub),
+    need,
+    needDigest: P.needDigest(need),
+    ruleDigest: P.ruleDigest(need.always[0]),
+    bytesSha256: P.sha256Hex(P.alwaysBytes(macId, deviceId, need, need.always[0], need.always_nonce, at).toString()),
+    sig: ALWAYS_SIG,
+  };
   return {
     mac,
     dev,
@@ -49,6 +77,9 @@ export function vectors() {
     uploadParts: P.uploadParts(uploadId, uploadBytes).map(({ data, ...rest }) => ({ ...rest, dataSha256: P.sha256Hex(data) })),
     uploadEnvelope: JSON.stringify(uploadEnv),
     sealedUpload: P.seal(sk.d2m, "d2m", macId, deviceId, counter + 1, uploadEnv),
+    always,
+    pushKey: P.b64u(sk.push),
+    pushRef: P.pushRef(sk.push, "claude:abc"),
     pairUrl: P.pairUrl({ relay: "https://example.convex.cloud", macId, pairingId, secret: P.b64u(secret), macSignPub: mac.signPub, macBoxPub: mac.boxPub }),
   };
 }

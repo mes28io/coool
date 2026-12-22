@@ -1,8 +1,9 @@
 //! coool Remote in the app (docs/REMOTE.md): Settings > Remote's commands, and the app's side of the engine
 //! (crates/remote's `Host`): what the phone may see, and the app's own paths for answering a request, sending to a
 //! chat, stopping it and starting one. The rules themselves are crates/remote's (`rules`); this file only maps
-//! their narrow results onto the app: an answer is allow once / deny / a question's picks (never a remember
-//! option or a mode change), a start is a known folder in the mode `rules::start_mode` chose.
+//! their narrow results onto the app: an answer is allow once / deny / a question's picks, or one of the request's
+//! own remember options once the engine verified the phone's signature (never a mode change); a start is a known
+//! folder in the mode `rules::start_mode` chose.
 //!
 //! Every remote action is shown where it happened: a line in the chat ("Allowed from Ada's iPhone"), and the
 //! recent ones in Settings > Remote.
@@ -12,10 +13,10 @@
 //! during a run, so no test touches the Keychain).
 
 use crate::{Core, Res, err};
-use coool_core::chat::{ChatEvent, ChatEventKind, ChatState};
+use coool_core::chat::{ChatEvent, ChatEventKind, ChatState, RememberOption, RememberScope};
 use coool_core::model::{Activity, ActivityKind};
 use coool_remote::overview::{self, Step, StepKind};
-use coool_remote::rules::{Answer, Cli, Delivery, Diff, Need, Project, QuestionInfo, Read, SessionInfo, Start, project_id};
+use coool_remote::rules::{AlwaysRule, Answer, Cli, Delivery, Diff, Need, Project, QuestionInfo, Read, SessionInfo, Start, project_id};
 use coool_remote::{ChatView, Remote, Status};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -77,6 +78,22 @@ struct Pending {
     questions: Vec<QuestionInfo>,
     diff: Option<Diff>,
     plan: Option<String>,
+    always: Vec<AlwaysRule>,
+}
+
+/// Minor 3: the approval page's own "don't ask again" options, in its words, without any that changes the mode.
+fn always_of(remember: &[RememberOption]) -> Vec<AlwaysRule> {
+    remember
+        .iter()
+        .filter_map(|o| {
+            let scope = match o.scope {
+                RememberScope::Chat => "chat",
+                RememberScope::Project => "project",
+                RememberScope::User => "user",
+            };
+            AlwaysRule::offered(&o.id, &o.label, &o.detail, scope, o.file.as_deref(), &o.rules, o.mode.as_deref())
+        })
+        .collect()
 }
 
 static VIEW: Mutex<Option<View>> = Mutex::new(None);
@@ -190,19 +207,20 @@ fn diff_of(tool: &str, input: &Value, cwd: &str) -> Option<Diff> {
 /// From the chat pump, for every event: keeps each chat's pending requests.
 pub(crate) fn on_chat_event(chat: usize, ev: &ChatEventKind) -> bool {
     view(|v| match ev {
-        ChatEventKind::PermissionRequest { request_id, tool, summary, input, .. } => {
+        ChatEventKind::PermissionRequest { request_id, tool, summary, input, remember } => {
+            let always = if tool == "ExitPlanMode" { vec![] } else { always_of(remember) };
             let command = ["command", "file_path", "url"].iter().find_map(|k| input.get(*k).and_then(Value::as_str)).map(|s| s.chars().take(2000).collect());
             let explanation = input.get("description").and_then(Value::as_str).map(str::to_string);
             let kind = if tool == "ExitPlanMode" { "plan" } else { "permission" };
             let plan = input.get("plan").and_then(Value::as_str).filter(|_| kind == "plan").map(|p| p.chars().take(coool_remote::rules::MAX_PLAN).collect());
             let diff = diff_of(tool, input, "");
-            v.needs.entry(chat).or_default().push(Pending { request_id: request_id.clone(), kind, tool: tool.clone(), summary: summary.chars().take(500).collect(), command, explanation, questions: vec![], diff, plan });
+            v.needs.entry(chat).or_default().push(Pending { request_id: request_id.clone(), kind, tool: tool.clone(), summary: summary.chars().take(500).collect(), command, explanation, questions: vec![], diff, plan, always });
             true
         }
         ChatEventKind::Question { request_id, questions } => {
             let qs = questions.iter().map(|q| QuestionInfo { question: q.question.clone(), options: q.options.iter().map(|o| o.label.clone()).collect(), multi: q.multi_select, allow_other: q.allow_other && !q.secret }).collect();
             let summary = questions.first().map(|q| q.question.clone()).unwrap_or_default();
-            v.needs.entry(chat).or_default().push(Pending { request_id: request_id.clone(), kind: "question", tool: "Question".into(), summary, command: None, explanation: None, questions: qs, diff: None, plan: None });
+            v.needs.entry(chat).or_default().push(Pending { request_id: request_id.clone(), kind: "question", tool: "Question".into(), summary, command: None, explanation: None, questions: qs, diff: None, plan: None, always: vec![] });
             true
         }
         ChatEventKind::State { state } if *state != ChatState::WaitingPermission => v.needs.remove(&chat).is_some(),
@@ -293,6 +311,7 @@ impl coool_remote::Host for AppHost {
                         read: note.read,
                         diff: p.diff.clone(),
                         plan: p.plan.clone(),
+                        always: p.always.clone(),
                         ..Need::new(&id, &session, p.kind, &p.tool, &p.summary)
                     });
                 }
@@ -349,10 +368,17 @@ impl coool_remote::Host for AppHost {
         let core = self.core()?;
         let (chat, request) = need.id.split_once(':').ok_or("bad request id")?;
         let chat: usize = chat.parse().map_err(|_| "bad request id")?;
-        // Allow once, deny, or the picks: `always` is false and no remember option is ever passed.
+        // Allow once, deny, or the picks: `always` is false and no remember option is passed. A rule comes only from
+        // `check_always` (the device's signature, over a rule of this request's own list), and is that option here.
         match answer {
             Answer::AllowOnce => core.with_chat(chat, |c| c.respond_permission(request, true, false))?,
             Answer::Deny => core.with_chat(chat, |c| c.respond_permission(request, false, false))?,
+            Answer::Always(r) => {
+                if !need.always.contains(r) {
+                    return Err("not a rule the Mac offers for this request".into());
+                }
+                core.with_chat(chat, |c| c.respond_permission_remember(request, &r.id))?
+            }
             Answer::Picks(p) => core.with_chat(chat, |c| c.respond_question(request, p))?,
             // The Mac's "Keep planning": the plan isn't approved; the note goes in as the next step's note.
             Answer::KeepPlanning(note) => {
@@ -369,6 +395,7 @@ impl coool_remote::Host for AppHost {
         });
         let words = match answer {
             Answer::AllowOnce => format!("Allowed {} from {by}", need.tool),
+            Answer::Always(r) => format!("{} · chosen from {by} with Face ID or Touch ID", r.label),
             Answer::Deny => format!("Denied {} from {by}", need.tool),
             Answer::Picks(_) => format!("Answered from {by}"),
             Answer::KeepPlanning(_) => format!("Asked to keep planning from {by}"),
@@ -575,6 +602,11 @@ impl coool_remote::Host for AppHost {
             return Err("not an image coool can send".into());
         }
         serde_json::to_value(a).map_err(|e| e.to_string())
+    }
+
+    fn at_mac(&self) -> bool {
+        let Ok(core) = self.core() else { return false };
+        core.notifier.focused() && crate::menubar::stats::presence().idle_secs.is_some_and(|s| s < 60.0)
     }
 
     fn changed(&self) {
@@ -1205,6 +1237,20 @@ pub fn remote_remove_device(remote: State<'_, RemoteState>, id: String) -> Res<S
     Ok(status_of(&remote.0))
 }
 
+/// Minor 3: the click that lets a phone choose always allow with its Face ID. `code`: the one the person compared.
+#[tauri::command(async)]
+pub fn remote_always_confirm(remote: State<'_, RemoteState>, id: String, code: String) -> Res<Status> {
+    remote.0.always_confirm(&id, &code).map_err(err)?;
+    Ok(status_of(&remote.0))
+}
+
+/// Turns that off again, or refuses the phone's request.
+#[tauri::command(async)]
+pub fn remote_always_remove(remote: State<'_, RemoteState>, id: String) -> Res<Status> {
+    remote.0.always_remove(&id).map_err(err)?;
+    Ok(status_of(&remote.0))
+}
+
 /// What a new chat starts with (Settings > General), so a remote start uses the same model and, if it asks, mode.
 #[tauri::command(async)]
 pub fn remote_set_defaults(defaults: Defaults) {
@@ -1246,4 +1292,41 @@ pub fn remote_selftest_write(core: State<'_, Arc<Core>>, name: String, text: Str
         return Err("not a self-test file".into());
     }
     std::fs::write(t.dir().join(name), text).map_err(err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opt(id: &str, label: &str, scope: RememberScope, file: Option<&str>, mode: Option<&str>) -> RememberOption {
+        RememberOption { id: id.into(), label: label.into(), detail: "What it does.".into(), scope, file: file.map(str::to_string), mode: mode.map(str::to_string), rules: vec!["Bash(npm test *)".into()] }
+    }
+
+    #[test]
+    fn the_phone_is_offered_the_pages_rules_and_never_a_mode_change() {
+        let ev = |tool: &str, remember| ChatEventKind::PermissionRequest { request_id: "r1".into(), tool: tool.into(), summary: "Run npm test".into(), input: json!({"command": "npm test"}), remember };
+        let all = vec![
+            opt("0", "Allow `npm test` commands in this chat", RememberScope::Chat, None, None),
+            opt("1", "Allow all edits in this chat", RememberScope::Chat, None, Some("acceptEdits")),
+            opt("2", "Allow everything in this chat", RememberScope::Chat, None, Some("bypassPermissions")),
+            opt("3", "Always allow `npm test` commands in this project", RememberScope::Project, Some(".claude/settings.local.json"), None),
+            opt("4", "Always allow `npm test` commands in this project", RememberScope::Project, Some(".claude/settings.json"), Some("acceptEdits")),
+        ];
+        // Chats no other test uses.
+        let chat = 990_001;
+        let got = |c: usize| view(|v| v.needs.get(&c).map(|p| p[0].always.clone()).unwrap_or_default());
+        assert!(on_chat_event(chat, &ev("Bash", all.clone())));
+        let a = got(chat);
+        assert_eq!(a.iter().map(|r| (r.id.as_str(), r.scope.as_str())).collect::<Vec<_>>(), [("0", "chat"), ("3", "project")]);
+        // In the page's own words, with where it is kept.
+        assert_eq!((a[1].label.as_str(), a[1].file.as_deref()), ("Always allow `npm test` commands in this project", Some(".claude/settings.local.json")));
+        assert_eq!(a[1].rules, ["Bash(npm test *)"]);
+        // Nothing offered on the page: nothing on the phone. A plan never has one.
+        on_chat_event(chat + 1, &ev("Bash", vec![]));
+        on_chat_event(chat + 2, &ev("ExitPlanMode", all));
+        assert!(got(chat + 1).is_empty() && got(chat + 2).is_empty());
+        for c in 0..3 {
+            on_chat_event(chat + c, &ChatEventKind::State { state: ChatState::Idle });
+        }
+    }
 }

@@ -4,6 +4,7 @@
 //! - [`proto`]: the protocol's cryptography and encodings (byte-identical to remote/phone/src/protocol.mjs).
 //! - [`rules`]: what a remote command may do ("Rules on the Mac").
 //! - [`mac`]: the engine: identity, devices, pairing, messages in and out.
+//! - [`push`]: when a phone gets a push notification.
 //! - [`relay`]: the connection to the relay (Convex).
 //! - [`keystore`]: where the private keys live (the macOS Keychain).
 //!
@@ -15,6 +16,7 @@ pub mod live;
 pub mod mac;
 pub mod overview;
 pub mod proto;
+pub mod push;
 pub mod relay;
 pub mod rules;
 
@@ -97,7 +99,7 @@ impl Remote {
             return e.status(now);
         }
         let saved = Engine::load_saved(&self.dir);
-        Status { enabled: saved.enabled, connected: false, error: None, relay: if saved.relay.is_empty() { self.default_relay.clone() } else { saved.relay }, devices: saved.devices.iter().map(|d| DeviceView { id: d.device_id.clone(), name: d.name.clone(), added: d.added, last_seen: d.last_seen }).collect(), pairing: None, actions: vec![] }
+        Status { enabled: saved.enabled, connected: false, error: None, relay: if saved.relay.is_empty() { self.default_relay.clone() } else { saved.relay }, devices: saved.devices.iter().map(|d| DeviceView { id: d.device_id.clone(), name: d.name.clone(), added: d.added, last_seen: d.last_seen, always: d.always_state(Engine::now()).into(), always_code: None, push: false }).collect(), pairing: None, actions: vec![] }
     }
 
     pub fn set_enabled(self: &Arc<Self>, on: bool) -> Result<Status> {
@@ -162,6 +164,22 @@ impl Remote {
     pub fn remove_device(&self, id: &str) -> Result<()> {
         let t = self.transport.lock().unwrap().clone();
         let r = self.with(|e| e.remove_device(t.as_ref().map(|t| t as &dyn mac::RelayApi), id, Engine::now()))?;
+        self.host.changed();
+        r
+    }
+
+    /// The click that turns on always allow for a phone: `code` is the one shown (another key can't slip in between).
+    pub fn always_confirm(&self, id: &str, code: &str) -> Result<()> {
+        let t = self.transport.lock().unwrap().clone();
+        let r = self.with(|e| e.always_confirm(t.as_ref().map(|t| t as &dyn mac::RelayApi), self.host.as_ref(), id, code, Engine::now()))?;
+        self.host.changed();
+        r
+    }
+
+    /// Turns always allow off for a phone (or refuses its request to turn it on).
+    pub fn always_remove(&self, id: &str) -> Result<()> {
+        let t = self.transport.lock().unwrap().clone();
+        let r = self.with(|e| e.always_remove(t.as_ref().map(|t| t as &dyn mac::RelayApi), self.host.as_ref(), id, Engine::now()))?;
         self.host.changed();
         r
     }

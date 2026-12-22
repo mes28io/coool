@@ -51,6 +51,11 @@ export class Relay {
     return this.call("ack", signPriv, [macId, deviceId, dir, upTo], { macId, deviceId, dir, upTo });
   }
 
+  /** Minor 3: `token` hex, or "" to turn notifications off. Answers `push`: "on", "off" or "unavailable". */
+  setPush(signPriv, macId, deviceId, token, env) {
+    return this.call("setPush", signPriv, [macId, deviceId, token, env], { macId, deviceId, token, env });
+  }
+
   // ---- the Mac's requests (the stand-in Mac in the tests uses these; the real one is crates/remote)
 
   registerMac(signPriv, macId, signPub, boxPub) {
@@ -67,6 +72,11 @@ export class Relay {
   }
   revokeDevice(signPriv, macId, deviceId) {
     return this.call("revokeDevice", signPriv, [macId, deviceId], { macId, deviceId });
+  }
+
+  /** Minor 3: `kind` "need" | "done"; `chat`: the chat's `pushRef`, or "". */
+  push(signPriv, macId, deviceId, kind, chat) {
+    return this.call("push", signPriv, [macId, deviceId, kind, chat], { macId, deviceId, kind, chat });
   }
 
   // ---- live queries

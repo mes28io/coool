@@ -20,7 +20,8 @@ pub const VERSION: u32 = 1;
 /// The protocol's minor version (docs/REMOTE.md "Minor 1"): said in `hello` and `snapshot`. A minor adds message
 /// types and optional fields only; each side ignores what it doesn't know, so the envelope's `v` stays 1.
 /// Minor 2: queued notes, the chat's composer state (`meta`), model switching, files and recordings from the phone.
-pub const MINOR: u32 = 2;
+/// Minor 3: always allow, signed behind Face ID; push notifications; pictures the agent shows.
+pub const MINOR: u32 = 3;
 pub const PROTOCOL: &str = "coool-remote/1";
 
 type HmacSha256 = Hmac<Sha256>;
@@ -275,11 +276,13 @@ impl Dir {
 pub struct SessionKeys {
     pub m2d: Zeroizing<[u8; 32]>,
     pub d2m: Zeroizing<[u8; 32]>,
+    /// Minor 3: names chats in push notifications ([`push_ref`]). Seals nothing.
+    pub push: Zeroizing<[u8; 32]>,
 }
 
 pub fn session_keys(shared: &[u8], mac_id: &str, device_id: &str, mac_box_pub: &str, dev_box_pub: &str) -> SessionKeys {
     let ctx = |dir: &str| [PROTOCOL, "session", dir, mac_id, device_id, mac_box_pub, dev_box_pub].join(" ");
-    SessionKeys { m2d: hkdf32(shared, &ctx("m2d")), d2m: hkdf32(shared, &ctx("d2m")) }
+    SessionKeys { m2d: hkdf32(shared, &ctx("m2d")), d2m: hkdf32(shared, &ctx("d2m")), push: hkdf32(shared, &ctx("push")) }
 }
 
 fn nonce_of(counter: u64) -> [u8; 12] {
@@ -352,4 +355,47 @@ pub fn request_bytes(fun: &str, fields: &[&str], ts: u64) -> Vec<u8> {
     parts.extend_from_slice(fields);
     parts.push(&ts);
     parts.join("\n").into_bytes()
+}
+
+// ---------------------------------------------------------------- minor 3: always allow, push
+
+/// SHA-256 over the fields' own SHA-256s, so no field's content (a newline in a command) can pass for another field.
+pub fn digest(fields: &[&str]) -> String {
+    sha256_hex(&fields.iter().map(|f| sha256_hex(f)).collect::<Vec<_>>().join("\n"))
+}
+
+/// A P-256 public key as the phone sends it: the 65-byte uncompressed point (X9.63), base64url.
+pub fn p256_key(key: &str) -> Result<p256::ecdsa::VerifyingKey> {
+    let b = unb64u(key, Some(65))?;
+    p256::ecdsa::VerifyingKey::from_sec1_bytes(&b).map_err(|_| anyhow!("not a P-256 public key"))
+}
+
+/// An ECDSA P-256 / SHA-256 signature (raw r then s, 64 bytes, base64url), as the Secure Enclave makes it.
+pub fn verify_p256(key: &str, sig: &str, bytes: &[u8]) -> bool {
+    use p256::ecdsa::signature::Verifier;
+    let (Ok(k), Ok(s)) = (p256_key(key), unb64u(sig, Some(64))) else { return false };
+    let Ok(s) = p256::ecdsa::Signature::from_slice(&s) else { return false };
+    k.verify(bytes, &s).is_ok()
+}
+
+/// What a new always-allow key signs to be enrolled (which shows the phone holds it).
+pub fn enrol_bytes(mac_id: &str, device_id: &str, key: &str, at: u64) -> Vec<u8> {
+    [PROTOCOL, "enrol-always", mac_id, device_id, key, &at.to_string()].join("\n").into_bytes()
+}
+
+/// The 6-digit code both ends show for an enrolment waiting for the Mac's click.
+pub fn enrol_code(mac_id: &str, device_id: &str, key: &str) -> String {
+    let h = Sha256::digest([PROTOCOL, "enrol-code", mac_id, device_id, key].join("\n").as_bytes());
+    format!("{:06}", u32::from_be_bytes([h[0], h[1], h[2], h[3]]) % 1_000_000)
+}
+
+/// What an always-allow answer signs: this Mac, this device, this one request and rule as the phone showed them
+/// (their digests), the Mac's single-use nonce for the request, and the phone's clock.
+pub fn always_bytes(mac_id: &str, device_id: &str, need: &str, rule: &str, nonce: &str, at: u64) -> Vec<u8> {
+    [PROTOCOL, "always-allow", mac_id, device_id, need, rule, nonce, &at.to_string()].join("\n").into_bytes()
+}
+
+/// The opaque name a chat has in a push notification: only this Mac and this device can work it out.
+pub fn push_ref(push_key: &[u8], session: &str) -> String {
+    hex(&hmac(push_key, session)[..16])
 }

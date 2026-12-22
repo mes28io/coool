@@ -1,7 +1,8 @@
 //! docs/REMOTE.md "Rules on the Mac", as code: what a remote command may do, checked here before anything reaches
 //! the app. The app's side ([`crate::Host`]) only ever gets the narrow forms these functions produce: an answer is
-//! [`Answer`] (allow once, deny, or a question's picks; there is no "always" to express), a start names a project
-//! from the Mac's own list and carries the mode chosen by [`start_mode`].
+//! [`Answer`] (allow once, deny, a question's picks, or a rule the Mac itself offered, which only [`check_always`]
+//! makes, from a signature by the device's confirmed key), a start names a project from the Mac's own list and
+//! carries the mode chosen by [`start_mode`].
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -99,6 +100,37 @@ pub struct QuestionInfo {
     pub allow_other: bool,
 }
 
+/// Minor 3: one lasting permission the Mac's own approval page offers for a request, in the page's words. Never a
+/// mode change ([`AlwaysRule::offered`] leaves those out), and never written by the phone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlwaysRule {
+    pub id: String,
+    /// "Always allow `npm test` commands in this project".
+    pub label: String,
+    /// What it changes and where it is kept.
+    pub detail: String,
+    /// "chat", "project" or "user" (every project).
+    pub scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// The rules in the CLI's own syntax, when it has them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<String>,
+}
+
+impl AlwaysRule {
+    /// The rule for one of the page's options; None when choosing it would change the permission mode.
+    pub fn offered(id: &str, label: &str, detail: &str, scope: &str, file: Option<&str>, rules: &[String], mode: Option<&str>) -> Option<Self> {
+        mode.is_none().then(|| AlwaysRule { id: id.into(), label: label.into(), detail: detail.into(), scope: scope.into(), file: file.map(str::to_string), rules: rules.to_vec() })
+    }
+
+    pub fn digest(&self) -> String {
+        let mut f = vec![self.id.as_str(), &self.label, &self.detail, &self.scope, self.file.as_deref().unwrap_or("")];
+        f.extend(self.rules.iter().map(String::as_str));
+        crate::proto::digest(&f)
+    }
+}
+
 /// A pending request (`need`): what the Needs-you page shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Need {
@@ -128,11 +160,19 @@ pub struct Need {
     /// Minor 1: the AI read, when the Mac has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read: Option<Read>,
+    /// Minor 3: the lasting permissions the Mac's page offers for it (empty: none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub always: Vec<AlwaysRule>,
 }
 
 impl Need {
     pub fn new(id: &str, session: &str, kind: &str, tool: &str, summary: &str) -> Self {
-        Need { id: id.into(), session: session.into(), kind: kind.into(), tool: tool.into(), summary: summary.into(), command: None, questions: vec![], explanation: None, risk: None, what: None, diff: None, plan: None, read: None }
+        Need { id: id.into(), session: session.into(), kind: kind.into(), tool: tool.into(), summary: summary.into(), command: None, questions: vec![], explanation: None, risk: None, what: None, diff: None, plan: None, read: None, always: vec![] }
+    }
+
+    /// What identifies the request in an always-allow signature.
+    pub fn digest(&self) -> String {
+        crate::proto::digest(&[&self.id, &self.session, &self.tool, &self.summary, self.command.as_deref().unwrap_or("")])
     }
 }
 
@@ -155,6 +195,29 @@ pub enum Answer {
     /// Minor 1, a plan only: don't approve; the agent keeps planning, with the person's note if there is one (the
     /// Mac's "Keep planning"). The permission mode stays as it is.
     KeepPlanning(Option<String>),
+    /// Minor 3: allow, and apply this rule of the request's own list. Only [`check_always`] makes one.
+    Always(AlwaysRule),
+}
+
+/// Checks an `answer` with the choice `always` (`rule`, `nonce`, `at`, `sig`): the rule must be one the Mac offers for
+/// that request now, and the signature must be by `key` (the device's key, confirmed on the Mac) over this Mac, this
+/// device, the request, the rule's exact words, the Mac's nonce for the request and the time.
+pub fn check_always(need: &Need, body: &Value, mac_id: &str, device_id: &str, key: Option<&str>, nonce: Option<&str>, now: u64) -> Result<Answer, String> {
+    let s = |k: &str| body.get(k).and_then(Value::as_str).unwrap_or("");
+    let key = key.ok_or("always allow isn't turned on for this iPhone: confirm it on the Mac in Settings > Remote")?;
+    if need.kind != "permission" || need.always.is_empty() {
+        return Err("the Mac offers no always allow for this request".into());
+    }
+    let rule = need.always.iter().find(|r| r.id == s("rule")).ok_or("not a rule the Mac offers for this request")?;
+    let nonce = nonce.filter(|n| *n == s("nonce")).ok_or("this request changed: look at it again")?;
+    let at = body.get("at").and_then(Value::as_u64).ok_or("missing time")?;
+    if expired(at, now, now) {
+        return Err("expired".into());
+    }
+    if !crate::proto::verify_p256(key, s("sig"), &crate::proto::always_bytes(mac_id, device_id, &need.digest(), &rule.digest(), nonce, at)) {
+        return Err("the Face ID signature doesn't match".into());
+    }
+    Ok(Answer::Always(rule.clone()))
 }
 
 /// The opaque id of a project folder: 128 bits of SHA-256 of its path.
@@ -388,6 +451,8 @@ impl Limiter {
             "note" => 30,
             "set_model" => 10,
             "transcribe" => 6,
+            "always" => 6,
+            "enrol" => 5,
             "get_image" => 12,
             "watch" => 30,
             _ => 60,

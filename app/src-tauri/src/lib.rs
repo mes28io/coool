@@ -3001,6 +3001,8 @@ pub fn run() {
             remote::remote_pair_confirm,
             remote::remote_pair_cancel,
             remote::remote_remove_device,
+            remote::remote_always_confirm,
+            remote::remote_always_remove,
             remote::remote_set_defaults,
             remote::remote_set_need_notes,
             remote::remote_voice_run,

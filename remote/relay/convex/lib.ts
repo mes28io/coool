@@ -37,6 +37,12 @@ export function isB64(s: string, max: number) {
   return B64U.test(s) && s.length > 0 && s.length <= max && b64uDecode(s) !== null;
 }
 
+/** An APNs device token: hex, of a length Apple doesn't fix (32 bytes today). */
+export const isPushToken = (s: string) => s.length % 2 === 0 && /^[0-9a-f]{64,200}$/.test(s);
+
+/** Whether this deployment has an APNs key. Without one everything else works and push says it is unavailable. */
+export const pushConfigured = () => !!(process.env.APNS_KEY_P8 && process.env.APNS_KEY_ID && process.env.APNS_TEAM_ID);
+
 const ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 const LOOKUP: Record<string, number> = Object.fromEntries([...ALPHA].map((c, i) => [c, i]));
 

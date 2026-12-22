@@ -171,8 +171,14 @@ public struct Need: Codable, Equatable, Sendable, Identifiable {
   public var diff: Diff?
   public var plan: String?
   public var read: AiRead?
+  /// Minor 3: the lasting permissions the Mac's own page offers for this request (empty: none; never a mode change),
+  /// and the nonce an always-allow answer signs. Show `label` and `detail` before asking for Face ID.
+  public var always: [AlwaysRule]
+  public var alwaysNonce: String?
 
-  public init(id: String, session: String, kind: String, tool: String, summary: String, command: String? = nil, questions: [Question] = [], explanation: String? = nil, risk: String? = nil, what: String? = nil, diff: Diff? = nil, plan: String? = nil, read: AiRead? = nil) {
+  public init(id: String, session: String, kind: String, tool: String, summary: String, command: String? = nil, questions: [Question] = [], explanation: String? = nil, risk: String? = nil, what: String? = nil, diff: Diff? = nil, plan: String? = nil, read: AiRead? = nil, always: [AlwaysRule] = [], alwaysNonce: String? = nil) {
+    self.always = always
+    self.alwaysNonce = alwaysNonce
     self.what = what
     self.diff = diff
     self.plan = plan
@@ -203,6 +209,9 @@ public struct Need: Codable, Equatable, Sendable, Identifiable {
     diff = try? c.decodeIfPresent(Diff.self, forKey: .diff)
     plan = try c.decodeIfPresent(String.self, forKey: .plan)
     read = try? c.decodeIfPresent(AiRead.self, forKey: .read)
+    // Rules this version can't read whole are not offered: what is signed is what was shown.
+    always = (try? c.decodeIfPresent([AlwaysRule].self, forKey: .always)) ?? []
+    alwaysNonce = try? c.decodeIfPresent(String.self, forKey: .alwaysNonce)
   }
 }
 
@@ -317,7 +326,8 @@ public enum Inbound: Equatable, Sendable {
 
 // ---------------------------------------------------------------- what the phone may send
 
-/// What an answer can say, and nothing else: there is no "always allow" and no mode to change.
+/// What an answer can say, and nothing else: there is no mode to change, and an "always allow" is one of the request's
+/// own rules, signed behind Face ID (`Link.signAlways` makes it; the Mac verifies it).
 public enum Choice: Equatable, Sendable {
   case allowOnce
   case deny
@@ -327,6 +337,8 @@ public enum Choice: Equatable, Sendable {
   case answers([[String]])
   /// Minor 1, a plan only: don't approve; keep planning, with an optional note.
   case keepPlanning(note: String?)
+  /// Minor 3.
+  case always(SignedAlways)
 }
 
 public enum NoteAction: String, Sendable, Equatable { case cancel, now }
@@ -358,6 +370,14 @@ public enum Command: Equatable, Sendable {
   case setModel(session: String, model: String)
   /// Minor 2: transcribe a recording sent first with `upload` (kind audio), through the Mac's own dictation.
   case transcribe(upload: String, session: String?)
+  /// Minor 3: the app is open (say so on connect and every 30 s: the Mac then sends no push) or closing.
+  case presence(active: Bool)
+  /// Minor 3: asks the Mac to accept this phone's Face ID key (`Link.enrolAlways` makes it); it waits for the click there.
+  case enrolAlways(SignedEnrol)
+  /// Minor 3: gives that up, at once.
+  case unenrolAlways
+  /// Minor 3: which notifications this phone wants.
+  case pushPrefs(needs: Bool, done: Bool)
 
   public var type: String {
     switch self {
@@ -377,6 +397,10 @@ public enum Command: Equatable, Sendable {
     case .note: "note"
     case .setModel: "set_model"
     case .transcribe: "transcribe"
+    case .presence: "presence"
+    case .enrolAlways: "enrol_always"
+    case .unenrolAlways: "unenrol_always"
+    case .pushPrefs: "push_prefs"
     }
   }
 
@@ -397,6 +421,8 @@ public enum Command: Equatable, Sendable {
         } else {
           ["need": .string(need), "choice": "keep_planning"]
         }
+      case .always(let s):
+        ["need": .string(need), "choice": "always", "rule": .string(s.rule), "nonce": .string(s.nonce), "at": .number(Double(s.at)), "sig": .string(s.sig)]
       }
     case .send(let s, let text, let when, let atts):
       Self.object(["session": .string(s), "text": .string(text)], when == .send ? nil : ("when", .string(when.rawValue)), atts.isEmpty ? nil : ("attachments", .array(atts.map(JSONValue.string))))
@@ -411,6 +437,10 @@ public enum Command: Equatable, Sendable {
     case .note(let s, let n, let a): ["session": .string(s), "note": .string(n), "do": .string(a.rawValue)]
     case .setModel(let s, let m): ["session": .string(s), "model": .string(m)]
     case .transcribe(let u, let s): Self.object(["upload": .string(u)], s.map { ("session", .string($0)) })
+    case .presence(let on): ["active": .bool(on), "minor": .number(Double(Remote.minor))]
+    case .enrolAlways(let e): ["key": .string(e.key), "at": .number(Double(e.at)), "sig": .string(e.sig)]
+    case .unenrolAlways: [:]
+    case .pushPrefs(let n, let d): ["needs": .bool(n), "done": .bool(d)]
     }
   }
 
@@ -517,6 +547,8 @@ public struct InboxOutcome: Equatable, Sendable {
   /// What to acknowledge (everything seen, handled or dropped), if anything.
   public var ackUpTo: UInt64?
   public var macLastSeen: Int64?
+  /// Minor 3: which always-allow key the Mac accepts now, when it said so (`always_key`; kept out of `messages`).
+  public var alwaysKey: AlwaysKeyState?
 }
 
 public struct Link: Sendable {
@@ -563,6 +595,10 @@ public struct Link: Sendable {
         continue
       }
       _ = recv.accept(c)
+      if env.t == "always_key", let s = try? env.b.decode(AlwaysKeyState.self) {
+        out.alwaysKey = s
+        continue
+      }
       out.messages.append(Inbound.from(env))
     }
     if top > 0 { out.ackUpTo = top }

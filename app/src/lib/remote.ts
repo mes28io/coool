@@ -11,13 +11,18 @@ export interface RemoteDevice {
   name: string;
   added: number;
   last_seen: number;
+  /** Whether it may choose "always allow" with Face ID: "pending" waits for the click here, with a code to compare. */
+  always: "off" | "pending" | "on";
+  always_code: string | null;
+  /** It gets push notifications. */
+  push: boolean;
 }
 
 export interface RemoteAction {
   at: number;
   device_id: string;
   device: string;
-  /** "answer" | "send" | "stop" | "start" | "refused". */
+  /** "answer" | "send" | "stop" | "start" | "always" | "refused" and others. */
   kind: string;
   session: string | null;
   detail: string;
@@ -49,6 +54,9 @@ export interface RemoteApi {
   pairConfirm(): Promise<RemoteDevice>;
   pairCancel(): Promise<void>;
   removeDevice(id: string): Promise<RemoteStatus>;
+  /** Lets this phone choose "always allow" with its Face ID; `code` is the one compared. */
+  alwaysConfirm(id: string, code: string): Promise<RemoteStatus>;
+  alwaysRemove(id: string): Promise<RemoteStatus>;
   /** Calls `f` when the backend says Remote's status changed (a phone scanned the code, an action, a connection). */
   onChange(f: () => void): () => void;
 }
@@ -62,6 +70,8 @@ function tauriRemote(): RemoteApi {
     pairConfirm: () => invoke("remote_pair_confirm"),
     pairCancel: () => invoke("remote_pair_cancel"),
     removeDevice: (id) => invoke("remote_remove_device", { id }),
+    alwaysConfirm: (id, code) => invoke("remote_always_confirm", { id, code }),
+    alwaysRemove: (id) => invoke("remote_always_remove", { id }),
     onChange(f) {
       let off: (() => void) | null = null;
       let dead = false;
