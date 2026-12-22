@@ -220,10 +220,20 @@
         default: s.always.pretend(k, AlwaysKeyState(confirmed: h))
         }
       }
+      // `--swap`: the CLI uses the first request's id again for another one, while it is read.
+      if ProcessInfo.processInfo.arguments.contains("--swap") {
+        Task {
+          try? await Task.sleep(for: .seconds(9))
+          var n = s.needs[0]
+          n.input = String(repeating: "ef", count: 32)
+          n.details = [.init(name: "dangerouslyDisableSandbox", value: "true")]
+          s.apply(.need(n))
+        }
+      }
       // `--tap <chat>`: a notification for it is tapped a moment after the start; `gone`: for one that isn't listed.
       if let t = arg("--tap"), let l = s.link {
         Task {
-          try? await Task.sleep(for: .seconds(2))
+          try? await Task.sleep(for: .seconds(5))
           s.tapped(l.pushRef(t))
           if t == "gone" { s.apply(.snapshot(sessions: Array(s.sessions.values), needs: s.needs, minor: 3)) }
         }

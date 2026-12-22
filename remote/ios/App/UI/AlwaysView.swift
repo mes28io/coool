@@ -67,7 +67,7 @@ struct AlwaysPage: View {
   }
 
   @ViewBuilder private var about: some View {
-    head("Allow for good, from here", "Let this iPhone make lasting permissions, as \u{201C}Always allow\u{201D} does on your Mac.")
+    head("Always allow from this iPhone", "Make lasting permissions here too, as \u{201C}Always allow\u{201D} does on your Mac.")
     VStack(alignment: .leading, spacing: 12) {
       point(AlwaysAllow.glyph, "Every one needs \(AlwaysAllow.biometry). The passcode isn't enough.")
       point("laptopcomputer", "You turn it on once, with a click on your Mac.")
@@ -100,7 +100,8 @@ struct AlwaysPage: View {
 
 /// The lasting permissions the Mac offers for one request.
 struct AlwaysSheet: View {
-  let needId: String
+  /// The request as it was when this opened: what the person read.
+  let read: Need
   let done: (AlwaysRule) -> Void
   @Environment(RemoteStore.self) private var store
   @Environment(\.dismiss) private var dismiss
@@ -109,8 +110,10 @@ struct AlwaysSheet: View {
   @State private var error: String?
 
   var body: some View {
-    // As it is now: after a refusal the Mac sends the request again.
-    let need = store.needs.first { $0.id == needId }
+    // As it is now: after a refusal the Mac sends the request again, with a new nonce. Anything else that changed makes
+    // it another request (a CLI can use an id again), which must be read before it is signed.
+    let now = store.needs.first { $0.id == read.id }
+    let need = now?.digest == read.digest && now?.always == read.always ? now : nil
     let rules = need?.always ?? []
     let rule = rules.count == 1 ? rules.first : rules.first { $0.id == pick }
     NavigationStack {
@@ -120,7 +123,7 @@ struct AlwaysSheet: View {
             Text(c).font(.footnote.monospaced()).foregroundStyle(Theme.dim).lineLimit(3).accessibilityIdentifier("always.command")
           }
           ForEach(rules) { r in row(r, on: r == rule, single: rules.count == 1) }
-          if !busy, rules.isEmpty { Text(need == nil ? "This was answered or withdrawn on your Mac." : "Your Mac no longer offers this for the request.").font(.subheadline).foregroundStyle(Theme.dim) }
+          if !busy, rules.isEmpty { Text(now == nil ? "This was answered or withdrawn on your Mac." : "This request changed on your Mac. Close this and look at it again.").font(.subheadline).foregroundStyle(Theme.dim) }
         }
         .padding(16)
       }

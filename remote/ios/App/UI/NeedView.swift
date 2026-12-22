@@ -21,6 +21,8 @@ struct NeedView: View {
   @State private var noting = false
   @State private var always = false
   @State private var setUp = false
+  /// The digest of the request the person is reading: another one under the same id is read before it is answered.
+  @State private var reading: String?
   @FocusState private var writing: Bool
 
   private var need: Need? { store.needs.first { $0.id == needId } ?? kept }
@@ -48,6 +50,7 @@ struct NeedView: View {
     .flatBar()
     .onAppear {
       kept = need
+      reading = need?.digest
       store.markSeen(needId)
     }
   }
@@ -64,6 +67,10 @@ struct NeedView: View {
       } else if gone {
         Text("This was answered or withdrawn on your Mac.").font(.subheadline).foregroundStyle(Theme.dim).accessibilityIdentifier("need.gone")
         Button("Open the chat") { answered(n.session) }.buttonStyle(SecondaryButtonStyle())
+      } else if let reading, reading != n.digest {
+        Text("This request changed on your Mac. Look at it again before you answer.").font(.subheadline).foregroundStyle(Theme.needsText)
+          .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("need.changed")
+        Button("I've read it") { self.reading = n.digest; picks = [:]; other = [:] }.buttonStyle(SecondaryButtonStyle()).accessibilityIdentifier("need.read.again")
       } else {
         if n.cut {
           Label("This isn't the whole request. The rest is only on your Mac.", systemImage: "scissors")
@@ -276,7 +283,7 @@ struct NeedView: View {
       .padding(.vertical, -4)
       .accessibilityIdentifier(on ? "need.always" : "need.always.setup")
       .sheet(isPresented: $always) {
-        AlwaysSheet(needId: n.id) { _ in finish(n, "Always allowed") }.presentationDetents([.large])
+        AlwaysSheet(read: n) { _ in finish(n, "Always allowed") }.presentationDetents([.large])
       }
       .sheet(isPresented: $setUp) {
         NavigationStack {

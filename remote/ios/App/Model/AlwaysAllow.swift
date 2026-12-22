@@ -48,7 +48,8 @@ final class AlwaysAllow {
   private var signer: AlwaysSigner?
   private var bio = true
   @ObservationIgnored private var enrolment: AlwaysEnrolment?
-  /// The Mac listed this request (so its going away means something).
+  /// The key was sent, and the Mac listed the request since (so its going away means something).
+  @ObservationIgnored private var sent = false
   @ObservationIgnored private var listed = false
   @ObservationIgnored private var expiry: Task<Void, Never>?
   @ObservationIgnored private unowned let store: RemoteStore
@@ -110,7 +111,7 @@ final class AlwaysAllow {
   }
 
   private func changed() {
-    Vault.alwaysKey = nil
+    Vault.keepAlways(nil)
     signer = nil
     reset()
     trouble = "The faces or fingerprints on this iPhone changed, so its key for always allow stopped working. Turn it on again to make a new one."
@@ -119,6 +120,7 @@ final class AlwaysAllow {
   private func reset() {
     step = .none
     enrolment = nil
+    sent = false
     listed = false
     expiry?.cancel()
   }
@@ -164,7 +166,8 @@ final class AlwaysAllow {
     let k = try AlwaysAllowKey.create()
     let c = LAContext()
     _ = c.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
-    Vault.alwaysKey = Vault.AlwaysKey(blob: k.blob, domain: c.evaluatedPolicyDomainState)
+    // Before the Mac hears of it: a key it accepts must still be here after a restart.
+    guard Vault.keepAlways(Vault.AlwaysKey(blob: k.blob, domain: c.evaluatedPolicyDomainState)) else { throw CocoaError(.fileWriteUnknown) }
     return AlwaysSigner(k)
   }
 
@@ -179,6 +182,7 @@ final class AlwaysAllow {
           return try link.finishEnrol(&e, challenge: c) { try signer.sign($0, "Turn on always allow from this iPhone") }
         }
         guard step == .scanning, enrolment == e else { return }
+        sent = true
         switch await store.perform(.enrolAlwaysKey(s)) {
         case .success(let r) where r.ok:
           guard step == .scanning, enrolment == e else { return }
@@ -202,8 +206,9 @@ final class AlwaysAllow {
     if !store.demo { UserDefaults.standard.set(try? JSONEncoder().encode(s), forKey: "alwaysMac") }
     switch s.standing(of: signer?.publicKey) {
     case .on: if isWaiting { done() }
-    case .waiting: if step != .none { listed = true }
-    case .off: if isWaiting, listed { fail("It wasn't allowed on the Mac, or the request ran out. Nothing changed.") }
+    case .waiting: if sent { listed = true }
+    // (Also before the Mac's answer to the key is taken up here.)
+    case .off: if listed { fail("It wasn't allowed on the Mac, or the request ran out. Nothing changed.") }
     }
   }
 
@@ -224,14 +229,13 @@ final class AlwaysAllow {
     reset()
     trouble = nil
     forgetKey()
-    if case .failure = await store.perform(.unenrolAlways) {
-      trouble = "It's off on this iPhone. Your Mac hasn't heard yet: it may still list it in Settings > Remote."
-    }
+    if case .success(let r) = await store.perform(.unenrolAlways), r.ok { return }
+    trouble = "It's off on this iPhone. Your Mac may still list it: you can turn it off there too, in Settings > Remote."
   }
 
   private func forgetKey() {
     signer = nil
-    if !store.demo { Vault.alwaysKey = nil }
+    if !store.demo { Vault.keepAlways(nil) }
   }
 
   /// Unpaired: nothing is left of it.

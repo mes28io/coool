@@ -62,6 +62,23 @@ final class MinorThreeTests: XCTestCase {
     save("02-cut")
   }
 
+  /// The same id and the same words, another whole request: neither answered nor signed unread.
+  func testARequestThatChangesWhileItIsRead() {
+    request(["--always", "on", "--swap"])
+    any("need.always").tap()
+    has("always.rule|0", 5)
+    any("always.rule|0").tap()
+    XCTAssertTrue(app.buttons["always.sign"].isEnabled)
+    says("the sheet", "changed on your Mac", 12)
+    XCTAssertFalse(app.buttons["always.sign"].isEnabled)
+    any("always.close").tap()
+    has("need.changed", 5)
+    XCTAssertFalse(app.buttons["need.allow"].exists)
+    save("28-changed-request")
+    any("need.read.again").tap()
+    has("need.allow", 3)
+  }
+
   func testDetailsAreShown() {
     request([])
     for _ in 0..<4 where !(any("need.details").exists && any("need.details").isHittable) { app.swipeUp(velocity: .slow) }
@@ -221,8 +238,29 @@ final class MinorThreeTests: XCTestCase {
     XCTAssertTrue(app.staticTexts["Return 429 with a Retry-After header"].exists)
     // One for a chat the Mac doesn't list any more: the list.
     launch(["--open", "chat:3", "--tap", "gone"])
-    XCTAssertTrue(any("chat.state").waitForExistence(timeout: 2))
+    XCTAssertTrue(any("chat.state").waitForExistence(timeout: 4))
     has("home.list", 8)
+  }
+
+  /// The way from iOS's banner to the app. Needs a push from outside while it waits (docs/REMOTE.md): TEST_RUNNER_COOOL_PUSH=1,
+  /// then `xcrun simctl push <device> sh.coool.remote <file>` with `{"aps":{"alert":{"body":"A chat needs you"}}}`.
+  func testARealBannerIsTapped() throws {
+    try XCTSkipIf(env["COOOL_PUSH"] == nil, "needs a push from outside")
+    settings()
+    let on = app.switches["settings.push"]
+    on.switches.firstMatch.tap()
+    allow()
+    has("settings.push.needs", 8)
+    any("settings.done").tap()
+    any("need|1:a|chat:1|Bash").tap()
+    has("need.allow", 5)
+    XCUIDevice.shared.press(.home)
+    let banner = XCUIApplication(bundleIdentifier: "com.apple.springboard").descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'A chat needs you'")).firstMatch
+    XCTAssertTrue(banner.waitForExistence(timeout: 60), "no banner")
+    banner.tap()
+    // It names no chat, so it leads to the list.
+    has("home.list", 8)
+    XCTAssertFalse(any("need.allow").exists)
   }
 
   // ---------------------------------------------------------------- a Mac from before (0.12.6)

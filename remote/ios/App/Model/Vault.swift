@@ -36,17 +36,18 @@ enum Vault {
     var domain: Data?
   }
 
-  static var alwaysKey: AlwaysKey? {
-    get { read("always").flatMap { try? JSONDecoder().decode(AlwaysKey.self, from: $0) } }
-    set {
-      var q = query
-      q[kSecAttrAccount as String] = "always"
-      SecItemDelete(q as CFDictionary)
-      guard let newValue, let data = try? JSONEncoder().encode(newValue) else { return }
-      q[kSecValueData as String] = data
-      q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-      SecItemAdd(q as CFDictionary, nil)
-    }
+  static var alwaysKey: AlwaysKey? { read("always").flatMap { try? JSONDecoder().decode(AlwaysKey.self, from: $0) } }
+
+  /// Keeps the key, or (nil) deletes it; whether it is kept.
+  @discardableResult
+  static func keepAlways(_ k: AlwaysKey?) -> Bool {
+    var q = query
+    q[kSecAttrAccount as String] = "always"
+    SecItemDelete(q as CFDictionary)
+    guard let k, let data = try? JSONEncoder().encode(k) else { return false }
+    q[kSecValueData as String] = data
+    q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+    return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
   }
 
   private static func read(_ account: String) -> Data? {
@@ -60,7 +61,7 @@ enum Vault {
 
   static func forget() {
     SecItemDelete(query as CFDictionary)
-    alwaysKey = nil
+    keepAlways(nil)
     UserDefaults.standard.removeObject(forKey: "recvHighWater")
     UserDefaults.standard.removeObject(forKey: "sendCounter")
   }

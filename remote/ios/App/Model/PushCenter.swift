@@ -175,7 +175,8 @@ final class PushCenter {
   }
 
   private func send(_ token: Data?, again: Bool = true) async {
-    guard !store.demo, let m = store.mac else { return }
+    // (As it is wanted now: the switch may have been turned since this was asked for.)
+    guard !store.demo, let m = store.mac, wanted == (token != nil) else { return }
     let relay = store.relayNow(m), p = change(m, token)
     // Without a connection the relay client would hold the request for as long as that lasts. (Sent late, it is refused
     // for its time or its number.)
@@ -186,8 +187,8 @@ final class PushCenter {
     case .success(let a)? where a.ok:
       if token == nil { owesOff = false } else { state = a.push == "on" ? .on : .unavailable }
     case .success(let a)? where a.code == "superseded" && again: await send(token, again: false)
-    // A relay from before this doesn't know the request: there is nothing to turn off there either.
-    case .failure?: if token == nil { owesOff = false } else { state = .unavailable }
+    // A relay from before this doesn't know the request. ("Off" stays owed: it may only have failed.)
+    case .failure?: if token != nil { state = .unavailable }
     default: if token != nil { state = .unreached }
     }
   }

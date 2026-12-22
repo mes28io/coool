@@ -438,6 +438,20 @@ takes them off titles, messages and notes before the phone gets them, and its ow
 the exact tags coool writes, at the very start, and only one: a tag the person typed after it stays. The phone has
 nothing to strip.
 
+### The iPhone app
+
+`remote/ios/App/Model/AlwaysAllow.swift`, `PushCenter.swift`; tests in `UITests/MinorThreeTests.swift` (stand-in data).
+- A request with `cut` or `details` can't be allowed from the small card in the chat: it opens first. `cut` is said right
+  above the answers.
+- "Always allow…" is a quiet line under Deny and Allow once, there only while the phone's key is in force and the Mac
+  offers something. It opens the options (label, detail, scope, rules, file, as signed); with more than one, none is chosen.
+- The key's blob is in the Keychain (this device only) with iOS's hash of the enrolled faces and fingers. When that
+  changes, the key is dropped and the app says to turn it on again. Unpairing and turning it off delete it at once, whether
+  or not the Mac answers.
+- iOS is asked about notifications only when the person turns them on. The token goes again on each launch. `env` comes
+  from the build's embedded provisioning profile (`Signing.swift`); without one (TestFlight, App Store) it is production.
+- `project.yml` holds the `aps-environment` entitlement. Building for a device needs an App ID with Push Notifications on.
+
 ### Mixed versions
 
 - A new phone with an older Mac: no `always` on a need and no `always_key`, so nothing to offer (an `always` answer

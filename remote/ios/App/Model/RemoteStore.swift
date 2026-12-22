@@ -313,6 +313,8 @@ final class RemoteStore {
     connError = nil
     for (_, w) in waiters { w.resume(returning: .success(nil)) }
     waiters = [:]
+    for (_, w) in uploadWaiters { w.resume(returning: nil) }
+    uploadWaiters = [:]
     phase = .unpaired
   }
 
@@ -383,6 +385,9 @@ final class RemoteStore {
         if isRevocation(answer.code) { revoked() } else { connError = Self.describeRelay(answer.code); retryLater() }
         return
       }
+      // Left, or unpaired, while that was on its way: a link opened now would tell the Mac the app is in use.
+      guard active, phase == .paired, self.mac == mac else { return }
+      self.relay = relay
       sub = relay.inbox(token: token)
         .receive(on: DispatchQueue.main)
         .sink(receiveCompletion: { [weak self] _ in
@@ -395,6 +400,7 @@ final class RemoteStore {
           MainActor.assumeIsolated { self?.take(r) }
         })
       _ = try? await send(.hello(name: mac.name))
+      guard active, self.mac == mac else { return }
       beat?.cancel()
       beat = Task { [weak self] in
         while !Task.isCancelled {
@@ -460,7 +466,8 @@ final class RemoteStore {
   func apply(_ m: Inbound) {
     switch m {
     case .snapshot(let ss, let ns, let minor):
-      macMinor = max(macMinor, minor)
+      // The Mac's own word, also when it went back to an older coool. (Minor 1 was told by what it sent.)
+      macMinor = max(minor, min(macMinor, 1))
       sessions = Dictionary(ss.map { ($0.id, Self.clean($0)) }, uniquingKeysWith: { a, _ in a })
       let ids = Set(ns.map(\.id))
       unseen.formIntersection(ids)
@@ -763,7 +770,8 @@ final class RemoteStore {
     case .success(let res) where res.ok:
       UINotificationFeedbackGenerator().notificationOccurred(.success)
       // Answered: gone here at once (the Mac's own word for it follows).
-      withAnimation(Theme.settle) { needs.removeAll { $0.id == n.id } }
+      // Only that one: a new request can have its id already.
+      withAnimation(Theme.settle) { needs.removeAll { $0 == n } }
       unseen.remove(n.id)
       return nil
     case .success(let res):
@@ -976,7 +984,12 @@ final class RemoteStore {
       uploadWaiters[id] = c
       Task {
         do {
-          for part in parts { try await self.send(.upload(part)) { self.uploadOf[$0] = id } }
+          let to = self.mac
+          for part in parts {
+            // Unpaired meanwhile: the rest must not go to another Mac. Nor on, once nobody waits for it.
+            guard self.mac == to, self.uploadWaiters[id] != nil else { break }
+            try await self.send(.upload(part)) { self.uploadOf[$0] = id }
+          }
         } catch {
           if let w = self.uploadWaiters.removeValue(forKey: id) { w.resume(returning: nil) }
         }
