@@ -51,6 +51,13 @@ pub enum Call {
     SetModel {
         model: String,
     },
+    /// CHAT_SPEC "Effort" ([`Chat::set_effort`]). A host from before this call answers "bad call".
+    SetEffort {
+        #[serde(default)]
+        level: Option<String>,
+        #[serde(default)]
+        ultracode: Option<bool>,
+    },
     SetPermissionMode {
         mode: String,
     },
@@ -725,6 +732,7 @@ impl Server {
             Call::CancelSteer { note_id } => c.cancel_steer(&note_id).map(|_| Value::Null),
             Call::Interrupt => c.interrupt().map(|_| Value::Null),
             Call::SetModel { model } => c.set_model(&model).map(|_| Value::Null),
+            Call::SetEffort { level, ultracode } => c.set_effort(level.as_deref(), ultracode).map(|_| Value::Null),
             Call::SetPermissionMode { mode } => c.set_permission_mode(&mode).map(|_| Value::Null),
             Call::RespondPermission { request_id, allow, always } => c.respond_permission(&request_id, allow, always).map(|_| Value::Null),
             Call::RespondPermissionRemember { request_id, remember } => c.respond_permission_remember(&request_id, &remember).map(|_| Value::Null),
@@ -1136,7 +1144,7 @@ mod tests {
     }
 
     fn req() -> StartReq {
-        StartReq { opts: ChatOptions { provider: Provider::Claude, cwd: "/tmp".into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: None, fork: None, safe_commands: None }, client_name: "test".into(), mcp: vec![], ladder_root: None, meta: json!({"helper": {"parent": "x"}}), acp_store: None }
+        StartReq { opts: ChatOptions { provider: Provider::Claude, cwd: "/tmp".into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: None, fork: None, safe_commands: None, effort: None, ultracode: None }, client_name: "test".into(), mcp: vec![], ladder_root: None, meta: json!({"helper": {"parent": "x"}}), acp_store: None }
     }
 
     fn client(s: &Server) -> Arc<Client> {

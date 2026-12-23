@@ -224,6 +224,8 @@ export interface Backend extends SettingsBackend, FoldersBackend, HistoryBackend
   chatSteer(id: number, text: string, now: boolean, attachments?: Attachment[]): Promise<string>;
   chatSteerCancel(id: number, noteId: string): Promise<void>;
   chatSetModel(id: number, model: string): Promise<void>;
+  /** CHAT_SPEC "Effort": for this chat only; what is left out stays as it is. */
+  chatSetEffort(id: number, e: { level?: string; ultracode?: boolean }): Promise<void>;
   chatSetPermissionMode(id: number, mode: string): Promise<void>;
   /** `remember`: a `permission_request.remember` option id to apply (allows). */
   chatRespondPermission(id: number, requestId: string, allow: boolean, always: boolean, remember?: string | null): Promise<void>;
@@ -698,6 +700,7 @@ const CALL_LIMITS: Record<string, number> = {
   chat_interrupt: CALL_LIMIT,
   chat_stop: CALL_LIMIT,
   chat_set_model: CALL_LIMIT,
+  chat_set_effort: CALL_LIMIT,
   chat_set_permission_mode: CALL_LIMIT,
   chat_respond_permission: CALL_LIMIT,
   chat_respond_question: CALL_LIMIT,
@@ -826,6 +829,7 @@ async function tauriBackend(): Promise<Backend> {
     chatSteer: (id, text, now, attachments) => soft("chat_steer", { id, text, now, attachments: attachments?.length ? attachments : null }),
     chatSteerCancel: (id, noteId) => soft("chat_steer_cancel", { id, noteId }),
     chatSetModel: (id, model) => soft("chat_set_model", { id, model }),
+    chatSetEffort: (id, e) => soft("chat_set_effort", { id, level: e.level ?? null, ultracode: e.ultracode ?? null }),
     chatSetPermissionMode: (id, mode) => soft("chat_set_permission_mode", { id, mode }),
     chatRespondPermission: (id, requestId, allow, always, remember) => soft("chat_respond_permission", { id, requestId, allow, always, remember: remember ?? null }),
     chatRespondQuestion: (id, requestId, answers) => soft("chat_respond_question", { id, requestId, answers }),

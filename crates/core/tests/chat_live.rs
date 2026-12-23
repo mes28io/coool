@@ -92,7 +92,7 @@ fn live_claude() {
     let mut hub = Hub::new(Duration::from_secs(600));
     hub.set_own_sessions_file(None);
     hub.set_client_name(coool_core::origin::TEST_CLIENT_NAME);
-    let opts = |m: &str| ChatOptions { provider: Provider::Claude, cwd: cwd.clone(), resume: None, model: Some(m.into()), permission_mode: None, ladder: None, context: None, account: None, fork: None, safe_commands: None };
+    let opts = |m: &str| ChatOptions { provider: Provider::Claude, cwd: cwd.clone(), resume: None, model: Some(m.into()), permission_mode: None, ladder: None, context: None, account: None, fork: None, safe_commands: None, effort: None, ultracode: None };
 
     // 1. Permissions (allow once, deny, always) and a subagent.
     let id = start(&mut hub, "claude_permission_subagent", opts("haiku"));
@@ -193,7 +193,7 @@ fn steer_state(e: &ChatEventKind, note: &str) -> Option<(SteerState, Option<Stri
 fn live_steer(provider: Provider, model: &str, trace: &str) {
     let (mut hub, cwd) = plans_hub();
     let mode = (provider == Provider::Codex).then(|| "never".to_string());
-    let id = start(&mut hub, trace, ChatOptions { provider, cwd, resume: None, model: Some(model.into()), permission_mode: mode, ladder: None, context: None, account: None, fork: None, safe_commands: None });
+    let id = start(&mut hub, trace, ChatOptions { provider, cwd, resume: None, model: Some(model.into()), permission_mode: mode, ladder: None, context: None, account: None, fork: None, safe_commands: None, effort: None, ultracode: None });
     let mut w = Watch::new();
     w.until(&hub, id, 60, "ready", is_ready);
     let step = |w: &mut Watch, hub: &Hub| match w.until(hub, id, 120, "a step", |e| matches!(e, ChatEventKind::ToolStart { parent_tool_id: None, .. })) {
@@ -245,7 +245,7 @@ fn live_claude_steer() {
 #[ignore]
 fn live_claude_steer_background() {
     let (mut hub, cwd) = plans_hub();
-    let id = start(&mut hub, "claude_steer_background", ChatOptions { provider: Provider::Claude, cwd, resume: None, model: Some("haiku".into()), permission_mode: Some("bypassPermissions".into()), ladder: None, context: None, account: None, fork: None, safe_commands: None });
+    let id = start(&mut hub, "claude_steer_background", ChatOptions { provider: Provider::Claude, cwd, resume: None, model: Some("haiku".into()), permission_mode: Some("bypassPermissions".into()), ladder: None, context: None, account: None, fork: None, safe_commands: None, effort: None, ultracode: None });
     let mut w = Watch::new();
     w.until(&hub, id, 60, "ready", is_ready);
     hub.chat_mut(id)
@@ -310,7 +310,7 @@ fn answer_all(w: &mut Watch, hub: &mut Hub, id: usize) {
 #[ignore]
 fn live_claude_tasks() {
     let (mut hub, cwd) = plans_hub();
-    let opts = ChatOptions { provider: Provider::Claude, cwd, resume: None, model: Some("claude-haiku-4-5-20251001".into()), permission_mode: None, ladder: None, context: None, account: None, fork: None, safe_commands: None };
+    let opts = ChatOptions { provider: Provider::Claude, cwd, resume: None, model: Some("claude-haiku-4-5-20251001".into()), permission_mode: None, ladder: None, context: None, account: None, fork: None, safe_commands: None, effort: None, ultracode: None };
     let id = start(&mut hub, "claude_tasks", opts);
     let mut w = Watch::new();
     w.until(&hub, id, 60, "ready", is_ready);
@@ -327,7 +327,7 @@ fn live_claude_tasks() {
 #[ignore]
 fn live_claude_plan_mode() {
     let (mut hub, cwd) = plans_hub();
-    let opts = ChatOptions { provider: Provider::Claude, cwd, resume: None, model: Some("haiku".into()), permission_mode: Some("plan".into()), ladder: None, context: None, account: None, fork: None, safe_commands: None };
+    let opts = ChatOptions { provider: Provider::Claude, cwd, resume: None, model: Some("haiku".into()), permission_mode: Some("plan".into()), ladder: None, context: None, account: None, fork: None, safe_commands: None, effort: None, ultracode: None };
     let id = start(&mut hub, "claude_plan_mode", opts);
     let mut w = Watch::new();
     w.until(&hub, id, 60, "ready", is_ready);
@@ -361,7 +361,7 @@ fn live_claude_plan_mode() {
 #[ignore]
 fn live_codex_plan() {
     let (mut hub, cwd) = plans_hub();
-    let opts = ChatOptions { provider: Provider::Codex, cwd, resume: None, model: Some("gpt-5.6-luna".into()), permission_mode: Some("never".into()), ladder: None, context: None, account: None, fork: None, safe_commands: None };
+    let opts = ChatOptions { provider: Provider::Codex, cwd, resume: None, model: Some("gpt-5.6-luna".into()), permission_mode: Some("never".into()), ladder: None, context: None, account: None, fork: None, safe_commands: None, effort: None, ultracode: None };
     let id = start(&mut hub, "codex_plan", opts);
     let mut w = Watch::new();
     w.until(&hub, id, 60, "ready", is_ready);
@@ -380,7 +380,7 @@ fn live_codex() {
     let mut hub = Hub::new(Duration::from_secs(600));
     hub.set_own_sessions_file(None);
     hub.set_client_name(coool_core::origin::TEST_CLIENT_NAME);
-    let opts = ChatOptions { provider: Provider::Codex, cwd: cwd.clone(), resume: None, model: Some("gpt-5.6-luna".into()), permission_mode: Some("untrusted".into()), ladder: None, context: None, account: None, fork: None, safe_commands: None };
+    let opts = ChatOptions { provider: Provider::Codex, cwd: cwd.clone(), resume: None, model: Some("gpt-5.6-luna".into()), permission_mode: Some("untrusted".into()), ladder: None, context: None, account: None, fork: None, safe_commands: None, effort: None, ultracode: None };
     let id = start(&mut hub, "codex_approval_interrupt_model", opts);
     let mut w = Watch::new();
     w.until(&hub, id, 60, "ready", is_ready);
@@ -428,4 +428,33 @@ fn live_codex() {
     assert!(names.contains(&"gpt-5.6-luna") && names.contains(&"gpt-5.6-terra"), "{names:?}");
     hub.kill_all();
     assert!(!hub.chat(id).unwrap().is_running());
+}
+
+/// CHAT_SPEC "Effort" with the real CLIs: read, switched, a turn on it, and (Claude) ultracode on and off.
+#[test]
+#[ignore]
+fn effort_both() {
+    for (provider, model) in [(Provider::Claude, "haiku"), (Provider::Codex, "gpt-6-luna")] {
+        let mut hub = Hub::new(Duration::from_secs(600));
+        let cwd = dir().to_string_lossy().into_owned();
+        let id = start(&mut hub, "effort", ChatOptions { provider, cwd, resume: None, model: Some(model.into()), permission_mode: None, ladder: None, context: None, account: None, fork: None, safe_commands: None, effort: None, ultracode: None });
+        let mut w = Watch::new();
+        let ChatEventKind::Effort { levels, .. } = w.until(&hub, id, 60, "effort", |e| matches!(e, ChatEventKind::Effort { .. })) else { unreachable!() };
+        assert!(levels.iter().any(|l| l == "high"), "{levels:?}");
+        hub.chat_mut(id).unwrap().set_effort(Some("high"), None).unwrap();
+        w.until(&hub, id, 30, "high", |e| matches!(e, ChatEventKind::Effort { level: Some(l), .. } if l == "high"));
+        if provider == Provider::Claude {
+            for on in [true, false] {
+                hub.chat_mut(id).unwrap().set_effort(None, Some(on)).unwrap();
+                w.until(&hub, id, 30, "ultracode", |e| matches!(e, ChatEventKind::Effort { level: Some(l), ultracode: Some(u), .. } if l == "high" && *u == on));
+            }
+        }
+        hub.chat_mut(id).unwrap().send("Reply with the single word ok.").unwrap();
+        assert!(w.turn_end(&hub, id));
+        if provider == Provider::Claude {
+            hub.chat_mut(id).unwrap().send("/effort low").unwrap();
+            w.until(&hub, id, 60, "typed", |e| matches!(e, ChatEventKind::Effort { level: Some(l), .. } if l == "low"));
+        }
+        hub.chat_mut(id).unwrap().stop();
+    }
 }

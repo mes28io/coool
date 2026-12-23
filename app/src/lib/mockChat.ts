@@ -258,6 +258,7 @@ export class MockChat {
       // Claude reports its window; Codex does not here, so the UI's family table gets exercised.
       context_window: this.provider === "claude" ? 1_000_000 : null,
     });
+    if (!this.events.some((e) => e.type === "effort")) this.tellEffort();
     if (!this.events.some((e) => e.type === "commands")) this.emit({ type: "commands", commands: commandInfos(this.provider === "claude" ? CLAUDE_COMMANDS : CODEX_COMMANDS) });
   }
 
@@ -441,6 +442,15 @@ export class MockChat {
     this.model = m;
     this.ready();
     this.emit({ type: "notice", level: "info", text: `Model set to ${m}`, needs_terminal: false });
+  }
+  effort = { level: "medium", ultracode: false };
+  setEffort(e: { level?: string; ultracode?: boolean }) {
+    this.effort = { ...this.effort, ...e };
+    this.tellEffort();
+  }
+  tellEffort() {
+    const claude = this.provider === "claude";
+    this.emit({ type: "effort", level: this.effort.level, levels: ["low", "medium", "high", "xhigh", "max", ...(claude ? [] : ["ultra"])], ultracode: claude ? this.effort.ultracode : null });
   }
   setMode(m: string) {
     this.mode = m;

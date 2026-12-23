@@ -92,6 +92,12 @@ pub struct ChatOptions {
     /// requests itself (Some(true), the setting on); None or Some(false): every request goes to the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub safe_commands: Option<bool>,
+    /// CHAT_SPEC "Effort": the level the person picked in this chat (a restart starts with it); None: the CLI's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// CHAT_SPEC "Effort": Claude Code's ultracode, when the person switched it in this chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ultracode: Option<bool>,
 }
 
 /// A native fork of the conversation named by [`ChatOptions::resume`].
@@ -312,6 +318,15 @@ pub enum ChatEventKind {
         models: Vec<ModelOption>,
         agents: Vec<String>,
         context_window: Option<u64>,
+    },
+    /// CHAT_SPEC "Effort": what the chat runs at and what its model can run at. Sent when it is known and on every
+    /// change; never for a CLI that doesn't say.
+    Effort {
+        level: Option<String>,
+        /// The current model's levels, lowest first; empty: it has none.
+        levels: Vec<String>,
+        /// Claude Code's ultracode, on or off; None: this chat can't have it.
+        ultracode: Option<bool>,
     },
     UserMessage {
         id: String,
@@ -599,6 +614,10 @@ pub(crate) trait Backend: Send {
     fn send(&mut self, text: &str, atts: &[crate::attach::Attachment], o: &mut Out) -> Result<()>;
     fn interrupt(&mut self, o: &mut Out) -> Result<()>;
     fn set_model(&mut self, model: &str, o: &mut Out) -> Result<()>;
+    /// CHAT_SPEC "Effort": what is None stays as it is.
+    fn set_effort(&mut self, _level: Option<&str>, _ultracode: Option<bool>, _o: &mut Out) -> Result<()> {
+        bail!("This chat's effort can't be changed here")
+    }
     fn set_permission_mode(&mut self, mode: &str, o: &mut Out) -> Result<()>;
     fn respond_permission(&mut self, request_id: &str, allow: bool, always: bool, o: &mut Out) -> Result<()>;
     /// Allow, and apply one of the request's [`RememberOption`]s.
@@ -2001,6 +2020,26 @@ impl Chat {
         r
     }
 
+    /// CHAT_SPEC "Effort": the level and/or ultracode, for this chat only.
+    pub fn set_effort(&mut self, level: Option<&str>, ultracode: Option<bool>) -> Result<()> {
+        let r = match self.host_call(host::Call::SetEffort { level: level.map(str::to_string), ultracode }) {
+            Some(Err(e)) if format!("{e:#}").contains("bad call") => {
+                bail!("This chat started in an older coool. Restart the chat to change its effort.")
+            }
+            Some(r) => r.map(|_| ()),
+            None => self.with_backend(json!({"call": "set_effort", "level": level, "ultracode": ultracode}), |b, o| b.set_effort(level, ultracode, o)),
+        };
+        if r.is_ok()
+            && let Some(o) = self.opts.as_mut()
+        {
+            if let Some(l) = level {
+                o.effort = Some(l.to_string());
+            }
+            o.ultracode = ultracode.or(o.ultracode);
+        }
+        r
+    }
+
     pub fn set_permission_mode(&mut self, mode: &str) -> Result<()> {
         let r = match self.host_call(host::Call::SetPermissionMode { mode: mode.into() }) {
             Some(r) => r.map(|_| ()),
@@ -2660,7 +2699,7 @@ mod tests {
     /// agent asks: the agent gets "decline", the chat a notice, and nothing waits for the person.
     #[test]
     fn an_unattended_chats_questions_are_declined_as_they_come() {
-        let opts = ChatOptions { provider: Provider::OpenCode, cwd: "/tmp".into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: None, fork: None, safe_commands: None };
+        let opts = ChatOptions { provider: Provider::OpenCode, cwd: "/tmp".into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: None, fork: None, safe_commands: None, effort: None, ultracode: None };
         let ask = r#"{"jsonrpc":"2.0","id":7,"method":"elicitation/create","params":{"sessionId":"s1","mode":"form","message":"Which colour?","requestedSchema":{"type":"object","properties":{"colour":{"type":"string","enum":["red","blue"]}}}}}"#;
         for unattended in [false, true] {
             let mut sh = judged(Box::new(acp::Acp::new(acp::Flavor::OpenCode, &opts, &[])), "/tmp", false);
@@ -2682,7 +2721,7 @@ mod tests {
     /// A decline the backend refuses is reported as failed (never as declined), and the request stays.
     #[test]
     fn a_failed_decline_is_reported_as_failed() {
-        let opts = ChatOptions { provider: Provider::OpenCode, cwd: "/tmp".into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: None, fork: None, safe_commands: None };
+        let opts = ChatOptions { provider: Provider::OpenCode, cwd: "/tmp".into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: None, fork: None, safe_commands: None, effort: None, ultracode: None };
         let mut sh = judged(Box::new(acp::Acp::new(acp::Flavor::OpenCode, &opts, &[])), "/tmp", false);
         sh.unattended = true;
         let mut o = Out::default();
@@ -2711,7 +2750,7 @@ mod tests {
         let p = proj.to_str().unwrap();
         let ask = |id: &str, cmd: &str| json!({"type": "control_request", "request_id": id, "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": cmd, "description": "copy"}}}).to_string();
         let run = |mode: &str, on: bool, cmd: &str| {
-            let opts = ChatOptions { provider: Provider::Claude, cwd: p.into(), resume: None, model: None, permission_mode: Some(mode.into()), ladder: None, context: None, account: None, fork: None, safe_commands: Some(on) };
+            let opts = ChatOptions { provider: Provider::Claude, cwd: p.into(), resume: None, model: None, permission_mode: Some(mode.into()), ladder: None, context: None, account: None, fork: None, safe_commands: Some(on), effort: None, ultracode: None };
             let mut sh = judged(Box::new(claude::Claude::new(&opts)), p, on);
             let mut o = Out::default();
             sh.backend.on_line(&ask("r1", cmd), &mut o);
@@ -2757,7 +2796,7 @@ mod tests {
         let d = judge_dir("codex");
         let proj = d.join("proj").canonicalize().unwrap();
         let p = proj.to_str().unwrap();
-        let opts = ChatOptions { provider: Provider::Codex, cwd: p.into(), resume: None, model: None, permission_mode: Some("on-request".into()), ladder: None, context: None, account: None, fork: None, safe_commands: Some(true) };
+        let opts = ChatOptions { provider: Provider::Codex, cwd: p.into(), resume: None, model: None, permission_mode: Some("on-request".into()), ladder: None, context: None, account: None, fork: None, safe_commands: Some(true), effort: None, ultracode: None };
         let mut sh = judged(Box::new(codex::Codex::new(&opts)), p, true);
         let mut o = Out::default();
         sh.backend.start(&mut o);
@@ -2804,7 +2843,7 @@ mod tests {
             Provider::Codex => vec![Tier { role: Role::Small, model: "gpt-5.6-luna".into(), label: "GPT-5.6-Luna".into() }],
             Provider::OpenCode | Provider::Antigravity => Vec::new(),
         };
-        ChatOptions { provider, cwd: cwd.into(), resume: None, model: None, permission_mode: None, ladder: on.then(|| Ladder { tiers, max_parallel: 3, verify_tests: true, ..Default::default() }), context: None, account: None, fork: None, safe_commands: None }
+        ChatOptions { provider, cwd: cwd.into(), resume: None, model: None, permission_mode: None, ladder: on.then(|| Ladder { tiers, max_parallel: 3, verify_tests: true, ..Default::default() }), context: None, account: None, fork: None, safe_commands: None, effort: None, ultracode: None }
     }
 
     /// OpenCode and Antigravity chats: off unless the gate is on; on, what they can't do is refused by name, and the
@@ -3294,7 +3333,7 @@ mod tests {
 
     #[test]
     fn missing_folder_is_an_error_not_a_spawn() {
-        let opts = ChatOptions { provider: Provider::Claude, cwd: "/definitely/not/here".into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: None, fork: None, safe_commands: None };
+        let opts = ChatOptions { provider: Provider::Claude, cwd: "/definitely/not/here".into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: None, fork: None, safe_commands: None, effort: None, ultracode: None };
         assert!(Chat::start(0, opts, "coool", &[], None).is_err());
     }
 
@@ -3461,7 +3500,7 @@ mod tests {
         if std::env::var_os("COOOL_PLATFORM_TEST_KEY").is_some() {
             return;
         }
-        let opts = ChatOptions { provider: Provider::Claude, cwd: "/tmp".into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: Some("doesnotexist000".into()), fork: None, safe_commands: None };
+        let opts = ChatOptions { provider: Provider::Claude, cwd: "/tmp".into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: Some("doesnotexist000".into()), fork: None, safe_commands: None, effort: None, ultracode: None };
         let e = Chat::start(0, opts, "coool", &[], None).err().expect("no key, no start");
         assert!(format!("{e:#}").contains("Keychain"), "{e:#}");
     }
@@ -3568,7 +3607,7 @@ mod tests {
     /// the first reaches the second, which takes its own.
     #[test]
     fn an_answer_reaches_only_the_instance_it_was_given_for() {
-        let o = |p| ChatOptions { provider: p, cwd: "/tmp".into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: None, fork: None, safe_commands: None };
+        let o = |p| ChatOptions { provider: p, cwd: "/tmp".into(), resume: None, model: None, permission_mode: None, ladder: None, context: None, account: None, fork: None, safe_commands: None, effort: None, ultracode: None };
         let claude = |tool: &str, input: &str| format!(r#"{{"type":"control_request","request_id":"r","request":{{"subtype":"can_use_tool","tool_name":"{tool}","input":{input},"permission_suggestions":[{{"type":"addRules","rules":[{{"toolName":"Bash","ruleContent":"ls"}}],"behavior":"allow","destination":"localSettings"}}]}}}}"#);
         let codex = |method: &str, p: &str| format!(r#"{{"jsonrpc":"2.0","id":0,"method":"{method}","params":{p}}}"#);
         let claude_q = claude("AskUserQuestion", r#"{"questions":[{"question":"Which?","header":"W","options":[{"label":"A"},{"label":"B"}]}]}"#);

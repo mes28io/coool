@@ -140,6 +140,8 @@ export interface Chat {
   /** Rich command list (kind, aliases, hints) when the backend sends one. */
   commands: CommandInfo[];
   modelOptions: ModelOption[];
+  /** CHAT_SPEC "Effort"; null until the CLI says. */
+  effort: import("./effort").Effort | null;
   agentKinds: string[];
   contextWindow: number | null;
   ready: boolean;
@@ -207,6 +209,7 @@ export function emptyChat(id: number, info?: Partial<ChatInfo>): Chat {
     slashCommands: [],
     commands: [],
     modelOptions: [],
+    effort: null,
     agentKinds: [],
     contextWindow: null,
     ready: false,
@@ -405,6 +408,9 @@ export function applyEvents(c0: Chat, events: ChatEvent[]): Chat {
         if (i >= 0) patch(i, { endTs: e.ts, ok: e.ok, output: e.output, stopped: !e.ok && isStopReason(e.output), ...(e.artifact ? { artifact: e.artifact } : {}) });
         break;
       }
+      case "effort":
+        c = { ...c, effort: { level: e.level ?? null, levels: e.levels ?? [], ultracode: e.ultracode ?? null } };
+        break;
       case "commands":
         c = { ...c, commands: e.commands ?? [] };
         break;

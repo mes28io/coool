@@ -37,6 +37,9 @@ enum Pending {
     Context,
     SetModel(String),
     SetMode(String),
+    /// Reads the effort the CLI runs at. Best effort: an older CLI can't say.
+    Effort,
+    SetEffort,
     Interrupt,
     /// The interrupt for a `now` steering note.
     SteerCut,
@@ -278,6 +281,13 @@ pub(crate) struct Claude {
     raw_commands: Vec<RawCommand>,
     terminal_commands: Vec<String>,
     skills: Vec<String>,
+    /// CHAT_SPEC "Effort": each model's levels, by its value and its resolved id.
+    efforts: HashMap<String, Vec<String>>,
+    last_effort: Option<ChatEventKind>,
+    next_effort: u64,
+    start_effort: (Option<String>, Option<bool>),
+    /// `/effort …` was typed: what it did is read when its turn ends.
+    effort_typed: bool,
     last_commands: Option<Vec<CommandInfo>>,
     models: Vec<ModelOption>,
     agents: Vec<String>,
@@ -473,6 +483,11 @@ impl Claude {
             raw_commands: Vec::new(),
             terminal_commands: terminal,
             skills,
+            efforts: HashMap::new(),
+            last_effort: None,
+            next_effort: 0,
+            start_effort: (opts.effort.clone(), opts.ultracode),
+            effort_typed: false,
             last_commands: None,
             models: Vec::new(),
             agents: Vec::new(),
@@ -581,6 +596,22 @@ impl Claude {
         self.pending.insert(id, kind);
     }
 
+    /// CHAT_SPEC "Effort": its own id series, so the other requests' ids stay as they were.
+    fn effort_request(&mut self, req: Value, kind: Pending, o: &mut Out) {
+        self.next_effort += 1;
+        let id = format!("coool-effort-{}", self.next_effort);
+        o.write(&json!({"type": "control_request", "request_id": id, "request": req}));
+        self.pending.insert(id, kind);
+    }
+
+    /// What the CLI really runs at (its own rules: a per-model setting, a cap, an environment variable).
+    fn ask_effort(&mut self, o: &mut Out) {
+        // Only a CLI that lists levels has the request.
+        if self.efforts.values().any(|l| !l.is_empty()) {
+            self.effort_request(json!({"subtype": "get_settings"}), Pending::Effort, o);
+        }
+    }
+
     fn context_window(&self) -> Option<u64> {
         self.windows.get(&self.model).copied().or(self.context_max)
     }
@@ -600,9 +631,13 @@ impl Claude {
             agents: self.agents.clone(),
             context_window: self.context_window(),
         };
+        let first = self.last_ready.is_none();
         if self.last_ready.as_ref() != Some(&r) {
             self.last_ready = Some(r.clone());
             o.ev(r);
+        }
+        if first && let Some(e) = self.last_effort.clone() {
+            o.ev(e);
         }
         // Right after `ready` (which stays the first event of a chat).
         let cmds = self.command_infos();
@@ -664,6 +699,8 @@ impl Claude {
                 }
                 Pending::SetModel(m) => format!("switch to model {m}"),
                 Pending::SetMode(m) => format!("switch to permission mode {m}"),
+                Pending::Effort => return,
+                Pending::SetEffort => "change the effort".to_string(),
                 Pending::Interrupt => "interrupt".to_string(),
                 Pending::SteerCut => {
                     // Nothing was cut: the notes go in as ordinary ones (after the running step, or as the next turn).
@@ -719,11 +756,23 @@ impl Claude {
                     })
                     .unwrap_or_default();
                 self.agents = names(&res["agents"]);
+                self.efforts = res["models"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .flat_map(|m| {
+                                let levels = names(&m["supportedEffortLevels"]);
+                                [&m["resolvedModel"], &m["value"]].into_iter().filter_map(|k| k.as_str()).map(|k| (k.to_string(), levels.clone())).collect::<Vec<_>>()
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 if let Some(m) = res["current_permission_mode"].as_str() {
                     self.permission_mode = m.to_string();
                 }
                 self.init_done = true;
                 self.ready(o);
+                self.ask_effort(o);
             }
             Pending::Context => {
                 if let Some(m) = res["model"].as_str() {
@@ -749,6 +798,25 @@ impl Claude {
                 self.ready(o);
                 // Resolves aliases ("haiku") and refreshes the window for the new model.
                 self.request(json!({"subtype": "get_context_usage"}), Pending::Context, o);
+                self.ask_effort(o);
+            }
+            Pending::SetEffort => self.ask_effort(o),
+            Pending::Effort => {
+                let a = &res["applied"];
+                let Some(model) = a["model"].as_str() else { return };
+                let levels = self.efforts.get(model).cloned().unwrap_or_default();
+                let e = ChatEventKind::Effort {
+                    level: a["effort"].as_str().map(str::to_string),
+                    ultracode: a["ultracode"].as_bool().filter(|on| *on || a["ultracodeAvailable"] == true),
+                    levels,
+                };
+                if self.last_effort.as_ref() != Some(&e) {
+                    self.last_effort = Some(e.clone());
+                    // Before `ready` (which stays the first event of a chat) it waits for it.
+                    if self.last_ready.is_some() {
+                        o.ev(e);
+                    }
+                }
             }
             Pending::SetMode(m) => {
                 self.permission_mode = res["mode"].as_str().unwrap_or(&m).to_string();
@@ -1149,6 +1217,9 @@ impl Claude {
     }
 
     fn on_result(&mut self, v: &Value, o: &mut Out) {
+        if std::mem::take(&mut self.effort_typed) {
+            self.ask_effort(o);
+        }
         // An error before the CLI answered `initialize`, on a resume: the session never opened (Claude Code 2.1.329,
         // a missing session: `error_during_execution`, `num_turns: 0`, `errors: ["No conversation found with session
         // ID: …"]`, then exit 1). Nothing written reached a model.
@@ -1380,6 +1451,11 @@ impl Backend for Claude {
     fn start(&mut self, o: &mut Out) {
         self.request(json!({"subtype": "initialize", "hooks": null}), Pending::Init, o);
         self.request(json!({"subtype": "get_context_usage"}), Pending::Context, o);
+        // The person's pick from before a restart, in place before any prompt.
+        if self.start_effort.0.is_some() || self.start_effort.1.is_some() {
+            let (l, u) = self.start_effort.clone();
+            let _ = self.set_effort(l.as_deref(), u, o);
+        }
     }
 
     fn on_line(&mut self, line: &str, o: &mut Out) {
@@ -1548,6 +1624,7 @@ impl Backend for Claude {
             o.ev(ChatEventKind::needs_terminal(format!("/{name} only works in the terminal")));
             return Ok(());
         }
+        self.effort_typed |= slash_command(text).is_some_and(|(n, _)| n == "effort");
         // With attachments the content is a list of blocks: the images, then the text with a marker line per
         // attachment (crate::attach). Built before anything is counted, so a missing image refuses the whole send.
         let content = if atts.is_empty() {
@@ -1644,6 +1721,19 @@ impl Backend for Claude {
 
     fn set_model(&mut self, model: &str, o: &mut Out) -> Result<()> {
         self.request(json!({"subtype": "set_model", "model": model}), Pending::SetModel(model.to_string()), o);
+        Ok(())
+    }
+
+    /// The CLI's own live switch (`apply_flag_settings`): this session only, nothing saved.
+    fn set_effort(&mut self, level: Option<&str>, ultracode: Option<bool>, o: &mut Out) -> Result<()> {
+        let mut s = json!({});
+        if let Some(l) = level {
+            s["effortLevel"] = json!(l);
+        }
+        if let Some(u) = ultracode {
+            s["ultracode"] = json!(u);
+        }
+        self.effort_request(json!({"subtype": "apply_flag_settings", "settings": s}), Pending::SetEffort, o);
         Ok(())
     }
 
@@ -1765,7 +1855,7 @@ mod tests {
     use crate::chat::testutil::replay;
 
     fn opts() -> ChatOptions {
-        ChatOptions { provider: Provider::Claude, cwd: "/work".into(), resume: None, model: Some("haiku".into()), permission_mode: None, ladder: None, context: None, account: None, fork: None, safe_commands: None }
+        ChatOptions { provider: Provider::Claude, cwd: "/work".into(), resume: None, model: Some("haiku".into()), permission_mode: None, ladder: None, context: None, account: None, fork: None, safe_commands: None, effort: None, ultracode: None }
     }
 
     fn kinds(evs: &[ChatEventKind]) -> Vec<String> {
@@ -1984,6 +2074,42 @@ mod tests {
         assert_eq!(window, Some(1_000_000));
         assert!(c.cmds.is_empty());
         assert_eq!(c.working_or_idle(), ChatState::Idle);
+    }
+
+    /// CHAT_SPEC "Effort": read once the CLI is up, switched live, read again after a typed `/effort`.
+    #[test]
+    fn effort_is_read_switched_and_kept() {
+        let mut c = Claude::new(&ChatOptions { effort: Some("max".into()), ultracode: Some(true), ..opts() });
+        let mut o = Out::default();
+        c.start(&mut o);
+        let w = |o: &Out| o.writes.iter().map(|l| serde_json::from_str::<Value>(l).unwrap()).filter(|v| v["request_id"].as_str().is_some_and(|i| i.starts_with("coool-effort-"))).collect::<Vec<_>>();
+        assert_eq!(w(&o)[0]["request"], json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "max", "ultracode": true}}), "a restart starts with the pick");
+        let answer = |id: &str, r: Value| json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": r}}).to_string();
+        let mut o = Out::default();
+        c.on_line(&answer("coool-1", json!({"models": [{"value": "opus", "resolvedModel": "claude-opus-5-6", "displayName": "Opus", "supportedEffortLevels": ["low", "high", "max"]}]})), &mut o);
+        let ask = w(&o)[0]["request_id"].as_str().unwrap().to_string();
+        assert_eq!(w(&o)[0]["request"]["subtype"], "get_settings");
+        let mut o = Out::default();
+        c.on_line(&answer(&ask, json!({"applied": {"model": "claude-opus-5-6", "effort": "max", "ultracode": true, "ultracodeAvailable": true}})), &mut o);
+        assert!(o.events.is_empty(), "`ready` comes first");
+        c.on_line(&answer("coool-2", json!({"model": "claude-opus-5-6"})), &mut o);
+        assert!(matches!(o.events[0], ChatEventKind::Ready { .. }));
+        assert_eq!(o.events[1], ChatEventKind::Effort { level: Some("max".into()), levels: vec!["low".into(), "high".into(), "max".into()], ultracode: Some(true) });
+        // Only what is picked is sent.
+        let mut o = Out::default();
+        c.set_effort(None, Some(false), &mut o).unwrap();
+        assert_eq!(w(&o)[0]["request"]["settings"], json!({"ultracode": false}));
+        // A CLI without the read says nothing at all.
+        c.effort_request(json!({}), Pending::Effort, &mut o);
+        let id = w(&o).last().unwrap()["request_id"].as_str().unwrap().to_string();
+        let mut o = Out::default();
+        c.on_line(&json!({"type": "control_response", "response": {"subtype": "error", "request_id": id, "error": "unknown"}}).to_string(), &mut o);
+        assert!(o.events.is_empty(), "{:?}", o.events);
+        // Typed in the chat.
+        c.send("/effort low", &[], &mut o).unwrap();
+        let mut o = Out::default();
+        c.on_result(&json!({"type": "result", "subtype": "success", "result": "Set"}), &mut o);
+        assert_eq!(w(&o)[0]["request"]["subtype"], "get_settings");
     }
 
     /// Real run: a turn interrupted mid-stream, then set_model and

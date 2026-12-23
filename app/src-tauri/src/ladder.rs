@@ -1661,7 +1661,7 @@ fn spawn(core: &Arc<Core>, chat: usize, a: &Value) -> Result<Value, String> {
     let ladder = child_ladder(&launched, &plan, chat, devices);
     // A computer-use helper reads first what it drives and what it never touches.
     let brief = if devices.is_some() { format!("{DEVICE_HELPER}\n\n{brief}") } else { brief };
-    let opts = ChatOptions { provider: plan.provider, cwd, resume: None, model: Some(plan.model.clone()), permission_mode: Some(plan.permission_mode.clone()), ladder: Some(ladder), context: launched.context.clone(), account: launched_account(core, chat), fork: None, safe_commands: None };
+    let opts = ChatOptions { provider: plan.provider, cwd, resume: None, model: Some(plan.model.clone()), permission_mode: Some(plan.permission_mode.clone()), ladder: Some(ladder), context: launched.context.clone(), account: launched_account(core, chat), fork: None, safe_commands: None, effort: None, ultracode: None };
     let app = st.app.get().ok_or("coool-ladder: not ready")?;
     let opts_cwd = opts.cwd.clone();
     let id = crate::start_chat_with(app, core, opts)?;
@@ -2375,7 +2375,7 @@ mod tests {
     }
 
     fn opts(tools: bool) -> ChatOptions {
-        ChatOptions { provider: Provider::Claude, cwd: "/p".into(), resume: None, model: Some("sonnet".into()), permission_mode: None, ladder: Some(Ladder { tools, ..Default::default() }), context: None, account: None, fork: None, safe_commands: None }
+        ChatOptions { provider: Provider::Claude, cwd: "/p".into(), resume: None, model: Some("sonnet".into()), permission_mode: None, ladder: Some(Ladder { tools, ..Default::default() }), context: None, account: None, fork: None, safe_commands: None, effort: None, ultracode: None }
     }
 
     #[test]

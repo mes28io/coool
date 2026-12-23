@@ -10,11 +10,13 @@ import { askRestart, chatCall, newChat } from "../lib/actions";
 import { parseRestart } from "../lib/restartRules";
 import { api } from "../lib/backend";
 import { type Chat, useChats } from "../lib/chat";
+import { effortChip } from "../lib/effort";
 import { score } from "../lib/fuzzy";
 import { fmtTokens } from "../lib/format";
 import { modelColor, modelLabel, tokTotal } from "../lib/models";
 import type { CommandKind, Provider } from "../lib/types";
 import { IArrowUp, ICaret, ICheck, ITerminal } from "./icons";
+import { EffortMenu } from "./EffortMenu";
 import { InfoPanel, type InfoTab } from "./InfoPanel";
 import { useInfoRequest } from "../lib/infoRequest";
 import { flushLocal, steer } from "../lib/steer";
@@ -45,10 +47,11 @@ import { goNextAfterSend } from "../lib/flow";
 import { PROVIDER_NAME, PROVIDER_SHORT } from "../lib/providers";
 import { PERMISSION_MODES } from "../lib/startModes";
 
-type Native = "model" | "clear" | "context" | "status" | "usage" | "mode" | "changes" | "restart";
+type Native = "model" | "effort" | "clear" | "context" | "status" | "usage" | "mode" | "changes" | "restart";
 /** Handled here and never sent (CHAT_SPEC "Slash commands"). `only`: for one provider. */
 const NATIVE: Record<string, { native: Native; description: string; only?: "claude" | "codex" }> = {
   model: { native: "model", description: "Choose the model for this chat" },
+  effort: { native: "effort", description: "Choose how hard the model thinks in this chat" },
   clear: { native: "clear", description: "Start a fresh chat in the same folder" },
   new: { native: "clear", description: "Start a fresh chat in the same folder", only: "codex" },
   context: { native: "context", description: "Context window usage" },
@@ -60,8 +63,10 @@ const NATIVE: Record<string, { native: Native; description: string; only?: "clau
   // CHAT_SPEC "Restart": `/restart continue` sends "continue" once the CLI is back.
   restart: { native: "restart", description: "Restart the CLI on this conversation (it reads its settings, MCP and instructions again); add a message to send after" },
 };
-const nativeFor = (name: string, provider: string) => {
+const nativeFor = (name: string, { provider, effort }: Pick<Chat, "provider" | "effort">) => {
   const n = NATIVE[name];
+  // Without levels to show there is no effort menu: the CLI answers `/effort` itself.
+  if (n?.native === "effort" && !effortChip(effort)) return undefined;
   return n && (!n.only || n.only === provider) ? n : undefined;
 };
 
@@ -129,7 +134,7 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
   useEffect(() => onFillDraft((c, t) => c === chat.id && setText(t)), [chat.id]);
   const [sel, setSel] = useState(0);
   const [menuHidden, setMenuHidden] = useState(false);
-  const [pop, setPop] = useState<null | "model" | "mode" | "info">(null);
+  const [pop, setPop] = useState<null | "model" | "effort" | "mode" | "info">(null);
   const [infoTab, setInfoTab] = useState<InfoTab>("context");
   const [infoTurn, setInfoTurn] = useState<string | null>(null);
   // "N files" on a checkpoint row asks this chat's panel to open on its Changes tab.
@@ -179,7 +184,7 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
       : chat.slashCommands.map((c) => ({ name: c.name, description: c.description, argument_hint: "", aliases: [] as string[], kind: "command" as CommandKind }));
     const by = new Map<string, MenuItem>();
     for (const c of src) {
-      const n = nativeFor(c.name, chat.provider) ?? c.aliases.map((a) => nativeFor(a, chat.provider)).find(Boolean);
+      const n = nativeFor(c.name, chat) ?? c.aliases.map((a) => nativeFor(a, chat)).find(Boolean);
       const aliases = c.aliases.filter((a) => !a.includes(":") || c.kind === "skill");
       by.set(c.name, {
         name: c.name,
@@ -194,11 +199,11 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
     // Native ones always exist, even before `ready` lists them (unless an alias already covers them).
     const covered = new Set([...by.values()].flatMap((i) => i.keys));
     for (const [name, n] of Object.entries(NATIVE)) {
-      if (!nativeFor(name, chat.provider) || covered.has(name)) continue;
+      if (!nativeFor(name, chat) || covered.has(name)) continue;
       by.set(name, { name, description: n.description, native: n.native, group: "app", hint: "", aliases: [], keys: [name] });
     }
     return [...by.values()].sort((a, b) => GROUP_RANK[a.group] - GROUP_RANK[b.group] || a.name.localeCompare(b.name));
-  }, [chat.commands, chat.slashCommands, chat.provider]);
+  }, [chat.commands, chat.slashCommands, chat.provider, chat.effort]);
   const matches = useMemo(() => {
     if (menuQuery === null) return [];
     if (!menuQuery) return items;
@@ -221,13 +226,14 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
     list.current?.querySelector(`[data-i="${sel}"]`)?.scrollIntoView({ block: "nearest" });
   }, [sel]);
 
-  const openPop = (v: null | "model" | "mode" | "info") => {
+  const openPop = (v: null | "model" | "effort" | "mode" | "info") => {
     setMenuHidden(true);
     setPop(v);
   };
   const runNative = (n: Native) => {
     setText("");
     if (n === "model") setPop("model");
+    else if (n === "effort") setPop("effort");
     else if (n === "mode") setPop("mode");
     else if (n === "clear") void newChat({ provider: chat.provider, cwd: chat.cwd, model: chat.model });
     else if (n === "restart") askRestart(chat.id);
@@ -530,6 +536,24 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
                 />
               </Popover>
             </div>
+            {/* effort: only where the CLI says what the model can do */}
+            {chat.effort && effortChip(chat.effort) && (
+              <div className="relative">
+                <Chip active={pop === "effort"} onClick={() => openPop(pop === "effort" ? null : "effort")} title={off ?? "Effort (/effort)"} disabled={!!off}>
+                  <span data-effort-chip={chat.effort.level ?? ""}>{effortChip(chat.effort)}</span>
+                  <span className="hidden @[470px]:inline-flex"><Caret /></span>
+                </Chip>
+                <Popover open={pop === "effort"} onClose={() => setPop(null)} side="top" width={330}>
+                  <EffortMenu
+                    effort={chat.effort}
+                    onPick={(e, close) => {
+                      if (close) setPop(null);
+                      void chatCall(chat.id, () => api().chatSetEffort(chat.id, e));
+                    }}
+                  />
+                </Popover>
+              </div>
+            )}
             {/* permission mode */}
             {modes.length > 0 && (
               <div className="relative">

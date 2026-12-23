@@ -2111,6 +2111,10 @@ export function mockBackend(): Backend {
       await delay(120);
       chats[id]?.setModel(model);
     },
+    async chatSetEffort(id, e) {
+      await delay(120);
+      chats[id]?.setEffort(e);
+    },
     async chatSetPermissionMode(id, mode) {
       chats[id]?.setMode(mode);
     },

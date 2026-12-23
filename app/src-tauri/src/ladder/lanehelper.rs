@@ -954,6 +954,8 @@ pub fn chat_options(plan: &Plan, cwd: &str) -> coool_core::chat::ChatOptions {
         account: None,
         fork: None,
         safe_commands: None,
+        effort: None,
+        ultracode: None,
     }
 }
 

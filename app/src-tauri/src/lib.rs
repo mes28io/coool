@@ -1211,6 +1211,12 @@ fn chat_set_model(core: State<'_, Arc<Core>>, id: usize, model: String) -> Res<(
     core.with_chat(id, |c| c.set_model(&model))
 }
 
+/// CHAT_SPEC "Effort".
+#[tauri::command(async)]
+fn chat_set_effort(core: State<'_, Arc<Core>>, id: usize, level: Option<String>, ultracode: Option<bool>) -> Res<()> {
+    core.with_chat(id, |c| c.set_effort(level.as_deref(), ultracode))
+}
+
 #[tauri::command(async)]
 fn chat_set_permission_mode(core: State<'_, Arc<Core>>, id: usize, mode: String) -> Res<()> {
     core.with_chat(id, |c| c.set_permission_mode(&mode))
@@ -2748,6 +2754,7 @@ pub fn run() {
             chat_steer,
             chat_steer_cancel,
             chat_set_model,
+            chat_set_effort,
             chat_set_permission_mode,
             chat_respond_permission,
             chat_respond_question,

@@ -182,6 +182,11 @@ pub(crate) struct Codex {
     sandbox: String,
     /// Overrides for the next `turn/start` (they stick for later turns).
     next_model: Option<String>,
+    /// CHAT_SPEC "Effort": the level now, the one the next `turn/start` sets, and each model's levels with its default.
+    effort: Option<String>,
+    next_effort: Option<String>,
+    efforts: HashMap<String, (Vec<String>, Option<String>)>,
+    last_effort: Option<ChatEventKind>,
     next_approval: Option<String>,
     next_sandbox: Option<String>,
     models: Vec<ModelOption>,
@@ -259,6 +264,10 @@ impl Codex {
             approval: String::new(),
             sandbox: String::new(),
             next_model: None,
+            effort: opts.effort.clone(),
+            next_effort: opts.effort.clone(),
+            efforts: HashMap::new(),
+            last_effort: None,
             next_approval: None,
             next_sandbox: None,
             models: Vec::new(),
@@ -333,6 +342,20 @@ impl Codex {
         }
         if first {
             o.ev(ChatEventKind::Commands { commands: command_infos() });
+        }
+        self.tell_effort(o);
+    }
+
+    fn tell_effort(&mut self, o: &mut Out) {
+        // Known once the models are listed; a model that isn't on the list has no levels to offer.
+        if self.efforts.is_empty() || self.thread_id.is_none() {
+            return;
+        }
+        let (levels, default) = self.efforts.get(&self.model).cloned().unwrap_or_default();
+        let e = ChatEventKind::Effort { level: self.effort.clone().or(default), levels, ultracode: None };
+        if self.last_effort.as_ref() != Some(&e) {
+            self.last_effort = Some(e.clone());
+            o.ev(e);
         }
     }
 
@@ -443,6 +466,9 @@ impl Codex {
         }
         if let Some(m) = self.next_model.take() {
             p["model"] = json!(m);
+        }
+        if let Some(e) = self.next_effort.take() {
+            p["effort"] = json!(e);
         }
         if let Some(a) = self.next_approval.take() {
             p["approvalPolicy"] = json!(a);
@@ -610,6 +636,18 @@ impl Codex {
                 self.start_thread_with(theirs.as_deref(), o);
             }
             Req::ModelList => {
+                self.efforts = r["data"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .flat_map(|m| {
+                                let levels: Vec<String> = m["supportedReasoningEfforts"].as_array().into_iter().flatten().filter_map(|e| e["reasoningEffort"].as_str().map(str::to_string)).collect();
+                                let v = (levels, m["defaultReasoningEffort"].as_str().map(str::to_string));
+                                [&m["id"], &m["model"]].into_iter().filter_map(|k| k.as_str()).map(|k| (k.to_string(), v.clone())).collect::<Vec<_>>()
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 self.models = r["data"]
                     .as_array()
                     .map(|a| {
@@ -628,6 +666,9 @@ impl Codex {
                 let tid = r["thread"]["id"].as_str().map(str::to_string);
                 if let Some(m) = r["model"].as_str() {
                     self.model = m.to_string();
+                }
+                if self.next_effort.is_none() {
+                    self.effort = r["reasoningEffort"].as_str().map(str::to_string);
                 }
                 self.approval = approval_name(&r["approvalPolicy"]).unwrap_or(std::mem::take(&mut self.approval));
                 if let Some(s) = sandbox_name(&r["sandbox"]) {
@@ -1486,7 +1527,29 @@ impl Backend for Codex {
         }
         self.model = model.to_string();
         self.next_model = Some(model.to_string());
+        // A level the new model doesn't have goes to that model's own default.
+        if let Some((levels, default)) = self.efforts.get(model)
+            && self.effort.as_ref().is_some_and(|e| !levels.contains(e))
+        {
+            self.effort = default.clone();
+            self.next_effort = default.clone();
+        }
         self.ready(o);
+        Ok(())
+    }
+
+    /// From the next turn on (`turn/start` `effort`), as the model.
+    fn set_effort(&mut self, level: Option<&str>, ultracode: Option<bool>, o: &mut Out) -> Result<()> {
+        if ultracode.is_some() {
+            bail!("ultracode is Claude Code's");
+        }
+        let Some(level) = level else { return Ok(()) };
+        if !self.efforts.get(&self.model).is_some_and(|(l, _)| l.iter().any(|x| x == level)) {
+            bail!("{} has no {level} effort", self.model);
+        }
+        self.effort = Some(level.to_string());
+        self.next_effort = Some(level.to_string());
+        self.tell_effort(o);
         Ok(())
     }
 
@@ -1598,7 +1661,7 @@ mod tests {
     use crate::chat::testutil::{replay, replay_full};
 
     fn opts() -> ChatOptions {
-        ChatOptions { provider: Provider::Codex, cwd: "/work".into(), resume: None, model: Some("gpt-5.6-luna".into()), permission_mode: Some("untrusted".into()), ladder: None, context: None, account: None, fork: None, safe_commands: None }
+        ChatOptions { provider: Provider::Codex, cwd: "/work".into(), resume: None, model: Some("gpt-5.6-luna".into()), permission_mode: Some("untrusted".into()), ladder: None, context: None, account: None, fork: None, safe_commands: None, effort: None, ultracode: None }
     }
 
     #[test]
@@ -2034,6 +2097,30 @@ mod tests {
         c.on_exit(&mut o);
         let ChatEventKind::OpenFailed { reason, unsent, error, .. } = &o.events[0] else { panic!("{:?}", o.events) };
         assert_eq!((*reason, unsent.len(), error.as_str()), (OpenFailure::Exited, 1, ""));
+    }
+
+    /// CHAT_SPEC "Effort": the level goes with the next turn only once, and a model without it falls back to its own.
+    #[test]
+    fn effort_goes_with_the_next_turn() {
+        let mut c = Codex::new(&opts());
+        let mut o = Out::default();
+        let m = |id: &str, l: &[&str], d: &str| (id.to_string(), (l.iter().map(|s| s.to_string()).collect(), Some(d.to_string())));
+        c.efforts = HashMap::from([m("a", &["low", "high", "ultra"], "low"), m("b", &["low", "medium"], "medium")]);
+        c.model = "a".into();
+        c.thread_id = Some("t".into());
+        assert!(c.set_effort(Some("max"), None, &mut o).is_err(), "not one of its levels");
+        assert!(c.set_effort(None, Some(true), &mut o).is_err(), "ultracode is Claude's");
+        c.set_effort(Some("ultra"), None, &mut o).unwrap();
+        assert!(o.events.contains(&ChatEventKind::Effort { level: Some("ultra".into()), levels: vec!["low".into(), "high".into(), "ultra".into()], ultracode: None }));
+        let mut o = Out::default();
+        c.start_turn("hi", None, &mut o);
+        assert_eq!(serde_json::from_str::<Value>(&o.writes[0]).unwrap()["params"]["effort"], "ultra");
+        c.in_turn = false;
+        let mut o = Out::default();
+        c.start_turn("hi", None, &mut o);
+        assert!(serde_json::from_str::<Value>(&o.writes[0]).unwrap()["params"].get("effort").is_none(), "it sticks by itself");
+        c.set_model("b", &mut o).unwrap();
+        assert_eq!((c.effort.as_deref(), c.next_effort.as_deref()), (Some("medium"), Some("medium")));
     }
 
     /// An older CLI that refuses `model/list`: the chat still says which model it runs (from the thread) and can switch.
