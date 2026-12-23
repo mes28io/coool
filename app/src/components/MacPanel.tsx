@@ -13,6 +13,8 @@ import { macMenu } from "../lib/menus/panels";
 import { deleteConfirmText } from "../lib/macDelete";
 import { useStore } from "../store";
 import { keyAction, META, MODIFIERS } from "../lib/macKeys";
+import { useChats } from "../lib/chat";
+import { turnUses } from "../lib/deviceTurn";
 import { simTarget, usePresenceOf } from "../lib/presence";
 import { Spinner, useBox } from "./DevicePanel";
 import { IClose, IFolder, IGlobe, IGlobeLocal, IGlobeOff, IInfo, IKeyboard, IMac } from "./icons";
@@ -195,7 +197,7 @@ export function MacPanel({ chat, active, onClose }: { chat: number | null; activ
     );
   } else if (running) {
     content = (
-      <MacScreen active={active} box={box} initial={shape} keys={keys} setKeys={setKeys} status={status} onShutdown={shutdown} onDelete={() => setConfirmDelete(true)} onLost={() => void refresh()} />
+      <MacScreen chat={chat} active={active} box={box} initial={shape} keys={keys} setKeys={setKeys} status={status} onShutdown={shutdown} onDelete={() => setConfirmDelete(true)} onLost={() => void refresh()} />
     );
   } else {
     content = (
@@ -496,7 +498,7 @@ function Frame({
       {...rest}
       ref={ref}
       className={cx(
-        "relative size-full overflow-hidden rounded-[12px] bg-black outline-none ring-1 ring-inset transition-shadow duration-150",
+        "relative size-full overflow-hidden rounded-[12px] outline-none ring-1 ring-inset transition-shadow duration-150",
         focused ? "ring-2 ring-[var(--accent-2)]" : "ring-hairline",
       )}
     >
@@ -525,6 +527,7 @@ const GONE = /isn.t running|helper stopped/;
 /** The live screen of the running Mac: attached while `active`, driven by pointer, wheel and keyboard. `onLost`: the
  * screen or the input found the Mac gone (shut down from inside it, say), so the panel reads its state again. */
 function MacScreen({
+  chat,
   active,
   box,
   initial,
@@ -535,6 +538,7 @@ function MacScreen({
   onDelete,
   onLost,
 }: {
+  chat: number | null;
   active: boolean;
   box: { w: number; h: number };
   initial: { w: number; h: number };
@@ -615,6 +619,7 @@ function MacScreen({
 
   // The agents acting on it (in guest pixels): their cursors over the screen, the beam around it.
   const presence = usePresenceOf(simTarget(MAC_UDID));
+  const inTurn = useChats((s) => chat !== null && turnUses(s.chats[chat], "mac"));
 
   // ---- input ----
   // One call at a time, in order: the backend runs each call on a thread of its own, so two calls in flight can reach
@@ -795,7 +800,7 @@ function MacScreen({
       box={box}
       d={d}
       focused={focused}
-      around={{ on: presence.driving, slot: presence.slot }}
+      around={{ on: presence.driving || inTurn, slot: presence.slot }}
       ref={frameEl}
       tabIndex={0}
       role="application"

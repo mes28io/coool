@@ -8,6 +8,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { api, type SimDevice, type SimInput, type SimList } from "../lib/backend";
 import { onContext } from "../lib/contextMenu";
 import { simMenu } from "../lib/menus/panels";
+import { useChats } from "../lib/chat";
+import { turnUses } from "../lib/deviceTurn";
 import { simTarget, usePresenceOf } from "../lib/presence";
 import { useStore } from "../store";
 import { ICaret, ICheck, IClose, IHome, ILock, IPhone } from "./icons";
@@ -158,7 +160,7 @@ export function DevicePanel({ panelKey, chat, active, onClose }: { panelKey: str
     );
   } else if (booted) {
     content = (
-      <SimScreen key={device.udid} udid={device.udid} active={active} box={box} />
+      <SimScreen key={device.udid} chat={chat} udid={device.udid} active={active} box={box} />
     );
   } else {
     content = (
@@ -279,8 +281,8 @@ function Frame({
     <div
       {...rest}
       className={cx(
-        "relative size-full overflow-hidden bg-black outline-none ring-1 ring-inset transition-shadow duration-150",
-        focused ? "ring-[1.5px] ring-[color-mix(in_oklab,var(--dim)_70%,transparent)]" : "ring-hairline",
+        // Nothing dark behind the picture: it showed through the rounded corners as a thin line.
+        "relative size-full overflow-hidden outline-none",
       )}
       style={{ borderRadius: radius }}
     >
@@ -288,17 +290,20 @@ function Frame({
     </div>
   );
   const size = { width: w, height: h, visibility: box.w ? ("visible" as const) : ("hidden" as const) };
+  // The device's edge, outside the picture: the same line all the way round, on a white app too.
+  const edge = <div className="pointer-events-none absolute inset-0 transition-shadow duration-150" style={{ borderRadius: radius, boxShadow: focused ? "0 0 0 1.5px color-mix(in oklab, var(--dim) 70%, transparent)" : "0 0 0 1px var(--border)" }} aria-hidden />;
   return (
     <div className="absolute inset-0 flex items-center justify-center">
-      {around ? (
-        <PanelBeam on={around.on} slot={around.slot} radius={radius} style={size}>
-          {frame}
-        </PanelBeam>
-      ) : (
-        <div className="relative" style={size}>
-          {frame}
-        </div>
-      )}
+      <div className="relative" style={size}>
+        {edge}
+        {around ? (
+          <PanelBeam on={around.on} slot={around.slot} radius={radius} style={{ width: w, height: h }}>
+            {frame}
+          </PanelBeam>
+        ) : (
+          frame
+        )}
+      </div>
     </div>
   );
 }
@@ -315,7 +320,7 @@ const KEYS: Record<string, string> = {
 };
 
 /** The live screen of a booted device: attached while `active`, driven by pointer and keyboard. */
-function SimScreen({ udid, active, box }: { udid: string; active: boolean; box: { w: number; h: number } }) {
+function SimScreen({ chat, udid, active, box }: { chat: number | null; udid: string; active: boolean; box: { w: number; h: number } }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [d, setD] = useState(() => dims.get(udid) ?? DEFAULT_DIMS);
   const [attachErr, setAttachErr] = useState<string | null>(null);
@@ -381,6 +386,7 @@ function SimScreen({ udid, active, box }: { udid: string; active: boolean; box: 
 
   // The agents acting on it: their cursors over the screen, the beam around it.
   const presence = usePresenceOf(simTarget(udid));
+  const inTurn = useChats((s) => chat !== null && turnUses(s.chats[chat], "iphone", udid));
 
   // Input, in device points.
   const send = (input: SimInput) => void api().simInput(udid, input).catch(() => {});
@@ -423,7 +429,7 @@ function SimScreen({ udid, active, box }: { udid: string; active: boolean; box: 
       box={box}
       d={d}
       focused={focused}
-      around={{ on: presence.driving, slot: presence.slot }}
+      around={{ on: presence.driving || inTurn, slot: presence.slot }}
       tabIndex={0}
       role="application"
       aria-label="iPhone screen"

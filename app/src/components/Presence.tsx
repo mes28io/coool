@@ -197,12 +197,6 @@ const beamCss = (radius: number, inset: number, theme: "dark" | "light") => {
  */
 /** One trip of the light around the frame, in seconds: unhurried (the package's own default is under 2). */
 const BEAM_SECONDS = 5;
-/**
- * The package's three layers a little stronger than stock, enough to read over a live screen without shouting (stock
- * is tuned for a card on a flat page).
- */
-const SCREEN_LAYERS = { "--beam-stroke-opacity": 3, "--beam-inner-opacity": 2, "--beam-bloom-opacity": 1.7 } as CSSProperties;
-
 export function PanelBeam({
   on,
   slot = 0,
@@ -220,8 +214,8 @@ export function PanelBeam({
   mark?: string;
   /**
    * The child can't be drawn over (the Browser's page is a native view): it leaves a gutter of [`RIM`] px clear and the
-   * line runs there, on a ground that follows the theme. Without it the beam is drawn on the screen itself, just
-   * inside its edge, as the package draws it.
+   * line runs there, on a ground that follows the theme. Without it the light is on the screen itself, all round its edge
+   * (`agent-edge`), with a softer one around the device (`agent-halo`).
    */
   rim?: boolean;
   children: ReactNode;
@@ -234,7 +228,7 @@ export function PanelBeam({
   const motion = useMotion();
   const reduce = motion.reduce && (motion.pref === "on" || motion.reason === "macOS Reduce motion");
   const theme = useStore((st) => st.theme);
-  return (
+  const frame = (
     <div
       className={className}
       style={{
@@ -265,26 +259,32 @@ export function PanelBeam({
             <span />
           </BorderBeam>
         ) : (
-          // On the screen itself: the package's own beam (a thin line with its glow falling inward), over whatever the
-          // screen shows, so always its dark-ground colours. Its rule makes the box `position: relative`; the inline
-          // style wins.
-          <BorderBeam
-            size="md"
-            colorVariant="colorful"
-            duration={BEAM_SECONDS}
-            active={on}
-            theme="dark"
-            borderRadius={radius}
-            style={{ ...SCREEN_LAYERS, position: "absolute", inset: 0, zIndex: 3, pointerEvents: "none" }}
-            data-presence-beam
-            aria-hidden
-          >
-            <span />
-          </BorderBeam>
+          // On the screen itself: colour flowing all the way round its edge, a crisp line and a glow falling inward,
+          // strong enough on a white app as on a dark one. (The package's beam is light on whatever the app draws:
+          // on white, two faint spots were left of it.)
+          <div className="agent-edge" style={{ opacity: on ? 1 : 0 }} data-presence-beam data-active={on ? "" : undefined} aria-hidden>
+            <div className="agent-edge-glow">
+              <div className="agent-ring" style={{ padding: 12 }}>
+                <i />
+              </div>
+            </div>
+            <div className="agent-ring" style={{ padding: 3 }}>
+              <i />
+            </div>
+          </div>
         ))}
       {on && reduce && (
         <div className="pointer-events-none absolute inset-0 z-[4]" style={{ borderRadius: radius, boxShadow: `inset 0 0 0 2px ${tint(slot)}` }} data-presence-static aria-hidden />
       )}
+    </div>
+  );
+  if (rim) return frame;
+  // Around the screen: a soft light on the panel behind the device, so an agent at work shows over any app, white ones
+  // too (the beam on the screen is light on whatever the app draws). Two still shadows whose opacity breathes.
+  return (
+    <div className="relative" style={{ width: style?.width, height: style?.height, visibility: style?.visibility }}>
+      <div className={reduce ? "agent-halo agent-halo-still" : "agent-halo"} style={{ borderRadius: radius, opacity: on ? 1 : 0 }} data-presence-halo={on ? "on" : "off"} aria-hidden />
+      {frame}
     </div>
   );
 }
