@@ -597,7 +597,7 @@ html.no-transitions *::after {
   top: 50%;
   width: max(260%, 900px);
   aspect-ratio: 1;
-  translate: -50% -50%;
+  transform: translate(-50%, -50%);
   background: conic-gradient(#2f7bff, #8a4dff, #ff3fa4, #ff8a3d, #ff3fa4, #8a4dff, #2f7bff, #19c3e6, #2f7bff);
 }
 .agent-edge[data-active] i {
@@ -635,7 +635,7 @@ html.no-transitions *::after {
 }
 @keyframes agent-turn {
   to {
-    rotate: 360deg;
+    transform: translate(-50%, -50%) rotate(360deg);
   }
 }
 @keyframes agent-breathe {
