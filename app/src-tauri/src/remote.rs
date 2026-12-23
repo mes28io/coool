@@ -1648,6 +1648,20 @@ mod tests {
         assert!(build_view(&more, "/p", Some(8), false, &|_| true).items.is_empty());
     }
 
+    /// The pieces of a design call being written (`tool_input`) are for the canvas: nothing of them goes to the phone.
+    #[test]
+    fn a_call_being_written_is_not_for_the_phone() {
+        let ev = |seq: u64, kind| ChatEvent { seq, ts: seq, kind };
+        let piece = |delta: &str| ChatEventKind::ToolInput { id: "a".into(), name: "mcp__coool-device__design_apply".into(), delta: delta.into(), parent_tool_id: None };
+        let mut events = vec![ev(1, ChatEventKind::UserMessage { id: "u1".into(), text: "Draw it".into(), steer: false, note_id: None, attachments: vec![] }), ev(2, ChatEventKind::State { state: ChatState::Working })];
+        let before = build_view(&events, "/p", None, true, &|_| true);
+        events.extend([ev(3, piece("{\"label\":\"Sign")), ev(4, piece("-in\"}"))]);
+        let v = build_view(&events, "/p", None, true, &|_| true);
+        assert_eq!((&v.items, &v.live), (&before.items, &before.live));
+        assert!(build_view(&events, "/p", Some(2), true, &|_| true).items.is_empty());
+        assert!(!on(990_010, 3, piece("{")) && view(|v| !v.needs.contains_key(&990_010)));
+    }
+
     #[test]
     fn what_the_phone_cannot_show_whole_says_so_and_is_never_always_allowed() {
         let chat = 990_020;

@@ -11,6 +11,7 @@ import { simMenu } from "../lib/menus/panels";
 import { useChats } from "../lib/chat";
 import { turnUses } from "../lib/deviceTurn";
 import { simTarget, usePresenceOf } from "../lib/presence";
+import { DeviceUser } from "./DeviceUser";
 import { useStore } from "../store";
 import { ICaret, ICheck, IClose, IHome, ILock, IPhone } from "./icons";
 import { PanelBeam, PresenceLayer } from "./Presence";
@@ -216,6 +217,7 @@ export function DevicePanel({ panelKey, chat, active, onClose }: { panelKey: str
           <IClose size={14} />
         </IconButton>
       </div>
+      {device && booted && <DeviceUser chat={chat} device="iphone" udid={device.udid} />}
       <div
         ref={setBody}
         className="relative min-h-0 flex-1 overflow-hidden"
@@ -289,7 +291,7 @@ function Frame({
       {children}
     </div>
   );
-  const size = { width: w, height: h, visibility: box.w ? ("visible" as const) : ("hidden" as const) };
+  const size = { width: w, height: h, visibility: box.w ? undefined : ("hidden" as const) };
   // The device's edge, outside the picture: the same line all the way round, on a white app too.
   const edge = <div className="pointer-events-none absolute inset-0 transition-shadow duration-150" style={{ borderRadius: radius, boxShadow: focused ? "0 0 0 1.5px color-mix(in oklab, var(--dim) 70%, transparent)" : "0 0 0 1px var(--border)" }} aria-hidden />;
   return (

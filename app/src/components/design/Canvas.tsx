@@ -11,7 +11,7 @@ import {
   constrain45, continueFrom, dominantAxis, endpointHit, factorLabel, gridEdges, guideXs, guideYs, handlesOfSelected, pointsIn, proportionalBoxes, resizeOps,
   rulerBand, scaleFactor, scaleOrigin, setGuide, shiftPaths, sliceOp, snapToLines, thinPoints, vectorCreateOp, vectorUpdateOp,
 } from "../../lib/design/canvasTools";
-import { expandToSubtrees, frameOverrides, liveAnims, onAnims } from "../../lib/design/animIn";
+import { expandToSubtrees, frameOverrides, liveAnims, onAnims, waitingIds } from "../../lib/design/animIn";
 import { measure } from "../../lib/design/measure";
 import type { MeasureLine } from "../../lib/design/measure";
 import { deletePoints, fitCurve, hitHandle, hitPoint, insertPoint, moveHandle, movePoints, nearestOnPath, penDown, penDrag, penFinish, penUp, toggleSmooth } from "../../lib/design/pathEdit";
@@ -27,15 +27,17 @@ import {
 import type { Camera, DrawTool } from "../../lib/design/panelRules";
 import { drawOverlay, emptyOverlay, HANDLE_SIZE, type OverlayModel } from "../../lib/design/overlay";
 import { Assets, assetsFor, SceneRenderer, labelRect, pageColors, snapCam, type Preview } from "../../lib/design/render";
-import { camStoreKey, tintOf, useCams, useDesign, setUi } from "../../lib/design/store";
+import { camStoreKey, useCams, useDesign, setUi } from "../../lib/design/store";
 import type { DocEntry, PanelUi } from "../../lib/design/store";
+import { colourOf } from "../../lib/design/presence";
+import { whoOf } from "../../lib/design/liveAgents";
 import { PRESETS } from "../../lib/design/types";
 import type { DNode, Doc, Op, Pin, SubPath } from "../../lib/design/types";
 import { isRotated, localDelta, normaliseAngle, placeWorld, resizeCursor, resizeRotated, rotateDrag, rotatePoint, rotateZone, snapAngle, worldAngle, worldBox, worldCentre, worldQuad } from "../../lib/design/rotate";
 import { useStore } from "../../store";
 import { IClose, IPin } from "../icons";
 import { cx } from "../primitives";
-import { canvasSizes, pageOf, userMoved, type Actions } from "./actions";
+import { canvasSizes, pageOf, sketchedAt, userMoved, type Actions } from "./actions";
 import { showMenu } from "../../lib/contextMenu";
 import { autoTextName } from "../../lib/design/textName";
 import { designMenu, openShortcuts, startRename } from "./menus";
@@ -359,7 +361,8 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input }: { pan
         });
         const bs = top.slice(0, 40).map(absBox).filter((b): b is Box => !!b);
         if (!bs.length) continue;
-        m.touches.push({ boxes: bs, label: touchLabel(t.author, t.label, ids.length), tint: tintOf(t.provider, t.author), alpha: age < 900 ? 1 : Math.max(0, 1 - (age - 900) / 300) });
+        const who = whoOf(t.author, t.provider, t.chat, t.call);
+        m.touches.push({ boxes: bs, label: touchLabel(who.name, t.label, ids.length), tint: colourOf(who), alpha: age < 900 ? 1 : Math.max(0, 1 - (age - 900) / 300) });
       }
       drawOverlay(ctx, m, cam, size, pageColors(p.doc, p.page));
       return anim;
@@ -384,11 +387,11 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input }: { pan
     const ro = new ResizeObserver(resize);
     ro.observe(wrapEl);
 
-    /** A camera nobody moved follows the page's content: the first frame appears centred. */
+    /** A camera nobody moved follows the page's content and what is being sketched on it: the first frame appears centred. */
     const maybeFit = () => {
       const p = P.current;
       if (userMoved.has(p.camKey) && useCams.getState().cams[p.camKey]) return;
-      const box = union(childrenOf(p.doc, p.page).filter((i) => p.doc.nodes[i]?.visible !== false).map((i) => absBox(i)).filter((b): b is Box => !!b));
+      const box = union([...(sketchedAt.get(p.camKey) ?? []), ...childrenOf(p.doc, p.page).filter((i) => p.doc.nodes[i]?.visible !== false).map((i) => absBox(i)).filter((b): b is Box => !!b)]);
       const { w, h } = S.current.size;
       if (!w || !h) return;
       // Following the content never zooms in past 100 %: a small first frame shows at its real size.
@@ -420,7 +423,12 @@ export function DesignCanvas({ panelKey, cwd, actions, entry, ui, input }: { pan
     };
     const hitsFor = (px: number, py: number): string[] => {
       const p = P.current;
-      return hitsAt(p.items, px, py, 3 / camOf().zoom).filter((id) => !lockedOrHidden(p.doc, id));
+      const waiting = waitingIds(p.entry.path, performance.now());
+      const unseen = (id: string) => {
+        for (let at: string | undefined = id, k = 0; at && k < 64; at = p.doc.nodes[at]?.parent, k++) if (waiting.has(at)) return true;
+        return false;
+      };
+      return hitsAt(p.items, px, py, 3 / camOf().zoom).filter((id) => !lockedOrHidden(p.doc, id) && !(waiting.size && unseen(id)));
     };
     const labelAt = (sx: number, sy: number): string | null => {
       const cam = camOf();

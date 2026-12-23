@@ -29,9 +29,10 @@ const smooth = (v: number) => {
 /** 0..1: how far the light has swelled at a point, at `t` seconds. */
 export const swell = (x: number, y: number, t: number) => smooth((field(x + 90, y - 40, t * 5, 150) + 1.7) / 3.4);
 
-/** Paints the light at `t` seconds into `out` (RGBA, `cols` x `rows`) for a `w` x `h` px screen with corners `r`. */
-export function paintGlow(out: Uint8ClampedArray, cols: number, rows: number, w: number, h: number, r: number, t: number) {
-  const k = Math.min(1.5, Math.max(0.7, Math.min(w, h) / 330));
+/** Paints the light at `t` seconds into `out` (RGBA, `cols` x `rows`) for a `w` x `h` px screen with corners `r`; `reach`
+ *  scales how far in it comes. */
+export function paintGlow(out: Uint8ClampedArray, cols: number, rows: number, w: number, h: number, r: number, t: number, reach = 1) {
+  const k = Math.min(1.5, Math.max(0.7, Math.min(w, h) / 330)) * reach;
   for (let j = 0, o = 0; j < rows; j++) {
     for (let i = 0; i < cols; i++, o += 4) {
       const x = ((i + 0.5) / cols) * w;

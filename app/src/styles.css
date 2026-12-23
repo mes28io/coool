@@ -56,6 +56,9 @@
   --design-agent-claude: #F0884F;
   --design-agent-codex: #2BB5A0;
   --design-agent-opencode: #9B7BF5;
+  --design-agent-4: #4C9BF5;
+  --design-agent-5: #EC6A9C;
+  --design-agent-6: #8DB84A;
   --design-select: #3B82F6;
   --shadow-card: none;
   --shadow-pop: 0 24px 64px -12px rgb(0 0 0 / 0.6), 0 0 0 1px rgb(255 255 255 / 0.04);
@@ -117,6 +120,9 @@
   --design-agent-claude: #E0703A;
   --design-agent-codex: #149E8A;
   --design-agent-opencode: #7C5CE6;
+  --design-agent-4: #2F7FE0;
+  --design-agent-5: #D64C84;
+  --design-agent-6: #6C9A2B;
   --design-select: #2563EB;
   --shadow-card: 0 1px 2px rgb(0 0 0 / 0.04);
   --shadow-pop: 0 24px 60px -16px rgb(0 0 0 / 0.22), 0 2px 8px rgb(0 0 0 / 0.06);
@@ -494,6 +500,16 @@ html.no-transitions *::after {
   }
 }
 
+/* An agent's cursor on the design canvas while it works: a slow drift, so it never looks stuck. */
+.design-agent-hover {
+  animation: design-agent-hover 3.6s ease-in-out infinite;
+}
+@keyframes design-agent-hover {
+  from { transform: translate(0, 0); }
+  30% { transform: translate(2px, -2.5px); }
+  65% { transform: translate(-1.5px, 1.5px); }
+  to { transform: translate(0, 0); }
+}
 .breathe {
   animation: breathe 1.8s linear infinite;
 }
@@ -766,6 +782,7 @@ html.page-hidden *::after {
 .reduce-motion .attn-card::before,
 .reduce-motion .stream-chunk,
 .reduce-motion .caret,
+.reduce-motion .design-agent-hover,
 .reduce-motion .spin {
   animation: none;
 }

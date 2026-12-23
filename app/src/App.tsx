@@ -4,6 +4,7 @@ import { MediaViewer } from "./components/Media";
 import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { onSheets, sheetOpen } from "./lib/overlays";
 import { api } from "./lib/backend";
+import { wirePresence } from "./components/design/AgentCursors";
 import { wireDesign } from "./lib/design/store";
 import { useNativeRects } from "./lib/browser";
 import { openAgentsDemo } from "./lib/agentsDemo";
@@ -170,6 +171,8 @@ function useBackendEvents() {
     const b = api();
     const st = useStore.getState();
     wireDesign();
+    // From the start: an agent may draw before the person first opens Design mode.
+    wirePresence();
     // The first `list_sessions` can come back empty simply because the backend
     // hasn't scanned yet. Only trust it if it says so (`loading` present) or has
     // content; otherwise keep the skeletons and wait for the `sessions` event,

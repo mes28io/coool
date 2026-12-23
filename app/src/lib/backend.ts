@@ -50,7 +50,7 @@ export interface RewindTarget {
   chat: number | null;
 }
 import type { FoldersBackend } from "./folders";
-import type { DesignChanged, DesignFile, DesignNote, DesignOpenAsk, DesignOpened, DesignPresence, DesignRenderAsk, DesignView, FontFamily, Op } from "./design/types";
+import type { DesignChanged, DesignFile, DesignNote, DesignOpenAsk, DesignOpened, DesignPresence, DesignPreview, DesignRenderAsk, DesignView, FontFamily, Op } from "./design/types";
 
 export interface PtyChunk {
   id: number;
@@ -415,6 +415,8 @@ export interface Backend extends SettingsBackend, FoldersBackend, HistoryBackend
   designOpen(cwd: string, rel: string | null, create?: boolean): Promise<DesignOpened>;
   /** Applies the person's ops as one undo step (the answer and a `design-changed` event follow). `label`: the step's name ("Move 2 layers"). */
   designApply(cwd: string, rel: string, ops: Op[], label: string): Promise<{ version: number }>;
+  /** Where a step's layers would land, without changing the file (a step an agent is still writing). */
+  designPreview(cwd: string, rel: string, ops: Record<string, unknown>[], page: string | null): Promise<DesignPreview>;
   designUndo(cwd: string, rel: string): Promise<{ version: number; label?: string } | null>;
   designRedo(cwd: string, rel: string): Promise<{ version: number; label?: string } | null>;
   /** The panel's measured text boxes (real font): corrects the stored boxes, no undo step. */
@@ -1099,6 +1101,7 @@ async function tauriBackend(): Promise<Backend> {
     designList: (cwd) => invoke("design_list", { cwd }),
     designOpen: (cwd, rel, create) => invoke("design_open", { cwd, rel, create: !!create }),
     designApply: (cwd, rel, ops, label) => invoke("design_apply", { cwd, rel, ops, label }),
+    designPreview: (cwd, rel, ops, page) => invoke("design_preview", { cwd, rel, ops, page }),
     designUndo: (cwd, rel) => invoke("design_undo", { cwd, rel }),
     designRedo: (cwd, rel) => invoke("design_redo", { cwd, rel }),
     designMeasure: (cwd, rel, sizes) => soft("design_measure", { cwd, rel, sizes }),

@@ -37,12 +37,16 @@ pub struct Author {
     pub chat: Option<usize>,
     #[serde(default)]
     pub provider: Option<String>,
+    /// The tool call that did it, by the id the chat's events have (when the CLI sends it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<String>,
 }
 
 impl Author {
     pub fn person() -> Author {
-        Author { kind: "person".into(), name: "You".into(), chat: None, provider: None }
+        Author { kind: "person".into(), name: "You".into(), chat: None, provider: None, call: None }
     }
+    /// The same person or the same chat (two chats of one provider are two authors), whatever the call.
     fn same(&self, o: &Author) -> bool {
         self.kind == o.kind && self.chat == o.chat
     }
@@ -119,6 +123,26 @@ pub struct Stepped {
     pub applied: ops::Applied,
     pub notes: Vec<String>,
     pub rel: String,
+}
+
+/// What a write by `author` over `who`'s change of `what`, `secs` s before, says: (to the person, to `author`'s agent).
+fn conflict(author: &Author, who: &Author, what: &str, secs: u64) -> (String, String) {
+    if author.kind != "agent" {
+        let t = format!("You changed {what} {secs} s after {}; yours is kept (last change wins).", who.name);
+        return (t.clone(), t);
+    }
+    if who.kind != "agent" {
+        return (
+            format!("{} changed {what} {secs} s after you; theirs is kept (last change wins).", author.name),
+            format!("You changed {what} {secs} s after the person did; your value replaced theirs (last change wins)."),
+        );
+    }
+    let other = if who.name == author.name { format!("another {}", who.name) } else { who.name.clone() };
+    let chat = who.chat.map(|c| format!(" (chat {c})")).unwrap_or_default();
+    (
+        format!("{} changed {what} {secs} s after {other}; the last change is kept.", author.name),
+        format!("You changed {what} {secs} s after {other}{chat} did; your value replaced theirs (last change wins)."),
+    )
 }
 
 // ---- paths ----
@@ -546,6 +570,21 @@ impl Designs {
         Ok((st.doc.clone(), st.version))
     }
 
+    /// What `ops`, a batch an agent may still be writing, would draw on `rel` as it is now (an empty document when the
+    /// file isn't there): [`design::preview`]. Nothing is written, sent or remembered, and the document is free for
+    /// everyone else while it is worked out.
+    pub fn preview(&self, cwd: &str, rel: &str, ops_: &[Value], page: Option<&str>) -> Result<design::preview::Preview, String> {
+        let root = project_root(cwd)?;
+        let path = inside(&root, rel)?;
+        // Not through `state`: that one opens the file for good and takes in an outside change.
+        let open = self.docs.lock().unwrap().get(&path).cloned();
+        let doc = match open {
+            Some(s) => s.lock().unwrap().doc.clone(),
+            None => read_doc(&root, rel)?.map(|(d, ..)| d).unwrap_or_default(),
+        };
+        Ok(design::preview::preview(&doc, ops_, page))
+    }
+
     /// Applies `ops` as one undo step by `author`. `page`: where top-level creations go.
     pub fn apply(&self, app: Option<&AppHandle>, cwd: &str, rel: &str, ops_: &[Value], label: &str, author: &Author, page: Option<&str>, create: bool) -> Result<Stepped, String> {
         let root = project_root(cwd)?;
@@ -558,7 +597,7 @@ impl Designs {
         }
         // Who changed what: a write over another author's change of the last few seconds is noted on both sides.
         let now = Instant::now();
-        let mut notes = Vec::new();
+        let (mut notes, mut agent_notes) = (Vec::new(), Vec::new());
         let mut seen = std::collections::BTreeSet::new();
         for (id, prop) in &applied.writes {
             let key = (id.clone(), prop.clone());
@@ -569,11 +608,9 @@ impl Designs {
             {
                 let name = st.doc.nodes.get(id).map(|n| n.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| id.clone());
                 let secs = now.duration_since(*at).as_secs().max(1);
-                notes.push(if author.kind == "agent" {
-                    format!("{} changed {prop} on “{name}” {secs} s after you; theirs is kept (last change wins).", author.name)
-                } else {
-                    format!("You changed {prop} on “{name}” {secs} s after {}; yours is kept (last change wins).", who.name)
-                });
+                let (note, agent_note) = conflict(author, who, &format!("{prop} on “{name}”"), secs);
+                notes.push(note);
+                agent_notes.push(agent_note);
             }
             st.writers.insert(key, (author.clone(), now));
         }
@@ -597,12 +634,6 @@ impl Designs {
         for n in &notes {
             Self::emit(app, "design-note", json!({ "path": path, "text": n }));
         }
-        // The agent's answer says it from its side.
-        let agent_notes = if author.kind == "agent" {
-            notes.iter().map(|n| n.replace(&format!("{} changed", author.name), "You changed").replace("after you; theirs is kept", "after the person did; your value replaced theirs")).collect()
-        } else {
-            notes
-        };
         Ok(Stepped { version: st.version, applied, notes: agent_notes, rel: rel.to_string() })
     }
 
@@ -1060,6 +1091,14 @@ pub async fn design_apply(devices: State<'_, Arc<Devices>>, cwd: String, rel: St
     })
     .await
     .map_err(|e| format!("the change didn't finish: {e}"))?
+}
+
+/// The canvas's sketch of a step an agent still writes (several times a second, off the main thread).
+#[tauri::command]
+pub async fn design_preview(devices: State<'_, Arc<Devices>>, cwd: String, rel: String, ops: Vec<Value>, page: Option<String>) -> Result<design::preview::Preview, String> {
+    let rel = rel_of(&rel)?;
+    let d = devices.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || d.design.preview(&cwd, &rel, &ops, page.as_deref())).await.map_err(|e| format!("the preview didn't finish: {e}"))?
 }
 
 #[tauri::command]

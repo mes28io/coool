@@ -9,7 +9,7 @@
 //! - Reading never asks (the tools call [`Gate::check`] only for actions that change something).
 //! - The first change on a device in a chat asks once ("Let Claude use the Browser in this chat?"): once, this chat,
 //!   or always in this project (kept in coool's data, `device-grants.json`, shown and revocable in Settings >
-//!   Devices).
+//!   Devices). A Ladder helper's design edits are covered by its lead's "this chat" in the same folder ([`lead_covers`]).
 //! - Some kinds always ask, with a sentence saying exactly what will happen ([`Risk`]): a browser site not yet allowed
 //!   in this chat (its registrable domain, [`site`]), a form submit, typing into a password or payment field; a
 //!   command in the Mac, launching or opening something from its shared folder, sharing a file from outside the
@@ -92,6 +92,9 @@ pub struct Act {
     pub risk: Option<Risk>,
     /// `pilot_run` itself: (goal, where it starts).
     pub pilot: Option<(String, String)>,
+    /// A Ladder helper's design edit: its lead chats in the same project folder, whose "this chat" for the Design
+    /// panel covers it too ([`lead_covers`]). Empty for everything else.
+    pub led_by: Vec<usize>,
 }
 
 impl Act {
@@ -104,6 +107,10 @@ impl Act {
     }
     pub fn risk(mut self, r: Option<Risk>) -> Self {
         self.risk = r;
+        self
+    }
+    pub fn led_by(mut self, chats: Vec<usize>) -> Self {
+        self.led_by = chats;
         self
     }
 }
@@ -388,6 +395,15 @@ pub fn decide(mode: Mode, chat: &Grants, project: &ProjectGrants, pilot: Option<
     }))
 }
 
+/// Whether what a helper's leads allowed in their chats (`leads`: their grants) covers its `act`: a plain edit in the
+/// Design panel one of them allowed, by a helper whose `mode` is one that asks before changes. Every other device, kind
+/// and mode (plan, Don't ask, one coool doesn't know) stays with what the helper's own chat allowed.
+pub fn lead_covers(mode: &str, leads: &[Grants], act: &Act) -> bool {
+    let asks = matches!(mode, "default" | "acceptEdits" | "untrusted" | "on-request" | "on-failure");
+    let plain = act.dev == Some(Dev::Design) && act.site.is_none() && act.risk.is_none() && act.pilot.is_none();
+    asks && plain && leads.iter().any(|g| g.devices.contains(&Dev::Design))
+}
+
 fn deny_mode() -> String {
     "This chat's permission mode (Don't ask) denies what would ask; coool did not do it. Switch the mode to let it ask.".into()
 }
@@ -449,7 +465,13 @@ impl Gate {
         }
         let pilot = pilot_now(chat);
         let verdict = {
-            let grants = self.chats.lock().unwrap().get(&chat).cloned().unwrap_or_default();
+            let (mut grants, leads) = {
+                let chats = self.chats.lock().unwrap();
+                (chats.get(&chat).cloned().unwrap_or_default(), act.led_by.iter().filter_map(|l| chats.get(l).cloned()).collect::<Vec<_>>())
+            };
+            if !leads.is_empty() && lead_covers(&self.asker.get().and_then(|a| a.mode(chat)).unwrap_or_default(), &leads, &act) {
+                grants.devices.insert(Dev::Design);
+            }
             let pg = self.project(project);
             decide(mode, &grants, &pg, pilot.as_ref(), &act)
         };
@@ -497,7 +519,10 @@ impl Gate {
     }
 
     fn remember(&self, chat: usize, project: Option<&str>, card: &Card, r: Remember) {
-        {
+        // "Always in this project" is kept with the project only, so taking it back in Settings counts for this chat and
+        // its helpers too; without a project to keep it with, it is this chat's.
+        let kept = r == Remember::Project && project.is_some_and(|p| !p.is_empty()) && self.store.lock().unwrap().is_some();
+        if !kept {
             let mut chats = self.chats.lock().unwrap();
             let g = chats.entry(chat).or_default();
             if card.grant_device {

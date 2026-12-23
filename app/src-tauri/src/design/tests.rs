@@ -10,7 +10,7 @@ fn tmp(name: &str) -> PathBuf {
 }
 
 fn agent() -> Author {
-    Author { kind: "agent".into(), name: "Claude".into(), chat: Some(3), provider: Some("claude".into()) }
+    Author { kind: "agent".into(), name: "Claude".into(), chat: Some(3), provider: Some("claude".into()), call: None }
 }
 
 #[test]
@@ -108,6 +108,250 @@ fn the_last_write_wins_and_both_sides_hear_it() {
     let s = d.apply(None, cwd, rel, &[json!({ "op": "update", "id": "card", "fill": "#0000FF" })], "Fill", &agent(), None, false).unwrap();
     assert!(s.notes.is_empty());
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn two_agents_writes_name_each_other() {
+    let root = tmp("conflict-agents");
+    let cwd = root.to_str().unwrap();
+    let d = Designs::default();
+    let rel = "design/main.coool-design.json";
+    let by = |name: &str, chat: usize| Author { name: name.into(), chat: Some(chat), provider: Some(name.to_lowercase()), call: Some(format!("call-{chat}")), ..agent() };
+    let fill = |who: &Author, c: &str| d.apply(None, cwd, rel, &[json!({ "op": "update", "id": "card", "fill": c })], "Fill", who, None, false).unwrap().notes;
+    d.apply(None, cwd, rel, &[json!({ "op": "create", "type": "rect", "id": "card", "name": "Card" })], "Add", &by("Codex", 9), None, true).unwrap();
+    assert!(fill(&by("Claude", 3), "#FF0000").is_empty(), "nobody set its fill before");
+    // Two chats of one provider are two authors; the same chat's next call isn't another one.
+    assert!(!by("Claude", 3).same(&by("Claude", 4)));
+    assert!(by("Claude", 3).same(&Author { call: None, ..by("Claude", 3) }));
+    assert_eq!(fill(&by("Claude", 4), "#00FF00"), ["You changed fills on “Card” 1 s after another Claude (chat 3) did; your value replaced theirs (last change wins)."]);
+    assert_eq!(fill(&by("Codex", 5), "#0000FF"), ["You changed fills on “Card” 1 s after Claude (chat 4) did; your value replaced theirs (last change wins)."]);
+    assert!(fill(&Author { call: Some("next".into()), ..by("Codex", 5) }, "#0000EE").is_empty());
+    let person = fill(&Author::person(), "#111111");
+    assert_eq!(person, ["You changed fills on “Card” 1 s after Codex; yours is kept (last change wins)."]);
+    assert_eq!(fill(&by("Claude", 3), "#222222"), ["You changed fills on “Card” 1 s after the person did; your value replaced theirs (last change wins)."]);
+    // What the person reads of two agents.
+    assert_eq!(conflict(&by("Claude", 3), &by("Claude", 4), "x", 2).0, "Claude changed x 2 s after another Claude; the last change is kept.");
+    assert_eq!(conflict(&by("Codex", 3), &by("Claude", 4), "x", 2).0, "Codex changed x 2 s after Claude; the last change is kept.");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_preview_changes_nothing() {
+    let root = tmp("preview");
+    let cwd = root.to_str().unwrap();
+    let d = Designs::default();
+    let rel = "design/main.coool-design.json";
+    let ops = [
+        json!({ "op": "create", "type": "frame", "id": "home", "name": "Home", "x": 40, "w": 300, "h": 200, "children": [{ "type": "text", "text": "Hi", "x": 10, "y": 20 }] }),
+        json!({ "op": "upd" }),
+    ];
+    let ids = |p: &design::preview::Preview| p.boxes.iter().map(|b| b.id.clone()).collect::<Vec<_>>();
+    // No file yet: laid out on an empty document; no file, no folder, nothing open afterwards.
+    let p = d.preview(cwd, rel, &ops, None).unwrap();
+    assert_eq!((p.applied, ids(&p)), (1, vec!["home".to_string(), "unnamed--0-0".into()]));
+    assert_eq!((p.boxes[1].x, p.boxes[1].y), (50.0, 20.0));
+    assert!(!root.join("design").exists() && d.docs.lock().unwrap().is_empty());
+    let v = serde_json::to_value(&p).unwrap();
+    assert_eq!(v["page"], "page-1");
+    let mut keys: Vec<&str> = v["boxes"][0].as_object().unwrap().keys().map(|k| k.as_str()).collect();
+    keys.sort();
+    assert_eq!(keys, ["h", "id", "name", "new", "parent", "radius", "text", "type", "w", "x", "y"]);
+    // An open one: its version, history, authors and file stay.
+    d.apply(None, cwd, rel, &[json!({ "op": "create", "type": "rect", "id": "r" })], "Add", &agent(), None, true).unwrap();
+    d.undo(None, cwd, rel, false).unwrap();
+    d.undo(None, cwd, rel, true).unwrap();
+    let state = || {
+        let s = d.docs.lock().unwrap().values().next().unwrap().clone();
+        let st = s.lock().unwrap();
+        (st.version, st.undo.len(), st.redo.len(), st.writers.len(), st.doc.clone(), std::fs::read(root.join(rel)).unwrap())
+    };
+    let before = state();
+    let p = d.preview(cwd, rel, &[ops[0].clone(), json!({ "op": "update", "id": "r", "w": 77 }), json!({ "op": "delete", "id": "home" })], None).unwrap();
+    assert_eq!((p.applied, ids(&p)), (3, vec!["r".to_string()]));
+    assert!(!p.boxes[0].new && p.boxes[0].w == 77.0);
+    assert!(before == state());
+    // A file nobody opened is read, and stays unopened; an empty batch is fine.
+    let other = Designs::default();
+    assert_eq!(ids(&other.preview(cwd, rel, &[json!({ "op": "update", "id": "r", "w": 5 })], None).unwrap()), ["r"]);
+    assert_eq!(other.preview(cwd, rel, &[], Some("no-such-page")).unwrap().applied, 0);
+    assert!(other.docs.lock().unwrap().is_empty());
+    // The paths a step refuses.
+    std::os::unix::fs::symlink(root.join(rel), root.join("design/link.coool-design.json")).unwrap();
+    assert!(d.preview(cwd, "design/link.coool-design.json", &ops, None).unwrap_err().contains("symlink"));
+    assert!(d.preview("", rel, &ops, None).is_err() && d.preview("/no/such/folder", rel, &ops, None).is_err());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Claude Code names the tool call with each `tools/call`; what the call does carries it.
+#[test]
+fn a_steps_author_says_which_call_made_it() {
+    let root = tmp("call");
+    let devices = Arc::new(Devices::default());
+    devices.mcp.set_cwd(5, root.to_str().unwrap());
+    crate::device::mcp::call_tool(&devices, 5, "design_apply", &json!({ "ops": [{ "op": "create", "type": "rect", "id": "r" }] })).unwrap();
+    let mut n = 0;
+    let mut call_of = |meta: Value| {
+        n += 1;
+        let m = json!({ "jsonrpc": "2.0", "id": n, "method": "tools/call", "params": { "name": "design_apply", "arguments": { "ops": [{ "op": "update", "id": "r", "x": n }] }, "_meta": meta } });
+        let r = crate::device::mcp::message(&devices, 5, &m).unwrap();
+        assert!(r["result"]["isError"].is_null(), "{r}");
+        let s = devices.design.docs.lock().unwrap().values().next().unwrap().clone();
+        let st = s.lock().unwrap();
+        assert_eq!(st.doc.nodes["r"].x, n as f64);
+        st.writers[&("r".to_string(), "x".to_string())].0.call.clone()
+    };
+    assert_eq!(call_of(json!({ "claudecode/toolUseId": "toolu_01" })).as_deref(), Some("toolu_01"));
+    let long = "x".repeat(200);
+    assert_eq!(call_of(json!({ "claudecode/toolUseId": long })).as_deref(), Some(long.as_str()));
+    for bad in [json!(null), json!({}), json!({ "claudecode/toolUseId": 7 }), json!({ "claudecode/toolUseId": "" }), json!({ "claudecode/toolUseId": "x".repeat(201) })] {
+        assert_eq!(call_of(bad.clone()), None, "{bad}");
+    }
+    // In the events: only when there is one. An author without it still reads.
+    assert_eq!(serde_json::to_value(Author { call: Some("toolu_01".into()), ..agent() }).unwrap()["call"], "toolu_01");
+    let v = serde_json::to_value(agent()).unwrap();
+    assert!(v.get("call").is_none());
+    assert_eq!(serde_json::from_value::<Author>(v).unwrap(), agent());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Ladder helpers in the project's folder draw on what their lead's person looks at.
+#[test]
+fn a_helper_works_on_the_file_its_lead_shows() {
+    use coool_core::model::Provider::{Claude, Codex};
+    let (root, tree) = (tmp("lead"), tmp("lead-tree"));
+    let (cwd, wt) = (root.to_str().unwrap(), tree.to_str().unwrap());
+    let devices = Arc::new(Devices::default());
+    let m = &devices.mcp;
+    m.set_chat(1, cwd, Claude, None);
+    m.set_chat(2, cwd, Codex, Some(1));
+    m.set_chat(3, cwd, Claude, Some(2));
+    m.set_chat(4, wt, Claude, Some(1));
+    let call = |chat: usize, name: &str, a: Value| crate::device::mcp::call_tool(&devices, chat, name, &a).map(|c| c[0]["text"].as_str().unwrap_or("").to_string());
+    let rect = |id: &str| json!({ "ops": [{ "op": "create", "type": "rect", "id": id }] });
+    let view = |chat: usize, rel: &str, page: &str| View { chat, cwd: cwd.into(), rel: rel.into(), page: page.into(), selection: vec!["a".into()], ..Default::default() };
+    let (app, newer) = ("design/app.coool-design.json", "design/newer.coool-design.json");
+    call(1, "design_apply", json!({ "file": "app", "ops": [{ "op": "page", "id": "two", "name": "Two" }, { "op": "create", "type": "rect", "id": "a" }] })).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    call(1, "design_apply", json!({ "file": "newer", "ops": [{ "op": "create", "type": "rect", "id": "n" }] })).unwrap();
+    // Nobody shows anything: the newest. Who is asked to open it is the topmost lead, never the helper.
+    assert!(call(3, "design_read", json!({})).unwrap().contains(newer));
+    assert_eq!(devices.design.asked.lock().unwrap().keys().copied().collect::<Vec<_>>(), [1]);
+    // The lead shows `app` on its second page: that file and that page, for a helper and a helper's helper.
+    devices.design.sync(view(1, app, "two"));
+    for (chat, id) in [(2, "b"), (3, "c")] {
+        assert!(call(chat, "design_apply", rect(id)).unwrap().contains(&format!("to {app}")));
+        assert_eq!(devices.design.read(None, cwd, app).unwrap().0.nodes[id].parent, "two");
+    }
+    // The person's selection there is the lead's "this", not the helper's.
+    assert!(call(2, "design_context", json!({})).unwrap().contains("isn't showing"));
+    assert!(call(2, "design_read", json!({ "selection": true })).unwrap().contains("Nothing is selected"));
+    // The nearest view wins, the chat's own first; a file named wins over both.
+    devices.design.sync(view(2, newer, "page-1"));
+    assert!(call(3, "design_read", json!({})).unwrap().contains(newer));
+    devices.design.sync(view(3, app, "page-1"));
+    assert!(call(3, "design_read", json!({})).unwrap().contains(app));
+    assert!(call(3, "design_read", json!({ "file": "newer" })).unwrap().contains(newer));
+    // A helper in its own worktree works on its copy, and opens it in its own chat.
+    assert!(call(4, "design_read", json!({})).unwrap_err().contains("no design file yet"));
+    assert!(call(4, "design_apply", rect("w")).unwrap().contains("design/main.coool-design.json"));
+    assert!(tree.join("design/main.coool-design.json").exists() && devices.design.asked.lock().unwrap().contains_key(&4));
+    // Each signs with its own CLI's name.
+    let names: Vec<String> = [1, 2, 3].iter().map(|c| tools::author(&devices, *c, None).name).collect();
+    assert_eq!(names, ["Claude", "Codex", "Claude"]);
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&tree);
+}
+
+/// The person allowed the Design panel in the lead's chat: its helpers' edits go ahead, their exports ask.
+#[test]
+fn a_leads_permission_covers_its_helpers_edits_not_their_exports() {
+    use crate::device::gate::Asker;
+    use coool_core::chat::{ExternalAnswer, RememberOption};
+    use coool_core::model::Provider::Claude;
+    /// Chat 1 answers "this chat"; every other one denies. All note who was asked.
+    struct Ask(Arc<Mutex<Vec<usize>>>);
+    impl Asker for Ask {
+        fn mode(&self, chat: usize) -> Option<String> {
+            Some(if chat == 5 { "plan" } else { "default" }.into())
+        }
+        fn ask(&self, chat: usize, _: &str, _: &str, _: Value, _: Vec<RememberOption>) -> Option<(String, mpsc::Receiver<ExternalAnswer>)> {
+            self.0.lock().unwrap().push(chat);
+            let (tx, rx) = mpsc::channel();
+            let _ = tx.send(if chat == 1 { ExternalAnswer::Remember("chat".into()) } else { ExternalAnswer::Deny });
+            Some(("coool-1".into(), rx))
+        }
+        fn withdraw(&self, _: usize, _: &str, _: &str) {}
+    }
+    let (root, tree) = (tmp("led"), tmp("led-tree"));
+    let (cwd, wt) = (root.to_str().unwrap(), tree.to_str().unwrap());
+    let devices = Arc::new(Devices::default());
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    devices.gate.set_asker(Box::new(Ask(asked.clone())));
+    for (chat, dir, parent) in [(1, cwd, None), (2, cwd, Some(1)), (3, cwd, Some(2)), (4, wt, Some(1)), (5, cwd, Some(1)), (6, cwd, None)] {
+        devices.mcp.set_chat(chat, dir, Claude, parent);
+    }
+    let apply = |chat: usize| crate::device::mcp::call_tool(&devices, chat, "design_apply", &json!({ "file": "main", "ops": [{ "op": "create", "type": "frame", "id": format!("f{chat}") }] }));
+    assert!(apply(2).is_err(), "nothing allowed yet: the helper asks for itself");
+    apply(1).unwrap();
+    apply(2).unwrap();
+    apply(3).unwrap();
+    assert_eq!(*asked.lock().unwrap(), [2, 1]);
+    // Another folder, a helper in plan mode, a chat that is nobody's helper: their own ask. So is an export.
+    for chat in [4, 5, 6] {
+        assert!(apply(chat).unwrap_err().contains("Denied by the person"), "{chat}");
+    }
+    assert!(crate::device::mcp::call_tool(&devices, 2, "design_export", &json!({ "file": "main", "node": "f1", "format": "svg" })).unwrap_err().contains("Denied by the person"));
+    assert_eq!(*asked.lock().unwrap(), [2, 1, 4, 5, 6, 2]);
+    assert!(!root.join("design/exports").exists());
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&tree);
+}
+
+/// The person turns to another file and page while they are asked: the step lands where it was meant to.
+#[test]
+fn a_step_lands_where_the_person_was_when_the_agent_made_it() {
+    use crate::device::gate::Asker;
+    use coool_core::chat::{ExternalAnswer, RememberOption};
+    struct Turns(Arc<Devices>, String);
+    impl Asker for Turns {
+        fn mode(&self, _: usize) -> Option<String> {
+            Some("default".into())
+        }
+        fn ask(&self, _: usize, _: &str, _: &str, _: Value, _: Vec<RememberOption>) -> Option<(String, mpsc::Receiver<ExternalAnswer>)> {
+            self.0.design.sync(View { chat: 1, cwd: self.1.clone(), rel: "design/b.coool-design.json".into(), page: "page-1".into(), ..Default::default() });
+            let (tx, rx) = mpsc::channel();
+            let _ = tx.send(ExternalAnswer::Allow);
+            Some(("coool-1".into(), rx))
+        }
+        fn withdraw(&self, _: usize, _: &str, _: &str) {}
+    }
+    let root = tmp("place");
+    let cwd = root.to_str().unwrap();
+    let devices = Arc::new(Devices::default());
+    devices.mcp.set_chat(1, cwd, coool_core::model::Provider::Claude, None);
+    let (a, b) = ("design/a.coool-design.json", "design/b.coool-design.json");
+    devices.design.apply(None, cwd, a, &[json!({ "op": "page", "id": "two", "name": "Two" })], "Pages", &agent(), None, true).unwrap();
+    devices.design.apply(None, cwd, b, &[json!({ "op": "create", "type": "rect", "id": "r" })], "Add", &agent(), None, true).unwrap();
+    devices.design.sync(View { chat: 1, cwd: cwd.into(), rel: a.into(), page: "two".into(), ..Default::default() });
+    devices.gate.set_asker(Box::new(Turns(devices.clone(), cwd.into())));
+    let said = crate::device::mcp::call_tool(&devices, 1, "design_apply", &json!({ "ops": [{ "op": "create", "type": "rect", "id": "new" }] })).unwrap();
+    assert!(said[0]["text"].as_str().unwrap().contains(&format!("to {a}")), "{said:?}");
+    assert_eq!(devices.design.read(None, cwd, a).unwrap().0.nodes["new"].parent, "two");
+    assert_eq!(devices.design.view(1).unwrap().rel, b, "the person did turn away meanwhile");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// What agents read about working on a canvas the person watches, short enough to arrive whole.
+#[test]
+fn the_texts_ask_for_small_visible_steps_and_one_frame_per_helper() {
+    let apply = tools::tools().into_iter().find(|t| t["name"] == "design_apply").unwrap()["description"].as_str().unwrap().to_string();
+    for (what, t) in [("instructions", tools::INSTRUCTIONS), ("design_apply", &apply)] {
+        for has in ["small", "one section or component per call", "`label` first, then `file`, then `ops`", "design_point", "independent screens or sections", "empty named frame per part", "coool-ladder `spawn` without worktree", "your own sub-agents", "frame id", "the rest alone"] {
+            assert!(t.contains(has), "{what}: {has}");
+        }
+    }
+    assert!(tools::INSTRUCTIONS.contains("its own cursor"));
+    assert!(apply.chars().count() <= 4_096, "{}", apply.chars().count());
 }
 
 #[test]

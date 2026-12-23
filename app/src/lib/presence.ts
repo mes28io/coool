@@ -59,7 +59,7 @@ const IDLE_MS = 12_000;
 /** An agent quiet this long between actions is thinking. */
 const THINK_MS = 1_800;
 
-export const usePresence = create<{ byTarget: Record<string, Presence> }>(() => ({ byTarget: {} }));
+export const usePresence = create<{ byTarget: Record<string, Presence>; /** When each chat last acted on a target (to a few seconds). */ touched: Record<string, Record<number, number>> }>(() => ({ byTarget: {}, touched: {} }));
 
 export const simTarget = (udid: string) => `sim:${udid}`;
 export const browserTarget = (chat: number) => `browser:${chat}`;
@@ -104,6 +104,14 @@ type Event = Pick<SimActivity, "x" | "y" | "x2" | "y2" | "label" | "actor" | "by
 export function feed(target: string, e: Event, device: PresenceDevice) {
   const key = e.actor ?? `${e.chat ?? "-"}:agent`;
   if (e.kind === "end") return end(target, (c) => c.key === key);
+  const chat = e.chat;
+  if (chat != null)
+    usePresence.setState((s) => {
+      const now = Date.now();
+      const last = s.touched[target]?.[chat] ?? 0;
+      // (A new turn counts at once: only what a chat did in its running turn says it is using the device.)
+      return now - last < 3000 && last >= (useChats.getState().chats[chat]?.turnStart ?? 0) ? s : { touched: { ...s.touched, [target]: { ...s.touched[target], [chat]: now } } };
+    });
   set(target, (p) => {
     const old = p.cursors.find((c) => c.key === key);
     const placed = e.x != null && e.y != null;

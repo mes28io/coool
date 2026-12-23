@@ -16,6 +16,7 @@ import { keyAction, META, MODIFIERS } from "../lib/macKeys";
 import { useChats } from "../lib/chat";
 import { turnUses } from "../lib/deviceTurn";
 import { simTarget, usePresenceOf } from "../lib/presence";
+import { DeviceUser } from "./DeviceUser";
 import { Spinner, useBox } from "./DevicePanel";
 import { IClose, IFolder, IGlobe, IGlobeLocal, IGlobeOff, IInfo, IKeyboard, IMac } from "./icons";
 import { PanelBeam, PresenceLayer } from "./Presence";
@@ -266,6 +267,7 @@ export function MacPanel({ chat, active, onClose }: { chat: number | null; activ
           <IClose size={14} />
         </IconButton>
       </div>
+      <DeviceUser chat={chat} device="mac" udid={MAC_UDID} />
       <div ref={setBody} className="relative min-h-0 flex-1 overflow-hidden">
         {content}
         {err && running && (
@@ -505,7 +507,7 @@ function Frame({
       {children}
     </div>
   );
-  const size = { width: d.w * s, height: d.h * s, visibility: box.w ? ("visible" as const) : ("hidden" as const) };
+  const size = { width: d.w * s, height: d.h * s, visibility: box.w ? undefined : ("hidden" as const) };
   return (
     <div className="absolute inset-0 flex items-center justify-center">
       {around ? (

@@ -3,7 +3,8 @@
 // components/design/AgentCursors.tsx (wirePresence), so this file stays importable from node tests.
 
 import { create } from "zustand";
-import { absOf } from "./doc.ts";
+import { agentColour, agentKey } from "./agents.ts";
+import { absOf, pageOf } from "./doc.ts";
 import { union, type Box } from "./geometry.ts";
 import { isRotated, worldBox } from "./rotate.ts";
 import type { Doc } from "./types.ts";
@@ -17,9 +18,12 @@ export const FADE_MS = 600;
 export const RISE_MS = 180;
 export const ARRIVE_MS = 900;
 
-/** The presence tint index (0..2: claude, codex, opencode: `--design-agent-*`), the same lookup as store.ts `tintOf`. */
+/** The colour index of a CLI (0..2: claude, codex, opencode: `--design-agent-*`). */
 const TINTS: Record<string, number> = { claude: 0, codex: 1, opencode: 2 };
 export const tintFor = (provider: string | null | undefined, name: string): number => TINTS[(provider ?? name).toLowerCase()] ?? 2;
+
+/** An agent's colour: its CLI's own, or another one when a second agent of that CLI draws too. */
+export const colourOf = (who: Who): number => (who.chat == null ? tintFor(who.provider, who.name) : agentColour(agentKey(who.chat, who.sub), tintFor(who.provider, who.name)));
 
 /** Whether a message's `by` is an agent (the person signs as "You"); returns its tint, or null. */
 export function agentTint(by: string): number | null {
@@ -41,16 +45,22 @@ export interface Cursor {
   x: number;
   y: number;
   ids: string[];
+  /** The page it is on when no layer says so (a sketch); null: unknown, shown on any. */
+  page: string | null;
   say: string | null;
   sayAt: number;
   /** Last activity. */
   at: number;
 }
 
-export const cursorKey = (name: string, provider?: string | null, chat?: number | null) => `${(provider ?? "").toLowerCase()}|${name.toLowerCase()}${chat == null ? "" : `|${chat}`}`;
+/** One cursor per agent: a chat's own, one per sub-agent in it (agents.ts `agentKey`); no chat known: by name. */
+export const cursorKey = (name: string, provider?: string | null, chat?: number | null, sub?: string | null) => (chat == null ? `${(provider ?? "").toLowerCase()}|${name.toLowerCase()}` : agentKey(chat, sub));
 
-/** Whether a canvas working for `chat` shows something that belongs to `owner` (no owner known: shown). */
-export const forChat = (owner: number | null | undefined, chat: number): boolean => owner == null || owner === chat;
+/** Whether a canvas shared by `family` (chats, agents.ts `canvasFamily`) shows something of `owner` (no owner known: shown). */
+export const forChat = (owner: number | null | undefined, family: number[]): boolean => owner == null || family.includes(owner);
+
+/** The page a cursor is on, or null when nothing says. */
+export const cursorPage = (doc: Doc | null, c: Cursor): string | null => (doc && c.ids.length && doc.nodes[c.ids[0]] ? pageOf(doc, c.ids[0]) : c.page);
 
 /** 1 while active, fading to 0 after IDLE_MS. */
 export function idleAlpha(at: number, now: number): number {
@@ -91,24 +101,33 @@ export function outermostIds(doc: Doc, ids: string[]): string[] {
   });
 }
 
+export interface Who {
+  name: string;
+  provider: string | null;
+  chat?: number | null;
+  /** The Agent call of a sub-agent inside the chat. */
+  sub?: string | null;
+}
+
 /** An agent's cursor after a `design-presence` event or a step. `say` replaces the bubble only when given. */
 export function moveCursor(
   prev: Cursor | undefined,
-  who: { name: string; provider: string | null; chat?: number | null },
-  at: { x: number; y: number; ids?: string[]; say?: string | null },
+  who: Who,
+  at: { x: number; y: number; ids?: string[]; say?: string | null; page?: string | null },
   now: number,
 ): Cursor {
   const say = at.say === undefined ? (prev?.say ?? null) : at.say && at.say.trim() ? at.say.trim() : null;
   const said = at.say !== undefined && !!say;
   return {
-    key: cursorKey(who.name, who.provider, who.chat),
+    key: cursorKey(who.name, who.provider, who.chat, who.sub),
     name: who.name,
     provider: who.provider,
     chat: who.chat ?? null,
-    tint: tintFor(who.provider, who.name),
+    tint: colourOf(who),
     x: at.x,
     y: at.y,
     ids: at.ids ?? prev?.ids ?? [],
+    page: at.page !== undefined ? at.page : at.ids ? null : (prev?.page ?? null),
     say,
     sayAt: said ? now : (prev?.sayAt ?? 0),
     at: now,
@@ -150,10 +169,10 @@ interface State {
 
 export const useAgents = create<State>(() => ({ cursors: {}, arrivals: {} }));
 
-export function putCursor(path: string, who: { name: string; provider: string | null; chat?: number | null }, at: { x: number; y: number; ids?: string[]; say?: string | null }, now = Date.now()) {
+export function putCursor(path: string, who: Who, at: { x: number; y: number; ids?: string[]; say?: string | null; page?: string | null }, now = Date.now()) {
   useAgents.setState((s) => {
     const mine = s.cursors[path] ?? {};
-    const key = cursorKey(who.name, who.provider, who.chat);
+    const key = cursorKey(who.name, who.provider, who.chat, who.sub);
     return { cursors: { ...s.cursors, [path]: { ...mine, [key]: moveCursor(mine[key], who, at, now) } } };
   });
 }
@@ -162,14 +181,24 @@ export function putArrival(path: string, a: Arrival) {
   useAgents.setState((s) => ({ arrivals: { ...s.arrivals, [path]: [...(s.arrivals[path] ?? []).filter((x) => a.at - x.at < ARRIVE_MS), a] } }));
 }
 
-/** Drops cursors that have faded out and arrivals that are over; returns whether anything is still alive. */
-export function pruneAgents(now = Date.now()): boolean {
+/** The agents of `keys` stopped working: their cursors rest from now (idleAlpha), however long ago they last moved. */
+export function restCursors(path: string, keys: string[], now = Date.now()) {
+  useAgents.setState((s) => {
+    const mine = { ...s.cursors[path] };
+    const there = keys.filter((k) => mine[k]);
+    for (const k of there) mine[k] = { ...mine[k], at: now };
+    return there.length ? { cursors: { ...s.cursors, [path]: mine } } : s;
+  });
+}
+
+/** Drops cursors that have faded out (never those of `working` agents) and arrivals that are over; returns whether anything is still alive. */
+export function pruneAgents(now = Date.now(), working?: Set<string>): boolean {
   const s = useAgents.getState();
   let changed = false;
   let alive = false;
   const cursors: State["cursors"] = {};
   for (const [path, m] of Object.entries(s.cursors)) {
-    const keep = Object.fromEntries(Object.entries(m).filter(([, c]) => !cursorGone(c, now)));
+    const keep = Object.fromEntries(Object.entries(m).filter(([k, c]) => working?.has(k) || !cursorGone(c, now)));
     if (Object.keys(keep).length !== Object.keys(m).length) changed = true;
     if (Object.keys(keep).length) {
       cursors[path] = keep;

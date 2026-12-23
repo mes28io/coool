@@ -171,6 +171,8 @@ export interface Chat {
   models: Record<string, ModelUse>;
   /** Subagent usage by launching tool id. */
   agents: Record<string, AgentUse>;
+  /** The Agent calls whose background sub-agents still work (`agents_running`), also once the turn is over. */
+  background: string[];
   usageHistory: UsagePoint[];
   /** The CLI is summarizing the conversation to free context (a `compacting` event; cleared when it reports done or the turn ends). */
   compacting: boolean;
@@ -229,6 +231,7 @@ export function emptyChat(id: number, info?: Partial<ChatInfo>): Chat {
     tokens: { input: 0, cached: 0, output: 0, context: 0 },
     models: {},
     agents: {},
+    background: [],
     usageHistory: [],
     compacting: false,
     prompts: [],
@@ -505,7 +508,8 @@ export function applyEvents(c0: Chat, events: ChatEvent[]): Chat {
           const a = items ?? c.items;
           for (let i = 0; i < a.length; i++) {
             const it = a[i];
-            if (it.kind === "tool" && it.endTs === null) patch(i, { endTs: e.ts, ok: false, output: it.output || "Stopped", stopped: true });
+            // (A background sub-agent's calls go on: its turn isn't this one.)
+            if (it.kind === "tool" && it.endTs === null && !(it.parent && c.background.includes(it.parent))) patch(i, { endTs: e.ts, ok: false, output: it.output || "Stopped", stopped: true });
             if (it.kind === "text" && it.streaming) patch(i, { streaming: false });
             if (it.kind === "thinking" && it.endTs === null) patch(i, { endTs: e.ts });
           }
@@ -528,6 +532,17 @@ export function applyEvents(c0: Chat, events: ChatEvent[]): Chat {
         // Notes the agent never reached arrive as `steer` events with state "unused" (they wait for the person).
         c = { ...c, turnStart: null, liveOut: 0, outShown: c.tokens.output, compacting: false, forkAt: undefined };
         break;
+      case "agents_running": {
+        // One that ended leaves no call open.
+        const over = c.background.filter((id) => !e.tool_ids.includes(id));
+        const a = items ?? c.items;
+        for (let i = 0; over.length && i < a.length; i++) {
+          const it = a[i];
+          if (it.kind === "tool" && it.endTs === null && it.parent && over.includes(it.parent)) patch(i, { endTs: e.ts, ok: false, output: it.output || "Stopped", stopped: true });
+        }
+        c = { ...c, background: e.tool_ids };
+        break;
+      }
       case "fork_point":
         c = { ...c, forkAt: e.at };
         break;
@@ -579,7 +594,7 @@ export function applyEvents(c0: Chat, events: ChatEvent[]): Chat {
         }
         // A chat that couldn't be opened already says it ended (its card); the exit is just the process going.
         if (!c.openFailed) its().push({ kind: "exited", key, ts: e.ts, code: e.code });
-        c = { ...c, running: false, exitCode: e.code, state: "idle", turnStart: null, pendingPermission: null, pendingQuestion: null, stateSince: e.ts };
+        c = { ...c, running: false, exitCode: e.code, state: "idle", turnStart: null, background: [], pendingPermission: null, pendingQuestion: null, stateSince: e.ts };
         break;
       }
       case "restarted": {

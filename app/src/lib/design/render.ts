@@ -26,7 +26,8 @@ export interface Colors {
   pill: string;
   pillText: string;
   handle: string;
-  presence: [string, string, string];
+  /** The agents' colours: by CLI, then the ones for a second agent of the same CLI (agents.ts `TINTS`). */
+  presence: string[];
 }
 
 let cached: { key: string; colors: Colors } | null = null;
@@ -51,7 +52,7 @@ export function themeColors(): Colors {
     pill: accent,
     pillText: "#FFFFFF",
     handle: "#FFFFFF",
-    presence: [v("--design-agent-claude", "#F0884F"), v("--design-agent-codex", "#2BB5A0"), v("--design-agent-opencode", "#9B7BF5")],
+    presence: [v("--design-agent-claude", "#F0884F"), v("--design-agent-codex", "#2BB5A0"), v("--design-agent-opencode", "#9B7BF5"), v("--design-agent-4", "#4C9BF5"), v("--design-agent-5", "#EC6A9C"), v("--design-agent-6", "#8DB84A")],
   };
   cached = { key, colors };
   return colors;

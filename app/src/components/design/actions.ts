@@ -32,6 +32,8 @@ const glides = new Map<string, number>();
 let glideSeq = 0;
 /** Cameras the person moved (the others follow the content until they do). */
 export const userMoved = new Set<string>();
+/** Where agents are sketching, by camera (set by DesignMode): what follows the content follows this too. */
+export const sketchedAt = new Map<string, Box[]>();
 
 export interface Ctx {
   e: DocEntry;

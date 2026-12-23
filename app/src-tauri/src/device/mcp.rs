@@ -47,6 +47,8 @@ pub struct Mcp {
     roots: Mutex<HashMap<usize, PathBuf>>,
     /// Per chat: its provider (`claude`, `codex`), for the panels' cursor labels.
     providers: Mutex<HashMap<usize, &'static str>>,
+    /// Ladder helper -> the chat that started it (the design tools: what its leads show and allowed).
+    parents: Mutex<HashMap<usize, usize>>,
 }
 
 pub(crate) fn random_token() -> String {
@@ -138,6 +140,38 @@ impl Mcp {
     #[cfg(test)]
     pub fn set_cwd(&self, chat: usize, cwd: &str) {
         self.cwds.lock().unwrap().insert(chat, cwd.to_string());
+    }
+
+    /// A chat as if coool had started it, `parent`'s helper when given (tests).
+    #[cfg(test)]
+    pub fn set_chat(&self, chat: usize, cwd: &str, provider: coool_core::model::Provider, parent: Option<usize>) {
+        self.note(chat, chat, cwd, provider);
+        self.helper_of(chat, parent);
+    }
+
+    /// Whose Ladder helper `chat` is (None: nobody's, also when its id was another chat's that never started).
+    pub fn helper_of(&self, chat: usize, parent: Option<usize>) {
+        let mut parents = self.parents.lock().unwrap();
+        match parent {
+            Some(p) => parents.insert(chat, p),
+            None => parents.remove(&chat),
+        };
+    }
+
+    /// The chats a helper works for that share its project folder, the nearest first: the one that started it, that
+    /// one's own lead, and so on. One in another folder (or one coool doesn't know the folder of) isn't among them.
+    pub fn leads(&self, chat: usize) -> Vec<usize> {
+        let mut up = Vec::new();
+        let mut at = chat;
+        while let Some(p) = self.parents.lock().unwrap().get(&at).copied().filter(|p| *p != chat && !up.contains(p)) {
+            up.push(p);
+            at = p;
+        }
+        // The folder as it was when the chat came in, if that is still what its path leads to.
+        let folder = |c: usize| self.root(c).filter(|r| self.cwd(c).and_then(|p| std::fs::canonicalize(p).ok()).as_ref() == Some(r));
+        let Some(own) = folder(chat) else { return Vec::new() };
+        up.retain(|p| folder(*p).as_ref() == Some(&own));
+        up
     }
 
     /// Registers a token for a chat without a CLI (the self-test's scripted client).
@@ -254,7 +288,7 @@ fn serve(devices: Arc<Devices>, conn: UnixStream) {
     // A computer-use helper's calls: the gate takes the stricter of its mode and its lead's, on this connection's thread.
     let caller = devices.mcp.callers.lock().unwrap().get(&token).copied();
     let _acting = super::gate::acting_as(caller);
-    let mut session = Session { devices, chat, token, shown: vec![] };
+    let mut session = Session { devices, chat, token, shown: vec![], tool_use: None };
     for line in lines {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
@@ -471,11 +505,25 @@ struct Session {
     token: String,
     /// What the `show` call being answered showed.
     shown: Vec<ToolPicture>,
+    /// The chat's id of the call being answered ([`tool_use`]).
+    tool_use: Option<String>,
+}
+
+/// The CLI's own id of a `tools/call` (Claude Code sends it), the one the chat's events have: what the call does in a
+/// panel can be matched to the call in the chat.
+fn tool_use(m: &Value) -> Option<String> {
+    m["params"]["_meta"]["claudecode/toolUseId"].as_str().filter(|s| !s.is_empty() && s.chars().count() <= 200).map(String::from)
 }
 
 /// One `coool-device` tool called for `chat` as its agent calls it over MCP (the self-test drives panels this way).
 pub fn call_tool(devices: &Arc<Devices>, chat: usize, name: &str, args: &Value) -> Result<Vec<Value>, String> {
-    Session { devices: devices.clone(), chat, token: String::new(), shown: vec![] }.call(name, args)
+    Session { devices: devices.clone(), chat, token: String::new(), shown: vec![], tool_use: None }.call(name, args)
+}
+
+/// One message from `chat`'s CLI, answered (tests).
+#[cfg(test)]
+pub fn message(devices: &Arc<Devices>, chat: usize, m: &Value) -> Option<Value> {
+    Session { devices: devices.clone(), chat, token: String::new(), shown: vec![], tool_use: None }.handle(m)
 }
 
 const INSTRUCTIONS: &str = "Drives the iPhone simulator shown in this chat's coool panel; the person watches it live. \
@@ -503,6 +551,7 @@ impl Session {
             "tools/call" => {
                 let name = m["params"]["name"].as_str().unwrap_or("");
                 let args = m["params"]["arguments"].clone();
+                self.tool_use = tool_use(m);
                 let r = match self.call(name, &args) {
                     // What it showed or took goes with the result as data (`_meta`), so nothing has to be read back
                     // out of its words or its input.
@@ -545,7 +594,7 @@ impl Session {
         }
         // The chat's Design panel (APP_SPEC "Design panel"): the project's design files, no device involved.
         if name.starts_with("design_") {
-            return crate::design::tools::call(&self.devices, self.chat, name, a);
+            return crate::design::tools::call(&self.devices, self.chat, self.tool_use.as_deref(), name, a);
         }
         // The chat's Browser panel: no simulator involved.
         if name.starts_with("browser_") {
@@ -1313,8 +1362,42 @@ mod tests {
     }
 
     #[test]
+    fn a_helpers_leads_are_its_ancestors_in_the_same_folder() {
+        use coool_core::model::Provider::{Claude, Codex};
+        let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("coool-leads-{}", random_token()));
+        let (p, tree) = (dir.join("p"), dir.join("tree"));
+        for d in [&p, &tree] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::os::unix::fs::symlink(&p, dir.join("link")).unwrap();
+        let (pp, tt) = (p.to_str().unwrap(), tree.to_str().unwrap());
+        let m = Mcp::default();
+        m.set_chat(1, pp, Claude, None);
+        m.set_chat(2, dir.join("link").to_str().unwrap(), Codex, Some(1));
+        m.set_chat(3, pp, Claude, Some(2));
+        assert_eq!((m.leads(1), m.leads(2), m.leads(3)), (vec![], vec![1], vec![2, 1]), "the nearest first; one folder by two paths");
+        // A helper in its own worktree has none, and isn't one for its own helper back in the project.
+        m.set_chat(4, tt, Claude, Some(1));
+        m.set_chat(5, pp, Claude, Some(4));
+        assert_eq!((m.leads(4), m.leads(5)), (vec![], vec![1]));
+        // A lead coool doesn't know the folder of, a chat it doesn't know at all, a ring.
+        m.set_chat(6, pp, Claude, Some(77));
+        m.set_chat(8, pp, Claude, Some(9));
+        m.set_chat(9, pp, Claude, Some(8));
+        assert_eq!((m.leads(6), m.leads(77), m.leads(8)), (vec![], vec![], vec![9]));
+        // The id of a helper that never started goes to the next chat.
+        m.set_chat(3, pp, Claude, None);
+        assert_eq!(m.leads(3), Vec::<usize>::new());
+        // The project's folder swapped for a link to another one: no longer the folder they share.
+        std::fs::remove_file(dir.join("link")).unwrap();
+        std::os::unix::fs::symlink(&tree, dir.join("link")).unwrap();
+        assert_eq!(m.leads(2), Vec::<usize>::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn protocol_basics_without_a_device() {
-        let mut s = Session { devices: Arc::new(Devices::default()), chat: 0, token: String::new(), shown: vec![] };
+        let mut s = Session { devices: Arc::new(Devices::default()), chat: 0, token: String::new(), shown: vec![], tool_use: None };
         let init = s.handle(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], SERVER_NAME);
         assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
@@ -1327,6 +1410,9 @@ mod tests {
         assert_eq!(&names[38..], ["design_read", "design_apply", "design_render", "design_context", "design_export", "design_import_html", "design_comments", "design_point", "design_fonts"]);
         assert!(init["result"]["instructions"].as_str().unwrap().contains("design_apply"));
         assert!(init["result"]["instructions"].as_str().unwrap().contains("mac_observe"));
+        // Claude Code cuts a server's instructions a little under 4,096 characters: the design part, last, stays whole.
+        let chars = init["result"]["instructions"].as_str().unwrap().chars().count();
+        assert!(chars <= 4_090, "{chars}");
         assert_eq!(
             &names[10..24],
             [

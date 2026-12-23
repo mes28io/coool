@@ -9,21 +9,22 @@ use coool_core::design::{import, read};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-pub const INSTRUCTIONS: &str = "Design tools (design_*) work on coool's Design mode: a canvas the person watches and \
-edits with you, saved as readable JSON in the project (design/<name>.coool-design.json). Start with design_context \
-(what the person selected or pinned: \"this\", \"here\") or design_read (the tree with ids); design_comments reads \
-their comment threads. Change it with design_apply: a batch of ops (create with nested children, update, delete, move, \
-reparent, group, boolean, flatten, scale, component, variants, instance, swap, style, variable, comment, page) applied \
-atomically as one undo step the person sees live, your cursor showing where you work. Prefer auto-layout (layout: \
-{dir, gap, padding, align, justify, wrap}, sizing hug/fill, minW/maxW) over absolute positions; colour, text, effect \
-and grid styles and variables (light/dark modes) over repeated values; components with variants and properties for \
-repeated parts. Point at something without changing it with design_point. Check your work with design_render (a PNG). \
-design_export writes PNG, JPG, PDF, SVG, React+CSS or SwiftUI; design_import_html turns a page into editable frames; \
-design_fonts lists the system's fonts. Prefer design_apply over editing the JSON file directly: apply is live, \
-attributed and undoable; a direct file edit still reaches the open canvas, but as an unattributed reload that cuts the \
-person's undo history.";
+/// Short: Claude Code cuts a server's instructions a little under 4,096 characters, and these come last in
+/// coool-device's (a test keeps them whole).
+pub const INSTRUCTIONS: &str = "Design tools (design_*) work on coool's Design mode: a canvas the person watches live \
+and edits with you, kept as JSON in the project (design/<name>.coool-design.json). Start with design_context (what the \
+person selected or pinned: \"this\", \"here\") or design_read (the tree with ids); design_comments reads their \
+comments. Change it with design_apply, not by editing the JSON (that cuts their undo history), in small visible steps: \
+one section or component per call, `label` first, then `file`, then `ops`. Once the file exists, say what part you \
+start with design_point. For 3 or more independent screens or sections, first make the styles, components and one \
+empty named frame per part, then give each part to a `claude` or `codex` helper (coool-ladder `spawn` without \
+worktree, or your own sub-agents), naming the file and the frame id it owns and to leave the rest alone; each shows on \
+the canvas with its own cursor. Prefer auto-layout over absolute positions, styles and variables over repeated values, \
+components for repeated parts. Check with design_render (a PNG). design_export writes PNG, JPG, PDF, SVG, React+CSS or \
+SwiftUI; design_import_html turns a page into frames; design_fonts lists fonts.";
 
-fn author(d: &Devices, chat: usize) -> Author {
+/// `call`: the CLI's id of the tool call it does this with.
+pub(super) fn author(d: &Devices, chat: usize, call: Option<&str>) -> Author {
     let p = d.mcp.provider(chat);
     let name = match p {
         Some("codex") => "Codex",
@@ -31,13 +32,17 @@ fn author(d: &Devices, chat: usize) -> Author {
         Some("antigravity") => "Antigravity",
         _ => "Claude",
     };
-    Author { kind: "agent".into(), name: name.into(), chat: Some(chat), provider: p.map(String::from) }
+    Author { kind: "agent".into(), name: name.into(), chat: Some(chat), provider: p.map(String::from), call: call.map(String::from) }
 }
 
 struct Ctx<'a> {
     d: &'a Arc<Devices>,
     chat: usize,
     cwd: String,
+    /// The CLI's id of this call.
+    call: Option<&'a str>,
+    /// A Ladder helper's lead chats in the same project folder, the nearest first ([`crate::device::mcp::Mcp::leads`]).
+    leads: Vec<usize>,
 }
 
 impl Ctx<'_> {
@@ -48,14 +53,34 @@ impl Ctx<'_> {
         self.d.app_handle()
     }
 
-    /// The file a call is about: `file`, else the one the chat's panel shows, else the project's only (newest) one,
-    /// else `design/main.coool-design.json` when `create`.
+    fn author(&self) -> Author {
+        author(self.d, self.chat, self.call)
+    }
+
+    /// What the chat's panel shows of this project, else (a helper has none of its own) its nearest lead's.
+    fn shown(&self) -> Option<super::View> {
+        std::iter::once(&self.chat).chain(&self.leads).find_map(|c| self.designs().view(*c).filter(|v| same_dir(&v.cwd, &self.cwd)))
+    }
+
+    /// Asks the window to show `rel` where the person is: a helper's topmost lead, unless the helper's own panel is open.
+    fn ask_open(&self, rel: &str) {
+        let chat = if self.designs().view(self.chat).is_some() { self.chat } else { *self.leads.last().unwrap_or(&self.chat) };
+        self.designs().ask_open(self.app(), chat, rel);
+    }
+
+    /// The file a call is about: `file`, else the one the person's panel shows ([`Ctx::shown`]), else the project's only
+    /// (newest) one, else `design/main.coool-design.json` when `create`.
     fn file(&self, a: &Value, create: bool) -> Result<String, String> {
+        self.file_in(a, create, self.shown().as_ref())
+    }
+
+    /// [`Ctx::file`] with what the person's panel shows given.
+    fn file_in(&self, a: &Value, create: bool, shown: Option<&super::View>) -> Result<String, String> {
         if let Some(f) = a["file"].as_str().filter(|f| !f.trim().is_empty()) {
             return rel_of(f);
         }
-        if let Some(v) = self.designs().view(self.chat).filter(|v| same_dir(&v.cwd, &self.cwd)) {
-            return Ok(v.rel);
+        if let Some(v) = shown {
+            return Ok(v.rel.clone());
         }
         let root = project_root(&self.cwd)?;
         let files = list(&root);
@@ -66,13 +91,23 @@ impl Ctx<'_> {
         }
     }
 
+    /// Where a change goes: its file, and the page in view there (new top-level layers land on it). Taken together and
+    /// before the person is asked: by the time they answer, the panel may show something else.
+    fn place(&self, a: &Value) -> Result<(String, Option<String>), String> {
+        let shown = self.shown();
+        let rel = self.file_in(a, true, shown.as_ref())?;
+        let page = shown.filter(|v| v.rel == rel).map(|v| v.page).filter(|p| !p.is_empty());
+        Ok((rel, page))
+    }
+
     /// The person's view of `rel` in this chat, if their panel shows it.
     fn view_of(&self, rel: &str) -> Option<super::View> {
         self.designs().view(self.chat).filter(|v| v.rel == rel && same_dir(&v.cwd, &self.cwd))
     }
 
-    fn gate(&self, what: String) -> Result<(), String> {
-        self.d.gate_check(self.chat, Act::new(Dev::Design, what))
+    /// A change of the design file itself: what a helper's lead allowed in its chat covers it too.
+    fn gate_edit(&self, what: String) -> Result<(), String> {
+        self.d.gate_check(self.chat, Act::new(Dev::Design, what).led_by(self.leads.clone()))
     }
 }
 
@@ -80,14 +115,14 @@ fn same_dir(a: &str, b: &str) -> bool {
     a == b || std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok()).is_some_and(|(x, y)| x == y)
 }
 
-/// One `design_*` call for `chat`.
-pub fn call(d: &Arc<Devices>, chat: usize, name: &str, a: &Value) -> Result<Vec<Value>, String> {
+/// One `design_*` call for `chat`. `tool_use`: the CLI's id of it, when it says.
+pub fn call(d: &Arc<Devices>, chat: usize, tool_use: Option<&str>, name: &str, a: &Value) -> Result<Vec<Value>, String> {
     // A computer-use helper's token stands for its lead's devices: the lead's designs and grant are not the helper's.
     if crate::device::gate::acting().is_some_and(|c| c != chat) {
         return Err("The design tools work only in the chat whose project it is; a computer-use helper can't read or change the lead's designs. Tell the lead what to change.".into());
     }
     let cwd = d.mcp.cwd(chat).ok_or("The design tools work on this chat's project folder, and coool doesn't know it for this chat.")?;
-    let c = Ctx { d, chat, cwd };
+    let c = Ctx { d, chat, cwd, call: tool_use, leads: d.mcp.leads(chat) };
     match name {
         "design_read" => read_tool(&c, a),
         "design_apply" => apply_tool(&c, a),
@@ -168,9 +203,8 @@ fn point_tool(c: &Ctx, a: &Value) -> Result<Vec<Value>, String> {
         return Err("x, y are out of range".into());
     }
     let say: Option<String> = a["say"].as_str().map(|s| s.chars().take(140).collect());
-    let who = author(c.d, c.chat);
-    c.designs().ask_open(c.app(), c.chat, &rel);
-    super::Designs::emit(c.app(), "design-presence", json!({ "chat": c.chat, "cwd": c.cwd, "rel": rel, "author": who, "x": x, "y": y, "ids": ids, "say": say }));
+    c.ask_open(&rel);
+    super::Designs::emit(c.app(), "design-presence", json!({ "chat": c.chat, "cwd": c.cwd, "rel": rel, "author": c.author(), "x": x, "y": y, "ids": ids, "say": say }));
     let what = if ids.is_empty() { format!("{},{}", x.round(), y.round()) } else { ids.iter().map(|i| format!("[{i}]")).collect::<Vec<_>>().join(" ") };
     Ok(text(format!("Your cursor points at {what} in the person's canvas{}.", say.map(|s| format!(", saying {s:?}")).unwrap_or_default())))
 }
@@ -182,7 +216,7 @@ fn text(t: String) -> Vec<Value> {
 fn read_tool(c: &Ctx, a: &Value) -> Result<Vec<Value>, String> {
     let rel = c.file(a, false)?;
     let (doc, version) = c.designs().read(c.app(), &c.cwd, &rel)?;
-    c.designs().ask_open(c.app(), c.chat, &rel);
+    c.ask_open(&rel);
     let depth = a["depth"].as_u64().map(|x| x as usize);
     if a["selection"].as_bool() == Some(true) {
         let sel = c.view_of(&rel).map(|v| v.selection).unwrap_or_default();
@@ -218,12 +252,11 @@ fn apply_tool(c: &Ctx, a: &Value) -> Result<Vec<Value>, String> {
     if ops.is_empty() {
         return Err("`ops` is empty".into());
     }
-    let rel = c.file(a, true)?;
+    let (rel, page) = c.place(a)?;
     let label = a["label"].as_str().map(|s| s.chars().take(80).collect::<String>()).unwrap_or_else(|| default_label(&ops));
-    c.gate(format!("{label} in {rel}"))?;
-    c.designs().ask_open(c.app(), c.chat, &rel);
-    let page = c.view_of(&rel).map(|v| v.page).filter(|p| !p.is_empty());
-    let s = c.designs().apply(c.app(), &c.cwd, &rel, &ops, &label, &author(c.d, c.chat), page.as_deref(), true)?;
+    c.gate_edit(format!("{label} in {rel}"))?;
+    c.ask_open(&rel);
+    let s = c.designs().apply(c.app(), &c.cwd, &rel, &ops, &label, &c.author(), page.as_deref(), true)?;
     let doc = &s.applied.doc;
     let mut t = format!("Applied {} op{} to {} as one step “{label}” (v{}; the person sees it live and can undo it with ⌘Z).\n", ops.len(), if ops.len() == 1 { "" } else { "s" }, s.rel, s.version);
     let ids = |v: &[String]| v.iter().take(40).map(|i| format!("[{i}]")).collect::<Vec<_>>().join(" ") + if v.len() > 40 { " …" } else { "" };
@@ -296,7 +329,7 @@ fn render_tool(c: &Ctx, a: &Value) -> Result<Vec<Value>, String> {
     let rel = c.file(a, false)?;
     let (doc, version) = c.designs().read(c.app(), &c.cwd, &rel)?;
     let node = target(c, &rel, &doc, a)?;
-    c.designs().ask_open(c.app(), c.chat, &rel);
+    c.ask_open(&rel);
     let scale = a["scale"].as_f64().unwrap_or(1.0).clamp(0.1, 4.0);
     let max = a["max_size"].as_f64().unwrap_or(1600.0).clamp(64.0, 4096.0);
     let png = c.designs().render(c.app(), &c.cwd, &rel, &node, scale, max)?;
@@ -311,7 +344,7 @@ fn context_tool(c: &Ctx, a: &Value) -> Result<Vec<Value>, String> {
     let Some(v) = c.designs().view(c.chat).filter(|v| same_dir(&v.cwd, &c.cwd)) else {
         let rel = c.file(a, false).ok();
         if let Some(r) = &rel {
-            c.designs().ask_open(c.app(), c.chat, r);
+            c.ask_open(r);
         }
         return Ok(text(format!(
             "The Design panel isn't showing in this chat, so nothing is selected or pinned.{}",
@@ -366,7 +399,8 @@ fn export_tool(c: &Ctx, a: &Value) -> Result<Vec<Value>, String> {
         return Err(format!("{} already exists and wasn't made by a design export. Export into design/exports (the default) or another folder, or pass overwrite: true to replace it (the person is asked first).", taken.join(" and ")));
     }
     let replacing = if taken.is_empty() { String::new() } else { format!(", replacing {}", taken.join(" and ")) };
-    c.gate(format!("Export [{node}] as {format}: writes {}{replacing}", names.join(", ")))?;
+    // (Files in the project: only what this chat itself was allowed.)
+    c.d.gate_check(c.chat, Act::new(Dev::Design, format!("Export [{node}] as {format}: writes {}{replacing}", names.join(", "))))?;
     let png = if matches!(format.as_str(), "png" | "jpg" | "pdf") {
         let scale = a["scale"].as_f64().unwrap_or(2.0).clamp(0.1, 4.0);
         // JPG and PDF take a JPEG picture (a PDF page holds it at the layer's size).
@@ -386,8 +420,8 @@ fn export_tool(c: &Ctx, a: &Value) -> Result<Vec<Value>, String> {
 
 fn import_tool(c: &Ctx, a: &Value) -> Result<Vec<Value>, String> {
     let url = a["url"].as_str().or(a["path"].as_str());
-    let rel = c.file(a, true)?;
-    c.gate(format!("Import {} into {rel}", url.unwrap_or("the Browser panel's page")))?;
+    let (rel, page) = c.place(a)?;
+    c.gate_edit(format!("Import {} into {rel}", url.unwrap_or("the Browser panel's page")))?;
     let cap = crate::device::web::Browser::new(c.d, c.chat).capture(url)?;
     let truncated = cap["truncated"].as_bool() == Some(true);
     let cap: import::Capture = serde_json::from_value(cap).map_err(|e| format!("the page's capture didn't read: {e}"))?;
@@ -396,14 +430,14 @@ fn import_tool(c: &Ctx, a: &Value) -> Result<Vec<Value>, String> {
     }
     // Beside what is on the page already.
     let x = match c.designs().read(c.app(), &c.cwd, &rel) {
-        Ok((doc, _)) => doc.pages[0].children.iter().filter_map(|i| doc.nodes.get(i)).map(|n| n.x + n.w).fold(0.0, f64::max) + if doc.nodes.is_empty() { 0.0 } else { 200.0 },
+        Ok((doc, _)) => doc.children_of(page.as_deref().filter(|p| doc.is_page(p)).unwrap_or(&doc.pages[0].id)).iter().filter_map(|i| doc.nodes.get(i)).map(|n| n.x + n.w).fold(0.0, f64::max) + if doc.nodes.is_empty() { 0.0 } else { 200.0 },
         Err(_) => 0.0,
     };
     let id = format!("import-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() % 100_000).unwrap_or(0));
     let op = import::to_op(&cap, &id, x.round(), 0.0);
     let title = if cap.title.trim().is_empty() { cap.url.clone() } else { cap.title.clone() };
-    c.designs().ask_open(c.app(), c.chat, &rel);
-    let s = c.designs().apply(c.app(), &c.cwd, &rel, &[op], &format!("Import {}", title.chars().take(40).collect::<String>()), &author(c.d, c.chat), None, true)?;
+    c.ask_open(&rel);
+    let s = c.designs().apply(c.app(), &c.cwd, &rel, &[op], &format!("Import {}", title.chars().take(40).collect::<String>()), &c.author(), page.as_deref(), true)?;
     let n = s.applied.doc.nodes.get(&id).map(|n| n.children.len()).unwrap_or(0);
     Ok(text(format!(
         "Imported {} into [{id}] in {} ({n} layers: boxes, texts and image placeholders at their page positions{}). Pictures are grey placeholders named after their source; web fonts became the system font. Tidy it with design_apply (auto-layout, styles, components).",
@@ -430,7 +464,7 @@ pub fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "design_apply",
-            "description": "Change a design file with a batch of ops, applied atomically (all or nothing) as ONE undo step the person sees live (your cursor shows there). Ops: \
+            "description": "Change a design file with a batch of ops, all or nothing, as ONE undo step. The person watches live, even as you write the call: work in small steps (one section or component per call), `label` first, then `file`, then `ops`; once the file exists, say what you start with design_point. For 3+ independent screens or sections, first styles, components and an empty named frame per part, then a `claude` or `codex` helper per part (coool-ladder `spawn` without worktree, or your own sub-agents) that owns that frame id and leaves the rest alone. Ops: \
 {op:create, type:frame|group|rect|ellipse|line|text|image|vector|slice|component|instance, id?, parent? (node or page id; default the page in view), index?, name, x, y, w, h, preset? (iphone, iphone-se, ipad, android, desktop, laptop, watch), children:[nested create specs without op], and any node field} · \
 {op:update, id|ids, ...fields; layout/font/sizing/constraints/props/modes/bind/variant merge; lists replace; null removes} · {op:delete, id|ids} · {op:move, id|ids, dx,dy | x,y} · {op:reparent, id|ids, parent, index?} · {op:group, ids, name?} · {op:ungroup, id} · \
 {op:boolean, ids, boolOp:union|subtract|intersect|exclude} · {op:flatten, id|ids (shape, group or boolean → one vector)} · {op:scale, id|ids, factor, origin?:[x,y]} · \
@@ -444,7 +478,7 @@ text, font {family (design_fonts lists them), size, weight, italic, lineHeight, 
 vector paths [{points:[{x,y,in:[dx,dy],out:[dx,dy]}], closed}] in its own coordinates, winding; src, fit (image); \
 variant {Prop: value} (components in a set); props (on a component or set: {name: {type:boolean|text|instance|variant, default}}; on an instance: {name: value}); bind {text|visible|component: prop} (inside a component); modes {collection: mode} (a frame's light/dark); \
 links [{trigger:click|hover|drag, to:<top-level frame id>|back, transition:instant|dissolve|slide-left|slide-right|slide-up|slide-down|push-left|push-right, duration ms}]; exports [{format:png|jpg|svg|pdf, scale, suffix}]. \
-Ids you give (letters, digits, -, _) can be used by later ops in the same batch. Auto-layout positions children itself. Returns what changed and the result as compact text.",
+Ids you give (letters, digits, -, _) work in later ops. Auto-layout positions children itself.",
             "inputSchema": { "type": "object", "required": ["ops"], "properties": {
                 "file": file,
                 "ops": { "type": "array", "items": { "type": "object" } },

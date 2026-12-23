@@ -417,7 +417,8 @@ impl Core {
                 })
                 .collect();
             // Helpers whose caller is gone stop (no orphan keeps spending); a hosted one's stop goes out below.
-            let stops = self.ladder.reap(&mut hub);
+            // (Not while chats are taken in after a relaunch: a helper may be in before its lead is.)
+            let stops = if chathost::all_in(self) { self.ladder.reap(&mut hub) } else { Vec::new() };
             // Usage limits: armed resumes of this process's chats fire by the wall clock; new limits the setting arms.
             let arm = hub.limit_tick(lid::now_ms(), self.limit_auto.load(Ordering::Relaxed));
             if !arm.is_empty() {
@@ -446,7 +447,8 @@ impl Core {
                 })
                 .collect();
             // A Ladder helper's session is its caller's (History and the lists say so after both ended).
-            for c in &chats {
+            // (Not while chats are taken in after a relaunch: a helper's lead may still have another chat's id.)
+            for c in chats.iter().filter(|_| chathost::all_in(self)) {
                 if let Some(h) = &c.helper {
                     hub.note_helper(c.id, h.parent);
                 }
@@ -2919,6 +2921,7 @@ pub fn run() {
             design::design_list,
             design::design_open,
             design::design_apply,
+            design::design_preview,
             design::design_undo,
             design::design_redo,
             design::design_measure,
@@ -3103,7 +3106,10 @@ pub fn run() {
             // The 3D judge never asks: it reads through the person's `claude` CLI (the insights key as a fallback) and keeps its record in coool's data folder.
             engines.judge.set_host(Box::new(JudgeHost { core: Arc::downgrade(&c), app: handle.clone() }));
             let eng = engines.clone();
-            c.hub.lock().unwrap().set_chat_mcp(Some(Box::new(move |id, opts| d.mcp.server_for(id, coool_core::ladder::devices_of(opts.ladder.as_ref(), id), &opts.cwd, opts.provider).into_iter().chain(lad.server_for(id, opts)).chain(eng.mcp.server_for(&eng, id, &opts.cwd)).collect())));
+            c.hub.lock().unwrap().set_chat_mcp(Some(Box::new(move |id, opts| {
+                d.mcp.helper_of(id, opts.ladder.as_ref().and_then(|l| l.helper).map(|h| h.parent));
+                d.mcp.server_for(id, coool_core::ladder::devices_of(opts.ladder.as_ref(), id), &opts.cwd, opts.provider).into_iter().chain(lad.server_for(id, opts)).chain(eng.mcp.server_for(&eng, id, &opts.cwd)).collect()
+            })));
             // Chats a chat host kept running while coool was closed (or across an update): taken in again.
             chathost::init(&handle, &c);
             // Voice (APP_SPEC "Voice"): its folder (the self-test's own during a run) and the Fn key watcher; coool

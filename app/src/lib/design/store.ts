@@ -57,6 +57,8 @@ export interface Touch {
   provider: string | null;
   /** The chat whose agent made the step. */
   chat?: number | null;
+  /** The tool call it came from. */
+  call?: string | null;
   label: string;
   at: number;
 }
@@ -137,9 +139,6 @@ export function loadDoc(cwd: string, rel: string | null, create = false): Promis
 
 // ---------- events ----------
 
-const touchTints: Record<string, number> = { claude: 0, codex: 1, opencode: 2 };
-export const tintOf = (provider: string | null | undefined, name: string) => touchTints[(provider ?? name).toLowerCase()] ?? 2;
-
 function onChanged(e: DesignChanged) {
   gate.push(e);
 }
@@ -174,7 +173,7 @@ function applyChanged(e: DesignChanged, afterWait: boolean) {
   if (e.author?.kind === "agent" && e.kind !== "measure") {
     const ids = (e.touched ?? []).filter((id) => !!doc.nodes[id]);
     const now = Date.now();
-    patch.touches = { ...s.touches, [e.path]: [...(s.touches[e.path] ?? []).filter((t) => now - t.at < 2000), { ids, author: e.author.name, provider: e.author.provider ?? null, chat: typeof e.author.chat === "number" ? e.author.chat : null, label: e.label ?? "", at: now }] };
+    patch.touches = { ...s.touches, [e.path]: [...(s.touches[e.path] ?? []).filter((t) => now - t.at < 2000), { ids, author: e.author.name, provider: e.author.provider ?? null, chat: typeof e.author.chat === "number" ? e.author.chat : null, call: e.author.call ?? null, label: e.label ?? "", at: now }] };
     if (typeof e.author.chat === "number") patch.unseen = { ...s.unseen, [e.author.chat]: true };
   }
   useDesign.setState(patch);

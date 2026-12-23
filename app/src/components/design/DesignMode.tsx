@@ -4,7 +4,7 @@
 // tells the backend what the person sees (`design_sync`) and owns the keyboard (keys.ts). Rust owns the document.
 
 import { AnimatePresence } from "motion/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { api } from "../../lib/backend";
 import { claimMenuUndo } from "../../lib/menuUndo";
@@ -12,8 +12,8 @@ import { useChats } from "../../lib/chat";
 import { absOf, childrenOf } from "../../lib/design/doc";
 import { topFrames } from "../../lib/design/protoRules";
 import { designLeaf, RAIL_DEFAULT } from "../../lib/design/modeRules";
-import { visibleRect } from "../../lib/design/panelRules";
-import { camStoreKey, clearUnseen, DEFAULT_UI, loadDoc, panelCwds, setUi, useCams, useDesign, watchDesignFile } from "../../lib/design/store";
+import { fitCamera, visibleRect } from "../../lib/design/panelRules";
+import { camStoreKey, clearUnseen, DEFAULT_UI, getUi, loadDoc, panelCwds, setUi, useCams, useDesign, watchDesignFile } from "../../lib/design/store";
 import { useDesignShell } from "../../lib/design/shell";
 import type { DesignFile } from "../../lib/design/types";
 import { recentProjects } from "../../lib/folderRules";
@@ -26,10 +26,20 @@ import { IDesign, IFolder, IPlus } from "../icons";
 import { Button, cx } from "../primitives";
 import { goneText, NOTE_TEXT } from "../../lib/design/outside";
 import { Assets } from "./Assets";
-import { AgentCursors, wirePresence } from "./AgentCursors";
+import { AgentCursors, Sketches, useSketchesOf } from "./AgentCursors";
+import { AgentStrip } from "./AgentStrip";
+import { camOf } from "./camPlace";
+import { EdgeGlow } from "../EdgeGlow";
+import { canvasFamily } from "../../lib/design/agents";
+import { useCanvasFamily, useDesignAgents } from "../../lib/design/liveAgents";
+import { boxCentre, nodeBoxes } from "../../lib/design/presence";
+import { newestFile, shownFile } from "../../lib/design/sketches";
+import { union } from "../../lib/design/geometry";
+import { useView } from "../../lib/design/viewPrefs";
+import { RULER } from "./Rulers";
 import { CommentsLayer } from "./CommentsLayer";
 import { PresentView } from "./PresentView";
-import { canvasSizes, makeActions, pageOf } from "./actions";
+import { canvasSizes, makeActions, pageOf, sketchedAt, userMoved } from "./actions";
 import { DesignCanvas, type CanvasInput } from "./Canvas";
 import { FloatingChat } from "./FloatingChat";
 import { Inspector } from "./Inspector";
@@ -85,6 +95,8 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
   const [sizing, setSizing] = useState(false);
   const [shortcuts, setShortcuts] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  /** The other files offered in a toast (once each). */
+  const offered = useRef(new Set<string>());
   const input = useRef<CanvasInput>({ space: false, edit: null });
   const actions = useMemo(() => makeActions(panelKey, cwd), [panelKey, cwd]);
   panelCwds.set(panelKey, cwd);
@@ -117,6 +129,29 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
     };
   }, [ui.rel, entry, cwd]);
 
+  // An agent here made or opened a design file: the project's first one opens by itself; another one than the one on
+  // screen is offered, never swapped in under the person.
+  useEffect(() => {
+    if (!active) return;
+    const offs = [
+      api().onDesignChanged((e) => {
+        if (e.author?.kind !== "agent" || e.kind === "measure" || !canvasFamily(chat, useStore.getState().chatInfos).includes(e.author.chat ?? -1)) return;
+        const rel = getUi(panelKey).rel;
+        if (!rel) return void refresh();
+        if (offered.current.has(e.path) || e.path.endsWith(`/${rel}`)) return;
+        offered.current.add(e.path);
+        void api().designList(cwd).then((list) => {
+          const f = list.find((x) => e.path.endsWith(`/${x.rel}`));
+          // (A chat of the same folder may work in a folder of its own.)
+          if (!f || getUi(panelKey).rel === f.rel) return;
+          useStore.getState().toast(`Your agent works in ${baseName(f.rel).replace(".coool-design.json", "")}`, "info", { action: { label: "Open it", run: () => setUi(panelKey, { rel: f.rel, page: null, selection: [] }) }, ms: 8000 });
+        }, () => {});
+      }),
+    ];
+    return () => offs.forEach((f) => f());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, panelKey, chat, cwd]);
+
   // The agent's changes are in front of the person now: the header button's dot has done its job.
   useEffect(() => {
     if (active) clearUnseen(chat);
@@ -145,7 +180,6 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
     return () => window.removeEventListener(SHORTCUTS_EVENT, on);
   }, [active]);
 
-  useEffect(() => wirePresence(), []);
   // The open file is watched while this panel shows it: an outside edit reloads it live.
   const watchRel = entry?.rel;
   useEffect(() => (active && watchRel && cwd ? watchDesignFile(cwd, watchRel) : undefined), [active, watchRel, cwd]);
@@ -154,6 +188,57 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
   const doc = entry?.doc ?? null;
   const page = doc ? pageOf(doc, ui.page) : "";
   const selection = useMemo(() => (doc ? ui.selection.filter((i) => doc.nodes[i]) : []), [doc, ui.selection]);
+
+  // Agents at work here (APP_SPEC "Agents at work on the canvas"): this chat's, its helpers' and sub-agents'.
+  const agents = useDesignAgents(chat, active);
+  const family = useCanvasFamily(chat);
+  const lit = agents.some((a) => a.busy && a.draws);
+  const rulers = useView((s) => s.rulers);
+  // Before the project has a design file, the agent's first step is sketched on the empty stage.
+  const first = !entry && !ui.rel;
+  const sketches = useSketchesOf(cwd, entry?.rel ?? null, family);
+  const camKey = first ? `sketch:${panelKey}` : camStoreKey(panelKey, entry?.rel ?? "", page);
+  const stage = useRef<HTMLDivElement>(null);
+  const stageSize = () => canvasSizes.get(panelKey) ?? { w: stage.current?.clientWidth ?? 800, h: stage.current?.clientHeight ?? 600 };
+  useEffect(() => {
+    if (!active || !entry) return;
+    shownFile.set(chat, { cwd, rel: entry.rel, page });
+    return () => void shownFile.delete(chat);
+  }, [active, chat, cwd, entry?.rel, page]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (files?.length) newestFile.set(cwd, files[0].rel);
+  }, [cwd, files]);
+  /** Where an agent that has touched nothing yet waits: by the selection, else in the middle of the view. */
+  const agentHome = (i: number) => {
+    const cam = camOf(camKey);
+    const size = stageSize();
+    const at = (doc && boxCentre(nodeBoxes(doc, selection))) ?? { x: cam.x + size.w / 2 / cam.zoom, y: cam.y + size.h / 2 / cam.zoom };
+    return { x: at.x + (i * 90) / cam.zoom, y: at.y + (i * 36) / cam.zoom };
+  };
+  const goTo = (at: { x: number; y: number }, to: string) => {
+    if (to !== page) setUi(panelKey, { page: to, selection: [] });
+    const { zoom } = actions.camera();
+    const size = stageSize();
+    actions.cameraTo({ x: at.x - size.w / 2 / zoom, y: at.y - size.h / 2 / zoom, zoom }, 320);
+  };
+  // What is being sketched comes into view while the person hasn't moved the canvas themselves.
+  const sketchTop = sketches.filter((d) => !d.landed && (first || d.page === page)).flatMap((d) => d.boxes.filter((b) => !d.boxes.some((x) => x.id === b.parent)));
+  const sketchKey = sketchTop.map((b) => [b.id, ...[b.x, b.y, b.w, b.h].map((v) => Math.round(v / 80))].join(":")).join(" ");
+  useLayoutEffect(() => {
+    if (sketchTop.length) sketchedAt.set(camKey, sketchTop);
+    return () => void sketchedAt.delete(camKey);
+  }, [sketchKey, camKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Once it is over (it landed, or came to nothing) the page's own content is what the view follows again.
+  const wasSketching = useRef("");
+  useEffect(() => {
+    const over = !sketchKey && wasSketching.current === camKey;
+    wasSketching.current = sketchKey ? camKey : "";
+    if ((!sketchKey && !over) || userMoved.has(camKey)) return;
+    const box = union([...sketchTop, ...(doc ? nodeBoxes(doc, childrenOf(doc, page).filter((i) => doc.nodes[i]?.visible !== false)) : [])]);
+    const size = stageSize();
+    const next = box ? fitCamera(box, size, 56, 1) : { x: -size.w / 2, y: -size.h / 2, zoom: 1 };
+    useCams.setState((s) => ({ cams: { ...s.cams, [camKey]: next } }));
+  }, [sketchKey, camKey]); // eslint-disable-line react-hooks/exhaustive-deps
   // The selection on screen (canvas px), which the floating chat's default spot keeps clear of.
   const cam = useCams((s) => (entry ? s.cams[camStoreKey(panelKey, entry.rel, page)] : undefined));
   const chatAvoid = useMemo(() => {
@@ -351,6 +436,7 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
         </aside>
 
         <div
+          ref={stage}
           data-design-stage
           // A component dragged from Assets (Assets.tsx, pointer events) marks the stage while it is over it.
           className="relative flex min-w-0 flex-1 flex-col transition-shadow duration-150 data-[design-dropping]:shadow-[inset_0_0_0_2px_color-mix(in_oklab,var(--status-running)_55%,transparent)]"
@@ -391,6 +477,15 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
               <Spinner />
               <div className="text-small text-dim">{ui.rel ? `Opening ${ui.rel}…` : "Looking for design files…"}</div>
             </div>
+          ) : sketches.length ? (
+            // The project's first design, still being written: its sketch on the empty stage.
+            <div className="pointer-events-none relative min-h-0 flex-1 overflow-hidden" data-design-first>
+              <EdgeGlow on={lit} radius={0} quiet />
+              <div className="absolute inset-0 z-[5]">
+                <Sketches sketches={sketches} camKey={camKey} path={camKey} page={null} />
+                <AgentCursors path={camKey} doc={null} camKey={camKey} page="" family={family} agents={agents} home={agentHome} />
+              </div>
+            </div>
           ) : (
             <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-8 text-center" data-design-empty>
               <IDesign size={30} className="mb-1 text-faint" />
@@ -405,8 +500,15 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
             </div>
           )}
           {entry && doc && (
+            <>
+              <EdgeGlow on={lit} radius={0} quiet />
+              <AgentStrip agents={agents} path={entry.path} doc={doc} page={page} camKey={camKey} size={canvasSizes.get(panelKey)} inset={rulers ? RULER : 0} onGo={goTo} />
+            </>
+          )}
+          {entry && doc && (
             <div className="pointer-events-none absolute inset-0 z-[5] overflow-hidden" data-design-overlays>
-              <AgentCursors entry={entry} camKey={camStoreKey(panelKey, entry.rel, page)} page={page} chat={chat} />
+              <Sketches sketches={sketches} camKey={camKey} path={entry.path} page={page} />
+              <AgentCursors path={entry.path} doc={doc} camKey={camKey} page={page} family={family} agents={agents} home={agentHome} />
               <CommentsLayer cwd={cwd} entry={entry} ui={ui} panelKey={panelKey} camKey={camStoreKey(panelKey, entry.rel, page)} page={page} />
             </div>
           )}

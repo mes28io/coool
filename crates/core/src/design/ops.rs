@@ -134,7 +134,7 @@ pub fn apply_by(doc: &Doc, ops: &[Value], page: Option<&str>, by: &str) -> Resul
     if ops.len() > 5000 {
         return Err("at most 5000 ops in one batch".into());
     }
-    let mut w = Work { doc: doc.clone(), created: Vec::new(), deleted: Vec::new(), writes: Vec::new(), page: page.filter(|p| doc.is_page(p)).map(String::from), by: by.to_string() };
+    let mut w = Work { doc: doc.clone(), created: Vec::new(), deleted: Vec::new(), writes: Vec::new(), page: page.filter(|p| doc.is_page(p)).map(String::from), by: by.to_string(), draft: false };
     for (i, op) in ops.iter().enumerate() {
         w.op(op).map_err(|e| format!("op {} ({}) failed: {e}. Nothing was changed.", i + 1, op["op"].as_str().unwrap_or("?")))?;
     }
@@ -155,6 +155,42 @@ pub fn apply_by(doc: &Doc, ops: &[Value], page: Option<&str>, by: &str) -> Resul
     let deleted = w.deleted.into_iter().filter(|d| !w.doc.nodes.contains_key(d)).collect();
     let created = w.created.into_iter().filter(|c| w.doc.nodes.contains_key(c)).collect();
     Ok(Applied { doc: w.doc, before, after, created, deleted, writes: w.writes })
+}
+
+/// A batch that is still being written, for [`super::preview`]: the document as the ops so far leave it, laid out, and
+/// how many of them it has: those up to the first that doesn't apply (the last one may be half-written: what is whole
+/// of it counts, see [`Work::draft`]). Never a step: links to frames that come later in the batch aren't checked.
+pub(super) fn draft(doc: &Doc, ops: &[Value], page: Option<&str>) -> (Doc, usize) {
+    // The first `n` ops; Err: the op that failed, or None when they applied to a broken document.
+    let run = |n: usize| -> Result<Doc, Option<usize>> {
+        let mut w = Work { doc: doc.clone(), created: Vec::new(), deleted: Vec::new(), writes: Vec::new(), page: page.filter(|p| doc.is_page(p)).map(String::from), by: String::new(), draft: true };
+        for (i, op) in ops[..n].iter().enumerate() {
+            w.op(op).map_err(|_| Some(i))?;
+        }
+        finish(&mut w.doc);
+        w.doc.check().map_err(|_| None)?;
+        Ok(w.doc)
+    };
+    // Usually one pass, or two (all, then up to the one that failed); a broken result is searched by halves.
+    let (mut good, mut bad, mut best) = (0, ops.len() + 1, None);
+    let mut n = ops.len();
+    while good + 1 < bad {
+        match run(n) {
+            Ok(d) => {
+                (good, best) = (n, Some(d));
+                n = (good + bad) / 2;
+            }
+            Err(Some(at)) => {
+                bad = at + 1;
+                n = at;
+            }
+            Err(None) => {
+                bad = n;
+                n = (good + bad) / 2;
+            }
+        }
+    }
+    (best.unwrap_or_else(|| doc.clone()), good)
 }
 
 /// Sets measured text sizes (the panel's real font): no undo step, no author.
@@ -207,6 +243,9 @@ struct Work {
     writes: Vec<(String, String)>,
     page: Option<String>,
     by: String,
+    /// The batch is still being written ([`draft`]): a layer or field that isn't whole yet is left out instead of
+    /// failing its op.
+    draft: bool,
 }
 
 fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -348,6 +387,26 @@ impl Work {
         Ok(())
     }
 
+    /// `n` with `set` merged in. A draft's fields that aren't whole yet (a colour cut short) are left out of `set`, so a
+    /// layer already shown doesn't come and go while it is written.
+    fn merged(&self, n: &Node, set: &mut Map<String, Value>) -> Result<Node, String> {
+        let r = merge(n, &Value::Object(set.clone()));
+        if r.is_ok() || !self.draft {
+            return r;
+        }
+        set.retain(|k, v| merge(n, &Value::Object(Map::from_iter([(k.clone(), v.clone())]))).is_ok());
+        merge(n, &Value::Object(set.clone()))
+    }
+
+    /// The size of the preset `spec` names, if any (a draft's name cut short: none yet).
+    fn preset_size(&self, spec: Option<&Value>) -> Result<Option<(f64, f64)>, String> {
+        let Some(p) = spec.and_then(|p| p.as_str()) else { return Ok(None) };
+        match model::preset(p) {
+            None if !self.draft => Err(format!("unknown preset {p:?}; one of {}", model::PRESETS.iter().map(|p| p.0).collect::<Vec<_>>().join(", "))),
+            size => Ok(size),
+        }
+    }
+
     fn insert_child(&mut self, parent: &str, id: &str, index: Option<usize>) {
         let list = if let Some(p) = self.doc.nodes.get_mut(parent) {
             &mut p.children
@@ -445,12 +504,11 @@ impl Work {
             props.insert("w".into(), json!(b.0 + b.2));
             props.insert("h".into(), json!(b.1 + b.3));
         }
-        if let Some(p) = s(spec, "preset") {
-            let (pw, ph) = model::preset(p).ok_or_else(|| format!("unknown preset {p:?}; one of {}", model::PRESETS.iter().map(|p| p.0).collect::<Vec<_>>().join(", ")))?;
+        if let Some((pw, ph)) = self.preset_size(spec.get("preset"))? {
             props.entry("w").or_insert(json!(pw));
             props.entry("h").or_insert(json!(ph));
         }
-        let n = merge(&n, &Value::Object(props))?;
+        let n = self.merged(&n, &mut props)?;
         self.doc.nodes.insert(id.clone(), n);
         self.insert_child(parent, &id, index);
         self.created.push(id.clone());
@@ -466,7 +524,20 @@ impl Work {
                 return Err(format!("a {} can't have children", kind.name()));
             }
             for k in kids {
-                self.create(k, &id, None)?;
+                let made = self.created.len();
+                if let Err(e) = self.create(k, &id, None) {
+                    if !self.draft {
+                        return Err(e);
+                    }
+                    // A draft ends at the layer being written: what was made of it goes.
+                    for c in self.created.split_off(made) {
+                        for x in self.doc.subtree(&c) {
+                            self.doc.nodes.remove(&x);
+                        }
+                        self.remove_child(&id, &c);
+                    }
+                    break;
+                }
             }
             if kind == Kind::Group {
                 layout::fit_group(&mut self.doc, &id);
@@ -500,18 +571,18 @@ impl Work {
                 k if PROPS.contains(&k) => {
                     set.insert(k.to_string(), v.clone());
                 }
+                _ if self.draft => {}
                 k => return Err(format!("unknown field {k:?}; fields: {} (and fill, stroke, shadow as shorthands)", PROPS.join(", "))),
             }
         }
         if set.is_empty() {
             return Ok(());
         }
-        if let Some(p) = set.get("preset").and_then(|p| p.as_str()) {
-            let (pw, ph) = model::preset(p).ok_or_else(|| format!("unknown preset {p:?}"))?;
+        if let Some((pw, ph)) = self.preset_size(set.get("preset"))? {
             set.entry("w").or_insert(json!(pw));
             set.entry("h").or_insert(json!(ph));
         }
-        let mut m = merge(&n, &Value::Object(set.clone()))?;
+        let mut m = self.merged(&n, &mut set)?;
         // Overrides: an instance child keeps what is set on it; an instance's own fields aren't overrides.
         let in_instance = n.master.is_some() || n.kind == Kind::Instance;
         if in_instance {
@@ -779,7 +850,10 @@ impl Work {
         }
         if let Some(ov) = op.get("overrides").and_then(|o| o.as_object()) {
             for (key, props) in ov {
-                let target = self.instance_child(&id, &comp, key)?;
+                let target = match self.instance_child(&id, &comp, key) {
+                    Err(_) if self.draft => continue,
+                    t => t?,
+                };
                 self.update(&target, props)?;
             }
         }

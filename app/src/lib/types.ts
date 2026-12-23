@@ -438,7 +438,11 @@ export type ChatEvent = Ev &
     | { type: "auto_allowed"; request_id: string; tool: string; command: string; reason: string }
     | { type: "usage"; model: string | null; tokens: Tokens; context_window: number | null }
     | { type: "live_output"; tokens: number }
+    /** A `design_apply` call as the agent writes it (pieces of its JSON, joined in order): lib/design/sketches.ts. */
+    | { type: "tool_input"; id: string; name: string; delta: string; parent_tool_id: string | null }
     | { type: "agent_total"; tool_id: string; tokens: number }
+    /** The Agent calls whose background sub-agents are still at work (their calls returned at once); also past the turn's end. */
+    | { type: "agents_running"; tool_ids: string[] }
     | { type: "state"; state: ChatRunState }
     | { type: "turn_end"; duration_ms: number; ok: boolean }
     /** CHAT_SPEC "Carrying a chat on": where the turn about to end can be forked from natively (just before its turn_end). */

@@ -868,6 +868,20 @@ impl Hub {
         self.own.record_parent(provider, &sid, &pid);
     }
 
+    /// The open chat that started Ladder helper `chat`, by the sessions [`Hub::note_helper`] remembered: after a relaunch
+    /// a chat may have another id than the one its helper was told.
+    pub fn helper_parent(&self, chat: usize) -> Option<usize> {
+        let c = self.chat(chat)?;
+        let sid = c.session_id()?;
+        let lead = self.own.parent_of(c.provider, &sid)?;
+        self.chats.iter().flatten().find(|p| p.id != chat && p.session_id().as_deref() == Some(lead)).map(|p| p.id)
+    }
+
+    /// Whether [`Hub::note_helper`] ever remembered who started `chat`.
+    pub fn helper_noted(&self, chat: usize) -> bool {
+        self.chat(chat).and_then(|c| Some(self.own.parent_of(c.provider, &c.session_id()?).is_some())).unwrap_or(false)
+    }
+
     /// The person typed into chat `chat` (`chat_send`): its session is theirs, even one an agent started.
     pub fn note_typed(&mut self, chat: usize) {
         if let Some(c) = self.chat(chat) {

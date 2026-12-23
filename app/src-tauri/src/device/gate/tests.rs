@@ -199,6 +199,75 @@ fn once_asks_again_this_chat_does_not() {
     assert!(f.asked.lock().unwrap()[3].2.is_empty());
 }
 
+/// A lead's "this chat" for the Design panel: which of its helper's calls it covers.
+#[test]
+fn a_leads_design_grant_covers_only_its_helpers_plain_design_edits() {
+    let edit = || Act::new(Dev::Design, "Add frame");
+    let yes = [grants(&[Dev::Design], &[])];
+    for mode in ["default", "acceptEdits", "untrusted", "on-request", "on-failure"] {
+        assert!(lead_covers(mode, &yes, &edit()), "{mode}");
+    }
+    // A mode that denies changes, or one coool doesn't know.
+    for mode in ["plan", "dontAsk", "", "something-new"] {
+        assert!(!lead_covers(mode, &yes, &edit()), "{mode}");
+    }
+    // Another device, a kind that always asks, a lead that allowed something else or nothing.
+    for a in [act(Dev::Browser), act(Dev::Iphone), act(Dev::Mac), browser("example.com"), edit().risk(Some(Risk::Shell { command: "ls".into() })), Act { dev: None, ..edit() }] {
+        assert!(!lead_covers("default", &[grants(&[Dev::Design, Dev::Browser, Dev::Iphone, Dev::Mac], &["example.com"])], &a), "{a:?}");
+    }
+    assert!(!lead_covers("default", &[grants(&[Dev::Browser, Dev::Mac], &[]), Grants::default()], &edit()));
+    assert!(!lead_covers("default", &[], &edit()));
+    assert!(lead_covers("default", &[Grants::default(), yes[0].clone()], &edit()), "any lead up the line");
+}
+
+#[test]
+fn a_helper_works_under_its_leads_this_chat_but_not_its_once() {
+    let edit = || Act::new(Dev::Design, "Add frame");
+    let (g, f) = gate("default", vec![Some(ExternalAnswer::Allow), Some(ExternalAnswer::Deny), Some(ExternalAnswer::Remember("chat".into()))], None);
+    let asked = || f.asked.lock().unwrap().len();
+    // Allowed once in the lead (1): its helper (2) asks for itself.
+    g.check(1, Some("/p"), edit()).unwrap();
+    g.check(2, Some("/p"), edit().led_by(vec![1])).unwrap_err();
+    assert_eq!(asked(), 2);
+    // Allowed in the lead's chat: the helper goes ahead unasked; what doesn't name the lead (an export) still asks.
+    g.check(1, Some("/p"), edit()).unwrap();
+    g.check(2, Some("/p"), edit().led_by(vec![1])).unwrap();
+    assert_eq!(asked(), 3);
+    g.check(2, Some("/p"), edit()).unwrap_err();
+    g.check(2, Some("/p"), act(Dev::Mac).led_by(vec![1])).unwrap_err();
+    g.check(3, Some("/p"), edit().led_by(vec![9])).unwrap_err();
+    assert_eq!(asked(), 6, "covered once more is not granted: the helper's own chat allowed nothing");
+    // In plan the helper asks, in Don't ask it is denied.
+    *f.mode.lock().unwrap() = "plan".into();
+    g.check(2, Some("/p"), edit().led_by(vec![1])).unwrap_err();
+    assert_eq!(asked(), 7);
+    *f.mode.lock().unwrap() = "dontAsk".into();
+    assert!(g.check(2, Some("/p"), edit().led_by(vec![1])).unwrap_err().contains("Don't ask"));
+    assert_eq!(asked(), 7);
+}
+
+/// "Always in this project", said in the lead: it covers the helper through the project, and taking it back in Settings
+/// ends it for both.
+#[test]
+fn a_leads_project_grant_ends_for_its_helpers_too_when_taken_back() {
+    let edit = || Act::new(Dev::Design, "Add frame");
+    let store = tmp("led-project");
+    let (g, f) = gate("default", vec![Some(ExternalAnswer::Remember("project".into()))], Some(store.clone()));
+    g.check(1, Some("/work/app"), edit()).unwrap();
+    g.check(2, Some("/work/app"), edit().led_by(vec![1])).unwrap();
+    assert_eq!(f.asked.lock().unwrap().len(), 1);
+    g.revoke("/work/app", Some(Dev::Design), None);
+    g.check(2, Some("/work/app"), edit().led_by(vec![1])).unwrap_err();
+    g.check(1, Some("/work/app"), edit()).unwrap_err();
+    assert_eq!(f.asked.lock().unwrap().len(), 3);
+    // With no project to keep it with, it is the chat's.
+    let (g, f) = gate("default", vec![Some(ExternalAnswer::Remember("project".into()))], None);
+    g.check(1, None, edit()).unwrap();
+    g.check(1, None, edit()).unwrap();
+    assert_eq!(f.asked.lock().unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(store.parent().unwrap());
+}
+
 #[test]
 fn deny_and_timeout_are_denials_for_the_agent() {
     let (g, f) = gate("on-request", vec![Some(ExternalAnswer::Deny), None, Some(ExternalAnswer::Cancelled("the turn ended before the person answered".into()))], None);

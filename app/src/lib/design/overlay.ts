@@ -20,7 +20,7 @@ const SIDE_HANDLES_UNDER = 48;
 export interface TouchOutline {
   boxes: Box[];
   label: string;
-  /** 0..2: the presence tint */
+  /** Which of the agents' colours */
   tint: number;
   alpha: number;
 }
@@ -221,7 +221,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, m: OverlayModel, cam:
 
   // Agent outlines.
   for (const t of m.touches) {
-    const col = colors.presence[t.tint % 3];
+    const col = colors.presence[t.tint % colors.presence.length];
     ctx.globalAlpha = t.alpha;
     // The label sits on the top-right corner: frame names already own the top-left.
     let top: { x: number; y: number; w: number } | null = null;

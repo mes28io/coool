@@ -81,6 +81,7 @@ fn take_in(app: &AppHandle, core: &Core, dir: &std::path::Path) {
     let dir = dir.to_path_buf();
     let mine = version(app);
     let mut current = None;
+    let mut taken = Vec::new();
     for hf in host::hosts(&dir) {
         if hf.protocol != PROTOCOL {
             eprintln!("coool: chat host {} speaks protocol {}, this app {PROTOCOL}: left alone", hf.pid, hf.protocol);
@@ -93,7 +94,7 @@ fn take_in(app: &AppHandle, core: &Core, dir: &std::path::Path) {
                 continue;
             }
         };
-        adopt(app, core, &c);
+        taken.extend(adopt(app, core, &c));
         if hf.version != mine || c.hello.draining {
             let _ = c.drain();
         } else if current.is_none() {
@@ -101,6 +102,7 @@ fn take_in(app: &AppHandle, core: &Core, dir: &std::path::Path) {
         }
         core.hosts.clients.lock().unwrap().push(c);
     }
+    link_helpers(core, &app.state::<Arc<crate::device::Devices>>(), &taken);
     // The host of this version watches the app and reopens it after an unclean end (life.rs).
     if let (Some(c), Some(l)) = (&current, crate::life::get()) {
         l.watch_with(c);
@@ -110,24 +112,50 @@ fn take_in(app: &AppHandle, core: &Core, dir: &std::path::Path) {
     }
 }
 
+/// Links the helpers among the chats taken in to their leads: chats may have other ids now, and a lead may live in
+/// another host than its helper. By the lead's session as remembered before the relaunch, else (closed before both had
+/// one) by the id it had then. One whose lead isn't open any more never falls to the chat that has the lead's old id.
+fn link_helpers(core: &Core, devices: &crate::device::Devices, taken: &[Taken]) {
+    for (id, _) in taken {
+        let Some(told) = core.ladder.helper_row(*id).map(|h| h.parent) else { continue };
+        let lead = {
+            let hub = core.hub.lock().unwrap();
+            hub.helper_parent(*id).or_else(|| if hub.helper_noted(*id) { None } else { had_id(taken, told, *id) })
+        };
+        devices.mcp.helper_of(*id, lead);
+        core.ladder.led_by(*id, lead);
+    }
+}
+
+/// A chat taken in: its id now, and the one it had in the app that started it.
+type Taken = (usize, Option<usize>);
+
+/// The one chat other than `not` that had id `old` before; None when none or several did.
+fn had_id(taken: &[Taken], old: usize, not: usize) -> Option<usize> {
+    let mut all = taken.iter().filter(|(id, was)| *was == Some(old) && *id != not);
+    all.next().filter(|_| all.next().is_none()).map(|(id, _)| *id)
+}
+
 /// Takes in a host's chats this app doesn't hold yet: the pump, notifications (quiet for what already happened), the
 /// device and Ladder tokens their MCP proxies still hold, and Ladder's helper records.
-fn adopt(app: &AppHandle, core: &Core, c: &Arc<Client>) {
+fn adopt(app: &AppHandle, core: &Core, c: &Arc<Client>) -> Vec<Taken> {
     // The host's round trips run with the hub let go.
     let taken = match coool_core::hub::Hub::adopt_in(&core.hub, c) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("coool: chat host {}: {e:#}", c.hello.pid);
-            return;
+            return Vec::new();
         }
     };
     if taken.is_empty() {
-        return;
+        return Vec::new();
     }
     let devices = app.state::<Arc<crate::device::Devices>>();
     for (id, e) in &taken {
         let handle = core.hub.lock().unwrap().chat(*id).map(|x| x.handle());
         let Some(handle) = handle else { continue };
+        // (Whose helper it is: [`link_helpers`], once every host's chats are in.)
+        devices.mcp.helper_of(*id, None);
         devices.mcp.adopt(*id, coool_core::ladder::devices_of(e.opts.ladder.as_ref(), *id), &e.mcp, &e.opts.cwd, e.opts.provider);
         core.ladder.adopt(*id, &e.opts, &e.mcp, &e.meta, e.started_ms);
         if let Some(v) = app.try_state::<Arc<crate::view3d::Engines>>() {
@@ -140,6 +168,7 @@ fn adopt(app: &AppHandle, core: &Core, c: &Arc<Client>) {
     }
     core.pump_waker.kick();
     core.kick();
+    taken.into_iter().map(|(id, e)| (id, e.meta["app_id"].as_u64().map(|i| i as usize))).collect()
 }
 
 /// Before a chat starts with the setting on: the host new chats go to, started when there is none (or it is gone).
@@ -229,4 +258,20 @@ fn counts_of(hub: &coool_core::hub::Hub, core: &Core) -> (usize, usize) {
 /// The host processes this app is connected to (the self-test checks them).
 pub fn host_pids(core: &Core) -> Vec<u32> {
     core.hosts.clients.lock().unwrap().iter().filter(|c| c.is_alive()).map(|c| c.hello.pid).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::had_id;
+
+    #[test]
+    fn a_lead_is_found_by_the_id_it_had() {
+        // 2 was taken when the lead came back: it is 7 now. The helper (5) kept its id.
+        let taken = [(5, Some(5)), (7, Some(2)), (9, None)];
+        assert_eq!(had_id(&taken, 2, 5), Some(7));
+        assert_eq!(had_id(&taken, 3, 5), None, "gone: nobody else's");
+        assert_eq!(had_id(&taken, 5, 5), None, "never itself");
+        // Two runs' chats had it: no telling which.
+        assert_eq!(had_id(&[(5, Some(5)), (7, Some(2)), (8, Some(2))], 2, 5), None);
+    }
 }

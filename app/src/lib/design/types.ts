@@ -308,6 +308,8 @@ export interface Author {
   name: string;
   chat?: number | null;
   provider?: string | null;
+  /** The tool call it came from, when the CLI says (which sub-agent of the chat it was). */
+  call?: string | null;
 }
 
 /** `design-changed`: a step landed (any author), an undo / redo, a measure, or the file changed on disk. */
@@ -326,6 +328,28 @@ export interface DesignChanged {
   canRedo: boolean;
   /** Nodes the step created / touched, for the agent outline. */
   touched?: string[];
+}
+
+/** One layer of a step still being written (`design_preview`), page coordinates. */
+export interface DraftBox {
+  id: string;
+  parent: string;
+  type: Kind;
+  name: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  radius: number;
+  text?: string | null;
+  /** Not in the document yet (else an existing layer the step changes). */
+  new: boolean;
+}
+export interface DesignPreview {
+  boxes: DraftBox[];
+  /** How many of the ops could be laid out. */
+  applied: number;
+  page: string;
 }
 
 /** `design-note`: a write that replaced another author's recent change. */

@@ -1285,6 +1285,44 @@ mod tests {
         cleanup(&d, &s);
     }
 
+    /// After a relaunch a helper finds its lead by their sessions, whatever ids they have now; one whose lead isn't open
+    /// (or that nobody started) finds none.
+    #[test]
+    fn a_helper_taken_in_again_finds_its_lead_by_session() {
+        // Each answers the first two requests (then its chat says its session, as with the real CLI).
+        let ok = r#"read x; read y; for i in 1 2; do echo '{"type":"control_response","response":{"subtype":"success","request_id":"coool-'$i'","response":{}}}'; done; sleep 30"#;
+        let (d, s) = host("lead", ok, timing());
+        let c = client(&s);
+        let own = d.join("own.json");
+        let hub = || {
+            let mut h = crate::hub::Hub::for_test(&d.join("home"));
+            h.set_own_sessions_file(Some(own.clone()));
+            Arc::new(crate::hublock::HubMutex::new(h))
+        };
+        let at = |id: usize| StartReq { meta: json!({ "app_id": id }), ..req() };
+        let (lead, helper) = (c.start(&at(2)).unwrap(), c.start(&at(5)).unwrap());
+        let before = hub();
+        crate::hub::Hub::adopt_in_when(&before, &c, &|_| true).unwrap();
+        let known = |h: &Arc<crate::hublock::HubMutex>, ids: &[usize]| ids.iter().all(|i| h.lock().unwrap().chat(*i).unwrap().session_id().is_some());
+        wait_until("both sessions", || known(&before, &[2, 5]));
+        before.lock().unwrap().note_helper(5, 2);
+        let lead_of = |h: &Arc<crate::hublock::HubMutex>, id: usize| h.lock().unwrap().helper_parent(id);
+        assert_eq!((lead_of(&before, 5), lead_of(&before, 2)), (Some(2), None));
+        // The next launch: 2 is taken by another chat by then, so the lead comes back as another one.
+        let after = hub();
+        let other = client(&s);
+        after.lock().unwrap().set_host(Some(other));
+        for _ in 0..3 {
+            crate::hub::Hub::start_chat_in(&after, req().opts).unwrap();
+        }
+        let got = crate::hub::Hub::adopt_in_when(&after, &c, &|_| true).unwrap();
+        let now = |key: &str| got.iter().find(|(_, e)| e.key == key).unwrap().0;
+        assert_ne!(now(&lead.key), 2);
+        assert!(known(&after, &[now(&lead.key), now(&helper.key)]), "known from the start: the host says them");
+        assert_eq!((lead_of(&after, now(&helper.key)), lead_of(&after, 0)), (Some(now(&lead.key)), None));
+        cleanup(&d, &s);
+    }
+
     #[test]
     fn replays_from_the_start_and_from_a_cursor_then_streams() {
         let (d, s) = host("replay", "i=1; while [ $i -le 50 ]; do echo line$i; i=$((i+1)); done; read x; echo line-after-send; sleep 30", timing());

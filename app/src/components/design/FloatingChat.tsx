@@ -109,7 +109,8 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
   // Its own spot (not dragged anywhere) stays where it is until the selection needs the room; then it moves once.
   const lastAuto = useRef<{ x: number; y: number } | null>(null);
   const auto = defaultFloat(cardSize, canvas, undefined, avoid, lastAuto.current);
-  lastAuto.current = auto;
+  // Only once the canvas is measured: a spot worked out for no room at all (the top-left corner) would stay for good.
+  if (canvas.w > 0 && canvas.h > 0) lastAuto.current = auto;
   // The collapsed pill has a stable home (bottom centre, 16 px up) and its own saved spot; both are clamped, so it is never off-screen.
   const pos = drag ?? (collapsed ? (shell.pillPos ? clampFloat(shell.pillPos, cardSize, canvas) : homeFloat(cardSize, canvas)) : clampFloat(shell.chatPos ?? auto, cardSize, canvas));
   const measured = canvas.w > 0 && canvas.h > 0;

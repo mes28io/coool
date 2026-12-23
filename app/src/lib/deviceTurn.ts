@@ -14,6 +14,27 @@ function command(input: unknown): string {
   return typeof c === "string" ? c : Array.isArray(c) ? c.join(" ") : "";
 }
 
+/**
+ * The other chat at work on a device this chat's panel shows, or null: in its turn now, and it either acted on this very
+ * device in that turn (`touched`: when each chat last did) or works on simulators with this one in its own panel.
+ */
+export function deviceUser(o: {
+  chat: number | null;
+  device: "iphone" | "mac";
+  udid: string;
+  chats: Record<number, { items: ChatItem[]; turnStart: number | null } | undefined>;
+  touched: Record<number, number>;
+  shows: (chat: number) => string | null;
+}): number | null {
+  for (const [k, c] of Object.entries(o.chats)) {
+    const id = Number(k);
+    if (!c || id === o.chat || c.turnStart === null) continue;
+    if ((o.touched[id] ?? 0) >= c.turnStart) return id;
+    if (turnUses(c, o.device, o.udid) && (o.device === "mac" || o.shows(id) === o.udid)) return id;
+  }
+  return null;
+}
+
 /** `udid`: the simulator on screen; a command that names another one doesn't light it. */
 export function turnUses(c: { items: ChatItem[]; turnStart: number | null } | undefined, device: "iphone" | "mac", udid = ""): boolean {
   if (!c || c.turnStart === null) return false;

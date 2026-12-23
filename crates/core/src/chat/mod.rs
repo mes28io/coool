@@ -363,6 +363,15 @@ pub enum ChatEventKind {
         input: Value,
         parent_tool_id: Option<String>,
     },
+    /// The input of a `design_apply` call while the model still writes it (the canvas draws the design as it comes):
+    /// the next piece of its JSON, `id` the call's own (its `tool_start` follows with the whole input). The pieces
+    /// joined are the input's text. No other tool's input is sent. Kept only until the call ends ([`Shared::log`]).
+    ToolInput {
+        id: String,
+        name: String,
+        delta: String,
+        parent_tool_id: Option<String>,
+    },
     ToolEnd {
         id: String,
         ok: bool,
@@ -399,6 +408,11 @@ pub enum ChatEventKind {
     AgentTotal {
         tool_id: String,
         tokens: u64,
+    },
+    /// The sub-agents that work on their own now, by the calls that launched them (those calls have ended already, and
+    /// the turn may have). Sent when it changes; empty: none any more.
+    AgentsRunning {
+        tool_ids: Vec<String>,
     },
     State {
         state: ChatState,
@@ -693,6 +707,8 @@ pub(crate) struct Shared {
     /// process (and its Drop) leave the new one alone.
     epoch: u64,
     events: VecDeque<ChatEvent>,
+    /// How many of `events` are `tool_input` pieces (see [`Self::log`]).
+    inputs: usize,
     next_seq: u64,
     /// What the UI was told (the backend's state, or `waiting_permission` while an outside request is pending).
     state: ChatState,
@@ -808,9 +824,43 @@ impl Shared {
         self.limit.observe(&e.kind, e.seq, e.ts);
         self.note_instance(&e.kind, e.seq);
         self.next_seq = e.seq;
+        self.log(e);
+    }
+
+    /// Adds an event to the log, which keeps the newest [`MAX_EVENTS`]. A `tool_input` piece is of use only while its
+    /// call is written and run (`tool_start` has the whole input), so it never pushes history out: it isn't counted,
+    /// and it goes when that call ends (not when it starts: readers then get every piece), or with the turn when the
+    /// call never started (stopped half-written).
+    fn log(&mut self, e: ChatEvent) {
+        match &e.kind {
+            ChatEventKind::ToolInput { .. } => self.inputs += 1,
+            ChatEventKind::ToolEnd { id, .. } if self.inputs > 0 => self.drop_inputs(Some(id)),
+            ChatEventKind::TurnEnd { .. } | ChatEventKind::Exited { .. } if self.inputs > 0 => self.drop_inputs(None),
+            _ => {}
+        }
         self.events.push_back(e);
-        if self.events.len() > MAX_EVENTS {
-            self.events.pop_front();
+        while self.events.len() > MAX_EVENTS + self.inputs {
+            if matches!(self.events.pop_front(), Some(ChatEvent { kind: ChatEventKind::ToolInput { .. }, .. })) {
+                self.inputs -= 1;
+            }
+        }
+    }
+
+    /// Forgets the `tool_input` pieces of call `of` (None: of every call).
+    fn drop_inputs(&mut self, of: Option<&str>) {
+        // They are among the newest events: only that end of the log is looked at, however long it is.
+        let piece = |e: &ChatEvent| matches!(e.kind, ChatEventKind::ToolInput { .. });
+        let (mut from, mut seen) = (self.events.len(), 0);
+        while seen < self.inputs && from > 0 {
+            from -= 1;
+            seen += piece(&self.events[from]) as usize;
+        }
+        for e in self.events.split_off(from) {
+            if matches!(&e.kind, ChatEventKind::ToolInput { id, .. } if of.is_none_or(|o| o == id)) {
+                self.inputs -= 1;
+            } else {
+                self.events.push_back(e);
+            }
         }
     }
 
@@ -849,10 +899,7 @@ impl Shared {
         if let Some(r) = self.recorder.as_mut() {
             r.on_event(&e);
         }
-        self.events.push_back(e);
-        if self.events.len() > MAX_EVENTS {
-            self.events.pop_front();
-        }
+        self.log(e);
     }
 }
 
@@ -892,6 +939,7 @@ impl Shared {
             backend: Box::new(MirrorBackend),
             epoch: 0,
             events: VecDeque::new(),
+            inputs: 0,
             next_seq: 0,
             state: info.state,
             backend_state: info.state,
@@ -1685,6 +1733,7 @@ impl Chat {
             backend,
             epoch: 0,
             events: VecDeque::new(),
+            inputs: 0,
             next_seq: 0,
             state: ChatState::Idle,
             backend_state: ChatState::Idle,
@@ -2678,6 +2727,10 @@ mod tests {
         assert_eq!(v, serde_json::json!({"seq": 3, "ts": 10, "type": "text_delta", "message_id": "m", "text": "hi", "parent_tool_id": null}));
         let e = ChatEvent { seq: 1, ts: 1, kind: ChatEventKind::State { state: ChatState::WaitingPermission } };
         assert_eq!(serde_json::to_value(&e).unwrap()["state"], "waiting_permission");
+        let e = ChatEvent { seq: 4, ts: 5, kind: piece("toolu_1", "{\"ops\"") };
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(v, serde_json::json!({"seq": 4, "ts": 5, "type": "tool_input", "id": "toolu_1", "name": "mcp__coool-device__design_apply", "delta": "{\"ops\"", "parent_tool_id": null}));
+        assert_eq!(serde_json::from_value::<ChatEvent>(v).unwrap().kind, e.kind, "as it crosses the chat host's socket");
         let e = ChatEvent { seq: 2, ts: 2, kind: ChatEventKind::Steer { note_id: "n".into(), text: "t".into(), state: SteerState::PickedUp, tool_id: Some("tool".into()), attachments: Vec::new() } };
         assert_eq!(serde_json::to_value(&e).unwrap(), serde_json::json!({"seq": 2, "ts": 2, "type": "steer", "note_id": "n", "text": "t", "state": "picked_up", "tool_id": "tool"}));
         let e = ChatEvent { seq: 3, ts: 3, kind: ChatEventKind::UserMessage { id: "u1".into(), text: "t".into(), steer: false, note_id: None, attachments: Vec::new() } };
@@ -2685,6 +2738,43 @@ mod tests {
         let e = ChatEvent { seq: 1, ts: 1, kind: ChatEventKind::needs_terminal("x") };
         let v = serde_json::to_value(&e).unwrap();
         assert_eq!((v["type"].as_str(), v["level"].as_str(), v["needs_terminal"].as_bool()), (Some("notice"), Some("info"), Some(true)));
+    }
+
+    fn piece(id: &str, delta: &str) -> ChatEventKind {
+        ChatEventKind::ToolInput { id: id.into(), name: "mcp__coool-device__design_apply".into(), delta: delta.into(), parent_tool_id: None }
+    }
+
+    /// The pieces of a half-written call never push history out of the log, and go once their call ended (or with the
+    /// turn): the same where the CLI runs and in a hosted chat's mirror.
+    #[test]
+    fn tool_input_pieces_are_transient_in_the_log() {
+        let end = |id: &str| ChatEventKind::ToolEnd { id: id.into(), ok: true, output: String::new(), artifact: None, pictures: None };
+        let start = |id: &str| ChatEventKind::ToolStart { id: id.into(), name: "mcp__coool-device__design_apply".into(), summary: String::new(), input: Value::Null, parent_tool_id: None };
+        let pieces = |sh: &Shared| sh.events.iter().filter_map(|e| if let ChatEventKind::ToolInput { id, delta, .. } = &e.kind { Some(format!("{id}{delta}")) } else { None }).collect::<Vec<_>>();
+        for mirror in [false, true] {
+            let mut sh = judged(Box::new(MirrorBackend), "/tmp", false);
+            let put = |sh: &mut Shared, kind: ChatEventKind| if mirror { sh.push_mirror(ChatEvent { seq: sh.next_seq + 1, ts: 1, kind }) } else { sh.push(kind) };
+            // A full log: its oldest event is the person's first prompt.
+            put(&mut sh, ChatEventKind::UserMessage { id: "u1".into(), text: "draw".into(), steer: false, note_id: None, attachments: vec![] });
+            for _ in 1..MAX_EVENTS {
+                put(&mut sh, ChatEventKind::LiveOutput { tokens: 1 });
+            }
+            for i in 0..50 {
+                put(&mut sh, piece("a", &i.to_string()));
+            }
+            assert!(matches!(sh.events[0].kind, ChatEventKind::UserMessage { .. }), "nothing evicted for them");
+            put(&mut sh, piece("b", "0"));
+            put(&mut sh, start("a"));
+            assert_eq!(pieces(&sh).len(), 51, "a reader still gets every piece once the call starts");
+            assert_eq!(sh.events.len(), MAX_EVENTS + 51, "a real event evicts one as ever");
+            put(&mut sh, end("a"));
+            assert_eq!((pieces(&sh), sh.inputs), (vec!["b0".to_string()], 1), "only the ended call's go");
+            put(&mut sh, ChatEventKind::TurnEnd { duration_ms: 1, ok: false });
+            assert_eq!((pieces(&sh).len(), sh.inputs, sh.events.len()), (0, 0, MAX_EVENTS));
+            let shared = Mutex::new(sh);
+            let (all, seq) = events_since(&shared, 0);
+            assert!(all.windows(2).all(|w| w[0].seq < w[1].seq) && all.last().unwrap().seq == seq, "still in order, the cursor at the end");
+        }
     }
 
     /// A Shared around `backend`, with the judge on in `root` (or off).

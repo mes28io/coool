@@ -312,6 +312,13 @@ pub(crate) struct Claude {
     totals: Tokens,
     /// Output estimate for the response now streaming.
     live: LiveOutput,
+    /// The `design_apply` calls the model is writing now.
+    drafts: Vec<Draft>,
+    /// Sub-agents that work on their own (see [`Self::on_task`]): the call that launched each, by the CLI's task id.
+    agent_calls: HashMap<String, String>,
+    /// The ones at work now (task ids), and the calls last sent for them.
+    agents_at_work: Vec<String>,
+    agents_sent: Vec<String>,
     /// Last reported subagent totals, by launching tool id.
     agent_totals: HashMap<String, u64>,
     user_n: u64,
@@ -507,6 +514,10 @@ impl Claude {
             final_blocks: HashMap::new(),
             totals: Tokens::default(),
             live: LiveOutput::default(),
+            drafts: Vec::new(),
+            agent_calls: HashMap::new(),
+            agents_at_work: Vec::new(),
+            agents_sent: Vec::new(),
             agent_totals: HashMap::new(),
             user_n: 0,
             cmds: Vec::new(),
@@ -1125,6 +1136,8 @@ impl Claude {
                     let name = b["name"].as_str().unwrap_or("tool").to_string();
                     let input = b["input"].clone();
                     let tid = b["id"].as_str().unwrap_or("").to_string();
+                    // The CLI sends the whole message before the block's `content_block_stop`: the last piece goes first.
+                    self.end_draft(|d| d.id == tid, o);
                     if parent.is_none() && !tid.is_empty() {
                         self.open_tools.push(tid.clone());
                         if name == "TaskCreate" || name == "TaskUpdate" {
@@ -1150,9 +1163,77 @@ impl Claude {
         }
     }
 
+    /// Ends the call being written that `which` picks: what is left of its input goes out.
+    fn end_draft(&mut self, which: impl Fn(&Draft) -> bool, o: &mut Out) {
+        if let Some(i) = self.drafts.iter().position(which) {
+            self.drafts.remove(i).flush(o);
+        }
+    }
+
+    /// `design_apply` inputs as they stream (`tool_input`), so the canvas shows the design before the call is made.
+    fn on_draft(&mut self, e: &Value, parent: &Option<String>, now: std::time::Instant, o: &mut Out) {
+        let index = e["index"].as_u64();
+        match e["type"].as_str() {
+            // A new response: a call the last one left unfinished (cut off) never comes.
+            Some("message_start") => self.drafts.retain(|d| d.parent != *parent),
+            Some("content_block_start") => {
+                let b = &e["content_block"];
+                if let (Some("tool_use"), Some(id), Some(name)) = (b["type"].as_str(), b["id"].as_str(), b["name"].as_str())
+                    && name == DESIGN_APPLY
+                {
+                    self.drafts.push(Draft { index, parent: parent.clone(), id: id.into(), name: name.into(), rest: String::new(), last: None });
+                }
+            }
+            Some("content_block_delta") => {
+                if let Some(t) = e["delta"]["partial_json"].as_str()
+                    && let Some(d) = self.drafts.iter_mut().find(|d| d.index == index && d.parent == *parent)
+                {
+                    d.push(t, now, o);
+                }
+            }
+            Some("content_block_stop") => self.end_draft(|d| d.index == index && d.parent == *parent, o),
+            _ => {}
+        }
+    }
+
+    /// Claude Code (2.1) runs a sub-agent in the background: its Agent call returns at once ("Async agent launched"), and
+    /// the agent works on, also after the turn that started it ended. Its frames say which ones are still at work:
+    /// `task_started` (task id, call), `background_tasks_changed` (all of them now) and `task_notification` / `task_updated`
+    /// when one ended. Sent on as the launching calls, when that changed.
+    fn on_task(&mut self, v: &Value, o: &mut Out) {
+        let id = v["task_id"].as_str();
+        let over = |s: &Value| matches!(s.as_str(), Some("completed" | "failed" | "killed" | "stopped" | "cancelled" | "canceled"));
+        match v["subtype"].as_str() {
+            Some("background_tasks_changed") => {
+                let Some(all) = v["tasks"].as_array() else { return };
+                self.agents_at_work = all.iter().filter(|t| t["task_type"] == "local_agent").filter_map(|t| t["task_id"].as_str().map(String::from)).collect();
+            }
+            Some("task_started") if v["task_type"] == "local_agent" => {
+                if let (Some(id), Some(call)) = (id, v["tool_use_id"].as_str()) {
+                    self.agent_calls.insert(id.into(), call.into());
+                    if v["is_backgrounded"] == true && !self.agents_at_work.iter().any(|t| t == id) {
+                        self.agents_at_work.push(id.into());
+                    }
+                }
+            }
+            Some(k @ ("task_notification" | "task_updated")) => {
+                let Some(id) = id.filter(|_| k == "task_notification" || over(&v["patch"]["status"])) else { return };
+                self.agents_at_work.retain(|t| t != id);
+                self.agent_calls.remove(id);
+            }
+            _ => return,
+        }
+        let now: Vec<String> = self.agents_at_work.iter().filter_map(|t| self.agent_calls.get(t).cloned()).collect();
+        if now != self.agents_sent {
+            self.agents_sent = now.clone();
+            o.ev(ChatEventKind::AgentsRunning { tool_ids: now });
+        }
+    }
+
     fn on_stream_event(&mut self, v: &Value, o: &mut Out) {
         let parent = v["parent_tool_use_id"].as_str().map(str::to_string);
         let e = &v["event"];
+        self.on_draft(e, &parent, std::time::Instant::now(), o);
         match e["type"].as_str() {
             Some("message_start") if parent.is_none() => {
                 let m = &e["message"];
@@ -1451,6 +1532,40 @@ impl LiveOutput {
     }
 }
 
+/// The one tool whose input is sent while it is written, as Claude names it.
+const DESIGN_APPLY: &str = "mcp__coool-device__design_apply";
+
+/// A `design_apply` call the model is still writing: its input goes out as `tool_input` pieces, at most one every
+/// [`LiveOutput::EVERY`] (the first at once).
+struct Draft {
+    /// Its content block in the response of `parent` (None: the main thread).
+    index: Option<u64>,
+    parent: Option<String>,
+    id: String,
+    name: String,
+    /// Written, not sent yet.
+    rest: String,
+    last: Option<std::time::Instant>,
+}
+
+impl Draft {
+    fn push(&mut self, piece: &str, now: std::time::Instant, o: &mut Out) {
+        self.rest.push_str(piece);
+        if self.last.is_none_or(|t| now.duration_since(t) >= LiveOutput::EVERY) && self.flush(o) {
+            self.last = Some(now);
+        }
+    }
+
+    /// Sends what is left; false when there is nothing.
+    fn flush(&mut self, o: &mut Out) -> bool {
+        if self.rest.is_empty() {
+            return false;
+        }
+        o.ev(ChatEventKind::ToolInput { id: self.id.clone(), name: self.name.clone(), delta: std::mem::take(&mut self.rest), parent_tool_id: self.parent.clone() });
+        true
+    }
+}
+
 impl Backend for Claude {
     fn start(&mut self, o: &mut Out) {
         self.request(json!({"subtype": "initialize", "hooks": null}), Pending::Init, o);
@@ -1560,6 +1675,7 @@ impl Backend for Claude {
                     }
                     o.ev(ChatEventKind::notice(NoticeLevel::Info, "Conversation compacted"))
                 }
+                Some("task_started" | "task_updated" | "task_notification" | "background_tasks_changed") => self.on_task(&v, o),
                 Some("api_retry") => {
                     let n = v["attempt"].as_u64().map(|n| format!(" (attempt {n})")).unwrap_or_default();
                     o.ev(ChatEventKind::notice(NoticeLevel::Warn, format!("API error, retrying{n}")));
@@ -3013,6 +3129,141 @@ mod tests {
         c.on_line(&ev(r#"{"type":"message_start","message":{"id":"m2","model":"claude-x"}}"#), &mut o);
         c.on_line(&ev(r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"abcdefgh"}}"#), &mut o);
         assert!(matches!(o.events.last(), Some(ChatEventKind::LiveOutput { tokens: 2 })), "estimate restarts per response");
+    }
+
+    /// (id, joined pieces, how many) per call, in order of first piece.
+    fn drafts(evs: &[ChatEventKind]) -> Vec<(String, String, usize)> {
+        let mut out: Vec<(String, String, usize)> = Vec::new();
+        for e in evs {
+            let ChatEventKind::ToolInput { id, name, delta, .. } = e else { continue };
+            assert!(name.ends_with("design_apply") && !delta.is_empty(), "{e:?}");
+            match out.iter_mut().find(|x| x.0 == *id) {
+                Some(x) => {
+                    x.1.push_str(delta);
+                    x.2 += 1;
+                }
+                None => out.push((id.clone(), delta.clone(), 1)),
+            }
+        }
+        out
+    }
+
+    /// A response with two design_apply calls and a Write among them, in the frames and the order Claude Code 2.1 sends
+    /// (the recorded fixtures: the whole `assistant` message comes before its block's `content_block_stop`): each
+    /// design_apply's pieces, under its own id, joined are its input; no other tool's input is sent.
+    #[test]
+    fn design_apply_input_streams_as_it_is_written() {
+        let mut c = Claude::new(&opts());
+        let mut o = Out::default();
+        let ev = |e: Value| json!({"type": "stream_event", "session_id": "s", "parent_tool_use_id": null, "uuid": "x", "api_message_id": "m1", "event": e}).to_string();
+        let design = "mcp__coool-device__design_apply";
+        let calls = [
+            ("toolu_a", design, json!({"label": "Hero", "file": "home", "ops": [{"op": "create", "type": "frame", "id": "hero", "name": "Héro “1”"}]})),
+            ("toolu_o", "mcp__other__redesign_apply", json!({"label": "not ours"})),
+            ("toolu_w", "Write", json!({"file_path": "/work/a.txt", "content": "secret"})),
+            ("toolu_b", design, json!({"label": "Footer", "ops": [{"op": "create", "type": "rect", "id": "foot"}]})),
+        ];
+        c.on_line(&ev(json!({"type": "message_start", "message": {"id": "m1", "model": "claude-x"}})), &mut o);
+        for (i, (id, name, input)) in calls.iter().enumerate() {
+            c.on_line(&ev(json!({"type": "content_block_start", "index": i, "content_block": {"type": "tool_use", "id": id, "name": name, "input": {}, "caller": {"type": "direct"}}})), &mut o);
+            c.on_line(&ev(json!({"type": "content_block_delta", "index": i, "delta": {"type": "input_json_delta", "partial_json": ""}})), &mut o);
+            let text = input.to_string();
+            for p in text.chars().collect::<Vec<_>>().chunks(7) {
+                c.on_line(&ev(json!({"type": "content_block_delta", "index": i, "delta": {"type": "input_json_delta", "partial_json": p.iter().collect::<String>()}})), &mut o);
+            }
+            c.on_line(&json!({"type": "assistant", "parent_tool_use_id": null, "uuid": "y", "message": {"id": "m1", "model": "claude-x", "content": [{"type": "tool_use", "id": id, "name": name, "input": input}]}}).to_string(), &mut o);
+            c.on_line(&ev(json!({"type": "content_block_stop", "index": i})), &mut o);
+        }
+        let d = drafts(&o.events);
+        assert_eq!(d.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["toolu_a", "toolu_b"], "the real ids, only design_apply");
+        for (id, text, _) in &d {
+            assert_eq!(*text, calls.iter().find(|x| x.0 == id).unwrap().2.to_string());
+        }
+        // Every piece comes before its call's tool_start.
+        for (id, _, _) in &d {
+            let start = o.events.iter().position(|e| matches!(e, ChatEventKind::ToolStart { id: i, .. } if i == id)).unwrap();
+            assert!(o.events.iter().rposition(|e| matches!(e, ChatEventKind::ToolInput { id: i, .. } if i == id)).unwrap() < start);
+        }
+        assert!(c.drafts.is_empty());
+        // A recorded run without design_apply sends none.
+        assert!(drafts(&replay(&mut Claude::new(&opts()), include_str!("fixtures/claude_permission_subagent.jsonl"))).is_empty());
+    }
+
+    /// Two sub-agents in the background, in the frames and the order Claude Code 2.1.357 sends (recorded 2026-12-24):
+    /// both are at work until their own end, whatever the turns do meanwhile.
+    #[test]
+    fn background_agents_are_known_until_they_end() {
+        let mut c = Claude::new(&opts());
+        let mut o = Out::default();
+        let task = |id: &str| json!({"task_id": id, "task_type": "local_agent", "description": "x"});
+        let started = |id: &str, call: &str, bg: bool| json!({"type": "system", "subtype": "task_started", "task_id": id, "tool_use_id": call, "is_backgrounded": bg, "task_type": "local_agent"});
+        let all = |ids: &[&str]| json!({"type": "system", "subtype": "background_tasks_changed", "tasks": ids.iter().map(|i| task(i)).collect::<Vec<_>>()});
+        let updated = |id: &str, s: &str| json!({"type": "system", "subtype": "task_updated", "task_id": id, "patch": {"status": s}});
+        let noted = |id: &str| json!({"type": "system", "subtype": "task_notification", "task_id": id, "status": "completed"});
+        let running = |o: &Out| o.events.iter().filter_map(|e| if let ChatEventKind::AgentsRunning { tool_ids } = e { Some(tool_ids.join(" ")) } else { None }).collect::<Vec<_>>();
+        for l in [
+            all(&["a"]),
+            started("a", "call-a", true),
+            all(&["a", "b"]),
+            started("b", "call-b", true),
+            json!({"type": "result", "subtype": "success", "is_error": false, "duration_ms": 10}),
+            updated("a", "running"),
+            updated("a", "completed"),
+            noted("a"),
+            all(&["b"]),
+            updated("b", "completed"),
+            noted("b"),
+            all(&[]),
+        ] {
+            c.on_line(&l.to_string(), &mut o);
+        }
+        assert_eq!(running(&o), ["call-a", "call-a call-b", "call-b", ""], "said once per change");
+        assert!(c.agent_calls.is_empty());
+        // One the turn waits for, a shell task, and an end nobody knows the start of: nothing to say.
+        let mut o = Out::default();
+        for l in [started("f", "call-f", false), json!({"type": "system", "subtype": "task_started", "task_id": "s", "tool_use_id": "call-s", "is_backgrounded": true, "task_type": "local_bash"}), noted("f"), noted("s"), noted("zz")] {
+            c.on_line(&l.to_string(), &mut o);
+        }
+        assert!(running(&o).is_empty(), "{:?}", o.events);
+    }
+
+    #[test]
+    fn design_apply_pieces_are_coalesced_and_reset() {
+        use std::time::{Duration, Instant};
+        let mut c = Claude::new(&opts());
+        let mut o = Out::default();
+        let t0 = Instant::now();
+        let start = |i: u64, id: &str| json!({"type": "content_block_start", "index": i, "content_block": {"type": "tool_use", "id": id, "name": "mcp__coool-device__design_apply", "input": {}}});
+        let delta = |i: u64, t: &str| json!({"type": "content_block_delta", "index": i, "delta": {"type": "input_json_delta", "partial_json": t}});
+        let stop = |i: u64| json!({"type": "content_block_stop", "index": i});
+        c.on_draft(&start(1, "a"), &None, t0, &mut o);
+        // One small piece every 10 ms for 1.2 s: the first at once, then one event per 120 ms.
+        let text: String = (0..120).map(|i| char::from(b'a' + (i % 26) as u8)).collect();
+        for (i, ch) in text.char_indices() {
+            c.on_draft(&delta(1, &ch.to_string()), &None, t0 + Duration::from_millis(10 * i as u64), &mut o);
+        }
+        assert_eq!(drafts(&o.events)[0].2, 10, "{:?}", o.events);
+        c.on_draft(&stop(1), &None, t0 + Duration::from_secs(2), &mut o);
+        assert_eq!(drafts(&o.events), [("a".to_string(), text, 11)], "the rest goes at the end");
+        c.on_draft(&stop(1), &None, t0 + Duration::from_secs(2), &mut o);
+        assert_eq!(drafts(&o.events)[0].2, 11, "once");
+
+        // Two blocks open at once, and a sub-agent's with the same index: each keeps its own.
+        let mut o = Out::default();
+        let sub = Some("agent1".to_string());
+        c.on_draft(&start(0, "x"), &None, t0, &mut o);
+        c.on_draft(&start(1, "y"), &None, t0, &mut o);
+        c.on_draft(&start(0, "z"), &sub, t0, &mut o);
+        for (i, p, t) in [(0, &None, "x1"), (1, &None, "y1"), (0, &sub, "z1"), (0, &None, "x2"), (0, &sub, "z2")] {
+            c.on_draft(&delta(i, t), p, t0, &mut o);
+        }
+        assert!(o.events.iter().any(|e| matches!(e, ChatEventKind::ToolInput { id, parent_tool_id: Some(p), .. } if id == "z" && p == "agent1")));
+        // The main thread's next response drops what it had left half-written; the sub-agent's goes on.
+        c.on_draft(&json!({"type": "message_start", "message": {"id": "m2"}}), &None, t0, &mut o);
+        c.on_draft(&delta(0, "stray"), &None, t0, &mut o);
+        c.on_draft(&stop(0), &None, t0, &mut o);
+        c.on_draft(&stop(0), &sub, t0, &mut o);
+        assert_eq!(drafts(&o.events), [("x".to_string(), "x1".to_string(), 1), ("y".into(), "y1".into(), 1), ("z".into(), "z1z2".into(), 2)]);
     }
 
     /// A usage limit as Claude Code 2.1 reports it (shapes from real transcripts, `claude -p` stream-json): the

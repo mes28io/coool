@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { agentTint, arrival, ARRIVE_MS, boxCentre, cardSide, createdIds, cursorGone, cursorKey, FADE_MS, IDLE_MS, idleAlpha, moveCursor, nodeBoxes, outermostIds, SAY_MS, sayVisible, tintFor } from "./presence.ts";
+import { agentTint, arrival, ARRIVE_MS, boxCentre, cardSide, createdIds, cursorGone, cursorKey, FADE_MS, IDLE_MS, idleAlpha, moveCursor, nodeBoxes, outermostIds, SAY_MS, sayVisible, tintFor, cursorPage, restCursors, useAgents, putCursor, pruneAgents } from "./presence.ts";
 import type { Doc, DNode } from "./types.ts";
 
 const n = (parent: string, x: number, y: number, w = 10, h = 10): DNode => ({ type: "rect", parent, x, y, w, h });
@@ -71,14 +71,41 @@ test("cardSide flips near the right edge only when there is room on the left", (
   assert.equal(cardSide(200, 400), "right");
 });
 
-test("a canvas shows only its own chat's agents (no owner known: shown)", async () => {
+test("a canvas shows only its own chat's and helpers' agents (no owner known: shown)", async () => {
   const { forChat, cursorKey, moveCursor } = await import("./presence.ts");
-  assert.equal(forChat(1, 1), true);
-  assert.equal(forChat(1, 2), false);
-  assert.equal(forChat(null, 2), true);
-  assert.equal(forChat(undefined, 2), true);
+  assert.equal(forChat(1, [1]), true);
+  assert.equal(forChat(1, [2]), false);
+  assert.equal(forChat(3, [2, 3]), true, "a helper of the chat on screen");
+  assert.equal(forChat(null, [2]), true);
+  assert.equal(forChat(undefined, [2]), true);
   assert.notEqual(cursorKey("Claude", "claude", 1), cursorKey("Claude", "claude", 2), "two chats' agents don't share a cursor");
   const c = moveCursor(undefined, { name: "Claude", provider: "claude", chat: 7 }, { x: 1, y: 2 }, 0);
   assert.equal(c.chat, 7);
   assert.equal(moveCursor(undefined, { name: "Claude", provider: "claude" }, { x: 1, y: 2 }, 0).chat, null);
+});
+
+test("a cursor's page: its layer's, else the sketch's it draws, else unknown", () => {
+  const two = { pages: [{ id: "p", name: "", children: ["n"] }, { id: "q", name: "", children: [] }], nodes: { n: { type: "rect", parent: "p", x: 0, y: 0, w: 1, h: 1 } } } as never;
+  const who = { name: "Claude", provider: "claude", chat: 501 };
+  const at = (o: object) => {
+    putCursor("/page", who, { x: 0, y: 0, ...o });
+    return cursorPage(two, useAgents.getState().cursors["/page"]["501"]);
+  };
+  assert.equal(at({ ids: [] }), null);
+  assert.equal(at({ ids: [], page: "q" }), "q");
+  assert.equal(at({}), "q");
+  assert.equal(at({ ids: ["n"] }), "p");
+  // The layer is gone: unknown.
+  assert.equal(at({ ids: ["gone"] }), null);
+});
+
+test("an agent that stops after a long think still rests before it fades", () => {
+  putCursor("/rest", { name: "Claude", provider: "claude", chat: 502 }, { x: 0, y: 0, ids: [] }, 1000);
+  const end = 1000 + IDLE_MS * 3;
+  pruneAgents(end, new Set(["502"]));
+  restCursors("/rest", ["502", "503"], end);
+  pruneAgents(end + 100, new Set());
+  const c = useAgents.getState().cursors["/rest"]["502"];
+  assert.equal(idleAlpha(c.at, end + IDLE_MS), 1);
+  assert.deepEqual(Object.keys(useAgents.getState().cursors["/rest"]), ["502"]);
 });

@@ -27,7 +27,7 @@ import { MockGit } from "./mockGit";
 import { committing, relPath } from "./mission";
 import { mockMac } from "./mockMac";
 import { mockView3d } from "./mockView3d";
-import { mockDesign } from "./mockDesign";
+import { mockDesign, runAgentsDemo } from "./mockDesign";
 import { mockHistory } from "./mockHistory";
 import { seedTriage, type Mark } from "./triage";
 import { mockName, mockRename } from "./mockTitles";
@@ -1478,6 +1478,18 @@ export function mockBackend(): Backend {
         c.interrupt();
       }
     }, 600);
+  }
+  // `?designAgents=demo` (mockDesign.ts): a lead and two helpers on one design canvas, opened in Design mode.
+  if (location.search.includes("designAgents=demo")) {
+    const cwd = `${HOME}/code/fieldnotes`;
+    const [lead, ...helpers] = [0, 1, 2].map(() => newChat("claude", cwd, { mode: "acceptEdits" }, 0));
+    void import("../store").then(({ useStore }) =>
+      setTimeout(() => {
+        useStore.getState().open({ kind: "chat", id: lead.id });
+        useStore.getState().setAppMode("design");
+        void runAgentsDemo(lead, helpers, /[?&]first=1/.test(location.search), emitSessions, /[?&]subs=1/.test(location.search));
+      }, 900),
+    );
   }
   if (location.search.includes("agents=chat")) void import("./mockAgents").then((m) => m.runAgentsChat(newChat("claude", `${HOME}/code/blender-addon`, {}, 0))); // see mockAgents.ts
   if (location.search.includes("context=")) void import("./mockChatContext").then((m) => m.ctxDemo() && m.runContextDemo((cwd) => newChat("claude", cwd, { model: "claude-opus-5-5" }, 0))); // see mockChatContext.ts

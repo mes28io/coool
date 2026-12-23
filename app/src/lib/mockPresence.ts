@@ -50,6 +50,12 @@ async function show(chat: number, kind: "device" | "mac" | "browser") {
   return key;
 }
 
+/** Its turn goes on for as long as the script does. */
+const atWork = (c: MockChat) => {
+  c.emit({ type: "user_message", id: "u-live", text: "Keep going", steer: false });
+  c.emit({ type: "state", state: "working" });
+};
+
 export async function runPresenceDemo(mode: PresenceDemo, make: (provider: "claude" | "codex", cwd: string) => MockChat) {
   if (mode === "iphone") return iphone(make("claude", "~/code/settings-check"));
   if (mode === "mac") return mac(make("claude", "~/code/owl-notes"), make("codex", "~/code/finder-tidy"));
@@ -233,6 +239,7 @@ function drawSettings(s: Screen) {
 async function iphone(chat: MockChat) {
   quietMockSim();
   await show(chat.id, "device");
+  atWork(chat);
   const udid = await waitFor(() => useStore.getState().device[chatPanelKey(chat.id)]?.udid);
   await api().simBoot(udid);
   const root: Screen = { title: "Settings", groups: SETTINGS, scroll: 0 };
@@ -330,6 +337,8 @@ function waitFor<T>(f: () => T | null | undefined): Promise<T> {
 async function mac(a: MockChat, b: MockChat) {
   quietMockMac();
   await show(a.id, "mac");
+  atWork(a);
+  atWork(b);
   await api().macInstall();
   await api().macBoot();
   setMockMacText("");
