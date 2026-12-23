@@ -9,6 +9,7 @@ import { useMotion } from "../lib/motion";
 import { usePresenceOf, FADE_MS, type Cursor } from "../lib/presence";
 import { glideMs } from "../lib/presenceWords";
 import { useStore } from "../store";
+import { EdgeGlow } from "./EdgeGlow";
 import { ProviderMark } from "./primitives";
 
 /** The cursor's arrow (tip at 1.5,1.7 of a 14x18 box); the page script draws the same path. */
@@ -214,8 +215,7 @@ export function PanelBeam({
   mark?: string;
   /**
    * The child can't be drawn over (the Browser's page is a native view): it leaves a gutter of [`RIM`] px clear and the
-   * line runs there, on a ground that follows the theme. Without it the light is on the screen itself, all round its edge
-   * (`agent-edge`), with a softer one around the device (`agent-halo`).
+   * line runs there, on a ground that follows the theme. Without it the light is on the screen itself, inside its edge (EdgeGlow.tsx).
    */
   rim?: boolean;
   children: ReactNode;
@@ -228,7 +228,7 @@ export function PanelBeam({
   const motion = useMotion();
   const reduce = motion.reduce && (motion.pref === "on" || motion.reason === "macOS Reduce motion");
   const theme = useStore((st) => st.theme);
-  const frame = (
+  return (
     <div
       className={className}
       style={{
@@ -259,32 +259,12 @@ export function PanelBeam({
             <span />
           </BorderBeam>
         ) : (
-          // On the screen itself: colour flowing all the way round its edge, a crisp line and a glow falling inward,
-          // strong enough on a white app as on a dark one. (The package's beam is light on whatever the app draws:
-          // on white, two faint spots were left of it.)
-          <div className="agent-edge" style={{ opacity: on ? 1 : 0 }} data-presence-beam data-active={on ? "" : undefined} aria-hidden>
-            <div className="agent-edge-glow">
-              <div className="agent-ring" style={{ padding: 12 }}>
-                <i />
-              </div>
-            </div>
-            <div className="agent-ring" style={{ padding: 3 }}>
-              <i />
-            </div>
-          </div>
+          // On the screen itself, inside its edge only.
+          <EdgeGlow on={on} radius={radius} />
         ))}
       {on && reduce && (
         <div className="pointer-events-none absolute inset-0 z-[4]" style={{ borderRadius: radius, boxShadow: `inset 0 0 0 2px ${tint(slot)}` }} data-presence-static aria-hidden />
       )}
-    </div>
-  );
-  if (rim) return frame;
-  // Around the screen: a soft light on the panel behind the device, so an agent at work shows over any app, white ones
-  // too (the beam on the screen is light on whatever the app draws). Two still shadows whose opacity breathes.
-  return (
-    <div className="relative" style={{ width: style?.width, height: style?.height, visibility: style?.visibility }}>
-      <div className={reduce ? "agent-halo agent-halo-still" : "agent-halo"} style={{ borderRadius: radius, opacity: on ? 1 : 0 }} data-presence-halo={on ? "on" : "off"} aria-hidden />
-      {frame}
     </div>
   );
 }
