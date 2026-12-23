@@ -634,6 +634,10 @@ html.no-transitions *::after {
   animation: none;
 }
 @keyframes agent-turn {
+  /* Written out: WebKit doesn't turn from a transform without a rotate. */
+  from {
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
   to {
     transform: translate(-50%, -50%) rotate(360deg);
   }
