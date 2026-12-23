@@ -381,6 +381,7 @@ export function NewSession({ initialCwd, initialProvider, close }: { initialCwd?
         st.open({ kind: "pty", id });
       } else {
         await newChat({
+          fresh: true,
           background,
           started: (id) => {
             ids.push(id);

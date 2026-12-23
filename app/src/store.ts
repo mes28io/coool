@@ -1,6 +1,8 @@
 // The one store. Backend events are the only source of truth for sessions;
 // everything else here is UI state (tabs, splits, theme, overlays).
 
+import { adoptOwners, leaveBare, modeOf, NO_MODES, readKeys, withMode, type AppMode, type ChatModes, type ModeOwner } from "./lib/design/chatModes";
+import { designLeaf } from "./lib/design/modeRules";
 import { markHelpers, type HelperInfo } from "./lib/ladderHelpers";
 import { create } from "zustand";
 import type { ChatInfo, Environment, PlanUsages, Provider, PtyInfo, Session, Snapshot } from "./lib/types";
@@ -24,12 +26,15 @@ export interface Tab {
 }
 export type ViewMode = "activity" | "terminal";
 /** The app's two modes (APP_SPEC "Design mode"): the chat workspace, or the full-bleed design canvas on the focused chat. */
-export type AppMode = "code" | "design";
-const readAppMode = (): AppMode => {
+export type { AppMode };
+const DESIGN_CHATS_KEY = "coool.designChats";
+const readChatModes = (): ChatModes => {
   try {
-    return localStorage.getItem("coool.mode") === "design" ? "design" : "code";
+    // Until 0.13.3 one mode for the whole window.
+    localStorage.removeItem("coool.mode");
+    return { ...NO_MODES, keys: readKeys(localStorage.getItem(DESIGN_CHATS_KEY)) };
   } catch {
-    return "code";
+    return NO_MODES;
   }
 };
 export type ThemePref = "system" | "dark" | "light";
@@ -225,9 +230,13 @@ interface State {
    * The full-screen Settings page, open on this category; null = the app (sidebar and panes stay mounted underneath,
    * untouched). Opening a session or switching tabs closes it.
    */
-  /** Code or Design (remembered per window). */
+  /** The mode of the chat on screen; each chat has its own (`chatModes`), this one follows. Set only by `setAppMode` and the subscription below the store. */
   appMode: AppMode;
+  /** Puts the chat on screen in that mode. */
   setAppMode(m: AppMode): void;
+  chatModes: ChatModes;
+  /** A chat's mode without showing it (a new chat, before it opens). */
+  setChatAppMode(chat: number, m: AppMode): void;
   settings: SettingsSection | null;
   /** The category Settings opens on: the last one shown other than Usage (Usage has its own rail button); persisted. */
   settingsLast: SettingsSection;
@@ -568,13 +577,10 @@ export const useStore = create<State>((set, get) => ({
   openHistory: (filters) => set((s) => ({ history: { filters: filters ?? {}, seq: (s.history?.seq ?? 0) + 1 }, settings: null, needsPage: false, palette: false })),
   closeHistory: () => set({ history: null }),
   closeNeeds: () => set({ needsPage: false, needsPick: null }),
-  appMode: readAppMode(),
-  setAppMode(m) {
-    try {
-      localStorage.setItem("coool.mode", m);
-    } catch {}
-    set({ appMode: m });
-  },
+  appMode: "code",
+  setAppMode: (m) => set((s) => ({ appMode: m, chatModes: withMode(s.chatModes, modeOwner(s), m) })),
+  chatModes: readChatModes(),
+  setChatAppMode: (chat, m) => set((s) => ({ chatModes: withMode(s.chatModes, { chat, key: s.chatOwner[chat] ?? null, place: null }, m) })),
   settings: null,
   settingsLast: readSettingsLast(),
   openSettings(section) {
@@ -891,7 +897,15 @@ export const useStore = create<State>((set, get) => ({
     next.splice(i < 0 ? next.length : i + 1, 0, tab);
     set({ tabs: next, activeTab: tab.id });
   },
-  focusPane: (tab, leaf) => set((s) => ({ tabs: s.tabs.map((x) => (x.id === tab ? { ...x, focus: leaf } : x)) })),
+  focusPane: (tab, leaf) =>
+    set((s) => {
+      const tabs = s.tabs.map((x) => (x.id === tab ? { ...x, focus: leaf } : x));
+      if (tab !== s.activeTab || s.appMode !== "code") return { tabs };
+      // A press on another pane of a split in Code mode is using that chat there: the canvas mustn't cover the split
+      // under the press (the click would be lost).
+      const owner = modeOwner({ ...s, tabs });
+      return owner.chat !== null && modeOf(s.chatModes, owner) === "design" ? { tabs, chatModes: withMode(s.chatModes, owner, "code") } : { tabs };
+    }),
   setPaneTarget: (leafId, t) =>
     set((s) => ({
       tabs: s.tabs.map((x) => ({ ...x, root: mapNode(x.root, (l) => (l.id === leafId ? { ...l, target: t } : l)) })),
@@ -1004,6 +1018,38 @@ export const useStore = create<State>((set, get) => ({
 // Crossing between landscape and portrait swaps in that arrangement's sidebar (open or not, its width).
 useLayout.subscribe((s, p) => {
   if (s.mode !== p.mode) useStore.setState({ sidebarOpen: readSidebarOpen(s.mode), sidebarWidth: readSidebarWidth(s.mode) });
+});
+
+/** Whose mode the window shows now: the focused pane's (lib/design/chatModes.ts). */
+export function modeOwner(st: State): ModeOwner {
+  const tab = st.tabs.find((t) => t.id === st.activeTab);
+  const leaf = tab && leaves(tab.root).find((l) => l.id === tab.focus);
+  if (!leaf) return { chat: null, key: null, place: tab?.id ?? null };
+  const r = resolveTarget(leaf.target, st);
+  const key = leaf.target?.kind === "session" ? leaf.target.key : r.session ? sessionKey(r.session) : r.chat !== null ? (st.chatOwner[r.chat] ?? null) : null;
+  return { chat: r.chat, key, place: `${leaf.id}/${leaf.target ? targetId(leaf.target) : ""}` };
+}
+
+/** The chat Design mode shows, or would show: the focused pane's, else another one's in the tab (DesignMode's own rule). */
+export function designChat(st: State): number | null {
+  const tab = st.tabs.find((t) => t.id === st.activeTab);
+  if (!tab) return null;
+  return designLeaf(leaves(tab.root).map((l) => ({ id: l.id, chat: resolveTarget(l.target, st).chat })), tab.focus)?.chat ?? null;
+}
+
+// Another chat on screen: its own mode (APP_SPEC "Design mode"). In the store's own turn, before React draws, so the
+// other chat never shows in the wrong mode for a frame.
+useStore.subscribe((s, p) => {
+  if (s.chatModes !== p.chatModes && s.chatModes.keys !== p.chatModes.keys) {
+    try {
+      localStorage.setItem(DESIGN_CHATS_KEY, JSON.stringify(s.chatModes.keys));
+    } catch {}
+  }
+  if (s.tabs === p.tabs && s.activeTab === p.activeTab && s.allSessions === p.allSessions && s.chatOwner === p.chatOwner && s.chatModes === p.chatModes) return;
+  const owner = modeOwner(s);
+  const chatModes = leaveBare(s.chatOwner === p.chatOwner ? s.chatModes : adoptOwners(s.chatModes, s.chatOwner, p.chatOwner), owner);
+  const appMode = modeOf(chatModes, owner);
+  if (appMode !== s.appMode || chatModes !== s.chatModes) useStore.setState({ appMode, chatModes });
 });
 
 // ---------- derived helpers ----------

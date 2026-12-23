@@ -31,7 +31,7 @@ import type { Provider, Session } from "../lib/types";
 import { sessionKey } from "../lib/types";
 import { laneIdOf } from "../lib/laneHelpers";
 import { stopLaneHelper } from "../lib/laneHelpersLive";
-import { BROWSER_CHAT_MIN, BROWSER_MIN, CHANGES_MIN, CONTEXT_MIN, DEVICE_MIN, MAC_MIN, VIEW3D_MIN, leaves, resolveTarget, useStore, type Target, type ViewMode } from "../store";
+import { BROWSER_CHAT_MIN, BROWSER_MIN, CHANGES_MIN, CONTEXT_MIN, DEVICE_MIN, MAC_MIN, VIEW3D_MIN, designChat, resolveTarget, useStore, type Target, type ViewMode } from "../store";
 import { liveTime, Timeline, ThinkingRow } from "./Activity";
 import { AgentsButton } from "./AgentsButton";
 import { AgentsBody } from "./AgentsPanel";
@@ -315,18 +315,16 @@ export function SessionView({
   const designAsked = useDesign((s) => (chatId !== null ? s.asks[chatId] !== undefined : false));
   const openDesign = () => {
     const st = useStore.getState();
-    const tab = st.tabs.find((t) => leaves(t.root).some((l) => l.id === leaf));
-    if (tab) {
-      if (st.activeTab !== tab.id) st.activate(tab.id);
-      st.focusPane(tab.id, leaf);
-    }
+    if (chatId === null) return;
+    // The toast may outlive this pane: to the chat itself, wherever it is.
+    st.open({ kind: "chat", id: chatId });
     st.setAppMode("design");
   };
   useEffect(() => {
     if (!designAsked || chatId === null) return;
     takeDesignAsk(chatId);
     const st = useStore.getState();
-    if (st.appMode === "design") return;
+    if (st.appMode === "design" && designChat(st) === chatId) return;
     const who = chat ? PROVIDER_SHORT[chat.provider] : "The agent";
     st.toast(`${who} is designing`, "info", { action: { label: "Open Design mode", run: openDesign }, ms: 8000 });
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -2,7 +2,7 @@
 // icons (tooltips and labels name them), the session header's SegmentedMode look; the thumb glides between the two.
 
 import { useDesign } from "../lib/design/store";
-import { useStore, type AppMode } from "../store";
+import { designChat, useStore, type AppMode } from "../store";
 import { ICode, IDesign } from "./icons";
 import { cx } from "./primitives";
 
@@ -14,8 +14,9 @@ const OPTS: { v: AppMode; label: string; icon: typeof ICode; title: string }[] =
 export function ModeSwitch({ className }: { className?: string }) {
   const mode = useStore((s) => s.appMode);
   const setMode = useStore((s) => s.setAppMode);
-  // An agent changed a design the person hasn't looked at yet: a dot on Design (it was on the header button before).
-  const unseen = useDesign((s) => Object.keys(s.unseen).length > 0);
+  // This chat's agent changed a design the person hasn't looked at yet: a dot on Design.
+  const chat = useStore(designChat);
+  const unseen = useDesign((s) => chat !== null && !!s.unseen[chat]);
   return (
     <div role="radiogroup" aria-label="Mode" data-mode-switch={mode} className={cx("relative inline-flex h-[28px] shrink-0 rounded-[9px] bg-[color-mix(in_oklab,var(--dim)_12%,transparent)] p-[2px]", className)}>
       {/* One thumb that slides under the current icon (a plain transform: no layout animation to get stuck mid-way). */}

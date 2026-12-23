@@ -89,6 +89,7 @@ export async function startCompare(c: CompareStart): Promise<number[]> {
       if (w.setup?.error) setupNotes.push(`${labels[i]}: ${w.setup.text}`);
       const own = p.provider === c.provider;
       await newChat({
+        fresh: true,
         provider: p.provider,
         cwd: w.cwd,
         prompt: w.first,

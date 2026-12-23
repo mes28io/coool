@@ -3,7 +3,8 @@
 // (NotAvailable): it falls back to the PTY flow and says so.
 
 import { create } from "zustand";
-import { useStore } from "../store";
+import { designChat, modeOwner, useStore } from "../store";
+import { keyMode } from "./design/chatModes";
 import { api, isNotAvailable } from "./backend";
 import { useChats, type PermissionAnswer } from "./chat";
 import { getChatDefaults, seenModelsNow } from "./prefs";
@@ -31,8 +32,12 @@ function place(target: { kind: "chat"; id: number } | { kind: "pty"; id: number 
 /** `context`: this chat's coool context, over Settings' default (APP_SPEC "coool context"). */
 /** `attachments`: sent with the first prompt (the New session sheet's tray). `started`: the new chat's id, once it exists. */
 /** `account`: Claude Platform (APP_SPEC "Claude Platform"): a key's id or "subscription"; absent: the folder's default. */
+/** `fresh`: a chat of its own (the New session sheet), in Code mode unless it was asked for in an empty Design mode; else it carries the
+ *  chat on screen on (/clear, a fork, a handoff) and keeps its Code / Design mode. */
 /** `fork`: a native fork of session `from` (through the turn whose fork point is `at`), CHAT_SPEC "Carrying a chat on". */
-export async function newChat(a: { provider: Provider; cwd: string; prompt?: string; draft?: string; leaf?: string; model?: string | null; permissionMode?: string | null; ladder?: ChatLadder; context?: boolean; attachments?: Attachment[]; account?: string | null; fork?: { from: string; at: string | null }; started?: (id: number) => void; background?: boolean }): Promise<boolean> {
+export async function newChat(a: { provider: Provider; cwd: string; prompt?: string; draft?: string; leaf?: string; model?: string | null; permissionMode?: string | null; ladder?: ChatLadder; context?: boolean; attachments?: Attachment[]; account?: string | null; fork?: { from: string; at: string | null }; started?: (id: number) => void; background?: boolean; fresh?: boolean }): Promise<boolean> {
+  const st0 = useStore.getState();
+  const design = st0.appMode === "design" && (!a.fresh || designChat(st0) === null);
   try {
     // Settings > General: what a new chat starts with, unless the caller chose.
     const d = getChatDefaults()[a.provider];
@@ -51,6 +56,7 @@ export async function newChat(a: { provider: Provider; cwd: string; prompt?: str
     // The mode it was started in, until its CLI says (a chat that never opens keeps it: "New chat in this folder").
     useChats.getState().ensure({ id, provider: a.provider, cwd: a.cwd, session_id: null, model: model ?? null, permission_mode: mode ?? null, state: "idle", running: true });
     if (a.draft) setDraft(id, a.draft);
+    if (design && (!a.background || a.fresh)) useStore.getState().setChatAppMode(id, "design");
     // `background` (the sheet's ⇧⌘↵, a compare set): listed in the sidebar, not opened.
     if (!a.background) place({ kind: "chat", id }, a.leaf);
     a.started?.(id);
@@ -85,6 +91,9 @@ export async function resumeSession(s: Session, leaf?: string, opts?: { terminal
         // A reopened OpenCode chat's earlier turns come first in its own events (coool's record): no Earlier of its own.
         if (!reopensFromOwnRecord(s.provider)) useChats.getState().setEarlier(id, s.activity);
         st.setMode({ kind: "session", key: sessionKey(s) }, "activity");
+        // Its Code / Design mode: resumed from the screen, what is on screen stays; from elsewhere, what it was left in.
+        const now = useStore.getState();
+        st.setChatAppMode(id, modeOwner(now).key === sessionKey(s) ? now.appMode : keyMode(now.chatModes, sessionKey(s)));
         place({ kind: "chat", id }, leaf);
         return id;
       } catch (e) {
