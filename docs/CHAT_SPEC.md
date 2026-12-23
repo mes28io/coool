@@ -225,7 +225,7 @@ The composer offers `ready.slash_commands` as autocomplete. A command is sent as
 
 How hard the chat's model thinks, picked in the composer's effort chip next to the model (or `/effort`; `/effort high` typed whole goes to the CLI). The levels are the CLI's own list for the model (Claude Code `initialize` `models[].supportedEffortLevels`, Codex `model/list` `supportedReasoningEfforts`), never one of coool's. Event `effort {level, levels, ultracode}`: sent once known and on every change; a CLI that doesn't say (an older one, OpenCode, Antigravity) sends none and the chip doesn't show. `chat_set_effort({id, level?, ultracode?})` is for this chat only and is kept over a Restart (`ChatOptions.effort`, `ultracode`); nothing is written to the CLIs' settings.
 
-- **Claude Code**: `control_request` `apply_flag_settings {settings: {effortLevel?, ultracode?}}`, at once; what it really runs at is read back with `get_settings` (`applied`), also after a model switch and a typed `/effort`. `ultracode` is a switch of its own (it leaves the level as it is); null where it isn't available.
+- **Claude Code**: `control_request` `apply_flag_settings {settings: {effortLevel?, ultracode?}}`, at once; what it really runs at is read back with `get_settings` (`applied`), also after a model switch and a typed `/effort`. `ultracode` is a switch of its own (it leaves the level as it is, but a level sent alone ends it, so coool sends it along while it is on); null where it isn't available.
 - **Codex**: `turn/start` `effort`, from the next turn on. Switching to a model without the level takes that model's default. `ultra` is one of its levels.
 - A chat host from before this call: "Restart the chat to change its effort."
 

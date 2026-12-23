@@ -288,6 +288,8 @@ pub(crate) struct Claude {
     start_effort: (Option<String>, Option<bool>),
     /// `/effort …` was typed: what it did is read when its turn ends.
     effort_typed: bool,
+    /// Ultracode as last picked or read: a level set without it switches it off in the CLI.
+    ultracode: bool,
     last_commands: Option<Vec<CommandInfo>>,
     models: Vec<ModelOption>,
     agents: Vec<String>,
@@ -488,6 +490,7 @@ impl Claude {
             next_effort: 0,
             start_effort: (opts.effort.clone(), opts.ultracode),
             effort_typed: false,
+            ultracode: opts.ultracode == Some(true),
             last_commands: None,
             models: Vec::new(),
             agents: Vec::new(),
@@ -805,6 +808,7 @@ impl Claude {
                 let a = &res["applied"];
                 let Some(model) = a["model"].as_str() else { return };
                 let levels = self.efforts.get(model).cloned().unwrap_or_default();
+                self.ultracode = a["ultracode"] == true;
                 let e = ChatEventKind::Effort {
                     level: a["effort"].as_str().map(str::to_string),
                     ultracode: a["ultracode"].as_bool().filter(|on| *on || a["ultracodeAvailable"] == true),
@@ -1730,7 +1734,9 @@ impl Backend for Claude {
         if let Some(l) = level {
             s["effortLevel"] = json!(l);
         }
-        if let Some(u) = ultracode {
+        // Claude Code 2.1.357 ends ultracode when a level comes alone: the two are separate choices here, so it goes along.
+        if let Some(u) = ultracode.or(self.ultracode.then_some(true)) {
+            self.ultracode = u;
             s["ultracode"] = json!(u);
         }
         self.effort_request(json!({"subtype": "apply_flag_settings", "settings": s}), Pending::SetEffort, o);
@@ -2095,10 +2101,17 @@ mod tests {
         c.on_line(&answer("coool-2", json!({"model": "claude-opus-5-6"})), &mut o);
         assert!(matches!(o.events[0], ChatEventKind::Ready { .. }));
         assert_eq!(o.events[1], ChatEventKind::Effort { level: Some("max".into()), levels: vec!["low".into(), "high".into(), "max".into()], ultracode: Some(true) });
+        // A new level keeps ultracode on.
+        let mut o = Out::default();
+        c.set_effort(Some("low"), None, &mut o).unwrap();
+        assert_eq!(w(&o)[0]["request"]["settings"], json!({"effortLevel": "low", "ultracode": true}));
         // Only what is picked is sent.
         let mut o = Out::default();
         c.set_effort(None, Some(false), &mut o).unwrap();
         assert_eq!(w(&o)[0]["request"]["settings"], json!({"ultracode": false}));
+        let mut o = Out::default();
+        c.set_effort(Some("low"), None, &mut o).unwrap();
+        assert_eq!(w(&o)[0]["request"]["settings"], json!({"effortLevel": "low"}), "off stays off");
         // A CLI without the read says nothing at all.
         c.effort_request(json!({}), Pending::Effort, &mut o);
         let id = w(&o).last().unwrap()["request_id"].as_str().unwrap().to_string();

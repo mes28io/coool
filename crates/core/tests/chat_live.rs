@@ -444,7 +444,13 @@ fn effort_both() {
         hub.chat_mut(id).unwrap().set_effort(Some("high"), None).unwrap();
         w.until(&hub, id, 30, "high", |e| matches!(e, ChatEventKind::Effort { level: Some(l), .. } if l == "high"));
         if provider == Provider::Claude {
-            for on in [true, false] {
+            // Ultracode stays on while the level changes.
+            hub.chat_mut(id).unwrap().set_effort(None, Some(true)).unwrap();
+            for l in ["low", "max", "high"] {
+                hub.chat_mut(id).unwrap().set_effort(Some(l), None).unwrap();
+                w.until(&hub, id, 30, l, |e| matches!(e, ChatEventKind::Effort { level: Some(x), ultracode: Some(true), .. } if x == l));
+            }
+            for on in [false, true, false] {
                 hub.chat_mut(id).unwrap().set_effort(None, Some(on)).unwrap();
                 w.until(&hub, id, 30, "ultracode", |e| matches!(e, ChatEventKind::Effort { level: Some(l), ultracode: Some(u), .. } if l == "high" && *u == on));
             }
