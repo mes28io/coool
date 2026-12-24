@@ -516,19 +516,18 @@ impl Sess {
             }
             if len > r.offset {
                 use std::io::{Read, Seek, SeekFrom};
-                let buf = if codex {
-                    crate::rollout::read_from(&s.path, r.offset).ok().map(|mut b| {
-                        b.truncate((len - r.offset) as usize);
-                        b
-                    })
+                let from = r.offset;
+                let src: std::io::Result<Box<dyn Read + Send>> = if codex {
+                    crate::rollout::open_from(&s.path, from)
                 } else {
-                    std::fs::File::open(&s.path).ok().and_then(|mut f| {
-                        let mut buf = Vec::new();
-                        (f.seek(SeekFrom::Start(r.offset)).is_ok() && f.take(len - r.offset).read_to_end(&mut buf).is_ok()).then_some(buf)
+                    std::fs::File::open(&s.path).and_then(|mut f| {
+                        f.seek(SeekFrom::Start(from))?;
+                        Ok(Box::new(f) as Box<dyn Read + Send>)
                     })
                 };
-                if let Some(buf) = buf {
-                    r.feed(&buf);
+                if let Ok(src) = src {
+                    // Cut short by an error: the next refresh goes on from where it stopped.
+                    let _ = r.read(src.take(len - from));
                 }
             }
             key.push((s.path.clone(), r.edits.len(), r.edits.last().map(|e| e.tool_id.clone()), r.turns.len()));

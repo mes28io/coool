@@ -117,6 +117,9 @@ pub struct Reader {
     seq: usize,
 }
 
+/// How much of a transcript is read at a time.
+const CHUNK: usize = 1 << 20;
+
 const EDIT_TOOLS: &[&str] = &["Edit", "MultiEdit", "Write"];
 
 impl Reader {
@@ -129,21 +132,46 @@ impl Reader {
         self.open.values().flat_map(|(p, ..)| p.iter().cloned()).collect()
     }
 
+    /// Reads what `src` has to its end, a piece at a time: a transcript can be hundreds of MB (images are logged in
+    /// it), and only its edits are kept. On an error, what was read so far counts and the next call goes on from there.
+    pub fn read(&mut self, mut src: impl std::io::Read) -> std::io::Result<()> {
+        let mut buf = vec![0u8; CHUNK];
+        loop {
+            match src.read(&mut buf) {
+                Ok(0) => return Ok(()),
+                Ok(n) => self.feed(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
     /// Bytes appended to the transcript since the last call.
     pub fn feed(&mut self, bytes: &[u8]) {
         self.offset += bytes.len() as u64;
-        self.partial.extend_from_slice(bytes);
-        let Some(last_nl) = self.partial.iter().rposition(|&c| c == b'\n') else { return };
-        let done: Vec<u8> = self.partial.drain(..=last_nl).collect();
-        for line in done.split(|&c| c == b'\n') {
-            if line.is_empty() || !self.wanted(line) {
-                continue;
+        let mut rest = bytes;
+        while let Some(i) = memchr::memchr(b'\n', rest) {
+            if self.partial.is_empty() {
+                self.line(&rest[..i]);
+            } else {
+                // Taken, not cleared: a reader lives as long as the app, so it never keeps a long line's buffer.
+                let mut line = std::mem::take(&mut self.partial);
+                line.extend_from_slice(&rest[..i]);
+                self.line(&line);
             }
-            if let Ok(v) = serde_json::from_slice::<Value>(line) {
-                match self.kind {
-                    Kind::Claude => self.claude(&v),
-                    Kind::Codex => self.codex(&v),
-                }
+            rest = &rest[i + 1..];
+        }
+        self.partial.extend_from_slice(rest);
+    }
+
+    fn line(&mut self, line: &[u8]) {
+        if line.is_empty() || !self.wanted(line) {
+            return;
+        }
+        if let Ok(v) = serde_json::from_slice::<Value>(line) {
+            match self.kind {
+                Kind::Claude => self.claude(&v),
+                Kind::Codex => self.codex(&v),
             }
         }
     }
@@ -820,5 +848,31 @@ mod tests {
         let hs = unified_hunks("--- a\n+++ b\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n");
         assert_eq!(hs.len(), 1);
         assert_eq!(apply_patch_hunks("a\nB\nc\n", &hs, true).as_deref(), Some("a\nb\nc\n"));
+    }
+
+    /// Hundreds of MB of transcript leave only their edits behind, and pieces cut anywhere read the same.
+    #[test]
+    fn reading_in_pieces_gives_the_same_edits_and_keeps_no_transcript() {
+        let image = "A".repeat(3 << 20);
+        let mut t = String::new();
+        for i in 0..4 {
+            t += &format!("{}\n", serde_json::json!({"type": "user", "timestamp": "2026-12-24T10:00:00Z", "message": {"content": [{"type": "text", "text": format!("prompt {i} é")}, {"type": "image", "source": {"data": image}}]}}));
+            t += &format!("{}\n", serde_json::json!({"type": "assistant", "timestamp": "2026-12-24T10:00:01Z", "message": {"content": [{"type": "tool_use", "id": format!("t{i}"), "name": "Write", "input": {"file_path": "/w/a.txt", "content": format!("v{i}\n")}}]}}));
+            t += &format!("{}\n", serde_json::json!({"type": "user", "timestamp": "2026-12-24T10:00:02Z", "message": {"content": [{"type": "tool_result", "tool_use_id": format!("t{i}")}]}, "toolUseResult": {"type": "create"}}));
+        }
+        let sum = |r: &Reader| (r.offset, r.turns.iter().map(|t| t.prompt.clone()).collect::<Vec<_>>(), r.edits.iter().map(|e| (e.tool_id.clone(), e.after.clone(), e.turn)).collect::<Vec<_>>());
+        let mut whole = Reader::new(Kind::Claude, None, Path::new("/w"));
+        whole.feed(t.as_bytes());
+        assert_eq!((whole.edits.len(), whole.turns.len()), (4, 4));
+        let mut read = Reader::new(Kind::Claude, None, Path::new("/w"));
+        read.read(t.as_bytes()).unwrap();
+        let mut cut = Reader::new(Kind::Claude, None, Path::new("/w"));
+        t.as_bytes().chunks(70_001).for_each(|c| cut.feed(c));
+        for r in [&read, &cut] {
+            assert_eq!(sum(r), sum(&whole));
+        }
+        for r in [&whole, &read, &cut] {
+            assert_eq!(r.partial.capacity(), 0, "nothing of the transcript itself is held");
+        }
     }
 }
