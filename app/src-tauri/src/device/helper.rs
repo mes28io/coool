@@ -250,7 +250,9 @@ impl Helper {
             s.len() == 1
         };
         if first {
-            self.call(json!({ "cmd": "stream", "on": true, "fps": 30, "maxDim": 1100, "quality": 0.72 }), Duration::from_secs(5))?;
+            // The screen's own pixels (0: never shrunk): the panel fits them to its size, so text stays sharp. About 5 ms a
+            // frame to encode, against 3 at 1100 px, which a Retina panel stretched.
+            self.call(json!({ "cmd": "stream", "on": true, "fps": 30, "maxDim": 0, "quality": 0.85 }), Duration::from_secs(5))?;
         } else {
             // A late subscriber still needs a first frame: ask for one by restarting the stream.
             self.call(json!({ "cmd": "stream", "on": true }), Duration::from_secs(5))?;

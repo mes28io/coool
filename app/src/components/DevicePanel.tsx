@@ -321,9 +321,27 @@ const KEYS: Record<string, string> = {
   ArrowDown: "down",
 };
 
+/** Draws a frame at the canvas's own size on this display, one canvas pixel per screen pixel: the frame is larger, and
+ *  leaving the shrinking to the page would make small text soft or jagged. */
+function paint(c: HTMLCanvasElement, bm: ImageBitmap) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.min(bm.width, Math.round(c.clientWidth * dpr)) || bm.width;
+  const h = Math.min(bm.height, Math.round(c.clientHeight * dpr)) || bm.height;
+  if (c.width !== w || c.height !== h) {
+    c.width = w;
+    c.height = h;
+  }
+  const g = c.getContext("2d");
+  if (!g) return;
+  g.imageSmoothingQuality = "high";
+  g.drawImage(bm, 0, 0, w, h);
+}
+
 /** The live screen of a booted device: attached while `active`, driven by pointer and keyboard. */
 function SimScreen({ chat, udid, active, box }: { chat: number | null; udid: string; active: boolean; box: { w: number; h: number } }) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  /** The newest frame: a still screen sends no other when the panel's size changes. */
+  const last = useRef<ImageBitmap | null>(null);
   const [d, setD] = useState(() => dims.get(udid) ?? DEFAULT_DIMS);
   const [attachErr, setAttachErr] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -349,14 +367,11 @@ function SimScreen({ chat, udid, active, box }: { chat: number | null; udid: str
           (bm) => {
             const c = canvas.current;
             if (!dead && c) {
-              if (c.width !== bm.width || c.height !== bm.height) {
-                c.width = bm.width;
-                c.height = bm.height;
-              }
-              c.getContext("2d")?.drawImage(bm, 0, 0);
+              paint(c, bm);
+              last.current?.close();
+              last.current = bm;
               setShown(true);
-            }
-            bm.close();
+            } else bm.close();
           },
           () => {},
         )
@@ -381,10 +396,16 @@ function SimScreen({ chat, udid, active, box }: { chat: number | null; udid: str
     return () => {
       dead = true;
       if (stream !== null) void api().simDetach(udid, stream).catch(() => {});
+      last.current?.close();
+      last.current = null;
     };
     // `attempt`: "Try again" re-attaches.
     // oxlint-disable-next-line react/exhaustive-effect-dependencies
   }, [udid, active, attempt]);
+
+  useLayoutEffect(() => {
+    if (canvas.current && last.current) paint(canvas.current, last.current);
+  }, [box.w, box.h, d]);
 
   // The agents acting on it: their cursors over the screen, the beam around it.
   const presence = usePresenceOf(simTarget(udid));
