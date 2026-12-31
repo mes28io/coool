@@ -1,11 +1,6 @@
 // A chat's agent driving its Browser panel (APP_SPEC "Agent browser tools"; app/src-tauri/src/device/web.rs).
 //
-// - Sync: every chat's browser tabs (which is active, the webview of each) go to the backend whenever they change, so
-//   the agent's `browser_*` tools act on the tab the person sees.
-// - Requests: the tools ask the panel to open a page (`open`, showing the panel), open a `new` tab, `switch` or `close`
-//   one, or bring back the webview of the active tab (`ensure`). Answered here, outside React: the chat's view may not
-//   be on screen, and then the page opens hidden at the panel's size (`ensureNative`).
-// - Activity: what the agent just did, per chat, for the panel's "Agent is browsing" mark and the header's globe.
+// The strip owns two selections. A tool request changes only current, even when the panel is hidden.
 
 import { useEffect, useState } from "react";
 import { create } from "zustand";
@@ -59,16 +54,27 @@ function tabsOf(key: string, b: BrowserTabs | undefined): { tabs: BrowserAgentTa
   if (!b) return { tabs: [], active: null };
   const states = useBrowserState.getState().byKey;
   return {
-    tabs: b.tabs.map((t) => {
+    tabs: b.tabs.slice(0, 128).map((t) => {
       const k = tabKey(key, t.id);
       const web = t.page.kind === "web";
-      return { tab: t.id, kind: web ? "web" : "start", id: web ? nativeId(k) : null, url: web ? states[k]?.url || t.url || (t.page.kind === "web" ? t.page.url : "") : "", title: states[k]?.title || t.title || "" };
+      const url = t.page.kind === "web" ? states[k]?.url || t.url || t.page.url : "";
+      return {
+        agent: t.agent,
+        current: b.current === t.id,
+        tab: t.id,
+        kind: web ? "web" : "start",
+        id: web ? nativeId(k) : null,
+        url: url.slice(0, 16384),
+        title: (states[k]?.title || t.title || "").slice(0, 512),
+      };
     }),
     active: b.tabs.length ? b.active : null,
   };
 }
 
 const sent = new Map<number, string>();
+// A late acknowledgment of an old selection must never undo a close.
+let syncing = Promise.resolve();
 let queued = false;
 function sync() {
   if (queued) return;
@@ -88,9 +94,9 @@ function sync() {
       if (sent.get(chat) === body) continue;
       if (!tabs.length) sent.delete(chat);
       else sent.set(chat, body);
-      void api()
-        .browserAgentSync(chat, tabs, active)
-        .catch(() => {});
+      syncing = syncing.then(() => api().browserAgentSync(chat, tabs, active)).catch(() => {
+        if (sent.get(chat) === body) sent.delete(chat);
+      });
     }
   });
 }
@@ -101,34 +107,35 @@ function ensure(key: string, tab: number) {
   if (t?.page.kind === "web") ensureNative(tabKey(key, t.id), t.page);
 }
 
-function handle(r: BrowserAgentRequest) {
+function handle(r: BrowserAgentRequest & { request?: number }) {
   const key = chatPanelKey(r.chat);
   const st = useStore.getState();
   switch (r.op) {
-    case "open": {
-      // Asked when the panel has no page: a new tab's start view becomes the page (else a new tab); the panel shows.
-      st.openBrowser(key, { kind: "web", url: r.url });
-      const b = useStore.getState().browser[key];
-      if (b) ensure(key, b.active);
-      break;
-    }
+    case "open":
     case "new": {
-      st.openBrowser(key, { kind: "web", url: r.url }, { fresh: true });
-      const b = useStore.getState().browser[key];
-      if (b) ensure(key, b.active);
+      if (!r.request) return;
+      st.openBrowser(key, { kind: "web", url: r.url }, { agent: r.request });
+      const t = useStore.getState().browser[key]?.tabs.find((t) => t.agent === r.request);
+      if (t) ensure(key, t.id);
       break;
     }
-    case "switch":
-      st.selectBrowserTab(key, r.tab);
+    case "switch": {
+      const b = st.browser[key];
+      if (!b?.tabs.some((t) => t.id === r.tab && t.page.kind === "web")) return;
+      useStore.setState({ browser: { ...st.browser, [key]: { ...b, current: r.tab } } });
       ensure(key, r.tab);
       break;
+    }
     case "ensure":
       ensure(key, r.tab);
       break;
-    case "close":
+    case "close": {
+      const b = st.browser[key];
+      if (b?.active === r.tab || b?.tabs.find((t) => t.id === r.tab)?.agent == null) return;
       closeNative(tabKey(key, r.tab));
       st.closeBrowserTab(key, r.tab);
       break;
+    }
   }
   sync();
 }
@@ -139,7 +146,7 @@ const acted = new Set<number>();
 let started = false;
 /** Wires the sync, the requests and the activity (once, at startup). */
 export function startBrowserAgent() {
-  if (started || !api().nativeBrowser) return;
+  if (started) return;
   started = true;
   useStore.subscribe((s, prev) => {
     if (s.browser !== prev.browser || s.chatOwner !== prev.chatOwner || s.allSessions !== prev.allSessions) sync();

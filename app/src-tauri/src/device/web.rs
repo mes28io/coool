@@ -3,8 +3,7 @@
 //! person's screen (APP_SPEC "Agent browser tools").
 //!
 //! - Which webview: the frontend reports each chat's browser tabs ([`browser_agent_sync`]: tab ids, which one is
-//!   active, the webview label of each). A tool acts on the chat's active tab, so the person and the agent look at
-//!   the same page. Opening, switching and closing tabs go back to the frontend (`browser-agent` events), which owns
+//!   active, the webview label of each). A tool acts on the agent's independent current tab. Opening, switching and closing tabs go back to the frontend (`browser-agent` events), which owns
 //!   the tab strip; a tool waits for the sync that follows. Only `browser-*` webviews are ever touched, never the
 //!   app's own.
 //! - How: one script ([`LIB`], `web_agent.js`) evaluated with WKWebView's `evaluateJavaScript:…inContentWorld:` in a
@@ -91,13 +90,17 @@ impl Settled {
     }
 }
 
-const NO_PAGE: &str = "This chat's browser panel has no page open. Call browser_navigate with a URL: it opens in the panel beside the chat.";
+const NO_PAGE: &str = "Your tab was closed or you have no current page. Use browser_navigate for a new agent tab or browser_tabs switch with a tab number.";
 const EMPTY_TAB: &str = "The browser panel's tab is empty (a new tab). Call browser_navigate with a URL.";
 
 /// One tab of a chat's browser panel, as the frontend reports it.
 #[derive(Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Tab {
     pub tab: u32,
+    #[serde(default)]
+    pub agent: Option<u32>,
+    #[serde(default)]
+    pub current: bool,
     /// `web` (a page) or `start` (a new tab's address field).
     pub kind: String,
     /// The webview showing it (`browser-<n>`), once there is one.
@@ -115,6 +118,16 @@ struct Panel {
     active: Option<u32>,
 }
 
+impl Panel {
+    fn target(&self) -> Option<&Tab> {
+        self.tabs.iter().find(|t| t.current && t.kind == "web")
+    }
+
+    fn may_close(&self, tab: u32) -> bool {
+        self.active != Some(tab) && self.tabs.iter().any(|t| t.tab == tab && t.agent.is_some())
+    }
+}
+
 /// What the chat's agent was shown last: for "unchanged" and for refusing ids of an older document.
 struct Last {
     label: String,
@@ -124,6 +137,7 @@ struct Last {
 
 #[derive(Default)]
 pub struct Web {
+    request: std::sync::atomic::AtomicU32,
     panels: Mutex<HashMap<usize, Panel>>,
     synced: Condvar,
     last: Mutex<HashMap<usize, Last>>,
@@ -154,7 +168,10 @@ impl Web {
     fn sync(&self, chat: usize, tabs: Vec<Tab>, active: Option<u32>) {
         let tabs = tabs
             .into_iter()
+            .take(128)
             .map(|mut t| {
+                t.title = t.title.chars().take(256).collect();
+                t.url = t.url.chars().take(16384).collect();
                 // Only the panel's own webviews, never the app's.
                 t.id = t.id.filter(|i| i.starts_with(crate::browser::PREFIX));
                 t
@@ -351,7 +368,9 @@ pub fn element_id(v: &Value) -> Option<u64> {
 
 // ---------- the tools ----------
 
+#[derive(Clone)]
 struct Page {
+    _pin: Arc<()>,
     label: String,
     tab: u32,
 }
@@ -445,19 +464,19 @@ impl<'a> Browser<'a> {
         }
     }
 
-    /// The cursors drawn on the active page now (`[{actor, who, say}]`), for the self-test.
+    /// The cursors drawn on the agent's current page now (`[{actor, who, say}]`), for the self-test.
     pub fn presence_shown(&self) -> Result<Value, String> {
         let p = self.current().ok_or(NO_PAGE)?;
         Ok(self.eval(&p.label, &json!({ "op": "presence" }))?["shown"].clone())
     }
 
-    /// How many click outlines and press rings are drawn on the active page now, for the self-test.
+    /// How many click outlines and press rings are drawn on the agent's current page now, for the self-test.
     pub fn presence_marks(&self) -> Result<u64, String> {
         let p = self.current().ok_or(NO_PAGE)?;
         Ok(self.eval(&p.label, &json!({ "op": "presence" }))?["marks"].as_u64().unwrap_or(0))
     }
 
-    /// The actor's run is over (`None`: every actor of the chat): its cursor on the active page rests, then fades.
+    /// The actor's run is over (`None`: every actor of the chat): its cursor on the agent's current page rests, then fades.
     pub fn presence_end(&self, actor: Option<String>) {
         let Some(p) = self.current() else { return };
         let _ = self.eval(&p.label, &json!({ "op": "presence", "end": true, "presence": { "actor": actor, "reduce": self.devices.reduce_motion() } }));
@@ -465,13 +484,14 @@ impl<'a> Browser<'a> {
 
     /// `design_import_html` (APP_SPEC "Design panel"): opens `url` (a page, or a file of the chat's project) in the
     /// chat's Browser panel under the Browser's own rules and gate, waits for it to settle, then reads its visible
-    /// boxes (`capture` in web_agent.js). Without `url`: the page the panel shows.
+    /// boxes (`capture` in web_agent.js). Without `url`: the agent's current page.
     ///
     /// No network the person didn't start: `url` is a file of the project (served by coool on this Mac), or the page
     /// the Browser panel already shows; any other address is refused. A project page that moves to another site
     /// (a redirect or a script) is not imported.
     pub fn capture(&self, url: Option<&str>) -> Result<Value, String> {
         let mut origin = None;
+        let mut page = None;
         if let Some(raw) = url {
             let cwd = self.devices.mcp.cwd(self.chat);
             if super::files::is_local(raw, cwd.as_deref()) {
@@ -479,16 +499,21 @@ impl<'a> Browser<'a> {
                 origin = Some(u.origin().ascii_serialization());
                 let (p, _) = self.navigate(u)?;
                 let _ = self.settle_by(&p.label, 1500, Mode::Act);
+                page = Some(p);
             } else {
-                let shown = self.current().and_then(|p| self.app().ok()?.get_webview(&p.label)?.url().ok());
+                page = self.current();
+                let shown = page.as_ref().and_then(|p| self.app().ok()?.get_webview(&p.label)?.url().ok());
                 if !shown.is_some_and(|s| same_page(&s, raw)) {
                     return Err(format!(
-                        "design_import_html opens only files of this project. To import {raw}, it has to be showing in the Browser panel first (open it there with browser_navigate, under the Browser's own rules), then call design_import_html without url."
+                        "design_import_html opens only files of this project. To import {raw}, first open it in your browser tab with browser_navigate or explicitly switch to its tab with browser_tabs, then call design_import_html without url."
                     ));
                 }
             }
         }
-        let p = self.page()?;
+        let p = match page {
+            Some(p) => p,
+            None => self.page()?,
+        };
         if let Some(o) = origin {
             let now = self.app()?.get_webview(&p.label).ok_or("the page closed")?.url().map_err(|e| e.to_string())?;
             if now.origin().ascii_serialization() != o {
@@ -503,15 +528,21 @@ impl<'a> Browser<'a> {
         self.app().is_ok_and(|a| a.get_webview(label).is_some())
     }
 
-    /// The active tab's page, if it has a live webview.
+    fn live_page(&self, t: &Tab) -> Option<Page> {
+        let label = t.id.clone()?;
+        let pin = self.app().ok()?.state::<Arc<crate::Core>>().browsers.pin(&label)?;
+        self.live(&label).then_some(Page { label, tab: t.tab, _pin: pin })
+    }
+
     fn current(&self) -> Option<Page> {
-        let panels = self.web().panels.lock().unwrap();
-        let p = panels.get(&self.chat)?;
-        let t = p.tabs.iter().find(|t| Some(t.tab) == p.active)?;
-        let id = t.id.clone().filter(|_| t.kind == "web")?;
-        let tab = t.tab;
-        drop(panels);
-        self.live(&id).then_some(Page { label: id, tab })
+        let target = self.web().panels.lock().unwrap().get(&self.chat)?.target()?.clone();
+        self.live_page(&target)
+    }
+
+    // Remote mirrors the person's view.
+    fn visible(&self) -> Option<Page> {
+        let p = self.panel()?;
+        self.live_page(p.tabs.iter().find(|t| Some(t.tab) == p.active)?)
     }
 
     fn panel(&self) -> Option<Panel> {
@@ -534,26 +565,42 @@ impl<'a> Browser<'a> {
         }
     }
 
-    fn active_live(&self, p: &Panel) -> bool {
-        p.tabs.iter().find(|t| Some(t.tab) == p.active).is_some_and(|t| t.kind == "web" && t.id.as_deref().is_some_and(|i| self.live(i)))
-    }
-
-    /// The page to act on: the active tab's, its webview brought back if the app closed it (too many alive).
     fn page(&self) -> Result<Page, String> {
         self.app()?;
-        if let Some(p) = self.current() {
-            return Ok(p);
+        let panel = self.panel().ok_or(NO_PAGE)?;
+        let t = panel.target().ok_or(NO_PAGE)?;
+        if let Some(page) = self.live_page(t) {
+            return Ok(page);
         }
-        let panel = self.panel().filter(|p| !p.tabs.is_empty()).ok_or(NO_PAGE)?;
-        let tab = panel.tabs.iter().find(|t| Some(t.tab) == panel.active).ok_or(NO_PAGE)?;
-        if tab.kind != "web" {
-            return Err(EMPTY_TAB.into());
+        self.emit("browser-agent", json!({ "chat": self.chat, "op": "ensure", "tab": t.tab }));
+        self.wait_sync(Duration::from_secs(10), |p| p.target().is_none_or(|x| x.tab != t.tab || (x.id.is_some() && x.id != t.id)));
+        self.current().filter(|p| p.tab == t.tab).ok_or_else(|| "your tab closed, changed or could not get a free browser view".into())
+    }
+
+    fn open(&self, url: &tauri::Url) -> Result<Page, String> {
+        if self.panel().is_some_and(|p| p.tabs.len() >= 128) {
+            return Err("browser tab limit reached".into());
         }
-        self.emit("browser-agent", json!({ "chat": self.chat, "op": "ensure", "tab": tab.tab }));
-        if !self.wait_sync(Duration::from_secs(10), |p| self.active_live(p)) {
-            return Err("the browser panel's page didn't open in time; try again".into());
+        let request = self.web().request.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        self.emit("browser-agent", json!({ "chat": self.chat, "op": "new", "url": url.as_str(), "request": request }));
+        // A simultaneous open by the person cannot acknowledge this request.
+        self.wait_sync(Duration::from_secs(10), |p| p.tabs.iter().any(|t| t.agent == Some(request) && t.id.is_some()));
+        let panel = self.panel().ok_or(NO_PAGE)?;
+        let t = panel.target().filter(|t| t.agent == Some(request)).ok_or(NO_PAGE)?;
+        let page = self.live_page(t).ok_or("no browser view available, try again shortly")?;
+        self.activity(Some(page.tab), "navigate", Some(url.to_string()));
+        Ok(page)
+    }
+
+    fn yield_to_person(&self, p: &Page) -> Result<(), String> {
+        let start = Instant::now();
+        while self.eval(&p.label, &json!({"op":"busy"}))? == true {
+            if start.elapsed() >= Duration::from_secs(2) {
+                return Err("the person is using this page, try later or open your own tab".into());
+            }
+            std::thread::sleep(Duration::from_millis(75));
         }
-        self.current().ok_or_else(|| NO_PAGE.into())
+        Ok(())
     }
 
     // ---- page plumbing ----
@@ -713,7 +760,7 @@ impl<'a> Browser<'a> {
 
     // ---- for the device pilot (super::pilot::drivers) ----
 
-    /// The active page's snapshot (remembered like an observe, so its ids work for the act calls and the caller's
+    /// The agent's current page's snapshot (remembered like an observe, so its ids work for the act calls and the caller's
     /// own `browser_*` tools afterwards) and whether it is still loading.
     pub(super) fn pilot_snapshot(&self) -> Result<(Snap, bool), String> {
         let page = self.page()?;
@@ -725,13 +772,13 @@ impl<'a> Browser<'a> {
         Ok((snap, loading))
     }
 
-    /// One action on the active page by tool name (`browser_click`, `browser_type`, …), without the observe after.
+    /// One action on the agent's current page by tool name (`browser_click`, `browser_type`, …), without the observe after.
     pub(super) fn pilot_act(&self, name: &str, a: &Value) -> Result<String, String> {
         let p = self.page()?;
         self.act(&p, name, a)
     }
 
-    /// Waits for the active page to settle (ms); follows a tab the action opened.
+    /// Waits for the agent's current page to settle (ms); follows a tab the action opened.
     pub(super) fn pilot_settle(&self, max_ms: u64) -> u64 {
         match self.current() {
             Some(p) => self.settle_by(&p.label, max_ms, Mode::Act).ms as u64,
@@ -755,6 +802,9 @@ impl<'a> Browser<'a> {
     /// What the agent's `url` opens: a page ([`agent_url`]), or a file in the chat's project folder, served read-only
     /// on 127.0.0.1 ([`super::files`]).
     fn url(&self, raw: &str) -> Result<tauri::Url, String> {
+        if raw.len() > 16384 || raw.trim_start().starts_with('-') {
+            return Err("invalid or oversized address".into());
+        }
         let origin = self.app()?.state::<Arc<crate::Core>>().browsers.app_origin();
         let cwd = self.devices.mcp.cwd(self.chat);
         if super::files::is_local(raw, cwd.as_deref()) {
@@ -835,13 +885,16 @@ impl<'a> Browser<'a> {
             return Ok(format!("{note} · {act_ms} ms"));
         }
         let settle = self.settle_by(&page.label, 1500, Mode::Act);
-        // A click can open another tab, or the page can close itself: follow the panel's active tab.
-        let page = self.current().unwrap_or(Page { label: page.label.clone(), tab: page.tab });
+        // A click can open another tab, or the page can close itself: follow the agent's current tab.
+        let page = self.current().unwrap_or_else(|| page.clone());
         let screen = self.observe(&page, false, a)?;
         Ok(format!("{note}\n(act {act_ms} ms · settle {} ms{})\n\n{screen}", settle.ms, settle.note()))
     }
 
     pub fn call(&self, name: &str, a: &Value) -> Result<Vec<Value>, String> {
+        if a.to_string().len() > 1_048_576 {
+            return Err("browser arguments exceed 1 MiB".into());
+        }
         let t0 = Instant::now();
         let mut out = Vec::new();
         let text = match name {
@@ -911,7 +964,10 @@ impl<'a> Browser<'a> {
                 self.after(&p, &note, t0.elapsed().as_millis(), a)?
             }
             "browser_batch" => {
-                let steps = a["actions"].as_array().cloned().unwrap_or_default();
+                let steps = a["actions"].as_array().map(Vec::as_slice).unwrap_or_default();
+                if steps.len() > 100 {
+                    return Err("browser_batch takes at most 100 steps".into());
+                }
                 if steps.is_empty() {
                     return Err("browser_batch needs `actions`, like [{\"type\":\"hello\",\"id\":4},{\"click\":7},{\"wait_for\":\"Saved\"}]".into());
                 }
@@ -1004,6 +1060,7 @@ impl<'a> Browser<'a> {
             Act::new(Dev::Browser, format!("{what}{}", s.as_deref().map(|s| format!(" on {s}")).unwrap_or_default())).site(s)
         })?;
         let w = self.app()?.get_webview(&p.label).ok_or("the page closed")?;
+        self.yield_to_person(p)?;
         if action == "reload" {
             return w.reload().map_err(|e| e.to_string());
         }
@@ -1018,25 +1075,21 @@ impl<'a> Browser<'a> {
         }
     }
 
-    /// Loads `url` in the active tab (the panel opens one, and shows itself, when there is none).
+    /// Loads `url` in the agent's current tab, opening one if needed.
     fn navigate(&self, url: tauri::Url) -> Result<(Page, Settled), String> {
         self.app()?;
         self.gate_nav(&url)?;
-        // The active tab's page (its webview brought back if needed); none, or a new tab: the panel opens one.
-        if let Ok(p) = self.page() {
+        if self.panel().is_some_and(|p| p.target().is_some()) {
+            let p = self.page()?;
             self.activity(Some(p.tab), "navigate", Some(url.to_string()));
             let before = self.state(&p.label).map(|s| s.url).unwrap_or_default();
             let doc = self.doc(&p.label);
+            self.yield_to_person(&p)?;
             self.app()?.get_webview(&p.label).ok_or("the page closed")?.navigate(url).map_err(|e| e.to_string())?;
             let s = self.settle_navigation(&p.label, &before, doc, 10_000);
             return Ok((p, s));
         }
-        self.activity(None, "navigate", Some(url.to_string()));
-        self.emit("browser-agent", json!({ "chat": self.chat, "op": "open", "url": url.as_str() }));
-        if !self.wait_sync(Duration::from_secs(10), |p| self.active_live(p)) {
-            return Err("the browser panel didn't open the page in time; try again".into());
-        }
-        let p = self.current().ok_or(NO_PAGE)?;
+        let p = self.open(&url)?;
         let s = self.settle_navigation(&p.label, "", None, 10_000);
         Ok((p, s))
     }
@@ -1046,14 +1099,17 @@ impl<'a> Browser<'a> {
         let action = a["action"].as_str().unwrap_or("list");
         let list = |panel: Option<Panel>| -> String {
             match panel.filter(|p| !p.tabs.is_empty()) {
-                None => "No tabs: the browser panel is closed. browser_navigate opens it.".into(),
+                None => "No tabs. browser_navigate creates an agent tab.".into(),
                 Some(p) => p
                     .tabs
                     .iter()
                     .map(|t| {
-                        let mark = if Some(t.tab) == p.active { "* " } else { "  " };
+                        let owner = if t.agent.is_some() { "agent" } else { "person" };
+                        let mark = format!("owner={owner}{}{} ", if t.current { " current" } else { "" }, if Some(t.tab) == p.active { " person-selected" } else { "" });
                         if t.kind == "web" {
-                            format!("{mark}[tab {}] {} — {}", t.tab, if t.title.is_empty() { "(no title)" } else { &t.title }, t.url)
+                            let title = if t.title.is_empty() { "(no title)" } else { &t.title };
+                            let url = t.url.chars().take(2048).collect::<String>();
+                            format!("{mark}[tab {}] {title:?} {url:?}", t.tab)
                         } else {
                             format!("{mark}[tab {}] (new tab)", t.tab)
                         }
@@ -1062,20 +1118,14 @@ impl<'a> Browser<'a> {
                     .join("\n"),
             }
         };
-        let tab_arg = || a["tab"].as_u64().map(|t| t as u32).ok_or_else(|| format!("tabs {action} needs `tab` (a number from tabs list)"));
+        let tab_arg = || a["tab"].as_u64().and_then(|t| u32::try_from(t).ok()).ok_or_else(|| format!("tabs {action} needs `tab` (a number from tabs list)"));
         match action {
             "list" => Ok(list(self.panel())),
             "new" => {
                 let raw = a["url"].as_str().ok_or("tabs new needs `url`")?;
                 let url = self.url(raw)?;
                 self.gate_nav(&url)?;
-                let old: Vec<u32> = self.panel().map(|p| p.tabs.iter().map(|t| t.tab).collect()).unwrap_or_default();
-                self.activity(None, "tab", Some(url.to_string()));
-                self.emit("browser-agent", json!({ "chat": self.chat, "op": "new", "url": url.as_str() }));
-                if !self.wait_sync(Duration::from_secs(10), |p| p.active.is_some_and(|t| !old.contains(&t)) && self.active_live(p)) {
-                    return Err("the new tab didn't open in time".into());
-                }
-                let p = self.current().ok_or(NO_PAGE)?;
+                let p = self.open(&url)?;
                 self.settle_navigation(&p.label, "", None, 10_000);
                 let screen = self.observe(&p, true, a)?;
                 Ok(format!("opened tab {}\n{}\n\n{screen}", p.tab, list(self.panel())))
@@ -1085,17 +1135,17 @@ impl<'a> Browser<'a> {
                 if !self.panel().is_some_and(|p| p.tabs.iter().any(|t| t.tab == tab)) {
                     return Err(format!("no tab {tab}\n{}", list(self.panel())));
                 }
+                if !self.panel().is_some_and(|p| p.tabs.iter().any(|t| t.tab == tab && t.kind == "web")) {
+                    return Err(EMPTY_TAB.into());
+                }
                 self.gate(|| Act::new(Dev::Browser, format!("Switch to tab {tab}")))?;
                 self.activity(Some(tab), "tab", None);
                 self.emit("browser-agent", json!({ "chat": self.chat, "op": "switch", "tab": tab }));
-                let start = self.panel().and_then(|p| p.tabs.iter().find(|t| t.tab == tab).map(|t| t.kind != "web")).unwrap_or(false);
-                if !self.wait_sync(Duration::from_secs(10), |p| p.active == Some(tab) && (start || self.active_live(p))) {
-                    return Err("the tab didn't show in time".into());
+                self.wait_sync(Duration::from_secs(5), |p| p.target().is_some_and(|t| t.tab == tab) || !p.tabs.iter().any(|t| t.tab == tab));
+                let p = self.page()?;
+                if p.tab != tab {
+                    return Err("tab closed or changed during switch".into());
                 }
-                if start {
-                    return Ok(format!("switched to tab {tab} (a new tab: browser_navigate loads a page in it)"));
-                }
-                let p = self.current().ok_or(NO_PAGE)?;
                 let screen = self.observe(&p, true, a)?;
                 Ok(format!("switched to tab {tab}\n\n{screen}"))
             }
@@ -1103,6 +1153,9 @@ impl<'a> Browser<'a> {
                 let tab = tab_arg()?;
                 if !self.panel().is_some_and(|p| p.tabs.iter().any(|t| t.tab == tab)) {
                     return Err(format!("no tab {tab}\n{}", list(self.panel())));
+                }
+                if !self.panel().is_some_and(|p| p.may_close(tab)) {
+                    return Err("only your own tabs that the person has not selected can be closed".into());
                 }
                 self.gate(|| Act::new(Dev::Browser, format!("Close tab {tab}")))?;
                 self.activity(Some(tab), "tab", None);
@@ -1121,6 +1174,7 @@ impl<'a> Browser<'a> {
         if name != "browser_scroll" {
             self.gate_act(p, name, a)?;
         }
+        self.yield_to_person(p)?;
         match name {
             "browser_click" => {
                 let r = self.with_id(p, "click", a, "id")?;
@@ -1246,11 +1300,11 @@ impl<'a> Browser<'a> {
                 // `settle` gives up at the timeout: a page that never went quiet (a live clock, a ticking counter,
                 // an animation that rewrites the DOM) didn't settle, so say it timed out instead of "settled after 5 s".
                 let quiet = ms < timeout.as_millis();
-                return Ok((quiet && !self.loading(&label), ms, Page { label, tab: p.tab }));
+                return Ok((quiet && !self.loading(&label), ms, p.clone()));
             }
             return Err("browser_wait_for needs `text`, `selector`, `url` or `idle: true`".into());
         }
-        let mut page = Page { label: p.label.clone(), tab: p.tab };
+        let mut page = p.clone();
         loop {
             if let Some(cur) = self.current() {
                 page = cur;
@@ -1293,7 +1347,7 @@ fn describe_wait(a: &Value) -> String {
 }
 
 pub const INSTRUCTIONS: &str = "Browser tools (browser_*) drive the Browser panel beside this chat (a real WebKit page the person \
-watches), never their own browser. browser_navigate opens a page, or a file of this project by its path (the panel opens if needed). browser_observe lists the \
+watches), never their own browser. browser_navigate opens a page, or a file of this project by its path (your own tab unless you explicitly switch with browser_tabs). browser_observe lists the \
 page's interactive elements as `[12] role \"name\" value=… (x,y wxh)` plus the text in view; act by id with \
 browser_click / browser_type (replaces the field's contents) / browser_select / browser_press / browser_scroll. Every \
 action waits for the page to settle and returns the page again (or \"Page unchanged\"), so you rarely need to observe. Ids \
@@ -1349,7 +1403,7 @@ pub fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "browser_navigate",
-            "description": "Load a URL in the panel's current tab (http/https; a bare host like example.com gets https://), or a file in this chat's project folder by its path (e.g. index.html: coool serves the folder read-only on 127.0.0.1, so no server of your own is needed). Opens the Browser panel beside the chat if it isn't open. Returns the loaded page.",
+            "description": "Load a URL in your current tab (http/https; a bare host like example.com gets https://), or a file in this chat's project folder by its path (e.g. index.html: coool serves the folder read-only on 127.0.0.1, so no server of your own is needed). Creates an agent tab if needed without switching the person's view. Returns the loaded page.",
             "inputSchema": { "type": "object", "required": ["url"], "properties": { "url": { "type": "string" } } }
         }),
         json!({ "name": "browser_back", "description": "Go back in the current tab's history; returns the page.", "inputSchema": { "type": "object", "properties": {} } }),
@@ -1357,7 +1411,7 @@ pub fn tools() -> Vec<Value> {
         json!({ "name": "browser_reload", "description": "Reload the current tab; returns the page.", "inputSchema": { "type": "object", "properties": {} } }),
         json!({
             "name": "browser_tabs",
-            "description": "The panel's tabs: list (default), new (url), switch (tab), close (tab). Tools act on the active tab.",
+            "description": "The panel's tabs: list (default), new (url), switch (tab), close (tab). Tools follow your current tab. List shows owner, current and person-selected. Switch explicitly to use a person's page. Only close your own unselected tabs.",
             "inputSchema": { "type": "object", "properties": {
                 "action": { "type": "string", "enum": ["list", "new", "switch", "close"] }, "url": { "type": "string" }, "tab": { "type": "number" }
             } }
@@ -1508,6 +1562,28 @@ mod tests {
             assert!(x["description"].as_str().unwrap().len() > 20);
             assert_eq!(x["inputSchema"]["type"], "object");
         }
+    }
+
+    #[test]
+    fn together_selection_survives_person_switches_and_never_falls_back() {
+        let web = Web::default();
+        let mut person = Tab { tab: 1, kind: "web".into(), title: "👩🏽".repeat(10000), ..Default::default() };
+        let agent = Tab { tab: 2, kind: "web".into(), current: true, agent: Some(10), ..Default::default() };
+        for active in [1, 2, 1] {
+            web.sync(5, vec![person.clone(), agent.clone()], Some(active));
+            let p = web.panels.lock().unwrap()[&5].clone();
+            assert_eq!(p.target().unwrap().tab, 2);
+            assert_eq!(p.tabs[0].title.chars().count(), 256);
+            assert!(!p.may_close(1));
+            assert_eq!(p.may_close(2), active == 1);
+        }
+        web.sync(5, vec![person.clone()], Some(1));
+        assert!(web.panels.lock().unwrap()[&5].target().is_none());
+        person.current = true;
+        web.sync(6, vec![person], Some(1));
+        let panels = web.panels.lock().unwrap();
+        assert_eq!(panels[&6].target().unwrap().tab, 1);
+        assert!(panels[&5].target().is_none());
     }
 
     #[test]
@@ -1718,6 +1794,42 @@ email.labels = [document.body.childNodes[2]];
     }
 
     #[test]
+    fn together_trusted_input_wins_until_the_person_leaves_the_field() {
+        let js = Js::new();
+        js.run("var listeners = {}; addEventListener = function(k, f) { listeners[k] = f; };");
+        js.ok(json!({"op":"observe"}));
+        js.run("listeners.keydown({isTrusted:false, target:email});");
+        assert_eq!(js.ok(json!({"op":"busy"})), false);
+        js.run("listeners.pointerdown({type:'pointerdown',isTrusted:true,target:remember}); T += 2000;");
+        assert_eq!(js.ok(json!({"op":"busy"})), true);
+        js.run("listeners.pointerup({type:'pointerup',isTrusted:true,target:remember}); T += 1499;");
+        assert_eq!(js.ok(json!({"op":"busy"})), true);
+        js.run("T++;");
+        assert_eq!(js.ok(json!({"op":"busy"})), false);
+        js.run("document.activeElement = email; email.value='İstanbul'; listeners.keydown({isTrusted:true,target:email}); T+=5000;");
+        for op in ["click", "type", "select", "press", "scroll"] {
+            assert!(js.cmd(json!({"op":op,"id":2,"text":"overwrite"}))["error"].as_str().unwrap().contains("person"));
+        }
+        assert_eq!(js.run("email.value"), "İstanbul");
+        js.run("document.activeElement=null;");
+        assert_eq!(js.ok(json!({"op":"busy"})), false);
+    }
+
+    #[test]
+    fn together_hidden_input_does_not_focus_or_wait_for_timers() {
+        let js = Js::new();
+        js.run("document.hidden=true; document.activeElement=pw; log.length=0;");
+        js.ok(json!({"op":"observe"}));
+        js.ok(json!({"op":"type","id":2,"text":"東京"}));
+        js.ok(json!({"op":"press","key":"x"}));
+        assert_eq!(js.run("email.value"), "東京x");
+        js.ok(json!({"op":"click","id":4,"presence":{"actor":"a","defer":50}}));
+        assert_eq!(js.run("String(remember.checked)"), "false");
+        assert_eq!(js.run("String(document.activeElement === pw)"), "true");
+        assert!(!js.run("log.join(',')").contains("focus@"));
+    }
+
+    #[test]
     fn typing_replaces_and_fires_input_and_change() {
         let js = Js::new();
         js.ok(json!({ "op": "observe" }));
@@ -1759,7 +1871,7 @@ email.labels = [document.body.childNodes[2]];
         let js = Js::new();
         // Enough of the DOM for the cursor (no layout, no Web Animations), and timers the test runs by hand.
         js.run(
-            "var timers = []; setTimeout = function (f, ms) { timers.push([f, ms || 0]); return timers.length; }; clearTimeout = function () {};
+            "var listeners = {}; addEventListener = function(k,f) { listeners[k]=f; }; var timers = []; setTimeout = function (f, ms) { timers.push([f, ms || 0]); return timers.length; }; clearTimeout = function () {};
              var mkEl = document.createElement; document.createElement = function (t) { var e = mkEl(t); e.style.setProperty = function (k, v) { this[k] = v; }; e.attachShadow = function () { return this; }; return e; };
              document.createElementNS = function (ns, t) { return document.createElement(t); };
              function runTimers(upTo) { var due = timers.filter(function (t) { return t[1] <= upTo; }); timers = timers.filter(function (t) { return t[1] > upTo; }); due.forEach(function (t) { t[0](); }); return due.length; }",
@@ -1791,6 +1903,14 @@ email.labels = [document.body.childNodes[2]];
         js.run("log.length = 0");
         js.ok(json!({ "op": "click", "id": 4 }));
         assert!(js.run("log.join(',')").contains("click@remember"));
+        // A real key arriving during the glide cancels the scheduled click.
+        js.run("log.length=0");
+        let mut other = p;
+        other["actor"] = json!("0:c2");
+        js.ok(json!({"op":"click","id":4,"presence":other}));
+        assert_eq!(js.ok(json!({"op":"idle"}))["pending"], 1);
+        js.run("listeners.keydown({isTrusted:true,target:email}); runTimers(50);");
+        assert!(!js.run("log.join(',')").contains("click@remember"));
     }
 
     #[test]
@@ -1964,14 +2084,14 @@ email.labels = [document.body.childNodes[2]];
 
 /// coool Remote (docs/REMOTE.md "Minor 1"): whether the chat's Browser panel shows a page now.
 pub fn remote_has_page(devices: &Devices, chat: usize) -> bool {
-    Browser::new(devices, chat).current().is_some()
+    Browser::new(devices, chat).visible().is_some()
 }
 
 /// coool Remote: a small picture of the chat's Browser panel as it is (the agent's cursor included), for the phone.
 /// View only: nothing is sent to the page.
 pub fn remote_frame(devices: &Devices, chat: usize, max: f64) -> Result<Option<Vec<u8>>, String> {
     let b = Browser::new(devices, chat);
-    let Some(page) = b.current() else { return Ok(None) };
+    let Some(page) = b.visible() else { return Ok(None) };
     #[cfg(target_os = "macos")]
     {
         let w = b.app()?.get_webview(&page.label).ok_or("the page closed")?;

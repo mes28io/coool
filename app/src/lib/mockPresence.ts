@@ -434,14 +434,16 @@ async function browser(chat: MockChat) {
   await waitFor(() => useStore.getState().chatInfos[chat.id]);
   const key = await show(chat.id, "browser");
   const url = URL.createObjectURL(new Blob([FORM.replace("__LIB__", agentJs.trim().replace(/;?\s*$/, ""))], { type: "text/html" }));
-  useStore.getState().openBrowser(key, { kind: "web", url });
+  useStore.getState().openBrowser(key, { kind: "web", url }, { agent: 1 });
+  const target = useStore.getState().browser[key]?.current;
+  if (!target) return;
   let n = 0;
   const call = async (cmd: Record<string, unknown>) => {
-    const frame = await waitFor(() => document.querySelector<HTMLIFrameElement>("[data-browser-panel] iframe"));
+    const frame = await waitFor(() => document.querySelector<HTMLIFrameElement>(`iframe[data-browser-frame="${target}"]`));
     const id = ++n;
     return new Promise<Record<string, unknown>>((resolve) => {
       const on = (e: MessageEvent) => {
-        if (e.data?.coool !== 1 || e.data.id !== id) return;
+        if (e.source !== frame.contentWindow || e.data?.coool !== 1 || e.data.id !== id) return;
         removeEventListener("message", on);
         const out = JSON.parse(e.data.out as string);
         resolve((out.ok ?? {}) as Record<string, unknown>);
@@ -451,10 +453,10 @@ async function browser(chat: MockChat) {
     });
   };
   const reset = async () => {
-    document.querySelector<HTMLIFrameElement>("[data-browser-panel] iframe")?.contentWindow?.postMessage({ coool: 1, reset: true }, "*");
+    document.querySelector<HTMLIFrameElement>(`iframe[data-browser-frame="${target}"]`)?.contentWindow?.postMessage({ coool: 1, reset: true }, "*");
     await wait(600);
   };
-  const tab = () => useStore.getState().browser[key]?.active ?? null;
+  const tab = () => target;
   const cursors = new Map<string, number[]>();
   const act = async (who: { actor: string; by: "agent" | "pilot"; decider?: string; slot: number }, op: string, extra: Record<string, unknown>, kind = op, label?: string, text?: string) => {
     const name = who.by === "pilot" ? "Pilot" : "Claude";

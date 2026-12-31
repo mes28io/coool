@@ -31,6 +31,37 @@
       return Date.now();
     };
 
+    var inputCount = 0;
+    var lastInput = -Infinity;
+    var personField = null;
+    var agentField = null;
+    var down = false;
+    function personBusy(age, held, editing) {
+      return held || editing || age < 1500;
+    }
+    function busy() {
+      var active = document.activeElement;
+      return personBusy(now() - lastInput, down, ownsKeyboard() && !!active && active === personField);
+    }
+    function input(e) {
+      if (!e.isTrusted) return;
+      inputCount++;
+      lastInput = now();
+      agentField = null;
+      if (e.type === "pointerdown") down = true;
+      if (e.type === "pointerup" || e.type === "pointercancel") down = false;
+      if (e.type !== "wheel" && e.target && editable(e.target)) personField = e.target;
+    }
+    if (g.addEventListener) {
+      ["pointerdown", "pointerup", "pointercancel", "click", "wheel", "keydown", "compositionstart", "paste"].forEach(function (type) {
+        g.addEventListener(type, input, { capture: true, passive: true });
+      });
+      g.addEventListener("blur", function () { down = false; });
+      g.addEventListener("focusin", function (e) {
+        if (now() - lastInput < 1500 && editable(e.target)) personField = e.target;
+      }, true);
+    }
+
     var ROLES = {
       button: 1, link: 1, checkbox: 1, radio: 1, switch: 1, tab: 1, menuitem: 1, menuitemcheckbox: 1,
       menuitemradio: 1, option: 1, combobox: 1, textbox: 1, searchbox: 1, slider: 1, spinbutton: 1, treeitem: 1,
@@ -479,7 +510,7 @@
       var textMore = 0; // characters left out past `text_max`
       var lastBlock = null;
       var visited = 0;
-      var active = document.activeElement;
+      var active = keyTarget();
       var rects = typeof WeakMap === "function" ? new WeakMap() : null;
 
       function addText(s, block) {
@@ -958,7 +989,19 @@
       return x1 > x0 && y1 > y0 ? [(x0 + x1) / 2, (y0 + y1) / 2] : [r.left + r.width / 2, r.top + r.height / 2];
     }
 
+    // Keep a logical target for subsequent presses when another view has the keyboard.
+    function ownsKeyboard() {
+      return !document.hidden && (!document.hasFocus || document.hasFocus());
+    }
+    function editCommand(el, command, text) {
+      return ownsKeyboard() && document.activeElement === el && document.execCommand && document.execCommand(command, false, text);
+    }
+    function keyTarget() {
+      return (agentField && agentField.isConnected !== false && agentField) || document.activeElement || document.body;
+    }
     function focusEl(el) {
+      agentField = el;
+      if (!ownsKeyboard()) return;
       if (el.focus) {
         try {
           el.focus({ preventScroll: true });
@@ -995,13 +1038,14 @@
       };
       // With a cursor on the way, the click lands a moment later (`defer`, a few tens of ms) so the person sees it
       // arrive; `idle` reports it pending meanwhile, so the tools' settle waits for it.
-      var defer = c.presence && arrive > 0 ? Math.min(Number(c.presence.defer) || 0, 120) : 0;
+      var before = inputCount;
+      var defer = c.observe !== false && !document.hidden && c.presence && arrive > 0 ? Math.min(Number(c.presence.defer) || 0, 120) : 0;
       if (defer > 0) {
         pending++;
         setTimeout(function () {
           pending--;
           try {
-            fire();
+            if (inputCount === before && !busy() && el.isConnected !== false) fire();
           } catch (e) {}
           lastMutation = poke = now();
         }, defer);
@@ -1054,7 +1098,7 @@
       var tag = tagOf(el);
       var hidden = secret(el);
       if (tag === "input" || tag === "textarea") {
-        if (el.select) el.select();
+        if (ownsKeyboard() && el.select) el.select();
         inputEvent(el, "beforeinput", text, "insertReplacementText");
         setValue(el, text);
         inputEvent(el, "input", text, "insertReplacementText");
@@ -1062,13 +1106,13 @@
       } else {
         var done = false;
         try {
-          var sel = window.getSelection && window.getSelection();
+          var sel = ownsKeyboard() && window.getSelection && window.getSelection();
           if (sel && document.createRange) {
             var range = document.createRange();
             range.selectNodeContents(el);
             sel.removeAllRanges();
             sel.addRange(range);
-            done = document.execCommand && document.execCommand("insertText", false, text);
+            done = editCommand(el, "insertText", text);
           }
         } catch (e) {}
         if (!done) {
@@ -1136,8 +1180,9 @@
               did = "submitted the form";
             }
           } else if (tag === "textarea" || (tag !== "input" && editable(el))) {
-            if (!(document.execCommand && document.execCommand("insertLineBreak"))) {
+            if (!editCommand(el, "insertLineBreak")) {
               if (tag === "textarea") setValue(el, el.value + "\n");
+              else el.textContent += "\n";
               inputEvent(el, "input", "\n", "insertLineBreak");
             }
             did = "new line";
@@ -1172,7 +1217,7 @@
           return { ctrl: "control", cmd: "command", meta: "command", alt: "option", opt: "option" }[s];
         })] = true;
       });
-      var el = c.id != null ? get(c) : document.activeElement || document.body;
+      var el = c.id != null ? get(c) : keyTarget();
       var k = keyInfo(c.key);
       var say = "Pressing " + (k[0] === " " ? "Space" : k[0]);
       if (c.id != null) {
@@ -1190,8 +1235,9 @@
           var p = keyEv(el, "keypress", k, m);
           var ch = m.shift ? k[0].toUpperCase() : k[0];
           if (!p.defaultPrevented && ed) {
-            if (!(document.execCommand && document.execCommand("insertText", false, ch))) {
-              setValue(el, String(el.value || "") + ch);
+            if (!editCommand(el, "insertText", ch)) {
+              if (el.isContentEditable) el.textContent += ch;
+              else setValue(el, String(el.value || "") + ch);
               inputEvent(el, "input", ch, "insertText");
             }
             did = "typed " + JSON.stringify(ch);
@@ -1211,9 +1257,11 @@
             did = "focus moved to " + short(to);
           }
         } else if ((k[0] === "Backspace" || k[0] === "Delete") && ed) {
-          if (!(document.execCommand && document.execCommand(k[0] === "Backspace" ? "delete" : "forwardDelete"))) {
-            var v = String(el.value || "");
-            setValue(el, k[0] === "Backspace" ? v.slice(0, -1) : v);
+          if (!editCommand(el, k[0] === "Backspace" ? "delete" : "forwardDelete")) {
+            var v = String(el.isContentEditable ? el.textContent : el.value || "");
+            if (k[0] === "Backspace") v = Array.from(v).slice(0, -1).join("");
+            if (el.isContentEditable) el.textContent = v;
+            else setValue(el, v);
             inputEvent(el, "input", null, k[0] === "Backspace" ? "deleteContentBackward" : "deleteContentForward");
           }
           did = "deleted";
@@ -1369,7 +1417,7 @@
      * field's name), where a link goes, and the page's URL. Reads only; changes nothing.
      */
     function inspect(c) {
-      var el = c.id != null ? get(c) : document.activeElement || document.body;
+      var el = c.id != null ? get(c) : keyTarget();
       var tag = tagOf(el);
       var res = { what: short(el), url: String(location.href) };
       var ty = tag === "input" ? inputType(el) : "";
@@ -1521,6 +1569,8 @@
 
     return {
       run: function (c) {
+        if (c.op === "busy") return busy();
+        if (/^(click|type|press|scroll|select|flash)$/.test(c.op) && busy()) throw new Error("the person is using this page, try again later");
         switch (c.op) {
           case "capture":
             return capture();

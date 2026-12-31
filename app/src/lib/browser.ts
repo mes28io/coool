@@ -103,6 +103,8 @@ function setRect(key: string, b: BrowserBounds | null) {
   });
 }
 
+// Under pressure a close notification can beat the reply to browserOpen.
+const earlyClose = new Set<string>();
 let wired = false;
 function wire() {
   if (wired) return;
@@ -116,17 +118,29 @@ function wire() {
   });
   api().onBrowserClosed((id) => {
     const key = keyOf(id);
-    if (!key) return;
+    if (!key) {
+      if (earlyClose.size >= 16) earlyClose.delete(earlyClose.values().next().value!);
+      earlyClose.add(id);
+      return;
+    }
     const nat = natives.get(key)!;
     const url = useBrowserState.getState().byKey[key]?.url || nat.page.url;
     resume.set(key, { url, n: nat.n });
     forget(key);
   });
   // `target=_blank` and `window.open` without a size: a new tab next to the page's own.
-  api().onBrowserNewTab(({ id, url }) => {
+  api().onBrowserNewTab(({ id, url, agent }: { id: string; url: string; agent?: boolean }) => {
     const key = keyOf(id);
     const k = key && splitKey(key);
-    if (k) useStore.getState().openBrowser(k[0], { kind: "web", url }, { after: k[1], fresh: true });
+    if (!k) return;
+    const st = useStore.getState();
+    const b = st.browser[k[0]];
+    if (!b || b.tabs.length >= 128 || url.length > 16384) return;
+    if (agent || b.active !== k[1]) {
+      st.openBrowser(k[0], { kind: "web", url }, { agent: 0 });
+      const t = useStore.getState().browser[k[0]].tabs.at(-1);
+      if (t?.page.kind === "web") ensureNative(tabKey(k[0], t.id), t.page);
+    } else st.openBrowser(k[0], { kind: "web", url }, { after: k[1], fresh: true });
   });
 }
 
@@ -170,18 +184,33 @@ export function place(key: string, page: Extract<BrowserPage, { kind: "web" }>, 
     const fresh: Native = { id: null, n: page.n, page, sent: b, want: b, busy: true, dead: false };
     natives.set(key, fresh);
     setRect(key, b);
+    const k = splitKey(key);
+    const agent = !!k && useStore.getState().browser[k[0]]?.tabs.find((t) => t.id === k[1])?.agent != null;
+    const bounds = { ...b, agent };
+    // A new chat can acquire its session key while add_child is still pending.
+    const currentKey = () => [...natives].find(([, n]) => n === fresh)?.[0];
     api()
-      .browserOpen(url, b)
+      .browserOpen(url, bounds)
       .then((id) => {
         fresh.id = id;
         fresh.busy = false;
-        if (fresh.dead) return void api().browserClose(id);
+        const live = currentKey();
+        if (earlyClose.delete(id)) {
+          if (live) {
+            forget(live);
+            if (fresh.want.visible) place(live, fresh.page, fresh.want);
+          }
+          return;
+        }
+        if (!live || fresh.dead) return void api().browserClose(id).catch(() => {});
         nativesChanged();
         navigate(fresh);
-        flush(key, fresh);
+        flush(live, fresh);
       })
       .catch((e) => {
-        forget(key);
+        const live = currentKey();
+        if (!live) return;
+        forget(live);
         useStore.getState().toast(`Couldn't open the page: ${e}`, "error");
       });
     return;

@@ -55,6 +55,8 @@ export type BrowserPage =
   /** A new tab: an address field and the pages this chat mentions. */
   | { kind: "start" };
 export interface BrowserTab {
+  /** Agent open request, or zero for an agent page's child tab. */
+  agent?: number;
   id: number;
   page: BrowserPage;
   /** Where the page has got to and its title, as it last reported (kept when its webview is closed). */
@@ -63,6 +65,8 @@ export interface BrowserTab {
 }
 /** A session's browser panel: its tabs in order, and the id of the one showing. */
 export interface BrowserTabs {
+  /** Independent of active. A missing target never authorizes a fallback to active. */
+  current?: number;
   tabs: BrowserTab[];
   active: number;
 }
@@ -125,6 +129,10 @@ function readPref(): ThemePref {
   return "system";
 }
 const systemTheme = () => (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+function agentOpen(cur: BrowserTabs, tab: BrowserTab): BrowserTabs {
+  return { tabs: [...cur.tabs, tab], active: cur.tabs.length ? cur.active : tab.id, current: tab.id };
+}
+
 let browserOpens = 0;
 let browserTabIds = 0;
 const webTab = (id: number, url: string): BrowserTab => ({ id, page: { kind: "web", url, n: ++browserOpens }, url });
@@ -305,7 +313,7 @@ interface State {
    * the tab already on that URL, else into the showing tab if it is a new-tab view, else a new tab after `after` (or
    * the showing one); `fresh` always makes a new tab. `start`: a new tab with the start view.
    */
-  openBrowser(key: string, page: { kind: "web"; url: string } | { kind: "start" }, opts?: { after?: number; fresh?: boolean }): void;
+  openBrowser(key: string, page: { kind: "web"; url: string } | { kind: "start" }, opts?: { after?: number; fresh?: boolean; agent?: number }): void;
   /** Loads `url` in that tab (the address field, the start view). */
   navigateBrowserTab(key: string, tab: number, url: string): void;
   selectBrowserTab(key: string, tab: number): void;
@@ -657,6 +665,13 @@ export const useStore = create<State>((set, get) => ({
   openBrowser: (key, page, opts) =>
     set((s) => {
       const cur = s.browser[key] ?? reviveTabs(s.lastBrowser[key]) ?? { tabs: [], active: -1 };
+      if (opts?.agent != null && page.kind === "web") {
+        if (cur.tabs.length >= 128) return s;
+        const tab = { ...webTab(++browserTabIds, page.url), agent: opts.agent };
+        const next = agentOpen(cur, tab);
+        const show = !cur.tabs.length && !s.rightPanel[key];
+        return { browser: { ...s.browser, [key]: next }, rightPanel: show ? { ...s.rightPanel, [key]: "browser" as const } : s.rightPanel };
+      }
       const showing = cur.tabs.find((t) => t.id === cur.active);
       let next: BrowserTabs;
       const there = page.kind === "web" && !opts?.fresh ? cur.tabs.find((t) => t.page.kind === "web" && (t.url === page.url || t.page.url === page.url)) : undefined;
@@ -667,7 +682,7 @@ export const useStore = create<State>((set, get) => ({
         const at = cur.tabs.findIndex((t) => t.id === (opts?.after ?? cur.active));
         const tabs = [...cur.tabs];
         tabs.splice(at < 0 ? tabs.length : at + 1, 0, tab);
-        next = { tabs, active: tab.id };
+        next = { ...cur, tabs, active: tab.id };
       }
       return { browser: { ...s.browser, [key]: next }, rightPanel: { ...s.rightPanel, [key]: "browser" } };
     }),
@@ -675,7 +690,7 @@ export const useStore = create<State>((set, get) => ({
     set((s) => {
       const cur = s.browser[key];
       if (!cur) return s;
-      return { browser: { ...s.browser, [key]: { ...cur, tabs: cur.tabs.map((t) => (t.id === id ? webTab(id, url) : t)) } } };
+      return { browser: { ...s.browser, [key]: { ...cur, tabs: cur.tabs.map((t) => (t.id === id ? { ...webTab(id, url), agent: t.agent } : t)) } } };
     }),
   selectBrowserTab: (key, id) =>
     set((s) => {
@@ -685,13 +700,13 @@ export const useStore = create<State>((set, get) => ({
     }),
   closeBrowserTab: (key, id) => {
     const cur = get().browser[key];
-    if (!cur) return;
+    if (!cur?.tabs.some((t) => t.id === id)) return;
     if (cur.tabs.length <= 1) return get().closeBrowser(key);
     set((s) => {
       const i = cur.tabs.findIndex((t) => t.id === id);
       const tabs = cur.tabs.filter((t) => t.id !== id);
       const active = cur.active === id ? tabs[Math.min(Math.max(i, 0), tabs.length - 1)].id : cur.active;
-      return { browser: { ...s.browser, [key]: { tabs, active } } };
+      return { browser: { ...s.browser, [key]: { ...cur, tabs, active, current: cur.current === id ? undefined : cur.current } } };
     });
   },
   noteBrowserTab: (key, id, url, title) =>
@@ -708,7 +723,7 @@ export const useStore = create<State>((set, get) => ({
       delete browser[key];
       const lastBrowser = { ...s.lastBrowser };
       // Remembered at where each page had got to.
-      if (cur) lastBrowser[key] = { ...cur, tabs: cur.tabs.map((t) => (t.page.kind === "web" ? { ...t, page: { ...t.page, url: t.url || t.page.url } } : t)) };
+      if (cur) lastBrowser[key] = { ...cur, current: undefined, tabs: cur.tabs.map((t) => (t.page.kind === "web" ? { ...t, page: { ...t.page, url: t.url || t.page.url } } : t)) };
       return { browser, lastBrowser, rightPanel: { ...s.rightPanel, [key]: "closed" } };
     }),
   restoreBrowser: (key) =>
