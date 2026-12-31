@@ -3,8 +3,8 @@ import { stripPreamble } from "../lib/design/chatContext";
 import { splitCompareTitle } from "../lib/flowRules";
 // store's sessions come first-hand (live state, child runs under their parent); the list then continues into History
 // (lib/history.ts `historyQuery`) in the same rows, so a session that leaves the store (older than a day) stays at
-// its place in time and nothing leaves without a trace. A pinned "Working" strip at the bottom lists what works or
-// needs the person. The pure rules (order, merge, badge, short times) are lib/sidebarRules.ts.
+// its place in time and nothing leaves without a trace. What needs the person and what works
+// stand first, each under its own heading; a chat is listed once. The pure rules (order, merge, badge, short times) are lib/sidebarRules.ts.
 
 import { AnimatePresence, motion } from "motion/react";
 import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
@@ -12,12 +12,12 @@ import { api } from "../lib/backend";
 import { useChats } from "../lib/chat";
 import { useClock } from "../lib/clock";
 import { onContext } from "../lib/contextMenu";
-import { displayTitle, folderName, homeShort, projectOf, titleWas } from "../lib/format";
+import { displayTitle, folderName, homeShort, isThinking, projectOf, shortDetail, titleWas } from "../lib/format";
 import { openHistoryRow, type HistoryRow } from "../lib/history";
 import { attention, sameAttention, useChatDigest, useUnseen, type Attention, type ChatDigest } from "../lib/live";
 import { historyMenu } from "../lib/menus/misc";
 import { countRender } from "../lib/perfCount";
-import { appendRows, hiddenFromRecent, historyNeeded, mergeRecent, RECENT_PAGE, recentCut, reuseRows, shortAge, shortPath, stampOrder, workingFor, workingOrder, type Entry, type Stamp } from "../lib/sidebarRules";
+import { appendRows, hiddenFromRecent, historyNeeded, mergeRecent, RECENT_PAGE, recentCut, reuseRows, shortAge, shortPath, stampOrder, workingFor, type Entry, type Stamp } from "../lib/sidebarRules";
 import { useMoveKeys, useStableOrder } from "../lib/stable";
 import type { ChatInfo, Provider, PtyInfo, Session } from "../lib/types";
 import { sessionKey } from "../lib/types";
@@ -48,7 +48,9 @@ import {
   type Place,
   type Subject,
 } from "../lib/triage";
-import { AutoTag, Badge, CompareTag, ModelTag, cx, ease, ProviderMark, StatusDot, type UiStatus } from "./primitives";
+import { stepParts } from "../lib/toolNames";
+import { CellMark, type MarkMood } from "./CellMark";
+import { AutoTag, CompareTag, ModelTag, cx, ease, ProviderMark, statusLabel, type UiStatus } from "./primitives";
 import { childItems, disclosure, OtherToolsLine, OverlapMark, Slot, useSelectedKey, type Item } from "./Sidebar";
 import { laneKey, lanesOf } from "../lib/laneHelpers";
 import { useLaneRows } from "../lib/laneHelpersLive";
@@ -197,6 +199,18 @@ function useHistoryTail(known: Set<string>, want: number, open: boolean) {
 
 // ---------- the view ----------
 
+type Group = "needs" | "working" | "rest";
+const GROUPS: Group[] = ["needs", "working", "rest"];
+
+function GroupHead({ group, n }: { group: Group; n: number }) {
+  return (
+    <div className="flex items-center gap-1.5 px-2.5 pb-1 pt-3 text-small" data-side-group={group} data-count={n}>
+      <span className={cx("font-medium", group === "needs" ? "text-needs-text" : "text-dim")}>{group === "needs" ? "Needs you" : group === "working" ? "Working" : "Earlier"}</span>
+      {group !== "rest" && <span className={cx("tnum", group === "needs" ? "text-needs-text" : "text-faint")}>{n}</span>}
+    </div>
+  );
+}
+
 type Line =
   | { kind: "chat"; key: string; c: ChatInfo }
   | { kind: "pty"; key: string; p: PtyInfo }
@@ -234,16 +248,34 @@ export function RecentView({ open, onKeyDown }: { open: boolean; onKeyDown: (e: 
   const nextWant = Math.max(mainWant, settledWant);
   useEffect(() => setWant(nextWant), [nextWant]);
   const lines: Line[] = useMemo(
-    () => [...side.startingChats.map((c) => ({ kind: "chat" as const, key: `chat:${c.id}`, c })), ...side.starting.map((p) => ({ kind: "pty" as const, key: `pty:${p.id}`, p })), ...entries.slice(0, cut).map((e) => ({ kind: "entry" as const, key: e.key, e }))],
-    [side.startingChats, side.starting, entries, cut],
+    () => [...side.startingChats.map((c) => ({ kind: "chat" as const, key: `chat:${c.id}`, c })), ...side.starting.map((p) => ({ kind: "pty" as const, key: `pty:${p.id}`, p })), ...entries.filter((e, i) => i < cut || (e.from === "store" && (!!side.att.get(e.s)?.needs || side.att.get(e.s)?.status === "busy"))).map((e) => ({ kind: "entry" as const, key: e.key, e }))],
+    [side.startingChats, side.starting, side.att, entries, cut],
   );
+  // Each chat once, in three groups: what needs you, what works, then the rest. Order inside a group is Recent's.
+  const groupOf = (l: Line): Group => {
+    if (l.kind === "chat") return l.c.state === "idle" ? "rest" : "working";
+    if (l.kind === "pty") return "working";
+    const a = l.e.from === "store" ? side.att.get(l.e.s) : undefined;
+    return a?.needs ? "needs" : a?.status === "busy" ? "working" : "rest";
+  };
   // Rows hold still under the pointer (useStableOrder); the new order lands when it leaves.
-  const shown = useStableOrder(lines, (l) => l.key, hover);
+  const grouped = GROUPS.flatMap((g) => lines.filter((l) => groupOf(l) === g));
+  const shown = useStableOrder(grouped, (l) => l.key, hover);
+  const count = { needs: 0, working: 0, rest: 0 };
+  for (const l of lines) count[groupOf(l)]++;
   const [allJobs, setAllJobs] = useState<Record<string, boolean>>({});
   const laneRows = useLaneRows();
 
   const items: Item[] = [];
+  // A heading goes before the first row of its group. Under the pointer the order holds still, so a row can change
+  // its group in place; its heading follows once the pointer leaves.
+  let last = -1;
   for (const l of shown) {
+    const g = GROUPS.indexOf(groupOf(l));
+    if (g > last) {
+      last = g;
+      if (count.needs + count.working > 0) items.push({ key: `group:${GROUPS[g]}`, el: <GroupHead group={GROUPS[g]} n={count[GROUPS[g]]} /> });
+    }
     if (l.kind === "chat") {
       const c = l.c;
       const proj = c.project || c.cwd;
@@ -309,7 +341,7 @@ export function RecentView({ open, onKeyDown }: { open: boolean; onKeyDown: (e: 
                 disabled={history.loading && entries.length <= cut}
                 onClick={() => setWanted((w) => w + RECENT_PAGE)}
                 title="Older sessions, from History"
-                className={cx(disclosure, "mt-px w-full pl-[34px]")}
+                className={cx(disclosure, "mt-px w-full pl-[46px]")}
               >
                 {history.loading && entries.length <= cut ? "Loading older sessions…" : "Show older"}
               </button>
@@ -327,7 +359,7 @@ export function RecentView({ open, onKeyDown }: { open: boolean; onKeyDown: (e: 
                   <Slot key={x.e.key}>{foldRow(x.e, x.place)}</Slot>
                 ))}
                 {(tri.settled.length > settledShown || (history.more && tri.count > tri.settled.length)) && (
-                  <button key="more" type="button" data-nav data-settled-more onClick={() => setSettledShown((n) => n + FOLD_PAGE)} className={cx(disclosure, "mt-px w-full pl-[34px]")}>
+                  <button key="more" type="button" data-nav data-settled-more onClick={() => setSettledShown((n) => n + FOLD_PAGE)} className={cx(disclosure, "mt-px w-full pl-[46px]")}>
                     {history.loading && settledShown > tri.settled.length ? "Loading…" : "Show more settled"}
                   </button>
                 )}
@@ -336,7 +368,6 @@ export function RecentView({ open, onKeyDown }: { open: boolean; onKeyDown: (e: 
           </div>
         )}
       </div>
-      <WorkingStrip side={side} selected={selected} />
       <div className="shrink-0 px-2 empty:hidden">
         <OtherToolsLine />
       </div>
@@ -428,7 +459,7 @@ function useTriageSplit(all: Entry<Session, HistoryRow>[], side: StoreSide, dige
 function Fold({ label, count, open, onToggle, data, children }: { label: string; count: number; open: boolean; onToggle: () => void; data: Record<string, string>; children: ReactNode }) {
   return (
     <div className="mt-px flex flex-col">
-      <button type="button" data-nav {...data} aria-expanded={open} onClick={onToggle} className={cx(disclosure, "w-full gap-1.5 pl-[34px] pr-2.5")}>
+      <button type="button" data-nav {...data} aria-expanded={open} onClick={onToggle} className={cx(disclosure, "w-full gap-1.5 pl-[46px] pr-2.5")}>
         <span>{label}</span>
         <span className="tnum">{count}</span>
         <motion.span animate={{ rotate: open ? 90 : 0 }} transition={{ duration: reducedMotion() ? 0 : 0.18, ease }} className="ml-auto flex">
@@ -457,11 +488,9 @@ function quickFor(place: Place, needs: boolean, sub: () => Subject): RowQuick | 
 
 // ---------- rows ----------
 
-const rowBg = { background: "linear-gradient(var(--row-tint), var(--row-tint)), var(--bg)" };
-
 /**
- * One session in three short lines: the project (badge and name) with the state or age at the right; the title; the
- * folder (dim) with the CLI's mark at the right.
+ * One session in two lines: its project's creature (whose face says how the chat is doing), the title with its time,
+ * and under it the project and what is happening now. The folder is in the tooltip.
  */
 function RecentRow({
   selected,
@@ -473,6 +502,7 @@ function RecentRow({
   provider,
   age,
   path,
+  line,
   ended,
   auto,
   missing,
@@ -492,6 +522,8 @@ function RecentRow({
   provider: Provider;
   age: string;
   path: string;
+  /** What it does now, or what it needs from the person; after the project's name. */
+  line?: string | null;
   ended?: boolean;
   auto?: boolean;
   /** Its folder is gone (from History). */
@@ -503,15 +535,16 @@ function RecentRow({
   /** The hover action at the right of the first line (settle, or back to Recent). */
   quick?: RowQuick;
 }) {
-  const dot = status === "busy" || status === "starting" || status === "needs" || status === "idle";
   const name = folderName(project);
   const cmp = splitCompareTitle(title);
   const quickLabel = quick?.kind === "back" ? "Move back to Recent" : "Settle: done with this chat (E)";
+  const mood: MarkMood = status === "needs" ? "needs" : status === "busy" || status === "starting" ? "working" : status === "idle" ? "new" : "asleep";
   return (
     <button
       type="button"
       data-nav
       data-recent-row
+      data-row-selected={selected || undefined}
       {...data}
       onClick={onClick}
       onAuxClick={(e) => {
@@ -520,35 +553,35 @@ function RecentRow({
           onAux();
         }
       }}
-      title={[title, tip, `${name} · ${path}`, missing && "Its folder isn't there any more"].filter(Boolean).join(" · ")}
-      aria-label={[title, name, tip].filter(Boolean).join(", ")}
-      className={cx("group relative flex w-full flex-col rounded-[9px] px-2.5 py-[5px] text-left", selected ? "[--row-tint:var(--hover)]" : "[--row-tint:transparent] hover:[--row-tint:var(--hover)]")}
-      style={rowBg}
+      title={[title, line, tip, `${name} · ${path}`, missing && "Its folder isn't there any more"].filter(Boolean).join(" · ")}
+      aria-label={[title, name, statusLabel(status), line, tip].filter(Boolean).join(", ")}
+      className={cx(
+        "group relative flex w-full items-center gap-3 rounded-[13px] px-2.5 py-[8px] text-left transition-[background-color,box-shadow] duration-200",
+        selected ? "bg-[var(--card)] shadow-[var(--shadow-lift)]" : "hover:bg-hover",
+      )}
     >
-      <span className="flex min-w-0 items-center gap-2 text-small leading-[18px]">
-        <span className={cx("flex", nest && "group-hover:invisible", (auto || missing) && "opacity-70")}>
-          <Badge project={project} />
-        </span>
-        <span className="min-w-0 flex-1 truncate text-dim">{name}</span>
-        <span className={cx("ml-1 flex shrink-0 items-center gap-1.5", quick && "group-hover:invisible")}>
-          {mark}
-          {dot ? <StatusDot status={status} size={8} /> : <span className="tnum whitespace-nowrap text-faint">{age}</span>}
-        </span>
-      </span>
-      <span className="flex min-w-0 items-center gap-1.5 pl-6">
-        <span className={cx("min-w-0 truncate text-base", selected ? "text-fg" : ended ? "text-fg/75 group-hover:text-fg" : "text-fg", auto && "opacity-80")}>{cmp ? cmp.head : title}</span>
-        {cmp && <ModelTag model={cmp.model} />}
-      </span>
-      <span className="flex min-w-0 items-center gap-1.5 pl-6 text-small leading-[18px] text-faint">
-        <span className="min-w-0 flex-1 truncate">{path}</span>
-        {missing && (
-          <span className="shrink-0 rounded-[4px] bg-[color-mix(in_oklab,var(--busy)_16%,transparent)] px-1 text-micro font-medium text-busy-text" data-recent-missing>
-            folder gone
+      <CellMark project={project} size={26} mood={mood} className={cx("transition-opacity duration-150", nest && "group-hover:opacity-0", (auto || missing) && "opacity-60")} />
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span className={cx("min-w-0 flex-1 truncate text-base", selected ? "font-medium text-fg" : ended ? "text-fg/75 group-hover:text-fg" : "text-fg", auto && "opacity-80")}>{cmp ? cmp.head : title}</span>
+          {cmp && <ModelTag model={cmp.model} />}
+          <span className={cx("ml-1 flex shrink-0 items-center gap-1.5", quick && "group-hover:invisible")}>
+            {mark}
+            <span className={cx("tnum whitespace-nowrap text-small", status === "busy" ? "text-running-text" : "text-faint")}>{age}</span>
           </span>
-        )}
-        {auto && <AutoTag />}
-        {cmp && <CompareTag />}
-        <ProviderMark provider={provider} size={12} className="opacity-80" />
+        </span>
+        <span className="flex min-w-0 items-center gap-1.5 text-small leading-[18px] text-faint">
+          <span className={cx("truncate", line ? "max-w-[45%] shrink-0" : "min-w-0 flex-1")}>{name}</span>
+          {line && <span className={cx("min-w-0 flex-1 truncate", status === "needs" ? "text-needs-text" : "text-dim")}>{line}</span>}
+          {missing && (
+            <span className="shrink-0 rounded-[4px] bg-[color-mix(in_oklab,var(--busy)_16%,transparent)] px-1 text-micro font-medium text-busy-text" data-recent-missing>
+              folder gone
+            </span>
+          )}
+          {auto && <AutoTag />}
+          {cmp && <CompareTag />}
+          <ProviderMark provider={provider} size={12} className="shrink-0 opacity-70" />
+        </span>
       </span>
       {nest && (
         <span
@@ -562,7 +595,7 @@ function RecentRow({
             e.stopPropagation();
             nest.onToggle();
           }}
-          className="absolute left-[7px] top-[4px] flex size-[20px] items-center justify-center rounded-[6px] text-faint opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-press hover:text-fg group-hover:opacity-100"
+          className="absolute left-[13px] top-1/2 -mt-[10px] flex size-[20px] items-center justify-center rounded-[6px] text-faint opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-press hover:text-fg group-hover:opacity-100"
         >
           <motion.span animate={{ rotate: nest.open ? 90 : 0 }} transition={{ duration: 0.18, ease }} className="flex">
             <IChevron size={13} />
@@ -582,7 +615,7 @@ function RecentRow({
             quick.run();
           }}
           onDoubleClick={(e) => e.stopPropagation()}
-          className="absolute right-[5px] top-[3px] flex size-[22px] items-center justify-center rounded-[6px] text-faint opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-press hover:text-fg group-hover:opacity-100"
+          className="absolute right-[6px] top-[6px] flex size-[22px] items-center justify-center rounded-[6px] text-faint opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-press hover:text-fg group-hover:opacity-100"
         >
           {quick.kind === "back" ? <IBack size={13} /> : <ICheck size={13} />}
         </span>
@@ -610,6 +643,12 @@ const RecentSessionRow = memo(function RecentSessionRow({ s, att, selected, auto
   const resumes = useClock((now) => (s.chat == null ? null : limitStatusWord(useStore.getState().chatInfos[s.chat]?.limit, now)));
   const status = resumes && !att.needs ? "ended" : att.needs ? "needs" : att.status === "idle" && !unseen ? "ended" : att.status;
   const edit = useTitleEdit(s);
+  // What it does now, in words; how long this turn has run stands where the age does.
+  const busy = status === "busy";
+  const cur = busy && !att.background && s.current && !isThinking(s.current) ? stepParts(s.current) : null;
+  const line = att.needs ?? (busy ? (att.background ?? (cur ? [cur.name, cur.detail && shortDetail(cur.detail)].filter(Boolean).join(" ") : "Thinking")) : null);
+  const turnStart = useChats((st) => (s.chat != null ? (st.chats[s.chat]?.turnStart ?? null) : null)) ?? s.tokens?.turn_start ?? null;
+  const ran = useClock((now) => (busy && turnStart !== null ? workingFor(now - turnStart) : null));
   const tip = [att.needs ?? att.background, resumes && `Usage limit reached; ${resumes}`, titleWas(s)].filter(Boolean).join(" · ") || null;
   return (
     <div className="relative" onDoubleClick={edit.start} onContextMenu={edit.onContextMenu}>
@@ -621,7 +660,8 @@ const RecentSessionRow = memo(function RecentSessionRow({ s, att, selected, auto
         title={displayTitle(s)}
         status={status}
         provider={s.provider}
-        age={resumes ?? age}
+        age={ran ?? resumes ?? age}
+        line={line}
         path={pathOf(s.cwd)}
         ended={att.status === "ended"}
         auto={auto}
@@ -631,7 +671,7 @@ const RecentSessionRow = memo(function RecentSessionRow({ s, att, selected, auto
         quick={quickFor(place, !!att.needs, () => subjectOfSession(s, att))}
         data={{ "data-session-row": key, "data-limit-resumes": resumes ?? undefined, "data-needs": att.needs ? "1" : undefined, "data-origin": s.origin ?? "user", "data-background": att.background ?? undefined, "data-title-source": s.name?.source, "data-place": place, "data-snooze": place === "snoozed" ? String(until ?? "needs") : undefined }}
       />
-      {edit.editing && <TitleInput s={s} onDone={edit.stop} className="absolute left-[30px] right-2 top-[22px] h-[22px] text-base" />}
+      {edit.editing && <TitleInput s={s} onDone={edit.stop} className="absolute left-[46px] right-2 top-[7px] h-[22px] text-base" />}
     </div>
   );
 }, sameRow);
@@ -673,103 +713,3 @@ const HistoryLine = memo(function HistoryLine({ r, place = "recent", until }: { 
     </div>
   );
 });
-
-// ---------- the Working strip ----------
-
-/** What works or needs the person, pinned at the bottom (needs you first); folds to its header (remembered). */
-function WorkingStrip({ side, selected }: { side: StoreSide; selected: string | null }) {
-  const folded = useStore((s) => s.workingFolded);
-  const setFolded = useStore((s) => s.setWorkingFolded);
-  const chatStarts = useChats((st) => {
-    let out = "";
-    for (const c of Object.values(st.chats)) if (c.turnStart !== null) out += `${c.id}=${c.turnStart},`;
-    return out;
-  });
-  const list = useMemo(() => {
-    const starts = new Map(chatStarts.split(",").filter(Boolean).map((p) => p.split("=").map(Number) as [number, number]));
-    const out = side.top
-      .filter((x) => {
-        const a = side.att.get(x.s)!;
-        return !!a.needs || a.status === "busy";
-      })
-      .map((x) => {
-        const a = side.att.get(x.s)!;
-        const since = a.needs ? x.at : ((x.s.chat != null ? starts.get(x.s.chat) : undefined) ?? x.s.tokens?.turn_start ?? x.at);
-        return { key: x.key, s: x.s, att: a, needs: !!a.needs, since };
-      });
-    return workingOrder(out);
-  }, [side, chatStarts]);
-  if (list.length === 0) return null;
-  const needs = list.filter((x) => x.needs).length;
-  return (
-    <div className="shrink-0 border-t border-hairline px-2 pb-1 pt-1" data-working-strip={list.length}>
-      <button
-        type="button"
-        data-nav
-        aria-expanded={!folded}
-        data-working-toggle
-        onClick={() => setFolded(!folded)}
-        className="flex h-[28px] w-full items-center gap-1.5 rounded-[8px] px-2.5 text-left text-small text-dim transition-colors duration-150 hover:bg-hover hover:text-fg"
-      >
-        <span className="font-medium">Working</span>
-        <span className="tnum text-faint">{list.length}</span>
-        {needs > 0 && (
-          <span className="tnum flex items-center gap-1 text-needs-text">
-            <span aria-hidden>·</span>
-            {needs} {needs === 1 ? "needs" : "need"} you
-          </span>
-        )}
-        <motion.span animate={{ rotate: folded ? 0 : 90 }} transition={{ duration: reducedMotion() ? 0 : 0.18, ease }} className="ml-auto flex text-faint">
-          <IChevron size={12} />
-        </motion.span>
-      </button>
-      <AnimatePresence initial={false}>
-        {!folded && (
-          <motion.div
-            key="rows"
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: "auto", opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: reducedMotion() ? 0 : 0.2, ease }}
-            className="overflow-hidden"
-          >
-            <div className="scroll flex max-h-[152px] flex-col gap-px pb-0.5">
-              {list.map((x) => (
-                <WorkingRow key={x.key} s={x.s} att={x.att} since={x.since} selected={selected === x.key} />
-              ))}
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
-  );
-}
-
-type WorkingRowProps = { s: Session; att: Attention; since: number; selected: boolean };
-const sameWorking = (a: WorkingRowProps, b: WorkingRowProps) => a.s === b.s && a.since === b.since && a.selected === b.selected && sameAttention(a.att, b.att);
-
-const WorkingRow = memo(function WorkingRow({ s, att, since, selected }: WorkingRowProps) {
-  countRender("Sidebar.WorkingRow");
-  const open = useStore((st) => st.open);
-  const key = sessionKey(s);
-  // Seconds tick only while under a minute; minutes after.
-  const state = useClock((now) => (att.needs ? "Needs you" : `Working ${workingFor(now - since)}`));
-  return (
-    <button
-      type="button"
-      data-nav
-      data-working-row={key}
-      data-needs={att.needs ? "1" : undefined}
-      onClick={() => open({ kind: "session", key })}
-      onAuxClick={(e) => e.button === 1 && open({ kind: "session", key }, { newTab: true })}
-      title={[displayTitle(s), att.needs, folderName(projectOf(s) || s.cwd)].filter(Boolean).join(" · ")}
-      className={cx("group flex h-[28px] w-full shrink-0 items-center gap-2 rounded-[8px] px-2.5 text-left text-base", selected ? "[--row-tint:var(--hover)]" : "[--row-tint:transparent] hover:[--row-tint:var(--hover)]")}
-      style={rowBg}
-    >
-      <Badge project={projectOf(s) || s.cwd} size={14} />
-      <span className="min-w-0 flex-1 truncate text-fg">{displayTitle(s)}</span>
-      {/* The state in words, needs you in its own colour (the rows are short: no dot beside it). */}
-      <span className={cx("tnum shrink-0 whitespace-nowrap text-small", att.needs ? "font-medium text-needs-text" : "text-dim")}>{state}</span>
-    </button>
-  );
-}, sameWorking);

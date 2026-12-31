@@ -24,7 +24,8 @@ import { isLive, useAgentCards, type AgentCardData } from "../lib/agentCards";
 import { cardRoles, useChatCross, useChatTiers } from "./LadderTally";
 import { api, isTauri } from "../lib/backend";
 import { chatModels, chatTitle, pendingPermission, useChatShell, type Chat } from "../lib/chat";
-import { displayTitle, folderName, homeShort, titleWas } from "../lib/format";
+import { useAttention } from "../lib/live";
+import { projectOf, displayTitle, folderName, homeShort, titleWas } from "../lib/format";
 import type { HistoryFolder } from "../lib/history";
 import { TitleInput, useTitleEdit } from "./TitleEdit";
 import type { Provider, Session } from "../lib/types";
@@ -47,6 +48,7 @@ import { WallBackdrop } from "./WallBackdrop";
 import { ChatTimeline } from "./Chat";
 import { Composer } from "./Composer";
 import { IActivity, IArrowUp, IClose, IContext, ICube, IDiff, IMac, IPhone, IRefresh, ITerminal } from "./icons";
+import { CellMark } from "./CellMark";
 import { MediaContext } from "./Media";
 import { collectMedia } from "../lib/mediaRules";
 import { useChats } from "../lib/chat";
@@ -96,6 +98,7 @@ export function SessionView({
 }) {
   countRender("SessionView");
   const r = useStore(useShallow((st) => resolveTarget(target, st)));
+  const att = useAttention(r.session);
   const running = useStore((st) => (r.pty !== null ? !!st.ptys[r.pty]?.running && !st.exited[r.pty] : false));
   const modeKey = r.session ? `s:${sessionKey(r.session)}` : target.kind === "pty" ? `p:${target.id}` : target.kind === "chat" ? `c:${target.id}` : `s:${target.key}`;
   const stored = useStore((st) => st.modes[modeKey]);
@@ -579,7 +582,8 @@ export function SessionView({
     <BrowserContext.Provider value={openPage}>
     <div ref={setRoot} className="flex h-full min-w-0 flex-col" data-chat-pane={chat && mode !== "terminal" ? chat.id : undefined}>
       {/* header */}
-      <div className={cx("flex shrink-0 items-center gap-3 border-b border-hairline", compact ? "h-[48px] px-3" : "h-[52px] px-4")}>
+      <div className={cx("flex shrink-0 items-center gap-3 ", compact ? "h-[52px] px-3" : "h-[64px] px-5")}>
+        {cwd && <CellMark project={session ? projectOf(session) || cwd : cwd} size={compact ? 24 : 30} mood={att?.needs ? "needs" : att?.status === "busy" || (!att && !!chat?.running && chat.state !== "idle") ? "working" : att?.status === "ended" ? "asleep" : "waiting"} />}
         {/* No provider logo here: the model can change mid-chat, so the logo sits on the model chip instead. */}
         <div className="min-w-0 flex-1">
           <div className="relative flex min-w-0 items-center gap-2 overflow-hidden" onDoubleClick={titleEdit.start} onContextMenu={titleEdit.onContextMenu}>
@@ -603,6 +607,8 @@ export function SessionView({
           </div>
         </div>
         {hasTerm && <SegmentedMode mode={mode} chat={isChat} onChange={(m) => setMode(modeTarget, m)} compact={compact} />}
+        {/* What this chat can show beside it, together in one pill: its context, the browser, the devices and 3D. */}
+        <div className="flex shrink-0 items-center gap-0.5 rounded-full bg-[var(--well)] p-[3px] empty:hidden" data-panel-dock>
         {chat && (
           // CHAT_SPEC "Restart": the CLI starts again on this conversation, so it reads its settings, MCP config,
           // permissions and instructions again (what "restart Claude Code" asks for), right here.
@@ -667,6 +673,7 @@ export function SessionView({
             </IconButton>
           </span>
         )}
+        </div>
         {panelKey && cTarget && (changesOpen || (changes.data?.total ?? 0) > 0) && (
           <button
             type="button"

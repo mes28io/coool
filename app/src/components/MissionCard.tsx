@@ -32,7 +32,7 @@ type Icon = ComponentType<{ size?: number; className?: string }>;
 
 export function Card({ children, className, ...rest }: { children: ReactNode; className?: string } & Record<`data-${string}`, unknown>) {
   return (
-    <section className={cx("flex min-w-0 flex-col overflow-hidden rounded-[14px] border border-hairline bg-bg", className)} {...rest}>
+    <section className={cx("flex min-w-0 flex-col overflow-hidden rounded-[20px] bg-[var(--well)] pb-2", className)} {...rest}>
       {children}
     </section>
   );
@@ -40,9 +40,9 @@ export function Card({ children, className, ...rest }: { children: ReactNode; cl
 
 export function CardHeader({ icon: I, title, meta, mono }: { icon: Icon; title: ReactNode; meta?: ReactNode; mono?: boolean }) {
   return (
-    <header className="flex h-[40px] shrink-0 items-center gap-2.5 border-b border-hairline px-3.5">
+    <header className="flex h-[48px] shrink-0 items-center gap-2.5 px-4 pt-1">
       <span className="flex w-[16px] shrink-0 justify-center text-dim">
-        <I size={14} />
+        <I size={16} />
       </span>
       <span className={cx("min-w-0 truncate font-medium text-fg", mono ? "font-mono text-mono-base" : "text-base")}>{title}</span>
       {meta != null && meta !== false && <span className="ml-auto flex shrink-0 items-center gap-2 text-small text-faint tnum">{meta}</span>}

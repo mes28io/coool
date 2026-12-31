@@ -371,8 +371,8 @@ interface State {
   sidebarView: SidebarView;
   setSidebarView(v: SidebarView): void;
   /** The Recent view's pinned Working strip folded to its header; persisted. */
-  workingFolded: boolean;
-  setWorkingFolded(v: boolean): void;
+  /** The project Home shows (its colour is the room's, App.tsx). This run only. */
+  homeProject: string | null;
 }
 
 export interface Seen {
@@ -419,7 +419,6 @@ export const isUnseen = (seen: Seen, key: string, updated: number) => updated > 
 
 const COLLAPSED_KEY = "coool.collapsedProjects";
 const SIDEBAR_VIEW_KEY = "coool.sidebarView";
-const WORKING_FOLDED_KEY = "coool.workingFolded";
 
 function readSidebarView(): SidebarView {
   try {
@@ -429,13 +428,6 @@ function readSidebarView(): SidebarView {
   }
 }
 
-function readFlag(k: string): boolean {
-  try {
-    return localStorage.getItem(k) === "1";
-  } catch {
-    return false;
-  }
-}
 function readCollapsed(): Record<string, true> {
   try {
     const v: unknown = JSON.parse(localStorage.getItem(COLLAPSED_KEY) || "[]");
@@ -999,13 +991,7 @@ export const useStore = create<State>((set, get) => ({
     } catch {}
     set({ sidebarView: v });
   },
-  workingFolded: readFlag(WORKING_FOLDED_KEY),
-  setWorkingFolded(v) {
-    try {
-      localStorage.setItem(WORKING_FOLDED_KEY, v ? "1" : "0");
-    } catch {}
-    set({ workingFolded: v });
-  },
+  homeProject: null,
   setSidebarWidth(w) {
     const v = Math.round(Math.min(420, Math.max(220, w)));
     try {

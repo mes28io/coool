@@ -17,12 +17,13 @@ import { sessionKey } from "../lib/types";
 import { useMoveKeys, useStableOrder } from "../lib/stable";
 import { seenAt, isUnseen, leaves, resolveTarget, useStore, type SidebarView } from "../store";
 import { RecentView } from "./SidebarRecent";
-import { IChevron, ICompose, IFolder, IFolderOpen, IOverlap, IPlus } from "./icons";
+import { IChevron, ICompose, IOverlap, IPlus } from "./icons";
 import { useGitTrail } from "../lib/gitTrail";
 import { authorOf, overlaps, type Change, type OverlapSession } from "../lib/mission";
 import { agentOf, LEDGER_WINDOW_MS, publishOverlaps, useProjectChanges, useSessionOverlaps } from "../lib/projectChanges";
-import { Wordmark } from "./Wordmark";
 import { AutoTag, ModelTag, cx, ease, ProviderMark, spring, StatusDot } from "./primitives";
+import { CellMark } from "./CellMark";
+import { SidebarFoot, SidebarPlaces } from "./Rail";
 import { SidebarSkeleton } from "./Skeletons";
 import { reducedMotion } from "./StepRail";
 import { AnimateScope } from "../lib/motion";
@@ -176,11 +177,10 @@ export function useSelectedKey(): string | null {
 /** Rows a project shows at rest (live ones always show, even past this). */
 const REST = 5;
 
-export function Sidebar() {
+export function Sidebar({ shown: open }: { shown: boolean }) {
   countRender("Sidebar");
   const { projects, digest } = useProjects();
   const width = useStore((s) => s.sidebarWidth);
-  const open = useStore((s) => s.sidebarOpen);
   const setWidth = useStore((s) => s.setSidebarWidth);
   const setSheet = useStore((s) => s.setSheet);
   const ready = useStore((s) => s.ready);
@@ -211,19 +211,19 @@ export function Sidebar() {
 
   const header = (
     <>
-      <div data-tauri-drag-region className="flex h-[48px] shrink-0 items-center justify-between pl-4 pr-2">
-        <Wordmark size={24} />
+      <div className="px-3 pb-3 pt-1">
+        <SidebarPlaces />
       </div>
-
-      <div className="px-2 pb-1">
+      <div className="px-3">
         <button
           type="button"
           title="New session (⌘T)"
           onClick={() => setSheet({ kind: "new" })}
-          className="flex h-[34px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-base text-fg transition-colors duration-150 hover:bg-hover"
+          className="flex h-[40px] w-full items-center gap-2.5 rounded-[13px] bg-[var(--card)] px-3 text-base font-medium text-fg shadow-[var(--shadow-lift)] transition-[transform,background-color] duration-200 hover:bg-[color-mix(in_oklab,var(--card),var(--text)_4%)] active:scale-[0.985]"
         >
           <ICompose size={18} className="text-dim" />
           New session
+          <span className="ml-auto font-mono text-micro font-normal text-faint">⌘T</span>
         </button>
       </div>
 
@@ -281,8 +281,9 @@ export function Sidebar() {
       {/* Rows show activity static: it animates only in the open session (lib/motion.ts). */}
       <AnimateScope enabled={false}>
       {open && <OverlapWatch />}
-      <div className="absolute inset-y-0 left-0 overflow-hidden border-r border-hairline bg-bg" style={{ width }}>
-        <div className="absolute inset-0">
+      <div className="absolute inset-y-0 left-0 overflow-hidden " style={{ width }}>
+        <div className="absolute inset-0 flex flex-col">
+          <div className="min-h-0 flex-1">
           {view === "recent" ? (
             <div className="flex h-full flex-col" data-sidebar-view="recent">
               {header}
@@ -291,6 +292,8 @@ export function Sidebar() {
           ) : (
             projectsView
           )}
+          </div>
+          <SidebarFoot />
         </div>
         <ResizeHandle width={width} onChange={setWidth} onDragging={setDragging} />
       </div>
@@ -310,13 +313,13 @@ function ViewSwitch({ view }: { view: SidebarView }) {
       data-sidebar-switch={v}
       title={tip}
       onClick={() => set(v)}
-      className={cx("rounded-[6px] px-1.5 py-0.5 text-small transition-colors duration-150", view === v ? "bg-hover font-medium text-fg" : "text-faint hover:text-dim")}
+      className={cx("rounded-[8px] px-2 py-1 text-small transition-colors duration-150", view === v ? "font-medium text-fg" : "text-faint hover:text-dim")}
     >
       {label}
     </button>
   );
   return (
-    <div role="tablist" aria-label="Sidebar list" className="flex items-center gap-0.5 px-2.5 pb-1 pt-4">
+    <div role="tablist" aria-label="Sidebar list" className="flex items-center gap-0.5 px-3 pb-1 pt-4">
       {item("recent", "Recent", "Every session, newest activity first")}
       {item("projects", "Projects", "Sessions grouped by project folder")}
     </div>
@@ -443,7 +446,6 @@ const ProjectGroup = memo(function ProjectGroup({ p: all, selected, digest, froz
   const [allJobs, setAllJobs] = useState<Record<string, boolean>>({});
   const laneRows = useLaneRows();
   const onlyEnded = p.live.length + p.starting.length + p.startingChats.length === 0;
-  const Folder = collapsed ? IFolder : IFolderOpen;
 
   // Live rows always show; ended ones fill the rest of the resting cap (more, and older ones, are in History).
   const liveRows = p.startingChats.length + p.starting.length + live.length;
@@ -503,7 +505,7 @@ const ProjectGroup = memo(function ProjectGroup({ p: all, selected, digest, froz
           aria-label={collapsed ? summaryLabel(p) : p.name}
           className="absolute inset-0 rounded-[9px]"
         />
-        <Folder size={18} className="pointer-events-none relative mr-2.5 shrink-0 text-dim" />
+        <CellMark project={p.cwd} size={20} mood={p.needs ? "needs" : p.working ? "working" : onlyEnded ? "asleep" : "waiting"} className="pointer-events-none mr-2.5" />
         <span className={cx("pointer-events-none relative min-w-0 flex-1 truncate text-base font-medium", onlyEnded ? "text-dim" : "text-fg")}>{p.name}</span>
         {collapsed && <Summary p={p} />}
         <button
@@ -574,7 +576,7 @@ export function Slot({ children }: { children: ReactNode }) {
       animate={{ height: "auto", opacity: 1 }}
       exit={{ height: 0, opacity: 0 }}
       transition={t}
-      className="shrink-0 overflow-hidden pt-px"
+      className="-mx-1 shrink-0 overflow-hidden px-1 pb-[3px]"
       data-ghost={present ? undefined : ""}
       inert={!present}
       aria-hidden={!present || undefined}
@@ -666,10 +668,10 @@ function Row({
       aria-label={[title, tip].filter(Boolean).join(", ")}
       className={cx(
         "group relative flex h-[30px] w-full items-center rounded-[8px] pr-2 text-left text-base",
-        nested ? "pl-[54px]" : "pl-[38px]",
-        selected ? "[--row-tint:var(--hover)] text-fg" : cx("[--row-tint:transparent] hover:[--row-tint:var(--hover)] hover:text-fg", dim || auto || nested ? "text-faint" : "text-dim"),
+        nested ? "pl-[54px]" : "pl-[40px]",
+        selected ? "[--row-tint:var(--card)] font-medium text-fg shadow-[var(--shadow-lift)]" : cx("[--row-tint:transparent] hover:[--row-tint:var(--hover)] hover:text-fg", dim || auto || nested ? "text-faint" : "text-dim"),
       )}
-      style={{ background: "linear-gradient(var(--row-tint), var(--row-tint)), var(--bg)" }}
+      style={{ background: "linear-gradient(var(--row-tint), var(--row-tint))" }}
     >
       {nest && (
         <span
@@ -704,7 +706,7 @@ function Row({
       <span
         className="pointer-events-none absolute inset-y-0 right-2 hidden items-center gap-1.5 pl-7 text-small text-faint group-hover:flex"
         style={{
-          background: "linear-gradient(var(--row-tint), var(--row-tint)), var(--bg)",
+          background: "linear-gradient(var(--row-tint), var(--row-tint))",
           maskImage: "linear-gradient(to right, transparent, black 22px)",
           WebkitMaskImage: "linear-gradient(to right, transparent, black 22px)",
         }}

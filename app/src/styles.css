@@ -22,10 +22,10 @@
 :root,
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #212121;
-  --panel: #171717;
-  --raised: #2f2f2f;
-  --border: #383838;
+  --bg: #1f1f22;
+  --panel: #161618;
+  --raised: #2c2c31;
+  --border: #37373d;
   --text: #ececec;
   --dim: #b4b4b4; /* secondary text */
   --faint: #8e8e8e; /* dim text */
@@ -65,6 +65,10 @@
   /* Cards that float over design artwork: tight, so they don't smudge a white frame behind them. */
   --shadow-float: 0 8px 24px -10px rgb(0 0 0 / 0.5), 0 0 0 1px rgb(255 255 255 / 0.04);
   --backdrop: rgb(0 0 0 / 0.5);
+  /* a card lying on the chrome (the selected chat, New session) and a quiet block on the sheet (Home) */
+  --card: rgb(255 255 255 / 0.1);
+  --shadow-lift: 0 1px 2px rgb(0 0 0 / 0.25), inset 0 1px 0 rgb(255 255 255 / 0.05);
+  --well: #26262a;
   --hover: color-mix(in oklab, var(--text) 8%, transparent);
   --press: color-mix(in oklab, var(--text) 12%, transparent);
   --hairline: color-mix(in oklab, var(--border) 70%, transparent);
@@ -90,9 +94,9 @@
 :root[data-theme="light"] {
   color-scheme: light;
   --bg: #ffffff;
-  --panel: #f9f9f9;
-  --raised: #f4f4f4;
-  --border: #e5e5e5;
+  --panel: #f6f5f8;
+  --raised: #f3f2f6;
+  --border: #e4e3e9;
   --text: #0d0d0d;
   --dim: #5d5d5d;
   --faint: #8f8f8f;
@@ -128,7 +132,10 @@
   --shadow-pop: 0 24px 60px -16px rgb(0 0 0 / 0.22), 0 2px 8px rgb(0 0 0 / 0.06);
   --shadow-float: 0 12px 32px -14px rgb(0 0 0 / 0.22), 0 2px 6px rgb(0 0 0 / 0.06);
   --backdrop: rgb(255 255 255 / 0.55);
-  --hover: color-mix(in oklab, var(--text) 7%, transparent);
+  --card: #ffffff;
+  --shadow-lift: 0 1px 2px rgb(30 20 60 / 0.07), 0 4px 12px -4px rgb(30 20 60 / 0.1);
+  --well: #f8f7fa;
+  --hover: color-mix(in oklab, var(--text) 6%, transparent);
   --press: color-mix(in oklab, var(--text) 11%, transparent);
   --hairline: color-mix(in oklab, var(--border) 70%, transparent);
   --accent-soft: color-mix(in oklab, var(--accent) 16%, transparent);
@@ -332,6 +339,73 @@ body {
 :root[data-theme="dark"] .proj-badge {
   background: oklch(0.38 0.07 var(--badge-h));
   color: oklch(0.9 0.07 var(--badge-h));
+}
+/* The room takes a hint of the colour of the project you are in (App.tsx sets `--room-h` to its creature's hue): a soft
+   light from the top left of the chrome, never under text on the sheet. It glides when you change project; a still
+   picture otherwise. */
+@property --room-h {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 262;
+}
+.room {
+  transition: --room-h 700ms cubic-bezier(0.2, 0, 0, 1);
+  background-image: radial-gradient(620px 520px at 0% 0%, oklch(0.85 0.085 var(--room-h) / 0.36), transparent 75%), radial-gradient(560px 420px at 0% 100%, oklch(0.88 0.07 calc(var(--room-h) + 60) / 0.3), transparent 75%);
+}
+:root[data-theme="dark"] .room {
+  background-image: radial-gradient(620px 520px at 0% 0%, oklch(0.5 0.1 var(--room-h) / 0.3), transparent 75%), radial-gradient(560px 420px at 0% 100%, oklch(0.45 0.08 calc(var(--room-h) + 60) / 0.2), transparent 75%);
+}
+.reduce-motion .room {
+  transition: none;
+}
+/* A selected button's icon gets a fuller body (components/icons.tsx `tone`). */
+[aria-pressed="true"] > svg,
+[aria-pressed="true"] > span > svg {
+  --icon-tone: 0.3;
+}
+/* A project's creature (components/CellMark.tsx): one lightness for every hue, so no project shouts louder. */
+[data-row-selected] .cm,
+[data-card] .cm {
+  --mark-ground: var(--bg);
+}
+aside .cm {
+  --mark-ground: var(--panel);
+}
+.cm {
+  --mark: oklch(0.7 0.145 var(--mark-h));
+  --mark-eye: oklch(0.24 0.06 var(--mark-h));
+}
+:root[data-theme="dark"] .cm {
+  --mark: oklch(0.76 0.125 var(--mark-h));
+  --mark-eye: oklch(0.2 0.05 var(--mark-h));
+}
+.cm[data-mood="asleep"] {
+  --mark: oklch(0.86 0.055 var(--mark-h));
+  --mark-eye: oklch(0.5 0.07 var(--mark-h));
+}
+:root[data-theme="dark"] .cm[data-mood="asleep"] {
+  --mark: oklch(0.44 0.05 var(--mark-h));
+  --mark-eye: oklch(0.78 0.04 var(--mark-h));
+}
+.cm-live .cm-eyes {
+  animation: cm-look 3.6s cubic-bezier(0.5, 0, 0.2, 1) infinite;
+}
+.cm-live .cm-body {
+  transform-origin: 50% 100%;
+  animation: cm-breathe 1.8s ease-in-out infinite alternate;
+}
+.reduce-motion .cm-live > svg {
+  animation: none;
+}
+@keyframes cm-look {
+  0%, 18% { transform: translateX(-5%); }
+  30%, 52% { transform: translateX(5%); }
+  64%, 82% { transform: translate(2%, -4%); }
+  100% { transform: translateX(-5%); }
+}
+@keyframes cm-breathe {
+  from { transform: scaleY(1); }
+  to { transform: scaleY(0.95); }
 }
 button {
   cursor: default;

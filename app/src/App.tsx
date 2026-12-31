@@ -35,7 +35,9 @@ import { SettingsPage } from "./components/SettingsPage";
 import { NeedsPage } from "./components/needs/NeedsPage";
 import { HistoryPage } from "./components/HistoryPage";
 import { cx } from "./components/primitives";
-import { Sidebar } from "./components/Sidebar";
+import { Sidebar, useSelectedKey } from "./components/Sidebar";
+import { markOf } from "./lib/cellMark";
+import { projectOf } from "./lib/format";
 import { TabBar, Workspace } from "./components/Workspace";
 import { ModeSwitch } from "./components/ModeSwitch";
 import { DesignMode } from "./components/design/DesignMode";
@@ -247,6 +249,16 @@ function useBackendEvents() {
   }, []);
 }
 
+/** The hue of the project on screen (its creature's), or null on Home and in a tab without one: the last one stays. */
+function useRoomHue(): number | null {
+  const key = useSelectedKey();
+  return useStore((s) => {
+    const x = key ? s.sessions.find((v) => sessionKey(v) === key) : undefined;
+    const path = x ? projectOf(x) : s.homeProject;
+    return path ? markOf(path).hue : null;
+  });
+}
+
 export default function App() {
   const theme = useStore((s) => s.theme);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
@@ -260,6 +272,10 @@ export default function App() {
   const historyOpen = useStore((s) => s.history !== null);
   const covered = settingsOpen || needsOpen || historyOpen;
   const design = useStore((s) => s.appMode === "design");
+  const sidebarWidth = useStore((s) => s.sidebarWidth);
+  // Design mode and Settings bring their own side column: the chats step aside for the narrow rail there.
+  const chatsShown = sidebarOpen && !design && !settingsOpen;
+  const room = useRoomHue();
   useShortcuts();
   useFlowKeys();
   useBackendEvents();
@@ -293,12 +309,14 @@ export default function App() {
       {/* coool's colour backdrop, under everything (Settings > Appearance > Window backdrop: Colours). */}
       <Backdrop />
       {/* The window chrome (title bar and icon rail): frosted glass when Settings > Appearance > Translucent window is on. */}
-      <div className="flex h-full w-full flex-col bg-chrome" inert={updateCover} aria-hidden={updateCover || undefined}>
+      <div className="room flex h-full w-full flex-col bg-chrome" style={room === null ? undefined : { ["--room-h" as string]: room }} inert={updateCover} aria-hidden={updateCover || undefined}>
         {/* Title bar: the macOS traffic lights sit in it (left), then the sidebar toggle; in full screen, where macOS
             takes the lights away, the toggle moves into their place. The whole bar drags the window. */}
         <div data-tauri-drag-region className={cx("flex h-[44px] shrink-0 items-center pr-2 transition-[padding] duration-200", fullscreen ? "pl-[22px]" : "pl-[84px]")} data-fullscreen={fullscreen || undefined}>
           {/* The app's own controls step aside (kept mounted) while the Settings page is up. */}
           <div data-tauri-drag-region className={cx("flex h-full min-w-0 flex-1 items-center", barHidden && "invisible")} inert={barHidden} aria-hidden={barHidden || undefined}>
+            {/* Over the open sidebar the bar keeps its width, so the tabs start where the sheet does. */}
+            <div data-tauri-drag-region className="flex h-full shrink-0 items-center transition-[min-width] duration-300 ease-[cubic-bezier(0.2,0,0,1)]" style={{ minWidth: chatsShown ? sidebarWidth - (fullscreen ? 22 : 84) - 2 : 0 }}>
             <button
               type="button"
               title={sidebarOpen ? "Hide sidebar (⌘B)" : "Show sidebar (⌘B)"}
@@ -308,6 +326,7 @@ export default function App() {
             >
               <ISidebar size={17} />
             </button>
+            </div>
             <TabBar />
           </div>
           {/* The mode switch sits right of the tabs; it steps aside with the other controls. */}
@@ -316,14 +335,15 @@ export default function App() {
           </div>
         </div>
         <div className="flex min-h-0 flex-1">
-          <Rail />
-          {/* One raised sheet lying on the window, inset from its right and bottom edges so the glass shows all around: sidebar panel + main area, or the full-screen Settings page over them
+          {/* The chats lie on the window itself, not on the sheet; folded away, the narrow rail keeps the same buttons. */}
+          <Rail shown={!chatsShown} />
+          <Sidebar shown={chatsShown} />
+          {/* One raised sheet lying on the window, inset from its right and bottom edges so the glass shows all around: the main area, or the full-screen Settings page over them
               (the app stays mounted underneath, hidden and inert, so going back finds every tab, pane and scroll as it was). */}
-          <div className="relative mb-2.5 mr-2.5 flex min-w-0 flex-1 overflow-hidden rounded-[16px] border border-hairline">
+          <div className="relative mb-2.5 mr-2.5 flex min-w-0 flex-1 overflow-hidden rounded-[18px] border border-hairline shadow-[0_1px_3px_rgb(20_10_50/0.05)]">
             <div ref={setSheetBg} className="pointer-events-none absolute inset-0 bg-bg" aria-hidden data-sheet-bg />
             {/* Code mode's sidebar and workspace stay mounted (hidden, inert) under Design mode, so chats, terminals and scroll survive. */}
             <div className={cx("relative flex min-w-0 flex-1", (covered || design) && "invisible")} inert={covered || design} aria-hidden={covered || design || undefined}>
-              <Sidebar />
               <Workspace />
             </div>
             {design && (

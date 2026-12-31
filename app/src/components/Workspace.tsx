@@ -8,8 +8,9 @@ import type { Session } from "../lib/types";
 import { sessionKey } from "../lib/types";
 import { leaves, resolveTarget, useStore, type Leaf, type Node, type Tab } from "../store";
 import { ICheck, IClose, ISearch, ISingle, ISplitDown, ISplitRight } from "./icons";
+import { CellMark, type MarkMood } from "./CellMark";
 import { MissionControl } from "./MissionControl";
-import { Badge, cx, ease, IconButton, Kbd, Popover, ProviderMark, spring, StatusDot, type UiStatus } from "./primitives";
+import { cx, ease, IconButton, Kbd, Popover, ProviderMark, spring, StatusDot, type UiStatus } from "./primitives";
 import { SessionView } from "./SessionView";
 import { LaneHelperView } from "./LaneHelperView";
 import { laneIdOf } from "../lib/laneHelpers";
@@ -268,7 +269,7 @@ function FoldedRow({ tab, index, onDone }: { tab: Tab; index: number; onDone: ()
         }}
         className="flex min-w-0 flex-1 items-center gap-2.5 px-2.5 py-1.5 text-left text-base text-fg"
       >
-        <Badge project={info.project || "?"} size={18} />
+        <CellMark project={info.project || "?"} size={18} />
         <span className="min-w-0 flex-1 truncate font-medium">{info.title}</span>
         {info.status !== "ended" && <StatusDot status={info.status} size={7} />}
       </button>
@@ -303,7 +304,7 @@ const TabChip = memo(function TabChip({ tab, active, index, mode, width }: { tab
       data-tab-active={active ? "" : undefined}
       data-tab-mode={mode}
     >
-      {active && <motion.span layoutId="tab-active" transition={spring} className="absolute inset-0 rounded-[8px] border border-line bg-[var(--tab-active)] shadow-card" />}
+      {active && <motion.span layoutId="tab-active" transition={spring} className="absolute inset-0 rounded-[11px] bg-[var(--card)] shadow-[var(--shadow-lift)]" />}
       <TabChipBody tab={tab} active={active} index={index} mode={mode} />
     </Reorder.Item>
   );
@@ -312,6 +313,8 @@ const TabChip = memo(function TabChip({ tab, active, index, mode, width }: { tab
 // The title's last stretch fades out under the close button (literal class names: Tailwind reads them from source).
 const TITLE_FADE = "[mask-image:linear-gradient(to_right,#000_calc(100%-24px),transparent_calc(100%-18px))]";
 const TITLE_FADE_HOVER = "group-hover:[mask-image:linear-gradient(to_right,#000_calc(100%-24px),transparent_calc(100%-18px))]";
+
+const tabMood = (status: string, needs: boolean): MarkMood => (needs || status === "needs" ? "needs" : status === "busy" || status === "starting" ? "working" : status === "idle" ? "new" : "asleep");
 
 function TabChipBody({ tab, active, index, mode }: { tab: Tab; active: boolean; index: number; mode: TabMode }) {
   const closeTab = useStore((s) => s.closeTab);
@@ -341,13 +344,7 @@ function TabChipBody({ tab, active, index, mode }: { tab: Tab; active: boolean; 
         data-tab-session={session ? sessionKey(session) : undefined}
         className={cx("group relative flex h-[34px] w-full items-center justify-center rounded-[9px] transition-colors duration-150", "text-dim hover:bg-hover hover:text-fg")}
       >
-        <Badge project={project || "?"} size={20} />
-        {status !== "ended" && (
-          <span className="absolute bottom-[4px] right-[2px] flex rounded-full bg-[var(--chrome)] p-[1.5px]">
-            <StatusDot status={status} size={7} />
-          </span>
-        )}
-        {needs && <span className="absolute inset-x-2 bottom-[2px] h-[2px] rounded-full bg-needs/70" />}
+        <CellMark project={project || "?"} size={20} mood={tabMood(status, !!needs)} still />
         {close}
       </div>
     );
@@ -362,8 +359,7 @@ function TabChipBody({ tab, active, index, mode }: { tab: Tab; active: boolean; 
         active ? "text-fg" : "text-dim hover:bg-hover hover:text-fg",
       )}
     >
-      <StatusDot status={status} size={7} className="relative" />
-      {needs && !active && <span className="absolute inset-x-2 bottom-[3px] h-[2px] rounded-full bg-needs/70" />}
+      <CellMark project={project || "?"} size={17} mood={tabMood(status, !!needs)} still className="mr-0.5" />
       {panes > 1 && <span className="relative shrink-0 rounded-[4px] bg-hover px-1 text-small text-dim tnum">{panes}</span>}
       {/* The close button floats over the title's end (hover, or the active tab), so a quiet tab gives its whole width to the title. */}
       <span className={cx("relative min-w-0 flex-1 truncate font-medium", active ? TITLE_FADE : TITLE_FADE_HOVER)}>{title}</span>

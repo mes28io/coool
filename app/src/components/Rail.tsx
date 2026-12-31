@@ -1,8 +1,8 @@
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useNow } from "../lib/clock";
 import { registerOverlay } from "../lib/overlays";
-import { planUsage } from "../lib/providers";
+import { planUsage, PROVIDER_NAME } from "../lib/providers";
 import type { PlanUsages, Provider, UsageWindow } from "../lib/types";
 import { useStore } from "../store";
 import { IBell, IClock, IGauge, IGear, IHome, IMoon, ICompose, ISearch, ISun } from "./icons";
@@ -13,6 +13,9 @@ import { countRender } from "../lib/perfCount";
 import { useNotifyClicks } from "../lib/notifyRoute";
 import { sessionKey } from "../lib/types";
 import { UpdateButton } from "./UpdatePanel";
+
+/** Where the buttons lie: down the narrow rail (tooltips at the right), or in a row on the open sidebar (`title` ones). */
+const InRow = createContext(false);
 
 /**
  * One rail button: a real button with an accessible name; the tooltip fades in on hover/focus. `tip` replaces the
@@ -49,6 +52,7 @@ function RailButton({
   /** A soft running-blue fill (the updater's icon when it has something to show). */
   tint?: boolean;
 }) {
+  const row = useContext(InRow);
   const [rich, setRichState] = useState(false);
   const setRich = (on: boolean) => {
     setRichState(on);
@@ -66,14 +70,16 @@ function RailButton({
         type="button"
         aria-label={label}
         aria-pressed={active}
+        title={row ? `${label}${shortcut ? ` (${shortcut})` : ""}` : undefined}
         onClick={() => {
           setRich(false);
           onClick();
         }}
         className={cx(
-          "relative flex size-[40px] items-center justify-center rounded-[11px] transition-colors duration-150",
+          "relative flex items-center justify-center transition-[background-color,color,box-shadow] duration-200",
+          row ? "h-[34px] w-[38px] rounded-[11px]" : "size-[40px] rounded-[12px]",
           active
-            ? "bg-raised text-fg shadow-card"
+            ? "bg-[var(--card)] text-fg shadow-[var(--shadow-lift)]"
             : tint
               ? "bg-[color-mix(in_oklab,var(--status-running)_14%,transparent)] text-running hover:bg-[color-mix(in_oklab,var(--status-running)_22%,transparent)]"
               : "text-dim hover:bg-hover hover:text-fg",
@@ -84,9 +90,10 @@ function RailButton({
         {!!badge && badge > 0 && (
           <span
             className={cx(
-              "absolute left-[21px] top-[5px] flex h-[14px] min-w-[14px] items-center justify-center rounded-full bg-needs px-[3.5px] text-[9.5px] font-bold leading-none text-needs-ink tnum ring-[1.5px]",
+              "absolute flex h-[14px] min-w-[14px] items-center justify-center rounded-full bg-needs px-[3.5px] text-[9.5px] font-bold leading-none text-needs-ink tnum ring-[1.5px]",
               // Cut out of the icon: a thin ring in the surface's own colour, so the number never sits on the bell's lines.
               active ? "ring-raised" : "ring-panel",
+              row ? "left-[20px] top-[2px]" : "left-[21px] top-[5px]",
             )}
             data-rail-badge
           >
@@ -94,7 +101,7 @@ function RailButton({
           </span>
         )}
       </button>
-      {tip ? (
+      {row ? null : tip ? (
         <AnimatePresence>{rich && <RichTip key="tip" inline={tipInline}>{tip}</RichTip>}</AnimatePresence>
       ) : (
         !hideTip && (
@@ -221,7 +228,7 @@ function NeedsYou() {
       active={on}
       badge={list.length}
     >
-      <IBell size={20} />
+      <IBell size={19} />
     </RailButton>
   );
 }
@@ -315,89 +322,150 @@ function UsageRing({ size, outer, inner, focus }: { size: number; outer: UsageWi
   );
 }
 
-export function Rail() {
-  countRender("Rail");
+/** Home, Search, History and Needs you: the same four in the rail and on the sidebar. */
+function PlaceButtons() {
   const activeTab = useStore((s) => s.activeTab);
   const activate = useStore((s) => s.activate);
   const setPalette = useStore((s) => s.setPalette);
-  const setSheet = useStore((s) => s.setSheet);
-  const theme = useStore((s) => s.theme);
-  const toggleTheme = useStore((s) => s.toggleTheme);
-  const sheet = useStore((s) => s.sheet);
-  const sidebarOpen = useStore((s) => s.sidebarOpen);
   const needsPage = useStore((s) => s.needsPage);
   const historyOn = useStore((s) => s.history !== null);
   const openHistory = useStore((s) => s.openHistory);
   const closeHistory = useStore((s) => s.closeHistory);
   const settings = useStore((s) => s.settings);
-  const openSettings = useStore((s) => s.openSettings);
-  const closeSettings = useStore((s) => s.closeSettings);
-  const onSettings = settings !== null && settings !== "usage";
-
   return (
-    <nav data-tauri-drag-region aria-label="coool" className="relative z-20 flex w-[56px] shrink-0 flex-col items-center gap-1.5 pb-3 pt-1">
-      <RailButton
-        label="Home"
-        active={settings === null && activeTab === null && !needsPage && !historyOn}
-        onClick={() => activate(null)}
-      >
-        <IHome size={20} />
+    <>
+      <RailButton label="Home" active={settings === null && activeTab === null && !needsPage && !historyOn} onClick={() => activate(null)}>
+        <IHome size={19} />
       </RailButton>
       <RailButton label="Search" shortcut="⌘K" onClick={() => setPalette(true)}>
-        <ISearch size={20} />
+        <ISearch size={19} />
       </RailButton>
       {/* Every past session, wherever it ran (HistoryPage.tsx). */}
       <RailButton label="History" shortcut="⌘Y" active={historyOn} onClick={() => (historyOn ? closeHistory() : openHistory())}>
-        <IClock size={20} />
+        <IClock size={19} />
       </RailButton>
       <NeedsYou />
-      {/* While the panel is open its "New session" row is the one entry point; the rail takes over when it is collapsed. */}
-      <AnimatePresence initial={false}>
-        {!sidebarOpen && (
-          <motion.div
-            key="new"
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: "auto" }}
-            exit={{ opacity: 0, height: 0 }}
-            transition={{ duration: 0.2, ease }}
-            className="flex flex-col items-center gap-1.5"
-          >
-            <span className="my-1 h-px w-6 bg-line" />
-            <RailButton label="New session" shortcut="⌘T" active={sheet?.kind === "new"} onClick={() => setSheet({ kind: "new" })}>
-              <ICompose size={20} />
-            </RailButton>
-          </motion.div>
-        )}
-      </AnimatePresence>
+    </>
+  );
+}
 
-      <div className="mt-auto flex flex-col items-center gap-1.5">
-        {/* The updater (UpdatePanel.tsx): shown only while it works or something needs you. */}
-        <UpdateButton>
-          {(p) => (
-            <RailButton label={p.label} onClick={p.onClick} active={p.active} dot={p.dot} hideTip={p.active} tint={p.tint}>
-              {p.icon}
-            </RailButton>
-          )}
-        </UpdateButton>
+function ThemeAndSettings() {
+  const theme = useStore((s) => s.theme);
+  const toggleTheme = useStore((s) => s.toggleTheme);
+  const settings = useStore((s) => s.settings);
+  const openSettings = useStore((s) => s.openSettings);
+  const closeSettings = useStore((s) => s.closeSettings);
+  const onSettings = settings !== null && settings !== "usage";
+  return (
+    <>
+      <RailButton label={`${theme === "dark" ? "Light" : "Dark"} theme`} shortcut="⌘⇧L" onClick={toggleTheme}>
+        <AnimatePresence mode="popLayout" initial={false}>
+          <motion.span
+            key={theme}
+            initial={{ opacity: 0, rotate: -40, scale: 0.7 }}
+            animate={{ opacity: 1, rotate: 0, scale: 1 }}
+            exit={{ opacity: 0, rotate: 40, scale: 0.7 }}
+            transition={{ duration: 0.22, ease }}
+            className="flex"
+          >
+            {theme === "dark" ? <IMoon size={19} /> : <ISun size={19} />}
+          </motion.span>
+        </AnimatePresence>
+      </RailButton>
+      <RailButton label="Settings" shortcut="⌘," active={onSettings} onClick={() => (onSettings ? closeSettings() : openSettings())}>
+        <IGear size={19} />
+      </RailButton>
+    </>
+  );
+}
+
+function Updater() {
+  return (
+    // The updater (UpdatePanel.tsx): shown only while it works or something needs you.
+    <UpdateButton>
+      {(p) => (
+        <RailButton label={p.label} onClick={p.onClick} active={p.active} dot={p.dot} hideTip={p.active} tint={p.tint}>
+          {p.icon}
+        </RailButton>
+      )}
+    </UpdateButton>
+  );
+}
+
+/** The top of the open sidebar: where you can go. */
+export function SidebarPlaces() {
+  return (
+    <InRow.Provider value={true}>
+      <nav aria-label="coool" className="flex items-center justify-between">
+        <PlaceButtons />
+      </nav>
+    </InRow.Provider>
+  );
+}
+
+/** The foot of the open sidebar: what is left of the tightest limit, in words, then the theme and Settings. */
+export function SidebarFoot() {
+  const usage = useStore((s) => s.usage);
+  const providers = useUsageProviders();
+  const now = useNow();
+  const items = usageItems(usage, providers);
+  const tight = items.reduce<UsageItem | null>((a, b) => (!a || b.w.used_percent! > a.w.used_percent! ? b : a), null);
+  const openSettings = useStore((s) => s.openSettings);
+  const tone = tight ? usageTone(tight.w) : "neutral";
+  const reset = tight ? resetText(tight.w.resets_ms, now) : null;
+  return (
+    <InRow.Provider value={true}>
+      <div className="flex shrink-0 items-center gap-1 px-3 pb-3 pt-2" data-sidebar-foot>
         <UsageButton />
-        <RailButton label={`${theme === "dark" ? "Light" : "Dark"} theme`} shortcut="⌘⇧L" onClick={toggleTheme}>
-          <AnimatePresence mode="popLayout" initial={false}>
-            <motion.span
-              key={theme}
-              initial={{ opacity: 0, rotate: -40, scale: 0.7 }}
-              animate={{ opacity: 1, rotate: 0, scale: 1 }}
-              exit={{ opacity: 0, rotate: 40, scale: 0.7 }}
-              transition={{ duration: 0.22, ease }}
-              className="flex"
-            >
-              {theme === "dark" ? <IMoon size={20} /> : <ISun size={20} />}
-            </motion.span>
-          </AnimatePresence>
-        </RailButton>
-        <RailButton label="Settings" shortcut="⌘," active={onSettings} onClick={() => (onSettings ? closeSettings() : openSettings())}>
-          <IGear size={20} />
-        </RailButton>
+        <button type="button" onClick={() => openSettings("usage")} className="flex min-w-0 flex-1 flex-col rounded-[8px] px-1 text-left leading-tight" title={tight ? `${PROVIDER_NAME[tight.p]}, ${tight.w.label}: ${leftOf(tight.w)}% left. Every limit is in Usage` : "Usage"} data-sidebar-usage>
+          {tight ? (
+            <>
+              <span className="truncate text-small font-medium tnum" style={{ color: tone === "neutral" ? "var(--text)" : toneColor[tone] }}>
+                {leftOf(tight.w)}% left
+              </span>
+              <span className="truncate text-micro text-faint">{reset ?? tight.w.label}</span>
+            </>
+          ) : (
+            <span className="text-small text-faint">Usage</span>
+          )}
+        </button>
+        <Updater />
+        <ThemeAndSettings />
       </div>
-    </nav>
+    </InRow.Provider>
+  );
+}
+
+/** The narrow rail: the same buttons, while the sidebar is folded away (or Design mode or Settings has the side). */
+export function Rail({ shown }: { shown: boolean }) {
+  countRender("Rail");
+  const setSheet = useStore((s) => s.setSheet);
+  const sheet = useStore((s) => s.sheet);
+  return (
+    <motion.nav
+      data-tauri-drag-region
+      aria-label="coool"
+      aria-hidden={!shown || undefined}
+      inert={!shown}
+      initial={false}
+      animate={{ width: shown ? 56 : 0, opacity: shown ? 1 : 0 }}
+      transition={{ duration: 0.28, ease }}
+      className={cx("relative z-20 shrink-0", !shown && "overflow-hidden")}
+    >
+      {shown && (
+        <div data-tauri-drag-region className="absolute inset-y-0 left-0 flex w-[56px] flex-col items-center gap-1.5 pb-3 pt-1">
+          <PlaceButtons />
+          <span className="my-1 h-px w-6 bg-line" />
+          <RailButton label="New session" shortcut="⌘T" active={sheet?.kind === "new"} onClick={() => setSheet({ kind: "new" })}>
+            <ICompose size={19} />
+          </RailButton>
+          <div className="mt-auto flex flex-col items-center gap-1.5">
+            <Updater />
+            <UsageButton />
+            <ThemeAndSettings />
+          </div>
+        </div>
+      )}
+    </motion.nav>
   );
 }

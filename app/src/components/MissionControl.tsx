@@ -23,6 +23,7 @@ import { turnTotals } from "../lib/turn";
 import type { ChatInfo, PtyInfo, Session } from "../lib/types";
 import { sessionKey } from "../lib/types";
 import { useStore, type Since } from "../store";
+import { CellMark } from "./CellMark";
 import { AgentLanes } from "./AgentLanes";
 import { AwayStrip } from "./Away";
 import { ChangeLedger } from "./ChangeLedger";
@@ -100,6 +101,8 @@ export function MissionControl() {
     return projects.find((p) => p.path === picked) ?? projects.reduce<Project | null>((best, p) => (!best || at(p) > at(best) ? p : best), null);
   }, [projects, picked]);
   if (current && current.path !== picked) setPicked(current.path);
+  const shownProject = current?.path ?? null;
+  useEffect(() => useStore.setState({ homeProject: shownProject }), [shownProject]);
 
   const recent = useMemo(() => sessions.filter((s) => !s.nested && att.get(s)?.status === "ended").slice(0, 6), [sessions, att]);
   const nothing = projects.length === 0;
@@ -124,6 +127,7 @@ export function MissionControl() {
               {current && (
                 <>
                   <ProjectTabs projects={projects} current={current} onPick={setPicked} />
+                  <Hero p={current} />
                   <ProjectSection key={current.path} p={current} att={att} stagger={stagger} />
                 </>
               )}
@@ -160,7 +164,6 @@ const tabTone = (p: Project): "needs" | "busy" | "idle" => (p.needs ? "needs" : 
  * there) sit at the right.
  */
 function ProjectTabs({ projects, current, onPick }: { projects: Project[]; current: Project; onPick: (path: string) => void }) {
-  const setSheet = useStore((st) => st.setSheet);
   const list = useMemo(() => [...projects].sort((a, b) => folderName(a.path).localeCompare(folderName(b.path)) || a.path.localeCompare(b.path)), [projects]);
   const scroller = useRef<HTMLDivElement>(null);
   const [edges, setEdges] = useState({ l: false, r: false });
@@ -191,7 +194,7 @@ function ProjectTabs({ projects, current, onPick }: { projects: Project[]; curre
   };
   const fade = `linear-gradient(90deg, ${edges.l ? "transparent 0, #000 28px" : "#000 0"}, ${edges.r ? "#000 calc(100% - 28px), transparent 100%" : "#000 100%"})`;
   return (
-    <header className="mb-3 flex h-[36px] items-center gap-3" data-mc-tabs={list.length}>
+    <header className="-mx-2 mb-9 flex h-[36px] items-center gap-3" data-mc-tabs={list.length}>
       <div
         ref={scroller}
         role="tablist"
@@ -217,29 +220,47 @@ function ProjectTabs({ projects, current, onPick }: { projects: Project[]; curre
               title={`${homeShort(p.path)} · ${p.needs ? `${p.needs} need${p.needs === 1 ? "s" : ""} you` : p.busy || startingBusy(p) ? `${p.busy + startingBusy(p)} working` : "waiting"}`}
               onClick={() => onPick(p.path)}
               className={cx(
-                "flex h-[32px] shrink-0 items-center gap-2 rounded-[9px] border px-2.5 text-base transition-colors duration-150",
-                on ? "border-hairline bg-raised text-fg shadow-card" : "border-transparent text-dim hover:text-fg",
+                "flex h-[36px] shrink-0 items-center gap-2 rounded-full pl-2.5 pr-3.5 text-base transition-colors duration-200",
+                on ? "bg-raised font-medium text-fg" : "text-dim hover:bg-hover hover:text-fg",
               )}
             >
-              <TabDot tone={tone} />
+              <CellMark project={p.path} size={18} mood={tone === "needs" ? "needs" : tone === "busy" ? "working" : "waiting"} still />
               <span className="max-w-[180px] truncate">{folderName(p.path)}</span>
               <span className={cx("text-small tnum", tone === "needs" ? "text-needs-text" : "text-faint")}>{n}</span>
             </button>
           );
         })}
       </div>
-      <PathText path={current.path} className="hidden min-w-0 max-w-[30%] shrink text-mono-small text-faint wide:@[720px]:flex" />
-      <button type="button" title={`New session in ${folderName(current.path)}`} onClick={() => setSheet({ kind: "new", cwd: current.path })} className="flex size-[28px] shrink-0 items-center justify-center rounded-[8px] text-dim transition-colors hover:bg-hover hover:text-fg">
-        <IPlus size={13} strokeWidth={2} />
-      </button>
     </header>
   );
 }
 
-/** A tab's state, still (the page's spinners stay on the session rows). */
-function TabDot({ tone }: { tone: "needs" | "busy" | "idle" }) {
-  if (tone === "needs") return <StatusDot status="needs" size={7} />;
-  return <span className={cx("size-[7px] shrink-0 rounded-full", tone === "busy" ? "bg-[var(--status-running)]" : "bg-[color-mix(in_oklab,var(--status-waiting)_45%,transparent)]")} />;
+/** The project on show, said in one sentence: its creature, who is at work, and the way to start more. */
+function Hero({ p }: { p: Project }) {
+  const setSheet = useStore((st) => st.setSheet);
+  const working = p.busy + startingBusy(p);
+  const waiting = p.sessions.length - p.busy - p.needs + (p.starting.length - startingBusy(p));
+  const name = folderName(p.path);
+  const chats = (n: number) => `${n} ${n === 1 ? "chat" : "chats"}`;
+  const head = p.needs ? `${chats(p.needs)} ${p.needs === 1 ? "needs" : "need"} you` : working ? `${chats(working)} at work` : "All quiet";
+  const rest = [p.needs && working && `${working} at work`, waiting && `${waiting} waiting for your next message`].filter(Boolean).join(", ");
+  return (
+    <div className="mb-8 flex items-center gap-5" data-mc-hero>
+      <CellMark project={p.path} size={60} mood={p.needs ? "needs" : working ? "working" : "waiting"} />
+      <div className="min-w-0 flex-1">
+        <h1 className="truncate text-[calc(28px*var(--text-scale,1))] font-semibold leading-[1.2] tracking-[-0.02em] text-fg">
+          {head} <span className="text-faint">in {name}</span>
+        </h1>
+        <div className="mt-1 flex min-w-0 items-center gap-2 text-base text-dim">
+          {rest && <span className="shrink-0">{rest}</span>}
+          <PathText path={p.path} className="min-w-0 text-mono-small text-faint" />
+        </div>
+      </div>
+      <button type="button" title={`New session in ${name}`} onClick={() => setSheet({ kind: "new", cwd: p.path })} aria-label={`New session in ${name}`} className="flex size-[40px] shrink-0 items-center justify-center rounded-full bg-raised text-dim hover:text-fg transition-[transform,background-color] duration-200 hover:bg-press active:scale-[0.98]">
+        <IPlus size={16} />
+      </button>
+    </div>
+  );
 }
 
 // ---------- a project ----------
@@ -296,7 +317,7 @@ function ProjectSection({ p, att, stagger }: { p: Project; att: Map<Session, Att
       data-mc-project={folderName(p.path)}
     >
       {/* One grid: sessions and changes on the left, the trail on the right spanning both, so the columns end together. */}
-      <div className="grid items-stretch gap-3 wide:@[900px]:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)] wide:@[900px]:grid-rows-[auto_1fr]">
+      <div className="grid items-stretch gap-4 wide:@[900px]:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)] wide:@[900px]:grid-rows-[auto_1fr]">
         <Card className="wide:@[900px]:col-start-1 wide:@[900px]:row-start-1" data-mc-sessions={p.sessions.length}>
           <CardHeader icon={IAgent} title="Sessions" meta={meta.length ? meta : undefined} />
           {p.sessions.map((s, k) => (
@@ -397,7 +418,7 @@ const SessionRow = memo(function SessionRow({ s, att, first }: RowProps) {
 
   return (
     <div data-mc-session={key} data-first={first || undefined} onContextMenu={onContext(() => sessionMenu(s, () => open({ kind: "session", key })))}>
-      <button type="button" onClick={() => open({ kind: "session", key })} className="group flex h-[36px] w-full items-center gap-2.5 px-3.5 text-left transition-colors duration-150 hover:bg-hover">
+      <button type="button" onClick={() => open({ kind: "session", key })} className="group flex h-[40px] w-full items-center gap-2.5 px-4 text-left transition-colors duration-150 hover:bg-hover">
         <Node>
           <span className="flex" title={needs ? "Needs you" : att.background ? `Working in background · ${att.background}` : att.status === "busy" ? "Working" : "Waiting for you"}>
             {att.status !== "idle" || unseen || needs ? <StatusDot status={needs ? "needs" : att.status} size={8} /> : <span className="size-[6px] rounded-full bg-[color-mix(in_oklab,var(--status-waiting)_45%,transparent)]" />}
