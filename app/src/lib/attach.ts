@@ -216,14 +216,32 @@ export function htmlDrop(chat: number) {
 
 // ---------- images in the conversation ----------
 
-const images = new Map<string, Promise<string>>();
-/** An attachment's image as a data URL (cached for the app's life). */
+/** The images shown last, newest at the end. A few MB each as text, so not for the app's life: one dropped is read again. */
+const images = new Map<string, { p: Promise<string>; size: number }>();
+const IMAGES_MAX = 32 * 1024 * 1024;
+/** An attachment's image as a data URL (the latest ones are kept, up to `IMAGES_MAX` characters). */
 export function loadImage(key: string, provider?: Provider | null, session?: string | null): Promise<string> {
-  let p = images.get(key);
-  if (!p) {
-    p = api().attachImage(key, provider, session);
-    images.set(key, p);
-    p.catch(() => images.delete(key));
+  const had = images.get(key);
+  if (had) {
+    images.delete(key);
+    images.set(key, had);
+    return had.p;
   }
-  return p;
+  const mine = { p: api().attachImage(key, provider, session), size: 0 };
+  images.set(key, mine);
+  mine.p.then(
+    (url) => {
+      mine.size = url.length;
+      let sum = 0;
+      for (const v of images.values()) sum += v.size;
+      for (const [k, v] of images) {
+        if (sum <= IMAGES_MAX) break;
+        if (v === mine || !v.size) continue;
+        images.delete(k);
+        sum -= v.size;
+      }
+    },
+    () => images.delete(key),
+  );
+  return mine.p;
 }

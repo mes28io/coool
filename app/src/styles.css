@@ -753,6 +753,13 @@ html.page-hidden *::before,
 html.page-hidden *::after {
   animation-play-state: paused !important;
 }
+/* A creature out of sight holds still altogether: it has many parts, and a paused animation costs as much as a
+   running one. It starts its act again when it comes back into view. */
+.cm-live[data-anim-off] *,
+.cm-live[data-anim-off] *::before,
+.cm-live[data-anim-off] *::after {
+  animation: none !important;
+}
 
 /* Was `content-visibility: auto`. Off: rows never rendered got a 60px placeholder and grew when scrolled
    into view, which made scrolling up jump in WebKit (no scroll anchoring) and raised false "New output". */

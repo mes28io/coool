@@ -712,14 +712,16 @@ export const useChats = create<ChatStore>((set) => ({
       }
       return chats === s.chats ? s : { chats };
     }),
-  replace: (id, info, events, seq) =>
+  replace: (id, info, events, seq) => {
     set((s) => {
       const cur = s.chats[id];
       const later = cur ? liveTail(cur, seq) : [];
       let next = applyEvents({ ...emptyChat(id, info ?? (cur ? { provider: cur.provider, cwd: cur.cwd, session_id: cur.sessionId, model: cur.model, account: cur.account } : undefined)) }, events);
       if (later.length) next = applyEvents(next, later);
       return { chats: { ...s.chats, [id]: { ...next, replayed: true } } };
-    }),
+    });
+    delete tails[id];
+  },
   markReplayed: (id) => set((s) => (s.chats[id] ? { chats: { ...s.chats, [id]: { ...s.chats[id], replayed: true } } } : s)),
   answer: (id, requestId, a, remembered) =>
     set((s) => {
@@ -826,9 +828,10 @@ export function useChatShell(id: number | null): Chat | undefined {
   });
 }
 
-/** Raw events kept per chat (bounded) so a late replay can be merged, see `replace`. */
+/** Raw events kept per chat (bounded) so a late replay can be merged, see `replace`; none once it has been. */
 const tails: Record<number, ChatEvent[]> = {};
 export function rememberLive(id: number, events: ChatEvent[]) {
+  if (useChats.getState().chats[id]?.replayed) return;
   const t = (tails[id] ??= []);
   t.push(...events);
   if (t.length > 4000) t.splice(0, t.length - 4000);

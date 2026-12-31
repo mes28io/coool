@@ -3,8 +3,10 @@
 // `data-anim-off` (see styles.css), and every animation in the window pauses while the window is hidden.
 // One IntersectionObserver for all of them; a MutationObserver picks up animated elements as they appear.
 // Without this, off-screen loops keep the renderer recalculating style and producing frames for nothing.
+// A creature at work (`.cm-live`, about nine moving parts) drops its animations instead: WebKit works a paused one out
+// again at every frame like a running one (docs/PERF.md "Creatures and the wall").
 
-const ANIMATED = ".needs-ring,.needs-badge,.breathe,.shimmer,.sweep,.attn-card,.seg-run,.spin,.work-spin,.think-dots,.caret,.skel,.mg,.md-live,.welcome-sway,.animate-spin,.animate-ping,.ctx-compacting";
+const ANIMATED = ".needs-ring,.needs-badge,.breathe,.shimmer,.sweep,.attn-card,.seg-run,.spin,.work-spin,.think-dots,.caret,.skel,.mg,.md-live,.welcome-sway,.animate-spin,.animate-ping,.ctx-compacting,.cm-live";
 
 function start() {
   if (typeof IntersectionObserver === "undefined" || typeof MutationObserver === "undefined") return;

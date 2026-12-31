@@ -9,10 +9,13 @@ type Cb = (t: number) => void;
 
 let queue: Cb[] = [];
 let raf = 0;
+let wait: ReturnType<typeof setTimeout> | null = null;
 let fallback: ReturnType<typeof setTimeout> | null = null;
 let last = -Infinity;
 /** The shortest time between two runs (ms): every 4th frame of a 120 Hz display (8.3 ms apart), every 2nd at 60 Hz. */
 let MIN_GAP = 28;
+/** The frame asked for after the wait comes up to one display frame later. */
+const FRAME_SLACK = 6;
 /** The perf scenarios try other rates (selftestPerf.ts perf-chat); returns the one before. */
 export function setFrameGap(ms: number): number {
   const was = MIN_GAP;
@@ -25,6 +28,8 @@ const FALLBACK_MS = 120;
 function flush(t: number) {
   if (raf) cancelAnimationFrame(raf);
   raf = 0;
+  if (wait) clearTimeout(wait);
+  wait = null;
   if (fallback) clearTimeout(fallback);
   fallback = null;
   last = t;
@@ -34,15 +39,17 @@ function flush(t: number) {
 }
 
 function schedule() {
-  if (raf) return;
-  // Too soon after the last run: frames are skipped until the gap has passed (measured: a timer to wait it out
-  // instead costs the page ~45 more wakeups a second and the app the same).
-  const tick = (t: number) => {
-    raf = 0;
-    if (t - last < MIN_GAP) raf = requestAnimationFrame(tick);
-    else flush(t);
+  if (raf || wait) return;
+  // Too soon after the last run: a timer waits the gap out, then one animation frame. Skipping frames instead (as it
+  // was) made WebKit work out every running animation of the page in each skipped one: with creatures at work that
+  // cost far more than the timer's wakeups (docs/PERF.md "Creatures and the wall").
+  const ask = () => {
+    wait = null;
+    raf = requestAnimationFrame(flush);
   };
-  raf = requestAnimationFrame(tick);
+  const left = MIN_GAP - FRAME_SLACK - (performance.now() - last);
+  if (left > 1) wait = setTimeout(ask, left);
+  else ask();
   if (!fallback) fallback = setTimeout(() => flush(performance.now()), FALLBACK_MS);
 }
 

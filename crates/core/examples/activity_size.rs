@@ -56,5 +56,24 @@ fn main() {
     println!("first load {:.2}s, from cache {:.2}s, peak RSS after first load {rss_cold:.0} MB, peak RSS overall {:.0} MB", cold.as_secs_f64(), warm.as_secs_f64(), max_rss_mb());
     println!("cache {:.1} MB, sessions JSON {:.2} MB (largest session {:.0} KB)", dir_size(&cache) as f64 / 1e6, json as f64 / 1e6, biggest.0 as f64 / 1e3);
     println!("full text: {with_full} entries, {:.2} MB; {shortened} entries marked shortened", full as f64 / 1e6);
+    let size = |v: &[coool_core::model::Activity]| serde_json::to_vec(v).map_or(0, |b| b.len()) as f64 / 1e6;
+    let main: f64 = all.iter().map(|s| size(&s.activity)).sum();
+    let live = |s: &coool_core::model::Session| s.status != coool_core::model::Status::Ended;
+    let (mut n, mut done, mut agents, mut agents_done, mut agents_ended) = (0usize, 0usize, 0.0, 0.0, 0.0);
+    for s in &all {
+        for a in &s.agents {
+            let z = size(&a.activity);
+            n += 1;
+            agents += z;
+            if a.finished {
+                done += 1;
+                agents_done += z;
+            }
+            if !live(s) {
+                agents_ended += z;
+            }
+        }
+    }
+    println!("sessions' own steps {main:.1} MB; {n} subagents ({done} finished): their steps {agents:.1} MB, {agents_done:.1} MB of it finished ones', {agents_ended:.1} MB in ended sessions");
     let _ = std::fs::remove_dir_all(&cache);
 }

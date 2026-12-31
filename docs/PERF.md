@@ -353,3 +353,34 @@ list); a hand edit 4.7 ms, 61 KB. Before, every one of these was a full load (13
 
 With the panel closed and the frame gaps of the out-of-sight window, the numbers say little (a 30 Hz display link,
 p50 33 ms in both builds); the open-panel windows ran at 60 frames a second after.
+
+## Creatures and the wall (2027-01-01)
+
+"Make the performance better", after 0.14.0 put animated creatures on every row. In the released 0.14.1 a third of the
+page's main thread went into working out styles again. The creatures were not the cause by themselves: on an idle page
+twenty of them cost the page about nothing. The cause was what woke the page around them.
+
+- **Any `requestAnimationFrame` makes WebKit work out every running CSS animation again** (a creature has about nine),
+  also when the callback only decides to skip this frame. Paused animations cost the same as running ones.
+- **`getBoundingClientRect` or `clientWidth` once per picture** forces a full style and layout pass each time.
+
+So, for anything that draws slower than the screen: wait with a timer, then draw (WallBackdrop.tsx, EdgeGlow.tsx,
+lib/frame.ts); take sizes from a ResizeObserver; read styles a few times a second at most. Creatures scrolled out of
+view drop their animations (`animation: none`, not `paused`; lib/animPause.ts); before this they were never stopped.
+
+Lab page, 20 creatures and the wall: page 216-268 ms/s before, 68 after. The production build in the browser demo
+(headless WebKit, 10 s each, two runs per build, before / after):
+
+| Case | Page CPU ms/s before | After | Animation frames / s |
+|---|---|---|---|
+| Wall off | 549 / 539 | 425 / 374 | |
+| Wall on | 946 / 852 | 732 / 711 | 168-174 → 91-93 |
+
+Memory: no leak found. While a chat streams, WebKit lets about 400 MB of garbage build up before it cleans; after a
+forced clean-up the page's data levels off (188 / 200 / 195 MB at 15 / 40 / 85 s). Given back now: the wall's canvas
+when it isn't drawing (about 20 MB, plus WebKit's spare copies), images over a 32 M character cache, and a chat's raw
+events once it has been replayed. How much that saves in the real app has not been measured: 0.14.1 showed 656 MB of
+graphics memory there, mostly window-size surfaces, and which of them are the wall's is not known.
+
+Tried and dropped: handing the engine's events over through a mailbox instead of one script each. It won clearly in a
+synthetic flood but not at realistic traffic (three pairs: 303 / 361 / 441 MB as it is, 499 / 501 / 497 MB with it).
