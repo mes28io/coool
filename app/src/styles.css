@@ -368,11 +368,6 @@ body {
 .reduce-motion .room {
   transition: none;
 }
-/* A selected button's icon gets a fuller body (components/icons.tsx `tone`). */
-[aria-pressed="true"] > svg,
-[aria-pressed="true"] > span > svg {
-  --icon-tone: 0.3;
-}
 /* A project's creature (components/CellMark.tsx): one lightness for every hue, so no project shouts louder. */
 [data-row-selected] .cm,
 [data-card] .cm {

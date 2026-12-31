@@ -112,7 +112,7 @@ const GLYPHS: Record<Mood, ReactNode> = {
         <circle cx="3.5" cy="8" r="1.75" />
         <circle cx="12.5" cy="3.75" r="1.75" />
         <circle cx="12.5" cy="12.25" r="1.75" />
-        <path d="M5.25 8C8 8 8 3.75 10.75 3.75M5.25 8C8 8 8 12.25 10.75 12.25" opacity={0.6} />
+        <path d="M5.25 8C8 8 8 3.75 10.75 3.75M5.25 8C8 8 8 12.25 10.75 12.25" />
       </L>
       <L c="mg-bead mg-bead-0">
         <Dot x={5.25} y={8} r={1.125} />
@@ -150,10 +150,10 @@ const GLYPHS: Record<Mood, ReactNode> = {
   other: (
     <L c="mg-other">
       <Dot x={8} y={3.75} r={1.35} />
-      <g opacity={0.7}>
+      <g>
         <Dot x={11.68} y={10.125} r={1.35} />
       </g>
-      <g opacity={0.45}>
+      <g>
         <Dot x={4.32} y={10.125} r={1.35} />
       </g>
     </L>
@@ -196,13 +196,13 @@ export function GlobeGlyph({ size = 16, live = false, className }: { size?: numb
     <Box size={size} className={className} live={on} data-globe>
       <L>
         <circle cx="8" cy="8" r="6.25" />
-        <path d="M1.75 8h12.5" strokeWidth={1} opacity={0.8} />
-        {!on && <path d="M8 1.75c-2 2-3 3.9-3 6.25s1 4.25 3 6.25M8 1.75c2 2 3 3.9 3 6.25s-1 4.25-3 6.25" strokeWidth={1} opacity={0.8} />}
+        <path d="M1.75 8h12.5" strokeWidth={1} />
+        {!on && <path d="M8 1.75c-2 2-3 3.9-3 6.25s1 4.25 3 6.25M8 1.75c2 2 3 3.9 3 6.25s-1 4.25-3 6.25" strokeWidth={1} />}
       </L>
       {on &&
         [0, 1, 2].map((i) => (
           <L key={i} c={`mg-meridian mg-meridian-${i}`}>
-            <path d="M8 1.75a6.25 6.25 0 010 12.5" strokeWidth={1} opacity={0.8} />
+            <path d="M8 1.75a6.25 6.25 0 010 12.5" strokeWidth={1} />
           </L>
         ))}
     </Box>
