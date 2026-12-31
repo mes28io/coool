@@ -179,7 +179,11 @@ describe("messages", () => {
     const raw = JSON.stringify(d);
     // Not in the rows as stored, nor in the decoded bytes of any ciphertext; the device name neither.
     const needles = ["Zebra", "zebra", "ZEBRA", "payroll", "deploy", "rm -rf", "Test iPhone", "snapshot", "/Users/", "PNG", "upload", "frame", "watch", "haiku", "overview", "ftyp", "transcribe", "set_model", "audio"];
-    for (const n of needles) assert.ok(!raw.includes(n), `stored rows contain "${n}"`);
+    // Three letters turn up by chance in this much base64 ciphertext, so a short needle is looked for in everything
+    // but the ciphertext (whose decoded bytes are searched below), and in the ciphertext as a PNG's own base64 start.
+    const around = JSON.stringify(d, (k, v) => (k === "ciphertext" ? "" : v));
+    for (const n of needles) assert.ok(!(n.length < 4 ? around : raw).includes(n), `stored rows contain "${n}"`);
+    assert.ok(!raw.includes("iVBORw0KGgo"), "stored rows contain a PNG as base64");
     for (const m of d.messages) {
       const bytes = Buffer.from(m.ciphertext, "base64url").toString("latin1");
       for (const n of needles) assert.ok(!bytes.includes(n), `ciphertext bytes contain "${n}"`);
