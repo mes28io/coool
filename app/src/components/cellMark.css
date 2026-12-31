@@ -1,0 +1,311 @@
+/* How a creature moves (CellMark.tsx). Every loop starts and ends at rest, moves transform or opacity on a whole
+   element (docs/PERF.md), and runs at the creature's own pace (--cm-t). .cm-act: the whole creature. .cm-body:
+   squash and stretch from the feet. .cm-gaze: where it looks, always further than the body turns. .cm-eyes: blinking. */
+.cm-act,
+.cm-body {
+  transform-origin: 50% 96%;
+}
+.cm-eyes {
+  transform-origin: 50% var(--cm-eye-y, 50%);
+}
+.cm-gaze {
+  transition: transform 0.28s cubic-bezier(0.3, 0.7, 0.2, 1);
+}
+/* At rest it only glances at the row's title when the pointer is on the row. */
+.group:hover .cm:not(.cm-live):not([data-mood="asleep"]) .cm-gaze {
+  transform: translate(6%, -2%);
+}
+
+.cm-live .cm-eyes {
+  animation:
+    cm-blink calc(5.2s * var(--cm-t, 1)) linear var(--cm-b, 0s) infinite,
+    cm-open 0.24s ease-out;
+}
+/* One blink, then a quick double one. */
+@keyframes cm-blink {
+  0%, 36% { transform: scaleY(1); }
+  37.5% { transform: scaleY(0.08); }
+  39.5%, 80% { transform: scaleY(1); }
+  81.5% { transform: scaleY(0.08); }
+  83.5%, 85% { transform: scaleY(1); }
+  86.5% { transform: scaleY(0.08); }
+  88.5%, 100% { transform: scaleY(1); }
+}
+@keyframes cm-open {
+  from { transform: scaleY(0.08); }
+  to { transform: scaleY(1); }
+}
+
+/* Anything else, and work we have no word for: breathes and looks around. */
+.cm-live .cm-body {
+  animation: cm-breathe calc(1.7s * var(--cm-t, 1)) ease-in-out infinite alternate;
+}
+.cm-live .cm-act {
+  animation: cm-turn calc(4.4s * var(--cm-t, 1)) cubic-bezier(0.45, 0, 0.2, 1) infinite;
+}
+.cm-live .cm-gaze {
+  animation: cm-look calc(4.4s * var(--cm-t, 1)) cubic-bezier(0.45, 0, 0.2, 1) infinite;
+}
+@keyframes cm-breathe {
+  from { transform: scale(1, 1); }
+  to { transform: scale(1.025, 0.95); }
+}
+@keyframes cm-turn {
+  0%, 12%, 88%, 100% { transform: rotate(0deg); }
+  24%, 42% { transform: translateX(-1.5%) rotate(-3deg); }
+  56%, 76% { transform: translateX(1.5%) rotate(3deg); }
+}
+@keyframes cm-look {
+  0%, 10%, 90%, 100% { transform: translateX(0); }
+  20%, 42% { transform: translateX(-8%) scaleX(0.93); }
+  52%, 76% { transform: translate(8%, -3%) scaleX(0.93); }
+}
+
+/* Thinking: looks up, tips its head one way then the other, and small thoughts float off. */
+.cm-live[data-do="think"] .cm-act {
+  animation: cm-ponder calc(5s * var(--cm-t, 1)) ease-in-out infinite;
+}
+.cm-live[data-do="think"] .cm-gaze {
+  animation: cm-look-up calc(5s * var(--cm-t, 1)) cubic-bezier(0.45, 0, 0.2, 1) infinite;
+}
+@keyframes cm-ponder {
+  0%, 100% { transform: rotate(0deg); }
+  22%, 44% { transform: rotate(5deg); }
+  64%, 84% { transform: rotate(-4deg); }
+}
+@keyframes cm-look-up {
+  0%, 100% { transform: translate(0, 0); }
+  14%, 46% { transform: translate(7%, -7%); }
+  60%, 86% { transform: translate(-6%, -7%); }
+}
+.cm-thought {
+  opacity: 0;
+  transform-origin: 88% 6%;
+  animation: cm-thought calc(2.5s * var(--cm-t, 1)) ease-out infinite;
+}
+.cm-thought-2 {
+  animation-delay: calc(1.25s * var(--cm-t, 1));
+}
+@keyframes cm-thought {
+  0% { opacity: 0; transform: translate(-6%, 8%) scale(0.4); }
+  25% { opacity: 0.85; }
+  100% { opacity: 0; transform: translate(6%, -22%) scale(1); }
+}
+
+/* Planning: looks at one side, then the other, and nods. */
+.cm-live[data-do="plan"] .cm-act {
+  animation: cm-nod calc(3.6s * var(--cm-t, 1)) ease-in-out infinite;
+}
+.cm-live[data-do="plan"] .cm-gaze {
+  animation: cm-weigh calc(3.6s * var(--cm-t, 1)) cubic-bezier(0.45, 0, 0.2, 1) infinite;
+}
+@keyframes cm-nod {
+  0%, 60%, 100% { transform: translateY(0); }
+  67% { transform: translateY(5%) scaleY(0.95); }
+  74% { transform: translateY(-2%); }
+  82% { transform: translateY(5%) scaleY(0.95); }
+  90% { transform: translateY(0); }
+}
+@keyframes cm-weigh {
+  0%, 58%, 100% { transform: translate(0, 0); }
+  8%, 24% { transform: translate(-8%, -5%); }
+  32%, 50% { transform: translate(8%, -5%); }
+  67%, 82% { transform: translate(0, 6%); }
+}
+
+/* Reading: the eyes go along a line, jump back, and take the next one. */
+.cm-live[data-do="read"] .cm-act {
+  animation: none;
+}
+.cm-live[data-do="read"] .cm-gaze {
+  animation: cm-lines calc(3.9s * var(--cm-t, 1)) linear infinite;
+}
+@keyframes cm-lines {
+  0% { transform: translate(-8%, -2%); }
+  28% { transform: translate(8%, -2%); }
+  33% { transform: translate(-8%, 2%); }
+  61% { transform: translate(8%, 2%); }
+  66% { transform: translate(-8%, 6%); }
+  94% { transform: translate(8%, 6%); }
+  100% { transform: translate(-8%, -2%); }
+}
+
+/* Searching: wide eyes, leaning out to peek left and right. */
+.cm-live[data-do="search"] .cm-act {
+  animation: cm-peek calc(2.8s * var(--cm-t, 1)) cubic-bezier(0.5, 0, 0.15, 1) infinite;
+}
+.cm-live[data-do="search"] .cm-gaze {
+  animation: cm-scan calc(2.8s * var(--cm-t, 1)) cubic-bezier(0.5, 0, 0.15, 1) infinite;
+}
+@keyframes cm-peek {
+  0%, 100% { transform: rotate(0deg); }
+  18%, 42% { transform: translateX(-4%) rotate(-8deg); }
+  62%, 86% { transform: translateX(4%) rotate(8deg); }
+}
+@keyframes cm-scan {
+  0%, 100% { transform: translateX(0); }
+  14%, 42% { transform: translateX(-9%) scaleX(0.92); }
+  58%, 86% { transform: translateX(9%) scaleX(0.92); }
+}
+
+/* Writing: two paws tap away, a short rest between bursts; it watches them. */
+.cm-live[data-do="write"] .cm-act {
+  animation: none;
+}
+.cm-live[data-do="write"] .cm-body {
+  animation: cm-breathe calc(0.44s * var(--cm-t, 1)) ease-in-out infinite alternate;
+}
+.cm-live[data-do="write"] .cm-gaze {
+  animation: cm-watch calc(3.5s * var(--cm-t, 1)) ease-in-out infinite;
+}
+.cm-paw {
+  animation: cm-tap calc(1.76s * var(--cm-t, 1)) ease-in-out infinite;
+}
+.cm-paw-2 {
+  animation-delay: calc(0.17s * var(--cm-t, 1));
+}
+@keyframes cm-tap {
+  0%, 18%, 36%, 54%, 72%, 100% { transform: translateY(0); }
+  9%, 27%, 45%, 63% { transform: translateY(-14%); }
+}
+@keyframes cm-watch {
+  0%, 100% { transform: translate(-4%, 3%); }
+  46% { transform: translate(4%, 3%); }
+  56%, 72% { transform: translate(2%, -4%); }
+}
+
+/* A command runs: crouch, hop, land, twice, then a breath. */
+.cm-live[data-do="run"] .cm-act {
+  animation: cm-hops calc(2.4s * var(--cm-t, 1)) linear infinite;
+}
+.cm-live[data-do="run"] .cm-body {
+  animation: cm-hops-squash calc(2.4s * var(--cm-t, 1)) ease-in-out infinite;
+}
+.cm-live[data-do="run"] .cm-gaze {
+  animation: cm-hops-gaze calc(2.4s * var(--cm-t, 1)) ease-in-out infinite;
+}
+@keyframes cm-hops {
+  0%, 8% { transform: translateY(0); animation-timing-function: cubic-bezier(0.15, 0.6, 0.4, 1); }
+  18% { transform: translateY(-17%) rotate(-4deg); animation-timing-function: cubic-bezier(0.6, 0, 0.85, 0.4); }
+  28%, 34% { transform: translateY(0); animation-timing-function: cubic-bezier(0.15, 0.6, 0.4, 1); }
+  44% { transform: translateY(-17%) rotate(4deg); animation-timing-function: cubic-bezier(0.6, 0, 0.85, 0.4); }
+  54%, 100% { transform: translateY(0); }
+}
+@keyframes cm-hops-squash {
+  0%, 66%, 100% { transform: scale(1, 1); }
+  7% { transform: scale(1.08, 0.86); }
+  15% { transform: scale(0.95, 1.07); }
+  31% { transform: scale(1.1, 0.84); }
+  41% { transform: scale(0.95, 1.07); }
+  56% { transform: scale(1.08, 0.88); }
+  61% { transform: scale(0.98, 1.03); }
+  82% { transform: scale(1.02, 0.96); }
+}
+@keyframes cm-hops-gaze {
+  0%, 60%, 100% { transform: translateY(0); }
+  7%, 31%, 56% { transform: translateY(5%); }
+  18%, 44% { transform: translateY(-4%); }
+}
+
+/* Handing work out: tosses a cell from side to side and follows it with its eyes. */
+.cm-toss {
+  left: 41%;
+  top: -22%;
+  width: 18%;
+  height: 18%;
+  border-radius: 38%;
+  background: var(--mark);
+  transform-origin: 50% 490%;
+  animation: cm-toss calc(1.5s * var(--cm-t, 1)) cubic-bezier(0.4, 0, 0.6, 1) infinite alternate;
+}
+.cm-live[data-do="delegate"] .cm-act {
+  animation: cm-sway calc(1.5s * var(--cm-t, 1)) cubic-bezier(0.4, 0, 0.6, 1) infinite alternate;
+}
+.cm-live[data-do="delegate"] .cm-gaze {
+  animation: cm-follow calc(1.5s * var(--cm-t, 1)) cubic-bezier(0.4, 0, 0.6, 1) infinite alternate;
+}
+@keyframes cm-toss {
+  from { transform: rotate(-42deg); }
+  to { transform: rotate(42deg); }
+}
+@keyframes cm-sway {
+  from { transform: rotate(-4deg); }
+  to { transform: rotate(4deg); }
+}
+@keyframes cm-follow {
+  0% { transform: translate(-8%, -1%); }
+  50% { transform: translate(0, -7%); }
+  100% { transform: translate(8%, -1%); }
+}
+
+/* Starting: a long stretch after waking up. */
+.cm-live[data-do="start"] .cm-act {
+  animation: none;
+}
+.cm-live[data-do="start"] .cm-body {
+  animation: cm-stretch calc(2.6s * var(--cm-t, 1)) ease-in-out infinite;
+}
+.cm-live[data-do="start"] .cm-gaze {
+  animation: cm-stretch-gaze calc(2.6s * var(--cm-t, 1)) ease-in-out infinite;
+}
+@keyframes cm-stretch {
+  0%, 100% { transform: scale(1, 1); }
+  20% { transform: scale(1.06, 0.88); }
+  45%, 60% { transform: scale(0.93, 1.1); }
+  78% { transform: scale(1.03, 0.96); }
+}
+@keyframes cm-stretch-gaze {
+  0%, 100% { transform: translateY(0); }
+  20% { transform: translateY(5%); }
+  45%, 60% { transform: translateY(-8%); }
+}
+
+/* Compacting: presses itself flat, and pops back. */
+.cm-live[data-do="compact"] .cm-act {
+  animation: none;
+}
+.cm-live[data-do="compact"] .cm-body {
+  animation: cm-press calc(2.4s * var(--cm-t, 1)) cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+.cm-live[data-do="compact"] .cm-gaze {
+  animation: cm-press-gaze calc(2.4s * var(--cm-t, 1)) cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+@keyframes cm-press {
+  0%, 100% { transform: scale(1, 1); }
+  45%, 62% { transform: scale(1.13, 0.72); }
+  74% { transform: scale(0.94, 1.08); }
+  86% { transform: scale(1.02, 0.97); }
+}
+@keyframes cm-press-gaze {
+  0%, 86%, 100% { transform: translateY(0); }
+  45%, 62% { transform: translateY(12%); }
+  74% { transform: translateY(-4%); }
+}
+
+/* Finished: one happy hop, then still. */
+.cm-hop .cm-act {
+  animation: cm-joy 0.78s linear;
+}
+.cm-hop .cm-body {
+  animation: cm-joy-squash 0.78s ease-in-out;
+}
+@keyframes cm-joy {
+  0%, 16% { transform: translateY(0); animation-timing-function: cubic-bezier(0.15, 0.6, 0.4, 1); }
+  40% { transform: translateY(-30%) rotate(8deg); animation-timing-function: cubic-bezier(0.6, 0, 0.85, 0.4); }
+  62%, 100% { transform: translateY(0); }
+}
+@keyframes cm-joy-squash {
+  0%, 100% { transform: scale(1, 1); }
+  15% { transform: scale(1.14, 0.78); }
+  34% { transform: scale(0.92, 1.12); }
+  65% { transform: scale(1.12, 0.82); }
+  82% { transform: scale(0.97, 1.05); }
+}
+
+.reduce-motion .cm :is(.cm-act, .cm-body, .cm-gaze, .cm-eyes, .cm-paw, .cm-thought, .cm-toss) {
+  animation: none !important;
+  transition: none;
+}
+.reduce-motion .cm-toss {
+  opacity: 0;
+}

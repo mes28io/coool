@@ -14,6 +14,7 @@ import { modelLabel } from "../lib/models";
 import { useStableOrder } from "../lib/stable";
 import { ThinkingDots, ThinkingWord } from "./ThinkingWord";
 import { IArrowUpRight, ICheck, IChevron, toolIcon } from "./icons";
+import { CellMark } from "./CellMark";
 import { MoodGlyph } from "./MoodGlyph";
 import { FillBar, Handoff } from "./AgentFill";
 import { cx, ease, ExtraMark, ProviderMark, spring, StatusDot, TokenCount } from "./primitives";
@@ -171,6 +172,13 @@ function Card({ card, role, onOpen, onStop }: { card: AgentCardData; role?: stri
       className="overflow-hidden rounded-[14px] border border-hairline bg-bg shadow-card"
       data-agent-panel-card={card.id} data-state={card.quiet ? "quiet" : card.stopped ? "stopped" : card.state} data-open={open}>
       <div role="button" tabIndex={0} onClick={toggle} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), toggle())} className="flex cursor-default items-start gap-2 px-3 pb-1 pt-2.5">
+        <CellMark
+          kid={card.ref}
+          size={26}
+          mood={card.state === "running" ? "working" : card.state === "needs" ? "needs" : card.stopped ? "asleep" : card.state === "failed" ? "failed" : "done"}
+          doing={card.labelTool ? toolMood(card.labelTool) : card.cli ? "other" : "think"}
+          className="mr-0.5 mt-[4px]"
+        />
         <div className="min-w-0 flex-1">
           {/* The task is what tells agents apart, so it is the title; the model and kind sit under it. */}
           <div className="flex min-w-0 items-center gap-1.5">
@@ -289,8 +297,7 @@ function NowStrip({ card, className }: { card: AgentCardData; className: string 
   const detail = card.labelTool ? (card.label.startsWith(card.labelTool) ? card.label.slice(card.labelTool.length).trim() : card.label) : card.cli && card.label !== "Working" ? card.label : "";
   return (
     <div className={cx(className, "live-layer")} data-now-strip>
-      {/* Subagents get words, not orbs: a small glyph of what it is doing keeps the slot. */}
-      <MoodGlyph mood={mood} size={14} className="text-running" />
+      {/* No glyph here: the card's creature acts it out. */}
       <span className="flex min-w-0 flex-1 items-baseline">
         <span className="inline-flex shrink-0 font-medium" data-word-mood={mood}>
           <ThinkingWord seed={seed} origin={card.since ?? mounted} words={MOODS[mood].words} cycle={card.since !== null} />

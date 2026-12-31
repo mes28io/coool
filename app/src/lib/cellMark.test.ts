@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BODY_COUNT, bodyPath, eyesOf, HUES, markOf } from "./cellMark.ts";
+import { BODY_COUNT, bodyPath, eyesOf, HOP_MS, HUES, justDone, kidOf, markOf, paceOf } from "./cellMark.ts";
 
 test("a project keeps its mark, with or without a trailing slash", () => {
   assert.deepEqual(markOf("/Users/you/code/atlas"), markOf("/Users/you/code/atlas/"));
@@ -31,4 +31,42 @@ test("every body has two eyes on one row, mirrored, and a drawable path", () => 
     assert.equal(e[0][0] + e[1][0], 5);
     assert.ok(!/NaN|undefined/.test(bodyPath(i)));
   }
+});
+
+test("a sub-agent wears its parent's colour, keeps its creature, and siblings differ", () => {
+  const home = "/Users/you/code/atlas";
+  assert.deepEqual(kidOf(home, "toolu_1"), kidOf(`${home}/`, "toolu_1"));
+  const seen = new Set<string>();
+  for (let i = 0; i < 300; i++) {
+    const k = kidOf(home, `toolu_${i}`);
+    assert.equal(k.hue, markOf(home).hue);
+    seen.add(`${k.body}:${k.shade}`);
+  }
+  assert.equal(seen.size, BODY_COUNT * 3);
+});
+
+test("creatures keep their own pace, near the normal one", () => {
+  const paces = new Set<number>();
+  for (let i = 0; i < 100; i++) {
+    const { pace, blink } = paceOf(`a${i}`);
+    assert.ok(pace >= 0.88 && pace <= 1.12001 && blink <= 0 && blink > -5.2);
+    paces.add(pace);
+  }
+  assert.ok(paces.size > 15);
+});
+
+test("a creature hops once, in all its places, only when seen at work before it finished well", () => {
+  const seen = new Map();
+  assert.equal(justDone(seen, "old", "done", 1000), false, "an old chat opened: no hop");
+  justDone(seen, "a", "working", 1000);
+  assert.equal(justDone(seen, "a", "done", 2000), true);
+  assert.equal(justDone(seen, "a", "done", 2100), true, "its second place joins in");
+  assert.equal(justDone(seen, "a", "done", 2000 + HOP_MS), false);
+  justDone(seen, "c", "working", 1000);
+  assert.equal(justDone(seen, "c", "asleep", 1500), false);
+  assert.equal(justDone(seen, "c", "done", 1600), true, "its sidebar row fell asleep first");
+  justDone(seen, "b", "working", 1000);
+  assert.equal(justDone(seen, "b", "failed", 2000), false);
+  for (let i = 0; i < 1000; i++) justDone(seen, `x${i}`, "working", 1);
+  assert.ok(seen.size <= 401);
 });

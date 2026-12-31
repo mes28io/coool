@@ -382,11 +382,13 @@ aside .cm {
   --mark-ground: var(--panel);
 }
 .cm {
-  --mark: oklch(0.7 0.145 var(--mark-h));
+  --mark: oklch(calc(0.7 + var(--mark-l, 0)) 0.145 var(--mark-h));
+  --mark-paw: oklch(0.86 0.085 var(--mark-h));
   --mark-eye: oklch(0.24 0.06 var(--mark-h));
 }
 :root[data-theme="dark"] .cm {
-  --mark: oklch(0.76 0.125 var(--mark-h));
+  --mark: oklch(calc(0.76 + var(--mark-l, 0)) 0.125 var(--mark-h));
+  --mark-paw: oklch(0.9 0.07 var(--mark-h));
   --mark-eye: oklch(0.2 0.05 var(--mark-h));
 }
 .cm[data-mood="asleep"] {
@@ -396,26 +398,6 @@ aside .cm {
 :root[data-theme="dark"] .cm[data-mood="asleep"] {
   --mark: oklch(0.44 0.05 var(--mark-h));
   --mark-eye: oklch(0.78 0.04 var(--mark-h));
-}
-.cm-live .cm-eyes {
-  animation: cm-look 3.6s cubic-bezier(0.5, 0, 0.2, 1) infinite;
-}
-.cm-live .cm-body {
-  transform-origin: 50% 100%;
-  animation: cm-breathe 1.8s ease-in-out infinite alternate;
-}
-.reduce-motion .cm-live > svg {
-  animation: none;
-}
-@keyframes cm-look {
-  0%, 18% { transform: translateX(-5%); }
-  30%, 52% { transform: translateX(5%); }
-  64%, 82% { transform: translate(2%, -4%); }
-  100% { transform: translateX(-5%); }
-}
-@keyframes cm-breathe {
-  from { transform: scaleY(1); }
-  to { transform: scaleY(0.95); }
 }
 button {
   cursor: default;

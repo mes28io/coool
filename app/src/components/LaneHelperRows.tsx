@@ -6,7 +6,9 @@ import { memo } from "react";
 import { useClock } from "../lib/clock";
 import { ago } from "../lib/format";
 import { laneKey, laneModelLabel, laneStateWord, sortLanes, type LaneHelperRow } from "../lib/laneHelpers";
+import { useMotion } from "../lib/motion";
 import { useStore } from "../store";
+import { CellMark } from "./CellMark";
 import { cx, ExtraMark, StatusDot } from "./primitives";
 import type { Item } from "./Sidebar";
 
@@ -14,15 +16,16 @@ import type { Item } from "./Sidebar";
 const LANES_ENDED = 3;
 
 /** The nested rows for a lead's lane helpers: running ones, then the latest finished ones (and the open one). */
-export function laneItems(rows: LaneHelperRow[], selected: string | null): Item[] {
+export function laneItems(family: string, rows: LaneHelperRow[], selected: string | null): Item[] {
   const sorted = sortLanes(rows);
   let ended = 0;
   return sorted
     .filter((r) => r.state === "running" || laneKey(r.id) === selected || ended++ < LANES_ENDED)
-    .map((r) => ({ key: laneKey(r.id), el: <LaneRow r={r} selected={selected === laneKey(r.id)} /> }));
+    .map((r) => ({ key: laneKey(r.id), el: <LaneRow family={family} r={r} selected={selected === laneKey(r.id)} /> }));
 }
 
-const LaneRow = memo(function LaneRow({ r, selected }: { r: LaneHelperRow; selected: boolean }) {
+const LaneRow = memo(function LaneRow({ family, r, selected }: { family: string; r: LaneHelperRow; selected: boolean }) {
+  const reduce = useMotion().reduce;
   const age = useClock((now) => ago(r.ended ?? r.started, now));
   const model = laneModelLabel(r.cli, r.model);
   const state = laneStateWord(r.state);
@@ -42,9 +45,12 @@ const LaneRow = memo(function LaneRow({ r, selected }: { r: LaneHelperRow; selec
       style={{ background: "linear-gradient(var(--row-tint), var(--row-tint)), var(--bg)" }}
     >
       {/* In the indent, so the title lines up with the lead's other helpers. */}
-      <ExtraMark cli={r.cli} size={12} className={cx("absolute left-[36px] top-1/2 -translate-y-1/2", r.state !== "running" && !selected && "opacity-70")} />
+      <span className="absolute left-[31px] top-1/2 flex -translate-y-1/2">
+        <CellMark project={family} kid={laneKey(r.id)} size={17} mood={r.state === "running" ? "working" : r.state === "stopped" ? "asleep" : r.state} />
+      </span>
       <span className="min-w-0 flex-1 truncate">{r.title}</span>
-      {(r.state === "running" || r.state === "failed") && (
+      {/* Its creature shows that it works; without motion the ring does. */}
+      {((r.state === "running" && reduce) || r.state === "failed") && (
         <span className="ml-1 flex shrink-0 items-center pr-1 group-hover:invisible">
           {r.state === "running" ? <StatusDot status="busy" size={8} /> : <span className="size-[7px] rounded-full bg-err" title="Failed" />}
         </span>
@@ -58,6 +64,7 @@ const LaneRow = memo(function LaneRow({ r, selected }: { r: LaneHelperRow; selec
         }}
       >
         <span className="whitespace-nowrap">{model}</span>
+        <ExtraMark cli={r.cli} size={12} />
         <span className="tnum whitespace-nowrap">{r.state === "running" ? age : state.toLowerCase()}</span>
       </span>
     </button>

@@ -48,7 +48,7 @@ import { WallBackdrop } from "./WallBackdrop";
 import { ChatTimeline } from "./Chat";
 import { Composer } from "./Composer";
 import { IActivity, IArrowUp, IClose, IContext, ICube, IDiff, IMac, IPhone, IRefresh, ITerminal } from "./icons";
-import { CellMark } from "./CellMark";
+import { CellMark, Family } from "./CellMark";
 import { MediaContext } from "./Media";
 import { collectMedia } from "../lib/mediaRules";
 import { useChats } from "../lib/chat";
@@ -580,10 +580,11 @@ export function SessionView({
 
   return (
     <BrowserContext.Provider value={openPage}>
+    <Family.Provider value={(session && projectOf(session)) || cwd || "?"}>
     <div ref={setRoot} className="flex h-full min-w-0 flex-col" data-chat-pane={chat && mode !== "terminal" ? chat.id : undefined}>
       {/* header */}
       <div className={cx("flex shrink-0 items-center gap-3 ", compact ? "h-[52px] px-3" : "h-[64px] px-5")}>
-        {cwd && <CellMark project={session ? projectOf(session) || cwd : cwd} size={compact ? 24 : 30} mood={att?.needs ? "needs" : att?.status === "busy" || (!att && !!chat?.running && chat.state !== "idle") ? "working" : att?.status === "ended" ? "asleep" : "waiting"} />}
+        {cwd && <CellMark project={session ? projectOf(session) || cwd : cwd} size={compact ? 24 : 30} still mood={att?.needs ? "needs" : att?.status === "busy" || (!att && !!chat?.running && chat.state !== "idle") ? "working" : att?.status === "ended" ? "asleep" : "waiting"} />}
         {/* No provider logo here: the model can change mid-chat, so the logo sits on the model chip instead. */}
         <div className="min-w-0 flex-1">
           <div className="relative flex min-w-0 items-center gap-2 overflow-hidden" onDoubleClick={titleEdit.start} onContextMenu={titleEdit.onContextMenu}>
@@ -827,6 +828,7 @@ export function SessionView({
       </div>
       </MediaContext.Provider>
     </div>
+    </Family.Provider>
     </BrowserContext.Provider>
   );
 }

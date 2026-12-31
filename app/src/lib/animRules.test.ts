@@ -39,7 +39,7 @@ test("keyframes animate transform or opacity only", () => {
   for (const [file, text] of css)
     for (const k of keyframes(text)) {
       if (ALLOWED[k.name]) continue;
-      const other = [...k.props].filter((p) => p !== "transform" && p !== "opacity");
+      const other = [...k.props].filter((p) => p !== "transform" && p !== "opacity" && p !== "animation-timing-function");
       assert.deepEqual(other, [], `${file} @keyframes ${k.name} animates ${other.join(", ")}: not on the compositor (docs/PERF.md)`);
     }
 });

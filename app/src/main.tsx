@@ -10,7 +10,7 @@ import.meta.glob("./assets/fonts/pally/pally.css", { eager: true });
 import App from "./App";
 // The menu bar item's browser demo (`?menubar=idle|busy|needs|none`), loaded only when asked for.
 const MenuBarDemo = lazy(() => import("./components/MenuBarDemo").then((m) => ({ default: m.MenuBarDemo })));
-import { demoPage, GlyphsDemo, LedgerDemo, PlanDemo } from "./components/Demos";
+import { demoPage, GlyphsDemo, CreaturesDemo, LedgerDemo, PlanDemo } from "./components/Demos";
 import { initBackend } from "./lib/backend";
 import { startBrowserAgent } from "./lib/browserAgent";
 import { startPilot } from "./lib/pilot";
@@ -76,7 +76,7 @@ Promise.all([
         <Suspense fallback={null}>
           <MenuBarDemo />
         </Suspense>
-      ) : demoPage() === "ledger" ? <LedgerDemo /> : demoPage() === "plan" ? <PlanDemo /> : demoPage() === "glyphs" ? <GlyphsDemo /> : <App />}
+      ) : demoPage() === "ledger" ? <LedgerDemo /> : demoPage() === "plan" ? <PlanDemo /> : demoPage() === "creatures" ? <CreaturesDemo /> : demoPage() === "glyphs" ? <GlyphsDemo /> : <App />}
     </StrictMode>,
   );
 });

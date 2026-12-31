@@ -48,6 +48,7 @@ import {
   type Place,
   type Subject,
 } from "../lib/triage";
+import { moodOfCurrent, type Mood } from "../lib/activityMood";
 import { stepParts } from "../lib/toolNames";
 import { CellMark, type MarkMood } from "./CellMark";
 import { AutoTag, CompareTag, ModelTag, cx, ease, ProviderMark, statusLabel, type UiStatus } from "./primitives";
@@ -299,8 +300,8 @@ export function RecentView({ open, onKeyDown }: { open: boolean; onKeyDown: (e: 
       const liveKids = kids.some((k) => side.att.get(k)?.status !== "ended") || lanes.some((l) => l.state === "running");
       const kOpen = kidsOpen[key] ?? (liveKids || kids.some((k) => sessionKey(k) === selected) || lanes.some((l) => laneKey(l.id) === selected));
       items.push({ key, el: <RecentSessionRow s={s} att={side.att.get(s)!} selected={selected === key} auto={showAutomation && s.origin === "automation"} nest={kids.length || lanes.length ? (kOpen ? "open" : "closed") : undefined} /> });
-      if (kOpen && kids.length) items.push(...childItems(key, kids, selected, digest, !!allJobs[key], (all) => setAllJobs((m) => ({ ...m, [key]: all }))));
-      if (kOpen && lanes.length) items.push(...laneItems(lanes, selected));
+      if (kOpen && kids.length) items.push(...childItems(key, projectOf(s) || s.cwd, kids, selected, digest, !!allJobs[key], (all) => setAllJobs((m) => ({ ...m, [key]: all }))));
+      if (kOpen && lanes.length) items.push(...laneItems(projectOf(s) || s.cwd, lanes, selected));
     }
   }
   const slotKey = useMoveKeys(items.map((it) => it.key));
@@ -509,6 +510,7 @@ function RecentRow({
   tip,
   mark,
   nest,
+  doing,
   data,
   quick,
 }: {
@@ -531,6 +533,8 @@ function RecentRow({
   tip?: string | null;
   mark?: ReactNode;
   nest?: { open: boolean; onToggle: () => void };
+  /** What the agent does now: its creature acts it out. */
+  doing?: Mood;
   data?: Record<string, string | undefined>;
   /** The hover action at the right of the first line (settle, or back to Recent). */
   quick?: RowQuick;
@@ -560,7 +564,7 @@ function RecentRow({
         selected ? "bg-[var(--card)] shadow-[var(--shadow-lift)]" : "hover:bg-hover",
       )}
     >
-      <CellMark project={project} size={26} mood={mood} className={cx("transition-opacity duration-150", nest && "group-hover:opacity-0", (auto || missing) && "opacity-60")} />
+      <CellMark project={project} size={26} mood={mood} doing={doing} className={cx("transition-opacity duration-150", nest && "group-hover:opacity-0", (auto || missing) && "opacity-60")} />
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="flex min-w-0 items-center gap-1.5">
           <span className={cx("min-w-0 flex-1 truncate text-base", selected ? "font-medium text-fg" : ended ? "text-fg/75 group-hover:text-fg" : "text-fg", auto && "opacity-80")}>{cmp ? cmp.head : title}</span>
@@ -662,6 +666,7 @@ const RecentSessionRow = memo(function RecentSessionRow({ s, att, selected, auto
         provider={s.provider}
         age={ran ?? resumes ?? age}
         line={line}
+        doing={busy ? moodOfCurrent(att.background ? null : s.current, att.background ? 1 : 0).mood : undefined}
         path={pathOf(s.cwd)}
         ended={att.status === "ended"}
         auto={auto}

@@ -27,7 +27,7 @@ import { imagePaths } from "../lib/attachRules";
 import { agentResultParts, FinishedAgentHead, FoldBody, FoldChevron, HistoryBlocks, PromptBubble, StepLine, ThinkingRow, useFocusLit, type AgentEnd } from "./Activity";
 import { useFold } from "../lib/cardFold";
 import { isStopReason } from "../lib/stopped";
-import { AgentMark } from "./AgentMark";
+import { CellMark } from "./CellMark";
 import { MoodSvg } from "./MoodGlyph";
 import { Shimmer } from "./Shimmer";
 import { Markdown } from "./Markdown";
@@ -1129,6 +1129,8 @@ function AgentCard({ tool, chat, kids }: { tool: Tool; chat: Chat; kids: ChatIte
   const running = tool.endTs === null;
   const steps = kids.filter((k): k is Tool => k.kind === "tool");
   const shownSteps = steps.slice(-6);
+  // What it is on now, acted out by its creature.
+  const now = running ? steps.filter((s) => s.endTs === null).pop() : undefined;
   const hidden = steps.length - shownSteps.length;
   const texts = kids.filter((k): k is Extract<ChatItem, { kind: "text" }> => k.kind === "text");
   const note = texts[texts.length - 1];
@@ -1164,7 +1166,7 @@ function AgentCard({ tool, chat, kids }: { tool: Tool; chat: Chat; kids: ChatIte
   return (
     <div className="flex gap-2.5 py-1">
       <span className="relative z-[1] mt-[7px] flex size-[18px] shrink-0 items-center justify-center rounded-full bg-bg text-dim">
-        <AgentMark size={14} state={running ? "live" : end} />
+        <CellMark kid={tool.id} size={18} mood={running ? "working" : end === "stopped" ? "asleep" : end === "failed" ? "failed" : "done"} doing={now ? toolMood(now.name) : "think"} />
       </span>
       <div
         ref={card}

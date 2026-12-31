@@ -7,6 +7,7 @@ import { MOODS, type Mood } from "../lib/activityMood";
 import { Ledger, type LedgerChange } from "./Ledger";
 import { PlanCard, type PlanPhase, type PlanStep } from "./PlanCard";
 import { AgentMark } from "./AgentMark";
+import { CellMark, type MarkMood } from "./CellMark";
 import { MoodGlyph, MoodSvg } from "./MoodGlyph";
 
 const m = (n: number) => Date.now() - n * 60_000;
@@ -108,9 +109,9 @@ export function PlanDemo() {
 
 
 /** Which demo page, if any, `?x=demo` asks for. */
-export function demoPage(): "ledger" | "plan" | "glyphs" | null {
+export function demoPage(): "ledger" | "plan" | "glyphs" | "creatures" | null {
   const q = location.search;
-  return /[?&]ledger=demo/.test(q) ? "ledger" : /[?&]plan=demo/.test(q) ? "plan" : /[?&]glyphs=demo/.test(q) ? "glyphs" : null;
+  return /[?&]ledger=demo/.test(q) ? "ledger" : /[?&]plan=demo/.test(q) ? "plan" : /[?&]glyphs=demo/.test(q) ? "glyphs" : /[?&]creatures=demo/.test(q) ? "creatures" : null;
 }
 
 
@@ -186,6 +187,47 @@ export function GlyphsDemo() {
     <div className="flex min-h-screen">
       <GlyphPanel dark />
       <GlyphPanel dark={false} />
+    </div>
+  );
+}
+
+const FACES: [MarkMood, string][] = [["waiting", "waiting"], ["needs", "needs you"], ["new", "new"], ["done", "finished"], ["failed", "failed"], ["asleep", "ended"]];
+
+/** `?creatures=demo`: every activity and face of the creatures, and one chat with its sub-agents (they finish in turn). */
+export function CreaturesDemo() {
+  const home = "/Users/you/code/atlas-api";
+  const [t, setT] = useState(0);
+  useEffect(() => {
+    const i = setInterval(() => setT((x) => (x + 1) % 9), 1500);
+    return () => clearInterval(i);
+  }, []);
+  return (
+    <div className="flex min-h-screen flex-col items-center gap-10 bg-bg py-10 text-small text-dim">
+      <div className="flex items-end gap-6">
+        <CellMark project={home} size={64} mood={t > 6 ? "new" : "working"} doing="delegate" />
+        {(["read", "write", "run", "search", "think"] as const).map((m, i) => (
+          <CellMark key={m} project={home} kid={`kid-${i}`} size={40} mood={t > i + 1 ? "done" : "working"} doing={m} />
+        ))}
+      </div>
+      <div className="grid grid-cols-5 gap-x-10 gap-y-7">
+        {MOOD_LIST.map((m, i) => (
+          <div key={m} className="flex w-[96px] flex-col items-center gap-3" data-creature={m}>
+            <CellMark project={`/demo/app-${i * 7}`} size={56} mood="working" doing={m} />
+            <span className="flex items-center gap-2">
+              <CellMark project={`/demo/app-${i * 7}`} kid={m} size={18} mood="working" doing={m} />
+              {m}
+            </span>
+          </div>
+        ))}
+      </div>
+      <div className="flex gap-8">
+        {FACES.map(([m, word]) => (
+          <div key={m} className="flex w-[70px] flex-col items-center gap-3">
+            <CellMark project={home} kid="kid-1" size={40} mood={m} />
+            {word}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

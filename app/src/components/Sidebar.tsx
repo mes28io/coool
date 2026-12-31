@@ -22,6 +22,8 @@ import { useGitTrail } from "../lib/gitTrail";
 import { authorOf, overlaps, type Change, type OverlapSession } from "../lib/mission";
 import { agentOf, LEDGER_WINDOW_MS, publishOverlaps, useProjectChanges, useSessionOverlaps } from "../lib/projectChanges";
 import { AutoTag, ModelTag, cx, ease, ProviderMark, spring, StatusDot } from "./primitives";
+import { moodOfCurrent } from "../lib/activityMood";
+import { useMotion } from "../lib/motion";
 import { CellMark } from "./CellMark";
 import { SidebarFoot, SidebarPlaces } from "./Rail";
 import { SidebarSkeleton } from "./Skeletons";
@@ -472,8 +474,8 @@ const ProjectGroup = memo(function ProjectGroup({ p: all, selected, digest, froz
     // Open by default while anything in the block is live (or the open chat is in it); the person's choice wins.
     const open = kidsOpen[key] ?? (liveKids || kids.some((k) => sessionKey(k) === selected) || lanes.some((l) => laneKey(l.id) === selected));
     const out: Item[] = [{ key, el: <SessionRow s={s} att={att} selected={selected === key} auto={showAutomation && s.origin === "automation"} nest={kids.length || lanes.length ? (open ? "open" : "closed") : undefined} /> }];
-    if (open && kids.length) out.push(...childItems(key, kids, selected, digest, !!allJobs[key], (all) => setAllJobs((m) => ({ ...m, [key]: all }))));
-    if (open && lanes.length) out.push(...laneItems(lanes, selected));
+    if (open && kids.length) out.push(...childItems(key, p.cwd, kids, selected, digest, !!allJobs[key], (all) => setAllJobs((m) => ({ ...m, [key]: all }))));
+    if (open && lanes.length) out.push(...laneItems(p.cwd, lanes, selected));
     return out;
   };
   const items: Item[] = [
@@ -590,12 +592,12 @@ export function Slot({ children }: { children: ReactNode }) {
 const KIDS_ENDED = 2;
 
 /** A session's nested block: live child runs, then the most recent ended ones. */
-export function childItems(parentKey: string, kids: Session[], selected: string | null, digest: ChatDigest, all: boolean, setAll: (all: boolean) => void): Item[] {
+export function childItems(parentKey: string, family: string, kids: Session[], selected: string | null, digest: ChatDigest, all: boolean, setAll: (all: boolean) => void): Item[] {
   const live = kids.filter((k) => attention(k, digest).status !== "ended").sort((a, b) => b.updated - a.updated);
   const ended = kids.filter((k) => attention(k, digest).status === "ended").sort((a, b) => b.updated - a.updated);
   const shown = all ? ended : ended.filter((k, i) => i < KIDS_ENDED || sessionKey(k) === selected);
   const more = ended.length - shown.length;
-  const out: Item[] = [...live, ...shown].map((k) => ({ key: sessionKey(k), el: <SessionRow s={k} att={attention(k, digest)} selected={selected === sessionKey(k)} nested /> }));
+  const out: Item[] = [...live, ...shown].map((k) => ({ key: sessionKey(k), el: <SessionRow s={k} att={attention(k, digest)} selected={selected === sessionKey(k)} nested={family} /> }));
   if (more > 0 || all)
     out.push({
       key: `jobs-more:${parentKey}`,
@@ -626,6 +628,7 @@ function Row({
   dim,
   auto,
   nested,
+  kid,
   tip,
   data,
   hover,
@@ -645,6 +648,8 @@ function Row({
   auto?: boolean;
   /** A child run under its parent's row: indented one level, dim. */
   nested?: boolean;
+  /** Its creature, in the indent. */
+  kid?: ReactNode;
   /** Extra state for the tooltip and accessible name ("2 jobs running"). */
   tip?: string | null;
   /** Replaces the age and provider mark in the right slot on hover. */
@@ -656,7 +661,9 @@ function Row({
   /** A small mark before the status dot (a file overlap with another session). */
   mark?: ReactNode;
 }) {
-  const dot = status === "busy" || status === "starting" || status === "needs" || status === "idle";
+  const reduce = useMotion().reduce;
+  // A child run's creature shows its state; only without motion does "working" still need its ring.
+  const dot = kid ? reduce && status === "busy" : status === "busy" || status === "starting" || status === "needs" || status === "idle";
   const cmp = splitCompareTitle(title);
   return (
     <button
@@ -692,6 +699,7 @@ function Row({
           </motion.span>
         </span>
       )}
+      {kid && <span className="absolute left-[31px] top-1/2 flex -translate-y-1/2">{kid}</span>}
       <span className={cx("min-w-0 flex-1 truncate", auto && "opacity-80")}>{cmp ? cmp.head : title}</span>
       {cmp && <ModelTag model={cmp.model} className="ml-1.5" />}
       {auto && <AutoTag className="ml-1.5" />}
@@ -722,7 +730,7 @@ function Row({
   );
 }
 
-type SessionRowProps = { s: Session; att: Attention; selected: boolean; auto?: boolean; nested?: boolean; nest?: "open" | "closed" };
+type SessionRowProps = { s: Session; att: Attention; selected: boolean; auto?: boolean; /** The parent's project, for a child run. */ nested?: string; nest?: "open" | "closed" };
 const sameRow = (a: SessionRowProps, b: SessionRowProps) =>
   a.s === b.s && a.selected === b.selected && a.auto === b.auto && a.nested === b.nested && a.nest === b.nest && sameAttention(a.att, b.att);
 
@@ -750,7 +758,8 @@ const SessionRow = memo(function SessionRow({ s, att, selected, auto, nested, ne
       cwdName={s.cwd && s.cwd !== projectOf(s) ? folderName(s.cwd) : undefined}
       dim={att.status === "ended"}
       auto={auto}
-      nested={nested}
+      nested={!!nested}
+      kid={nested ? <CellMark project={nested} kid={sessionKey(s)} size={17} mood={att.needs ? "needs" : att.status === "busy" ? "working" : att.status === "idle" ? "waiting" : "asleep"} doing={moodOfCurrent(s.current).mood} /> : undefined}
       nest={nest ? { open: nest === "open", onToggle: () => setKidsOpen(sessionKey(s), nest !== "open") } : undefined}
       tip={tip}
       mark={<OverlapMark sessionKey={sessionKey(s)} />}

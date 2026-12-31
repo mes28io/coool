@@ -9,7 +9,7 @@ import { MOODS, moodOfCurrent, toolMood, type Mood } from "../lib/activityMood";
 import { useFold } from "../lib/cardFold";
 import { isStopReason } from "../lib/stopped";
 import { agentEnd } from "../lib/agentState";
-import { AgentMark } from "./AgentMark";
+import { CellMark } from "./CellMark";
 import { MoodGlyph } from "./MoodGlyph";
 import { Shimmer } from "./Shimmer";
 import { useStore, type Since } from "../store";
@@ -601,7 +601,8 @@ export function ThinkingRow({
     return (
       <div className="live-layer flex items-center gap-2.5 pb-1 pt-2.5 text-base" data-live-row data-mood={mood}>
         <span className="flex size-[20px] shrink-0 items-center justify-center">
-          <MoodGlyph mood={mood} size={16} live={live} className="text-dim" />
+          {/* The project's own creature, doing what the agent does. */}
+          <CellMark size={22} mood={live ? "working" : "waiting"} doing={mood} />
         </span>
         <span className="inline-flex shrink-0 font-medium">
           {label}
@@ -676,7 +677,8 @@ export function LiveIndicator({
           {quiet ? (
             <div className="flex items-center gap-2.5 pb-1 pt-2.5 text-small text-dim" data-live-quiet>
               <span className="flex size-[20px] shrink-0 items-center justify-center">
-                <span className="size-[7px] rounded-full bg-running" />
+                {/* Its own work is handed out: it keeps its helpers in the air. */}
+                <CellMark size={22} mood="working" doing="delegate" />
               </span>
               <span className="flex items-baseline whitespace-pre">
                 {parts.map((p, i) => (
@@ -1048,7 +1050,7 @@ function AgentStep({ a, agents, active, live }: { a: Activity; agents: Agent[]; 
   return (
     <div className="flex gap-2.5 py-1">
       <span className="relative z-[1] mt-[7px] flex size-[18px] shrink-0 items-center justify-center rounded-full bg-bg text-dim">
-        <AgentMark size={14} state={running ? "live" : end === "quiet" ? "stopped" : end} />
+        <CellMark kid={agent?.id ?? a.text} size={18} mood={running ? "working" : end === "stopped" || end === "quiet" ? "asleep" : end === "failed" ? "failed" : "done"} doing={last?.kind === "tool" || last?.kind === "agent" ? toolMood(splitTool(last.text).name) : "think"} />
       </span>
       <div
         ref={card}
