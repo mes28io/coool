@@ -1,0 +1,17 @@
+{
+  "id": "own-context-menus",
+  "rule": "Right-click shows coool's menus, never the webview's.",
+  "why": "main.tsx: never the webview's Reload / Inspect Element.",
+  "on": [
+    "app/src/main.tsx"
+  ],
+  "kind": "require",
+  "regex": "^installContextMenus\\(\\);",
+  "mode": "line",
+  "bad": [
+    "// installContextMenus();\nrender();"
+  ],
+  "good": [
+    "installContextMenus();"
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "id": "never-skip-permissions",
+  "rule": "coool never launches an agent with --dangerously-skip-permissions.",
+  "why": "Approvals are the person's; acp/launch.rs says it is never used.",
+  "on": [
+    "crates/*/src/**/*.rs",
+    "app/src-tauri/src/**/*.rs"
+  ],
+  "except": [
+    "**/tests.rs"
+  ],
+  "kind": "forbid",
+  "regex": "(\\.arg|\\.push|args\\.extend)\\b.*\"--dangerously-skip-permissions\"",
+  "mode": "line",
+  "bad": [
+    "cmd.arg(\"--dangerously-skip-permissions\");",
+    "args.push(\"--dangerously-skip-permissions\".into());"
+  ],
+  "good": [
+    "cmd.arg(\"--allow-dangerously-skip-permissions\");",
+    "assert!(!a.contains(&\"--dangerously-skip-permissions\".to_string()));"
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "id": "changes-never-publishes",
+  "rule": "The Changes view's git never pushes, fetches, pulls, resets or checks out.",
+  "why": "Its header promises it: the only writes are add and commit, on the person's click (changes/git.rs).",
+  "on": [
+    "crates/core/src/changes/{git,mod,record,diff}.rs"
+  ],
+  "kind": "forbid",
+  "regex": "\"(push|fetch|pull|reset|checkout)\"",
+  "mode": "line",
+  "bad": [
+    "run(dir, &[\"push\", \"origin\"], None)?;",
+    "ok(dir, &[\"reset\", \"--hard\"])?;"
+  ],
+  "good": [
+    "ok(dir, &[\"diff\", \"--cached\"])?;",
+    "/// Nothing here pushes or resets."
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "id": "git-spawn-places",
+  "rule": "Only the known git helpers start git; reuse one of them.",
+  "why": "Each carries the settings that keep git from forking maintenance, running fsmonitor programs or prompting (crates/core/src/gitcfg.rs).",
+  "on": [
+    "crates/*/src/**/*.rs",
+    "app/src-tauri/src/**/*.rs"
+  ],
+  "except": [
+    "crates/core/src/{gitlog,gitcfg}.rs",
+    "crates/core/src/{changes/git,checkpoints/mod,folders/mod}.rs",
+    "app/src-tauri/src/{ladder,projectfile}.rs",
+    "app/src-tauri/src/ladder/lanehelper.rs",
+    "app/src-tauri/src/prefs/worktrees.rs",
+    "**/tests.rs",
+    "app/src-tauri/src/view3d/wall.rs"
+  ],
+  "kind": "forbid",
+  "regex": "Command::new\\(\"git\"\\)",
+  "mode": "line",
+  "bad": [
+    "let out = Command::new(\"git\").arg(\"status\").output()?;"
+  ],
+  "good": [
+    "let out = crate::pr::run::git(dir, &[\"status\"], limit)?;"
+  ]
+}

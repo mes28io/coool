@@ -1,0 +1,19 @@
+{
+  "id": "checkpoints-leave-the-repo-alone",
+  "rule": "Checkpoints and rewind never run git gc, reset, checkout, clean or stash.",
+  "why": "A rewind must not touch the person's branch, index or ignored files (APP_SPEC Checkpoints and rewind).",
+  "on": [
+    "crates/core/src/checkpoints/{mod,rewind}.rs"
+  ],
+  "kind": "forbid",
+  "regex": "\"(gc|reset|checkout|clean|stash)\"",
+  "mode": "line",
+  "bad": [
+    "git(dir, &[\"reset\", \"--hard\"], &[], None, d)?;",
+    "git(dir, &[\"gc\"], &[], None, d)?;"
+  ],
+  "good": [
+    "git(dir, &[\"write-tree\"], &[], None, d)?;",
+    "c.args([\"-c\", \"gc.auto=0\"]);"
+  ]
+}
