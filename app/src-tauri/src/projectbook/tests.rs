@@ -92,7 +92,7 @@ fn finished_work_goes_in_one_way() {
 
     // A house rule: what the turn added is caught, what was there before is not; the work can't be handed in either.
     g(&wt, &["rm", "-q", "bad.txt"]);
-    ask("rule_add", json!({"id": "no-debug", "rule": "No DEBUG left in", "why": "It shipped once", "on": ["*.txt"], "kind": "forbid", "regex": "DEBUG", "bad": ["DEBUG x"], "good": ["fine"]})).unwrap();
+    ask("rule_add", json!({"id": "no-debug", "rule": "No DEBUG left in", "why": "It shipped once", "on": ["**/*.txt"], "kind": "forbid", "regex": "DEBUG", "bad": ["DEBUG x"], "good": ["fine"]})).unwrap();
     fs::write(wt.join("old.txt"), "DEBUG old\n").unwrap();
     g(&wt, &["add", "-A"]);
     g(&wt, &["commit", "-qm", "rule"]);

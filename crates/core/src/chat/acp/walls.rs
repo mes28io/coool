@@ -967,12 +967,19 @@ mod tests {
         let (bp, fp) = (busy.local_addr().unwrap().port(), free.local_addr().unwrap().port());
         drop(free);
         assert!(claim_in(&[bp]).is_none(), "in use elsewhere");
-        let (l, c) = claim_in(&[bp, fp]).unwrap();
+        // A child another test just started can hold a copy of the closed listener for a moment.
+        let soon = |ports: &[u16]| {
+            (0..100).find_map(|_| claim_in(ports).or_else(|| {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                None
+            }))
+        };
+        let (l, c) = soon(&[bp, fp]).unwrap();
         assert_eq!(c.port(), fp);
         drop(l);
         assert!(claim_in(&[bp, fp]).is_none(), "claimed here, even unbound");
         drop(c);
-        assert!(claim_in(&[bp, fp]).is_some_and(|(_, c)| c.port() == fp));
+        assert!(soon(&[bp, fp]).is_some_and(|(_, c)| c.port() == fp));
         assert!(claim_in(&[]).is_none());
     }
 

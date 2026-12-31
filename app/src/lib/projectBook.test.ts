@@ -27,7 +27,7 @@ test("decisions: how many, the never ones, and a held-back one first", () => {
 
 test("landing: the state that needs the person wins, then what it does now, then the last result", () => {
   const q = [e("a"), e("b"), e("c")];
-  assert.equal(tile(book({ landing: land({ error: "bad", checks: [], approved: false }) }), "landing"), "Can't start | coool.json needs a fix | bad");
+  assert.equal(tile(book({ landing: land({ error: "bad", checks: [], approved: false }) }), "landing"), "Can't start | open to see why | bad");
   assert.equal(tile(book({ landing: land({ approved: false, queue: q }) }), "landing"), "Waiting for your OK | to run its checks | needs");
   assert.equal(tile(book({ landing: land({ queue: q, current: { step: "checking", entries: q.slice(0, 2), commit: "x" } }) }), "landing"), "Testing 2 changes | 1 more waiting | busy");
   assert.equal(tile(book({ landing: land({ queue: q.slice(0, 1), current: { step: "checking", entries: q.slice(0, 1), commit: "x" } }) }), "landing"), "Testing 1 change | then into main | busy");
