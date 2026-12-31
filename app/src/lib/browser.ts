@@ -211,6 +211,9 @@ export function place(key: string, page: Extract<BrowserPage, { kind: "web" }>, 
         const live = currentKey();
         if (!live) return;
         forget(live);
+        // An agent's tab that never got its page goes (the agent is told); the person's stays, and says why.
+        const at = splitKey(live);
+        if (agent && at && !fresh.want.visible) return useStore.getState().closeBrowserTab(at[0], at[1]);
         useStore.getState().toast(`Couldn't open the page: ${e}`, "error");
       });
     return;

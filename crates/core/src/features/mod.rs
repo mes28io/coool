@@ -301,6 +301,7 @@ pub fn validate(root: &Path) -> Result<Vec<Problem>, String> {
 /// The exact state of an area: its steps and globs, and the name and content of every file they match.
 fn fingerprint(root: &Path, a: &Area, files: &[String]) -> String {
     let mut h = Sha256::new();
+    h.update(format!("on\0{}\0{}\0", a.device, a.start));
     for p in &a.paths {
         h.update(format!("glob\0{p}\0"));
     }
@@ -310,7 +311,8 @@ fn fingerprint(root: &Path, a: &Area, files: &[String]) -> String {
     let res = matchers(a);
     for f in files.iter().filter(|f| res.iter().any(|(_, r)| r.is_match(f))) {
         let Ok(meta) = std::fs::symlink_metadata(root.join(f)) else { continue };
-        h.update(format!("file\0{f}\0"));
+        use std::os::unix::fs::PermissionsExt;
+        h.update(format!("file\0{f}\0{}\0", !meta.is_symlink() && meta.permissions().mode() & 0o100 != 0));
         if meta.is_symlink() {
             h.update(std::fs::read_link(root.join(f)).map(|t| t.into_os_string().into_encoded_bytes()).unwrap_or_default());
         } else if let Some(mut file) = fsx::open_inside(root, f) {

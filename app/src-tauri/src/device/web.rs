@@ -370,7 +370,7 @@ pub fn element_id(v: &Value) -> Option<u64> {
 
 #[derive(Clone)]
 struct Page {
-    _pin: Arc<()>,
+    _pin: crate::browser::Hold,
     label: String,
     tab: u32,
 }

@@ -11,7 +11,7 @@ import { isStopReason } from "./stopped";
 import { permissionWhat } from "./toolNames";
 import { nextFrame } from "./frame";
 import { splitContext } from "./view3dRules";
-import { stripPreamble } from "./design/chatContext";
+import { FROM_COOOL, stripPreamble, withoutCoool } from "./design/chatContext";
 import { CONTINUE_TEXT, promptPhase, resumePhase, type LimitItem } from "./limitRules";
 
 /** A prompt for the composer's history: without the 3D panel's context line (it goes again with the next pick). */
@@ -34,7 +34,7 @@ export interface OpenFailed {
 }
 
 export type ChatItem =
-  /** `byCoool`: sent by coool itself (the resume after a usage limit, CHAT_SPEC "Usage limits"). */
+  /** `byCoool`: sent by coool itself (the resume after a usage limit, CHAT_SPEC "Usage limits"; work that came back from landing, a broken house rule). */
   | { kind: "prompt"; key: string; id: string; text: string; ts: number; unsent?: boolean; attachments?: Attachment[]; byCoool?: boolean }
   /** A steering note the agent took in mid-turn, where it took it in (its `user_message` echo). */
   | { kind: "note"; key: string; id: string; noteId: string; text: string; ts: number; state: "picked_up" | "interrupted"; toolId: string | null; attachments?: Attachment[] }
@@ -334,14 +334,14 @@ export function applyEvents(c0: Chat, events: ChatEvent[]): Chat {
           c = { ...c, notes: c.notes.map((x) => (x === n ? { ...x, echoed: true } : x)) };
           if (!n.asPrompt && e.steer !== false && (n.state === "picked_up" || n.state === "interrupted")) {
             const atts = e.attachments?.length ? e.attachments : n.attachments;
-            its().push({ kind: "note", key, id: e.id, noteId: n.id, text: e.text, ts: e.ts, state: n.state, toolId: n.toolId, ...(atts?.length ? { attachments: atts } : {}) });
+            its().push({ kind: "note", key, id: e.id, noteId: n.id, text: withoutCoool(e.text), ts: e.ts, state: n.state, toolId: n.toolId, ...(atts?.length ? { attachments: atts } : {}) });
             break;
           }
         }
         {
           // A prompt ends what an open usage limit would resume (the person took over), unless it is coool's own resume.
-          const byCoool = c.limitSending && e.text === CONTINUE_TEXT;
-          if (e.steer !== true) {
+          const byCoool = (c.limitSending && e.text === CONTINUE_TEXT) || e.text.startsWith(FROM_COOOL);
+          if (e.steer !== true && !e.text.startsWith(FROM_COOOL)) {
             const li = findLast((x) => x.kind === "limit");
             if (li >= 0) {
               const it = (items ?? c.items)[li] as LimitItem;
@@ -350,9 +350,9 @@ export function applyEvents(c0: Chat, events: ChatEvent[]): Chat {
             }
             c = { ...c, limitSending: false };
           }
-          its().push({ kind: "prompt", key, id: e.id, text: e.text, ts: e.ts, ...(e.attachments?.length ? { attachments: e.attachments } : {}), ...(byCoool ? { byCoool: true } : {}) });
+          its().push({ kind: "prompt", key, id: e.id, text: withoutCoool(e.text), ts: e.ts, ...(e.attachments?.length ? { attachments: e.attachments } : {}), ...(byCoool ? { byCoool: true } : {}) });
         }
-        c = { ...c, prompts: c.prompts[c.prompts.length - 1] === promptText(e.text) ? c.prompts : [...c.prompts, promptText(e.text)].slice(-200), turnStart: c.turnStart ?? e.ts, turnOut0: c.turnStart === null ? c.tokens.output : c.turnOut0 };
+        c = { ...c, prompts: e.text.startsWith(FROM_COOOL) || c.prompts[c.prompts.length - 1] === promptText(e.text) ? c.prompts : [...c.prompts, promptText(e.text)].slice(-200), turnStart: c.turnStart ?? e.ts, turnOut0: c.turnStart === null ? c.tokens.output : c.turnOut0 };
         break;
       }
       case "thinking_delta": {

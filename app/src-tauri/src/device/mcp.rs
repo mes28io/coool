@@ -158,6 +158,11 @@ impl Mcp {
         };
     }
 
+    /// Whether another chat started this one as its helper.
+    pub fn is_helper(&self, chat: usize) -> bool {
+        self.parents.lock().unwrap().contains_key(&chat)
+    }
+
     /// The chats a helper works for that share its project folder, the nearest first: the one that started it, that
     /// one's own lead, and so on. One in another folder (or one coool doesn't know the folder of) isn't among them.
     pub fn leads(&self, chat: usize) -> Vec<usize> {
@@ -191,7 +196,7 @@ impl Mcp {
     }
 
     /// That folder as it was when the chat came in, links resolved.
-    fn root(&self, chat: usize) -> Option<PathBuf> {
+    pub fn root(&self, chat: usize) -> Option<PathBuf> {
         self.roots.lock().unwrap().get(&chat).cloned()
     }
 
@@ -595,6 +600,10 @@ impl Session {
         // The chat's Design panel (APP_SPEC "Design panel"): the project's design files, no device involved.
         if name.starts_with("design_") {
             return crate::design::tools::call(&self.devices, self.chat, self.tool_use.as_deref(), name, a);
+        }
+        // The project book (APP_SPEC "Project book"): decisions, the feature map, house rules, landing.
+        if crate::projectbook::has(name) {
+            return crate::projectbook::call(&self.devices, self.chat, name, a);
         }
         // The chat's Browser panel: no simulator involved.
         if name.starts_with("browser_") {
@@ -1198,6 +1207,7 @@ fn tools() -> Value {
     all.extend(super::vm::tools());
     all.push(show_tool());
     all.extend(crate::design::tools::tools());
+    all.extend(crate::projectbook::tools());
     Value::Array(all)
 }
 
@@ -1406,8 +1416,8 @@ mod tests {
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
         assert_eq!(&names[..10], ["pilot_run", "observe", "tap", "type", "swipe", "press", "batch", "wait_for", "app", "device"]);
         assert!(init["result"]["instructions"].as_str().unwrap().contains("pilot_run"));
-        assert!(names[24..37].iter().all(|n| n.starts_with("mac_")) && names.len() == 47 && names[37] == "show", "{names:?}");
-        assert_eq!(&names[38..], ["design_read", "design_apply", "design_render", "design_context", "design_export", "design_import_html", "design_comments", "design_point", "design_fonts"]);
+        assert!(names[24..37].iter().all(|n| n.starts_with("mac_")) && names.len() == 61 && names[37] == "show", "{names:?}");
+        assert_eq!(&names[38..47], ["design_read", "design_apply", "design_render", "design_context", "design_export", "design_import_html", "design_comments", "design_point", "design_fonts"]);
         assert!(init["result"]["instructions"].as_str().unwrap().contains("design_apply"));
         assert!(init["result"]["instructions"].as_str().unwrap().contains("mac_observe"));
         // Claude Code cuts a server's instructions a little under 4,096 characters: the design part, last, stays whole.

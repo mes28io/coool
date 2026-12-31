@@ -35,7 +35,7 @@ export interface Landing {
   checks: string[];
   /** The person approved the checks (Settings > Git & worktrees). */
   approved: boolean;
-  /** Why the project's coool.json can't be used. */
+  /** Why nothing can land: coool.json can't be used, or the queue can't be read. */
   error: string | null;
   queue: LandEntry[];
   current: LandStep;
@@ -81,7 +81,7 @@ const n = (count: number, one: string, many = `${one}s`) => `${count} ${count ==
 
 function landingTile(l: Landing | null): Omit<Tile, "tab" | "title"> {
   if (!l) return { head: "Needs git", rest: "to add finished work for you", tone: "quiet" };
-  if (l.error) return { head: "Can't start", rest: "coool.json needs a fix", tone: "bad" };
+  if (l.error) return { head: "Can't start", rest: "open to see why", tone: "bad" };
   if (!l.checks.length) return { head: "Not set up", rest: "say what must pass first", tone: "quiet" };
   if (!l.approved) return { head: "Waiting for your OK", rest: "to run its checks", tone: "needs" };
   const c = l.current;
@@ -96,6 +96,15 @@ function landingTile(l: Landing | null): Omit<Tile, "tab" | "title"> {
   return { head: "Ready", rest: "nothing is waiting", tone: "plain" };
 }
 const more = (l: Landing, doing: number) => (l.queue.length > doing ? `${l.queue.length - doing} more waiting` : `then into ${l.branch ?? "main"}`);
+
+/** Why work came back, in one plain sentence (the agent gets the whole output). */
+export function whyBack(reason: string, files: string[]): string {
+  if (files.length) return "Its changes couldn't be combined with the other work by themselves.";
+  const first = reason.split("\n")[0].replaceAll("`", "").trim();
+  if (/breaks this project's rules/.test(first)) return "It breaks a house rule.";
+  const m = /^(.+) exited (?:\d+|on a signal)$/.exec(first);
+  return m ? `This check failed: ${m[1]}` : first;
+}
 
 /** Areas in the order they need someone: broken, changed since the last look, never looked at, fine. */
 export function byNeed(areas: FeatureArea[]): FeatureArea[] {
@@ -114,7 +123,10 @@ export function tiles(b: ProjectBook): Tile[] {
       : { head: "Nothing yet", rest: "answer a few questions once", tone: "quiet" };
   const failed = b.areas.filter((a) => a.state === "failed").length;
   const open = b.areas.filter((a) => a.state === "stale" || a.state === "never").length;
-  const map: Omit<Tile, "tab" | "title"> = !b.areas.length
+  const unread = b.problems.filter((p) => p.startsWith("The map")).length;
+  const map: Omit<Tile, "tab" | "title"> = unread
+    ? { head: "Can't read it all", rest: "open to see why", tone: "bad" }
+    : !b.areas.length
     ? { head: "No map yet", rest: "so nobody clicks through it", tone: "quiet" }
     : failed
       ? { head: `${failed} broken`, rest: `of ${n(b.areas.length, "area")}`, tone: "bad" }

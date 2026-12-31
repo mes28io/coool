@@ -60,9 +60,14 @@ impl Dir {
     /// Waits for every other writer, this process's threads included. Held until the `Dir` is dropped. The lock is
     /// on the folder itself, so no lock file ends up in the project's commits.
     pub fn lock(&self) -> Result<(), String> {
+        let started = std::time::Instant::now();
         // SAFETY: flock on a descriptor this value owns.
-        if unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(format!("the decisions folder can't be locked: {}", std::io::Error::last_os_error()));
+        while unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            let e = std::io::Error::last_os_error();
+            if e.kind() != std::io::ErrorKind::WouldBlock || started.elapsed().as_secs() >= 5 {
+                return Err(format!("the decisions folder can't be locked: {e}"));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
         Ok(())
     }

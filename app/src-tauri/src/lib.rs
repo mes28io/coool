@@ -36,6 +36,7 @@ mod perf;
 mod power;
 mod pr;
 mod prefs;
+mod projectbook;
 mod projectfile;
 mod remote;
 mod rewind;
@@ -1073,6 +1074,7 @@ fn start_chat_with(app: &AppHandle, core: &Core, opts: ChatOptions) -> Res<usize
     };
     if let Some(c) = opts.context.as_mut() {
         fill_context(app, c);
+        c.decisions = projectbook::brief(&opts.cwd);
     }
     update::hold(app, opts.provider);
     // With "Keep chats running when coool quits": the chat starts in the chat host (started now if needed).
@@ -1152,6 +1154,7 @@ fn fill_context(app: &AppHandle, c: &mut coool_core::agent_context::AgentContext
     static IPHONE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     c.browser = true;
     c.show = true;
+    c.project = true;
     c.iphone = *IPHONE.get_or_init(|| device::simctl::unavailable().is_none());
     c.mac = device::vm::unavailable().is_none();
     c.view3d = davids_installed();
@@ -2882,6 +2885,12 @@ pub fn run() {
             folders::folders_summary,
             folders::folders_create,
             folders::worktree_create,
+            projectbook::project_book,
+            projectbook::project_decision_save,
+            projectbook::project_decision_retire,
+            projectbook::project_land_now,
+            projectbook::project_land_remove,
+            projectbook::project_rule_retire,
             projectfile::project_file_status,
             projectfile::project_file_approve,
             projectfile::project_file_revoke,
@@ -3081,7 +3090,8 @@ pub fn run() {
                 Some(t) => Some(t.dir().join(".coool-projectfile")),
                 None => handle.path().app_local_data_dir().ok(),
             } {
-                projectfile::set_dir(dir);
+                projectfile::set_dir(dir.clone());
+                projectbook::start(&c, dir);
             }
             // The approvals' HMAC key: coool's Keychain item, or for the self-test a file in its own folder.
             if let Some(t) = &c.selftest {
@@ -3139,7 +3149,7 @@ pub fn run() {
             motion::spawn_watch(handle.clone());
             // The menu bar item (menubar/): a self-test makes one only for its menubar scenarios, and never draws it.
             menubar::init(&handle, settings::load(c.selftest.as_ref()).menubar, c.selftest.is_some(), c.selftest.as_ref().is_none_or(|t| t.wants_menubar()));
-            rewind::start(c.clone());
+            rewind::start(c.clone(), devices.clone());
             spawn_pump(handle, c);
             perf::boot_mark("setup-done");
             Ok(())
@@ -3227,6 +3237,7 @@ pub fn run() {
                 l.quit();
             }
             menubar::shutdown();
+            projectbook::stop_all();
             chathost::stop_for_quit(&core);
             // An update installed while coool ran goes in now, so it is what opens next time.
             update::on_exit(handle);

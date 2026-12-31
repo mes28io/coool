@@ -6,6 +6,15 @@
 /// Before a message sent from the phone.
 pub const FROM_PHONE: &str = "[From iPhone]";
 
+/// Before a message coool itself sends the agent (work that came back from landing, a broken house rule). Unlike the
+/// others it stays: the words after it are not the person's.
+pub const FROM_COOOL: &str = "[From coool]";
+
+/// What coool itself told the agent, without its tag; None: the message is the person's.
+pub fn by_coool(t: &str) -> Option<&str> {
+    t.strip_prefix(FROM_COOOL)?.strip_prefix("\n\n")
+}
+
 const CODE: &[&str] = &["[Code mode]", "[Code mode · Browser panel open]", "[Code mode · iPhone panel open]", "[Code mode · Mac panel open]", "[Code mode · 3D panel open]"];
 
 /// A message from the phone as the agent gets it. A slash command must stay the first thing in the message, and an empty
@@ -61,6 +70,14 @@ pub fn title(t: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coools_own_words_are_not_the_persons() {
+        let m = format!("{FROM_COOOL}\n\nYour change breaks a rule");
+        assert_eq!(by_coool(&m), Some("Your change breaks a rule"));
+        assert_eq!(message(&m), m, "the tag stays: the words are nobody's prompt");
+        assert_eq!(by_coool(&from_phone(&m)), None);
+    }
 
     #[test]
     fn a_phone_message_says_so_and_reads_as_typed() {

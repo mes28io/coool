@@ -5,7 +5,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { api } from "../lib/backend";
 import { ago, folderName } from "../lib/format";
 import { useMotion } from "../lib/motion";
-import { ASKS, byNeed, GROUPS, tiles, type AreaState, type BookTab, type Decision, type DecisionKind, type LandEntry, type Landing, type LandResult, type ProjectBook } from "../lib/projectBook";
+import { ASKS, byNeed, GROUPS, tiles, whyBack, type AreaState, type BookTab, type Decision, type DecisionKind, type LandEntry, type Landing, type LandResult, type ProjectBook } from "../lib/projectBook";
 import { putBook, useProjectBook } from "../lib/useProjectBook";
 import { useStore } from "../store";
 import { CellMark } from "./CellMark";
@@ -190,14 +190,11 @@ function EditDecision({ d, kind, save, cancel }: { d?: Decision; kind: DecisionK
 
 function Taste({ book, project, act, ask }: { book: ProjectBook; project: string; act: Act; ask: Ask }) {
   const [edit, setEdit] = useState<string | null>(null);
+  const own = book.problems.filter((p) => !p.startsWith(MAP) && !p.startsWith(RULES));
   if (!book.decisions.length && edit === null)
     return (
       <>
-        {book.problems.map((p) => (
-          <Line key={p} tone="bad">
-            {p}
-          </Line>
-        ))}
+        <Problems of={own} />
         <Invite project={project} title="Tell it once" body="An agent asks you up to twelve plain questions about what you like, what matters most and what must never happen. After that, agents look here first and ask you less." action="Interview me" onAction={() => ask(ASKS.interview)} />
         <div className="mt-3">
           <Button onClick={() => setEdit("new:principle")}>Or write one yourself</Button>
@@ -207,11 +204,7 @@ function Taste({ book, project, act, ask }: { book: ProjectBook; project: string
   const save = (id: string | null, kind: DecisionKind) => (rule: string, why: string | null) => act(() => api().decisionSave(project, { id, kind, rule, why }));
   return (
     <>
-      {book.problems.map((p) => (
-        <Line key={p} tone="bad">
-          {p}
-        </Line>
-      ))}
+      <Problems of={own} />
       {GROUPS.map((g) => {
         const list = book.decisions.filter((d) => d.kind === g.kind);
         const adding = edit === `new:${g.kind}`;
@@ -290,7 +283,7 @@ function ResultRow({ r }: { r: LandResult }) {
       <div className="min-w-0 flex-1">
         <div className="text-base leading-snug text-fg">{title}</div>
         <div className="mt-0.5 whitespace-pre-line break-words text-small leading-relaxed text-dim">
-          {landed ? (r.flaky ? "Added. A check failed once and passed the second time." : "Added.") : `Sent back to its chat. ${r.reason.split("\n")[0]}`}
+          {landed ? (r.flaky ? "Added. A check failed once and passed the second time." : "Added.") : `It didn’t go in. ${whyBack(r.reason, r.files)}`}
           {!landed && r.files.length > 0 && <span className="block font-mono text-mono-small text-faint">{r.files.slice(0, 6).join(", ")}</span>}
         </div>
       </div>
@@ -308,8 +301,8 @@ function LandingPage({ l, project, act, ask, close }: { l: Landing | null; proje
   if (l.error)
     return (
       <>
-        <Line tone="bad">coool can’t use this project’s coool.json: {l.error}</Line>
-        <Button variant="outline" onClick={() => ask(`Fix this project's coool.json. coool says: ${l.error}`)}>
+        <Line tone="bad">Nothing can go in right now: {l.error}</Line>
+        <Button variant="outline" onClick={() => ask(`Nothing can land in this project. coool says: ${l.error} Find out why (its settings are coool.json at the top of the project) and fix it.`)}>
           Have an agent fix it
         </Button>
       </>
@@ -351,7 +344,7 @@ function LandingPage({ l, project, act, ask, close }: { l: Landing | null; proje
       )}
       {l.results.length > 0 && (
         <>
-          <h3 className="text-base font-semibold">Before</h3>
+          <h3 className="text-base font-semibold">Lately</h3>
           <div className="mb-6 mt-1">
             {[...l.results].reverse().map((r, i) => (
               <ResultRow key={`${r.at_ms}:${i}`} r={r} />
@@ -382,11 +375,23 @@ const AREA: Record<AreaState, { text: string; dot: string; tone: string }> = {
 };
 const DEVICE = { browser: IGlobe, iphone: IPhone, mac: IMac, none: IHand } as const;
 
+function Problems({ of }: { of: string[] }) {
+  return of.map((p) => (
+    <Line key={p} tone="bad">
+      {p}
+    </Line>
+  ));
+}
+const MAP = "The map";
+const RULES = "The house rules";
+
 function Features({ book, ask }: { book: ProjectBook; ask: Ask }) {
-  if (!book.areas.length) return <Invite project={book.root ?? ""} title="Nobody clicks through it yet" body="An agent lists everything a person can do in this app, step by step, with the ways it can look fine and still be broken. After each change, agents try the parts they touched like a person would." action="Make the map" onAction={() => ask(ASKS.map)} />;
+  const unread = book.problems.filter((p) => p.startsWith(MAP));
+  if (!book.areas.length && !unread.length) return <Invite project={book.root ?? ""} title="Nobody clicks through it yet" body="An agent lists everything a person can do in this app, step by step, with the ways it can look fine and still be broken. After each change, agents try the parts they touched like a person would." action="Make the map" onAction={() => ask(ASKS.map)} />;
   const open = book.areas.some((a) => a.state !== "checked");
   return (
     <>
+      <Problems of={unread} />
       <div className="mb-5">
         {byNeed(book.areas).map((a) => {
           const D = DEVICE[a.device] ?? IHand;
@@ -412,10 +417,12 @@ function Features({ book, ask }: { book: ProjectBook; ask: Ask }) {
 }
 
 function Rules({ book, project, act, ask }: { book: ProjectBook; project: string; act: Act; ask: Ask }) {
-  if (!book.rules.length && !book.broken.length) return <Invite project={project} title="Say it once, keep it for good" body="When you correct an agent twice about the same thing, it writes a small test for it here. The test runs after every turn, and an agent that breaks the rule is sent back to fix it." action="Find the rules you already have" onAction={() => ask(ASKS.rules)} />;
+  const unread = book.problems.filter((p) => p.startsWith(RULES));
+  if (!book.rules.length && !book.broken.length && !unread.length) return <Invite project={project} title="Say it once, keep it for good" body="When you correct an agent twice about the same thing, it writes a small test for it here. The test runs after every turn, and an agent that breaks the rule is sent back to fix it." action="Find the rules you already have" onAction={() => ask(ASKS.rules)} />;
   const retire = (id: string) => void act(() => api().ruleRetire(project, id));
   return (
     <>
+      <Problems of={unread} />
       {book.broken.map((r) => (
         <div key={r.id} className="mb-2 flex items-start gap-3 py-2" data-book-rule={r.id} data-broken>
           <span className="mt-[7px] size-[7px] shrink-0 rounded-full bg-err" />

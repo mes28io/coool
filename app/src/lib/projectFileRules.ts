@@ -8,6 +8,8 @@ export interface ProjectLists {
   copy: string[];
   /** land.checks: what must pass before finished work is added to the main branch (left out when there are none). */
   checks?: string[];
+  /** land.branch, when the file names it: approved together with the checks. */
+  branch?: string;
 }
 
 export interface ProjectRun {

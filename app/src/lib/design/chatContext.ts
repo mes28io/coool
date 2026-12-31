@@ -156,6 +156,10 @@ const TITLE = new RegExp(String.raw`^(?:\[From iPhone\]|${CODE_TAG})(?:\s+|$)`);
  */
 export const stripPreamble = (t: string) => t.replace(PREAMBLE, "");
 
+/** Before a message coool itself sends the agent (crates/core/src/tags.rs): the chat shows it as sent by coool. */
+export const FROM_COOOL = "[From coool]\n\n";
+export const withoutCoool = (t: string) => (t.startsWith(FROM_COOOL) ? t.slice(FROM_COOOL.length) : t);
+
 /** A title without the tag: a CLI that names a chat after its first message joins the lines. */
 export const stripTitleTag = (t: string) => {
   const m = stripPreamble(t);

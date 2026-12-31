@@ -36,6 +36,9 @@ fn line(s: &str) -> Result<()> {
 pub struct LandConfig {
     pub branch: String,
     pub checks: Vec<String>,
+    /// Names everything the person approved (checks, setup, target). Work tested under another one is tested again.
+    #[serde(skip)]
+    pub key: String,
 }
 
 impl LandConfig {
@@ -92,6 +95,10 @@ pub enum CheckOutcome {
 }
 pub trait Checks {
     fn run(&self, dir: &Path, cancel: &Cancel) -> CheckOutcome;
+    /// Asked right before the main branch moves: what was approved is still what was run.
+    fn still_approved(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -159,6 +166,8 @@ struct Tested {
     commit: String,
     entries: Vec<Entry>,
     checks: Vec<String>,
+    #[serde(default)]
+    key: String,
     flaky: bool,
 }
 
@@ -272,7 +281,18 @@ impl Lander {
         if state.status.queue.is_empty() && state.pending.is_none() {
             state.branch = self.config.branch.clone()
         }
-        ensure!(state.branch == self.config.branch, "queued for another target");
+        // The person chose another branch to land on: nothing handed in for the old one goes there by itself.
+        if state.branch != self.config.branch {
+            let was = std::mem::replace(&mut state.branch, self.config.branch.clone());
+            state.pending = None;
+            state.status.current = Step::Idle;
+            for entry in std::mem::take(&mut state.status.queue) {
+                let reason = format!("Work now lands on {} instead of {was}. Hand this in again.", state.branch);
+                state.status.results.push(Step::SentBack { at_ms: land::now_ms(), entry, reason, files: vec![] });
+            }
+            let extra = state.status.results.len().saturating_sub(20);
+            state.status.results.drain(..extra);
+        }
         for e in &state.status.queue {
             valid_id(&e.commit)?;
             line(&e.summary)?;
@@ -308,6 +328,14 @@ impl Lander {
 
     pub fn status(&self) -> Result<Status> {
         Ok(self.snapshot()?.status)
+    }
+
+    /// Says why landing can't go on (the runner failed); nothing is lost, "try again" starts over.
+    pub fn pause(&self, reason: &str) -> Result<()> {
+        self.update(|state| {
+            state.status.current = Step::Paused { reason: tail(reason) };
+            Ok(())
+        })
     }
 
     pub fn submit(&self, name: &str, summary: &str, chat_id: &str, notify: impl Fn(&Step)) -> Result<Entry> {

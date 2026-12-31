@@ -165,7 +165,7 @@ function ProjectFile({ project, pf, set }: { project: string; pf: ProjectFileSta
         {state === "waiting" && <Note tone="warn">Once you approve, coool runs these by itself in the worktrees it makes, tests and cleans, walled off from your files and logins.</Note>}
         {block("Setup", "project-file-setup", lists?.setup, "runs in each new worktree coool makes, before the agent starts")}
         {block("Copy", "project-file-copy", lists?.copy, "copied from the main checkout into each new worktree")}
-        {block("Checks", "project-file-checks", lists?.checks, "must pass before coool adds finished work to the main branch")}
+        {block("Checks", "project-file-checks", lists?.checks, `must pass before coool adds finished work to ${lists?.branch ?? "the main branch"}`)}
         {block("Cleanup", "project-file-cleanup", lists?.cleanup, "runs when coool removes a worktree, or on Clean")}
         <ErrorLine>{err}</ErrorLine>
       </Row>

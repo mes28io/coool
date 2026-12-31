@@ -35,6 +35,8 @@ struct Job {
     seq: u64,
     /// A start's prompt (its identity goes into the snapshot: which turn it belongs to).
     prompt: Option<String>,
+    /// An end: the turn ran to its end (not stopped, not failed).
+    ok: bool,
 }
 
 static TX: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
@@ -44,13 +46,13 @@ static STATUS: Mutex<Option<HashMap<PathBuf, Option<String>>>> = Mutex::new(None
 /// A chat event from the pump: a prompt sent (a turn starts) or a turn ended. Never blocks.
 pub fn on_event(id: usize, e: &coool_core::chat::ChatEventKind, ts: u64, seq: u64) {
     use coool_core::chat::ChatEventKind as E;
-    let (kind, prompt) = match e {
-        E::UserMessage { steer: false, text, .. } => (Kind::Start, Some(text.clone())),
-        E::TurnEnd { .. } => (Kind::End, None),
+    let (kind, prompt, ok) = match e {
+        E::UserMessage { steer: false, text, .. } => (Kind::Start, Some(text.clone()), true),
+        E::TurnEnd { ok, .. } => (Kind::End, None, *ok),
         _ => return,
     };
     if let Some(tx) = TX.get() {
-        let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(Job { id, kind, ts, seq, prompt });
+        let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(Job { id, kind, ts, seq, prompt, ok });
     }
 }
 
@@ -69,7 +71,7 @@ fn set_status(folder: &Path, s: Option<String>) {
 }
 
 /// Starts the recorder.
-pub fn start(core: Arc<Core>) {
+pub fn start(core: Arc<Core>, devices: Arc<crate::device::Devices>) {
     let (tx, rx) = channel::<Job>();
     if TX.set(Mutex::new(tx)).is_err() {
         return;
@@ -97,6 +99,12 @@ pub fn start(core: Arc<Core>) {
                             if j.kind == Kind::Start && cp::late_start(&handle.events_since(j.seq).0, now_ms()) {
                                 snap.kind = Kind::Late;
                             }
+                            // The house rules look at what the turn changed (projectbook.rs).
+                            match j.kind {
+                                Kind::Start => crate::projectbook::turn_started(j.id, &snap.commit, j.prompt.as_deref()),
+                                _ if j.ok => crate::projectbook::turn_ended(&core, &devices, j.id, &folder),
+                                _ => {}
+                            }
                             match &key {
                                 Some(k) => {
                                     let _ = cp::put_ref(&folder, k, &snap);
@@ -108,7 +116,12 @@ pub fn start(core: Arc<Core>) {
                             }
                             sweep(&core, &folder, &mut swept);
                         }
-                        Err(skip) => set_status(&folder, Some(skip.reason())),
+                        Err(skip) => {
+                            if j.kind == Kind::Start {
+                                crate::projectbook::turn_lost(j.id);
+                            }
+                            set_status(&folder, Some(skip.reason()));
+                        }
                     }
                 }
                 waiting.retain(|(id, folder, snap, since)| {

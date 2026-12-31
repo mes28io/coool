@@ -45,8 +45,8 @@ when to call it, obtains the person's checks, and runs them inside its sandbox.
 The private checkout has its own Git directory, index and detached HEAD.
 It reads project objects through Git alternates. Integration merges write
 objects into the project so the checked commit can fast-forward directly.
-The app must isolate checks from the original project and prevent network
-access. Git calls disable hooks, signing, lazy fetching and transport protocols,
+The app isolates checks from the original project with the setup wall. The
+network stays open to them: many test suites need it. Git calls disable hooks, signing, lazy fetching and transport protocols,
 with a 60 second deadline and 1 MiB per output stream.
 
 Git runs without global settings. Before checks, the lander scans the

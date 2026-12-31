@@ -36,7 +36,7 @@ pub fn call(ctx: &Ctx, name: &str, a: &Value) -> Result<Value, String> {
                 Value::Null => None,
                 v => Some(serde_json::from_value(v.clone()).map_err(|_| "`files` must be a list of strings")?),
             };
-            to_value(check(&ctx.root, &Options { files, base: a["base"].as_str().map(str::to_string).or_else(|| ctx.base.clone()) })?)
+            to_value(check(&ctx.root, &Options { files, base: a["base"].as_str().map(str::to_string).or_else(|| ctx.base.clone()), hold: false })?)
         }
         "rule_add" => {
             let rule: Rule = serde_json::from_value(a.clone()).map_err(|e| format!("rule_add: {e}"))?;

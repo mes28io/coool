@@ -479,6 +479,7 @@ impl coool_remote::Host for AppHost {
         let mut items: Vec<Value> = events
             .iter()
             .filter_map(|e| match &e.kind {
+                ChatEventKind::UserMessage { text, .. } if tags::by_coool(text).is_some() => tags::by_coool(text).map(|t| json!({"role": "notice", "text": t})),
                 // Attachments go to the phone by name only (the protocol has no field for them).
                 ChatEventKind::UserMessage { text, attachments, .. } => {
                     let names: Vec<&str> = attachments.iter().map(|a| a.name.as_str()).collect();
@@ -978,6 +979,17 @@ fn build_view(events: &[ChatEvent], cwd: &str, since: Option<u64>, pictures: boo
     for e in events {
         match &e.kind {
             ChatEventKind::UserMessage { id, text, steer, attachments, .. } => {
+                // coool's own message to the agent: a notice, not something the person wrote.
+                if let Some(t) = tags::by_coool(text) {
+                    put(&mut items, &mut at, format!("n:{}", e.seq), e.seq, json!({"k": format!("n:{}", e.seq), "role": "notice", "text": clip(t, 600), "ts": e.ts}));
+                    if !*steer {
+                        turn_start = Some(e.ts);
+                        steps = 0;
+                        edits = 0;
+                        agents.clear();
+                    }
+                    continue;
+                }
                 let images: Vec<Value> = attachments.iter().filter(|a| a.kind == coool_core::attach::AttachKind::Image).filter_map(|a| a.key.as_ref().map(|k| json!({"key": k, "name": a.name}))).collect();
                 let mut v = json!({"k": format!("u:{id}"), "role": "user", "text": clip(tags::message(text), 4000), "ts": e.ts});
                 if *steer {

@@ -186,6 +186,13 @@ fn update_checks_like_add() {
     written(update(&t.0, &b.id, &Change { why: Some("less to read".into()), ..Change::default() }).unwrap());
     let e = load(&t.0).get(&b.id).cloned().unwrap();
     assert_eq!((e.rule.as_str(), e.why.as_deref(), e.source), ("Keep menus short", Some("less to read"), Source::Edited));
+    // Emptied by the person: gone, and not left alone when it isn't mentioned.
+    written(update(&t.0, &b.id, &Change { said: Some("shorter".into()), ..Change::default() }).unwrap());
+    assert_eq!(load(&t.0).get(&b.id).unwrap().why.as_deref(), Some("less to read"));
+    written(update(&t.0, &b.id, &Change { why: Some("".into()), ..Change::default() }).unwrap());
+    let e = load(&t.0).get(&b.id).cloned().unwrap();
+    assert_eq!((e.why, e.said.as_deref()), (None, Some("shorter")));
+    assert!(!t.read("principles.md").contains("less to read"));
     assert!(update(&t.0, "no-such-id", &change("x y")).is_err());
     assert!(update(&Tmp::new().0, "no-such-id", &change("x y")).is_err());
 }

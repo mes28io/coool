@@ -59,8 +59,19 @@ struct Live {
     acted: Option<Instant>,
     /// Not on screen but awake (see [`park`]).
     parked: bool,
+    /// A thread watches the parked page ([`park`]).
+    watched: bool,
     // Each Page holds a clone until its action and settle finish.
     pin: Arc<()>,
+    /// Held the same way, only while an agent's tool uses the page (the phone's mirror and placing it pin it too).
+    acting: Arc<()>,
+}
+
+/// A page held against eviction, and marked as in an agent's hands when an agent holds it.
+#[derive(Clone)]
+pub(crate) struct Hold {
+    _pin: Arc<()>,
+    _acting: Option<Arc<()>>,
 }
 
 fn victim(alive: &HashMap<String, Live>) -> Option<String> {
@@ -72,12 +83,12 @@ const AWAKE: Duration = Duration::from_secs(30);
 
 impl Live {
     fn awake(&self) -> bool {
-        Arc::strong_count(&self.pin) > 1 || self.acted.is_some_and(|t| t.elapsed() < AWAKE)
+        Arc::strong_count(&self.acting) > 1 || self.acted.is_some_and(|t| t.elapsed() < AWAKE)
     }
     /// Whether a window the page opens now is the agent's doing: it is acting on the page (or did a moment ago), or
     /// nobody sees the page. Whose tab it is says nothing: the person signs in and follows links in the agent's too.
     fn agent_acting(&self) -> bool {
-        !self.visible || Arc::strong_count(&self.pin) > 1 || self.acted.is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+        !self.visible || Arc::strong_count(&self.acting) > 1 || self.acted.is_some_and(|t| t.elapsed() < Duration::from_secs(1))
     }
 }
 
@@ -101,8 +112,8 @@ pub struct Browsers {
 
 impl Browsers {
     /// Holds the page against eviction while the clone lives.
-    pub(crate) fn pin(&self, id: &str) -> Option<Arc<()>> {
-        self.alive.lock().unwrap().get(id).map(|v| v.pin.clone())
+    pub(crate) fn pin(&self, id: &str) -> Option<Hold> {
+        self.alive.lock().unwrap().get(id).map(|v| Hold { _pin: v.pin.clone(), _acting: None })
     }
 
     pub fn set_app_origin(&self, url: Option<&Url>) {
@@ -311,7 +322,10 @@ fn park(app: &AppHandle, w: &Webview, id: &str) -> Result<(), String> {
     w.set_position(LogicalPosition::new(-20_000.0, 0.0)).map_err(|e| e.to_string())?;
     w.show().map_err(|e| e.to_string())?;
     let core = app.state::<Arc<crate::Core>>().inner().clone();
-    let first = core.browsers.alive.lock().unwrap().get_mut(id).is_some_and(|v| !std::mem::replace(&mut v.parked, true));
+    let first = core.browsers.alive.lock().unwrap().get_mut(id).is_some_and(|v| {
+        v.parked = true;
+        !std::mem::replace(&mut v.watched, true)
+    });
     if first {
         let (app, id) = (app.clone(), id.to_string());
         std::thread::spawn(move || {
@@ -321,11 +335,16 @@ fn park(app: &AppHandle, w: &Webview, id: &str) -> Result<(), String> {
                 let _placing = b.placing.lock().unwrap();
                 {
                     let mut alive = b.alive.lock().unwrap();
-                    let Some(v) = alive.get_mut(&id).filter(|v| v.parked) else { return };
+                    let Some(v) = alive.get_mut(&id) else { return };
+                    if !v.parked {
+                        v.watched = false;
+                        return;
+                    }
                     if v.awake() {
                         continue;
                     }
                     v.parked = false;
+                    v.watched = false;
                 }
                 if let Some(w) = app.get_webview(&id) {
                     let _ = w.hide();
@@ -339,7 +358,7 @@ fn park(app: &AppHandle, w: &Webview, id: &str) -> Result<(), String> {
 
 /// An agent is about to use this page: keeps it (against eviction while the clone lives, and as recently used after),
 /// and wakes it when it is hidden.
-pub(crate) fn act_on(app: &AppHandle, id: &str) -> Option<Arc<()>> {
+pub(crate) fn act_on(app: &AppHandle, id: &str) -> Option<Hold> {
     let st = app.state::<Arc<crate::Core>>();
     let b = &st.browsers;
     let (pin, asleep) = {
@@ -347,7 +366,7 @@ pub(crate) fn act_on(app: &AppHandle, id: &str) -> Option<Arc<()>> {
         let v = alive.get_mut(id)?;
         v.used = b.clock.fetch_add(1, Ordering::SeqCst);
         v.acted = Some(Instant::now());
-        (v.pin.clone(), !v.visible && !v.parked)
+        (Hold { _pin: v.pin.clone(), _acting: Some(v.acting.clone()) }, !v.visible && !v.parked)
     };
     if asleep {
         let _placing = b.placing.lock().unwrap();
@@ -388,8 +407,8 @@ pub fn browser_bounds(app: AppHandle, id: String, bounds: Bounds) -> Result<(), 
     let w = browser(&app, &id)?;
     let st = app.state::<Arc<crate::Core>>();
     let _placing = st.browsers.placing.lock().unwrap();
-    let awake = st.browsers.alive.lock().unwrap().get(&id).map(Live::awake).ok_or("browser closed")?;
-    let _pin = st.browsers.pin(&id);
+    // Read and held in one go: an opening page can't take this one's place in between.
+    let (awake, _pin) = st.browsers.alive.lock().unwrap().get(&id).map(|v| (v.awake(), v.pin.clone())).ok_or("browser closed")?;
     if bounds.visible {
         w.set_bounds(rect(bounds.x, bounds.y, bounds.w, bounds.h)).map_err(|e| e.to_string())?;
         w.show().map_err(|e| e.to_string())?;
@@ -912,7 +931,10 @@ mod tests {
     fn windows_go_to_whoever_is_acting_and_used_pages_stay_awake() {
         let seen = Live { visible: true, ..Default::default() };
         assert!(!seen.agent_acting(), "the person's click opens a real window, whoever's tab it is");
-        let held = seen.pin.clone();
+        let shown = seen.pin.clone();
+        assert!(!seen.agent_acting() && !seen.awake(), "placing the page or the phone's mirror isn't an agent at work");
+        drop(shown);
+        let held = seen.acting.clone();
         assert!(seen.agent_acting() && seen.awake());
         drop(held);
         assert!(!seen.awake());

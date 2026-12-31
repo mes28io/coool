@@ -64,6 +64,9 @@ pub struct Lists {
     /// the text when empty, so files without it keep the approval they have.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<String>,
+    /// `land.branch`, when the file names it: the person approves where the work goes together with the checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 impl Lists {
@@ -105,13 +108,31 @@ pub fn parse(text: &str) -> Result<Lists, String> {
             Some(_) => Err(format!("{of}.{k} must be a list of strings")),
         }
     };
-    let l = Lists { setup: list("worktree", &w, "setup")?, cleanup: list("worktree", &w, "cleanup")?, copy: list("worktree", &w, "copy")?, checks: list("land", &land, "checks")? };
+    let l = Lists { setup: list("worktree", &w, "setup")?, cleanup: list("worktree", &w, "cleanup")?, copy: list("worktree", &w, "copy")?, checks: list("land", &land, "checks")?, branch: land.get("branch").and_then(|b| b.as_str()).map(str::to_string) };
     validate(&l)?;
     Ok(l)
 }
 
+/// The branch checked out in `dir` (None: none, a detached HEAD).
+pub fn branch_of(dir: &Path) -> Option<String> {
+    git(dir, &["symbolic-ref", "-q", "--short", "HEAD"])
+}
+
+/// The commit a local branch is at.
+pub fn commit_of(root: &Path, branch: &str) -> Option<String> {
+    git(root, &["rev-parse", "--verify", "-q", &format!("refs/heads/{branch}^{{commit}}")])
+}
+
+/// Where the work in `dir` left `branch`.
+pub fn fork_of(dir: &Path, branch: &str) -> Option<String> {
+    git(dir, &["merge-base", "HEAD", &format!("refs/heads/{branch}")])
+}
+
 /// Refuses what can't be shown simply: too many entries, a long one, an empty one, hidden characters, a bad copy path.
 pub fn validate(l: &Lists) -> Result<(), String> {
+    if l.branch.as_deref().is_some_and(|b| b.trim().is_empty() || b.chars().count() > MAX_LEN || b.chars().any(hidden)) {
+        return Err("land.branch must be a branch name".into());
+    }
     for (name, v) in [("worktree.setup", &l.setup), ("worktree.cleanup", &l.cleanup), ("worktree.copy", &l.copy), ("land.checks", &l.checks)] {
         if v.len() > MAX_ITEMS {
             return Err(format!("{name} has {} entries; coool runs at most {MAX_ITEMS}", v.len()));
@@ -267,10 +288,13 @@ pub enum Gate {
 /// the Keychain can't give it: nothing counts as approved).
 pub fn gate(text: Option<&str>, project: &str, identity: &str, store: &Approvals, secret: Option<&[u8]>, wants: fn(&Lists) -> bool) -> Gate {
     let Some(text) = text else { return Gate::Nothing };
-    let l = match parse(text) {
-        Ok(l) => l,
-        Err(e) => return Gate::Refused(e),
-    };
+    match parse(text) {
+        Ok(l) => gate_lists(l, project, identity, store, secret, wants),
+        Err(e) => Gate::Refused(e),
+    }
+}
+
+fn gate_lists(l: Lists, project: &str, identity: &str, store: &Approvals, secret: Option<&[u8]>, wants: fn(&Lists) -> bool) -> Gate {
     if !wants(&l) {
         return Gate::Nothing;
     }
@@ -406,7 +430,7 @@ fn write_json<T: Serialize>(name: &str, v: &T) -> Result<(), String> {
 const APPROVALS: &str = "worktree-approvals.json";
 const RUNS: &str = "worktree-runs.json";
 
-fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
@@ -468,7 +492,7 @@ fn canonical(p: &Path) -> PathBuf {
 }
 
 /// The worktree's top folder (a folder inside it gives its top).
-fn top_of(dir: &Path) -> PathBuf {
+pub fn top_of(dir: &Path) -> PathBuf {
     git(dir, &["rev-parse", "--show-toplevel"]).map(PathBuf::from).map(|p| canonical(&p)).unwrap_or_else(|| canonical(dir))
 }
 
@@ -522,6 +546,28 @@ pub fn identity(root: &Path) -> String {
     format!("roots={roots};origin={origin}")
 }
 
+/// The file's lists with the branch work lands on named, also when the file leaves it to the repository's default: the
+/// person sees and approves the very branch, and a default that changes needs approving again.
+fn parse_in(root: &Path, text: &str) -> Result<Lists, String> {
+    let mut l = parse(text)?;
+    if !l.checks.is_empty() && l.branch.is_none() {
+        l.branch = coool_core::lander::LandConfig::parse(root, "{}").ok().map(|c| c.branch);
+    }
+    Ok(l)
+}
+
+/// The landing setup as approved now, from one reading of the file: the lists and what names their approval. None: not
+/// approved, refused, or no checks.
+pub fn approved_landing(root: &Path) -> Option<(Lists, String)> {
+    match gate_for(root, wants_checks) {
+        Gate::Approved(l) => {
+            let key = approval_key(&root.display().to_string(), &identity(root), &l);
+            Some((l, key))
+        }
+        _ => None,
+    }
+}
+
 fn gate_for(root: &Path, wants: fn(&Lists) -> bool) -> Gate {
     let project = root.display().to_string();
     match read_file(root) {
@@ -530,7 +576,10 @@ fn gate_for(root: &Path, wants: fn(&Lists) -> bool) -> Gate {
         Some(Ok(text)) => {
             let store: Approvals = read_json(APPROVALS);
             let secret = mac_key().ok();
-            gate(Some(&text), &project, &identity(root), &store, secret.as_deref(), wants)
+            match parse_in(root, &text) {
+                Ok(l) => gate_lists(l, &project, &identity(root), &store, secret.as_deref(), wants),
+                Err(e) => Gate::Refused(e),
+            }
         }
     }
 }
@@ -748,13 +797,13 @@ pub fn setup(worktree: &Path) -> Outcome {
             outcome("refused", &s, None, agent_note("refused", &s, None))
         }
         Gate::Waiting => outcome("skipped", "setup skipped: waiting for approval in coool", None, agent_note("skipped", "", None)),
-        Gate::Approved(l) => run_setup(&root, &wt, &l),
+        Gate::Approved(l) => run_setup(&root, &wt, &l, &|| false),
     };
     record(&Run { kind: "setup".into(), project: root.display().to_string(), worktree: wt.display().to_string(), state: o.state.clone(), summary: o.summary.clone(), log: o.log.clone(), freed: None, at: now_ms() });
     o
 }
 
-fn run_setup(root: &Path, wt: &Path, l: &Lists) -> Outcome {
+fn run_setup(root: &Path, wt: &Path, l: &Lists, stop: &dyn Fn() -> bool) -> Outcome {
     let (log_path, mut log) = match new_log("setup", wt) {
         Ok(x) => x,
         Err(e) => return outcome("failed", format!("no log: {e}"), None, agent_note("failed", &e, None)),
@@ -795,7 +844,7 @@ fn run_setup(root: &Path, wt: &Path, l: &Lists) -> Outcome {
     };
     for c in &l.setup {
         let Some(wall) = wall.as_ref() else { break };
-        if let Err(e) = run_one(wall, c, SETUP_LIMIT, &mut log) {
+        if let Err(e) = run_until(wall, c, SETUP_LIMIT, &mut log, stop) {
             let lp = log_path.display().to_string();
             return outcome("failed", &e, Some(&log_path), agent_note("failed", &e, Some(&lp)));
         }
@@ -874,8 +923,8 @@ pub enum Checked {
 /// Runs `land.checks` of the main checkout's coool.json in `wt`, the lander's own integration checkout holding the
 /// merged work (a repository of its own that borrows the project's objects, so git doesn't call it a worktree; only
 /// coool's lander passes one): the worktree setup first (copies, installs), then each check, all inside the setup wall, stopping at the
-/// first failure. The lists are read again here, so a file changed since the approval runs nothing.
-pub fn land_checks(root: &Path, wt: &Path, stop: &dyn Fn() -> bool) -> Checked {
+/// first failure. `key`: the approval the lander started with; another one now runs nothing. The lists are read again here, so a file changed since the approval runs nothing.
+pub fn land_checks(root: &Path, wt: &Path, key: Option<&str>, stop: &dyn Fn() -> bool) -> Checked {
     let (root, wt) = (canonical(root), canonical(wt));
     if wt.starts_with(&root) || root.starts_with(&wt) || main_root(&root).as_deref() != Some(root.as_path()) {
         return Checked::CouldNotRun("the checks only run in a checkout apart from the project's own".into());
@@ -886,8 +935,14 @@ pub fn land_checks(root: &Path, wt: &Path, stop: &dyn Fn() -> bool) -> Checked {
         Gate::Waiting => return Checked::CouldNotRun("the checks in coool.json wait for approval in Settings > Git & worktrees".into()),
         Gate::Approved(l) => l,
     };
+    if key.is_some_and(|k| k != approval_key(&root.display().to_string(), &identity(&root), &l)) {
+        return Checked::CouldNotRun("coool.json changed after this started".into());
+    }
     if wants_setup(&l) {
-        let o = run_setup(&root, &wt, &l);
+        let o = run_setup(&root, &wt, &l, stop);
+        if stop() {
+            return Checked::CouldNotRun("stopped".into());
+        }
         if o.state != "ok" {
             return Checked::CouldNotRun(format!("the setup failed: {}", o.summary));
         }
@@ -958,7 +1013,7 @@ pub fn status(project: &Path) -> Status {
         }
         Some(Ok(text)) => {
             s.exists = true;
-            match parse(&text) {
+            match parse_in(&root, &text) {
                 Ok(l) => {
                     let key = approval_key(&r, &identity(&root), &l);
                     let store: Approvals = read_json(APPROVALS);
@@ -1482,20 +1537,20 @@ mod tests {
             status(&repo).key.unwrap()
         };
         let key = land(r#"["grep -q ready made.txt","echo pwned > ../beside.txt || true"]"#);
-        assert!(matches!(land_checks(&repo, &apart, &go), Checked::CouldNotRun(e) if e.contains("approval")));
+        assert!(matches!(land_checks(&repo, &apart, None, &go), Checked::CouldNotRun(e) if e.contains("approval")));
         assert!(!apart.join("made.txt").exists());
         approve(&repo, &key).unwrap();
-        assert_eq!(land_checks(&repo, &apart, &go), Checked::Pass);
+        assert_eq!(land_checks(&repo, &apart, None, &go), Checked::Pass);
         assert_eq!(fs::read_to_string(base.join("beside.txt")).unwrap(), "keep");
-        assert!(matches!(land_checks(&repo, &repo, &go), Checked::CouldNotRun(_)), "never in the person's checkout");
+        assert!(matches!(land_checks(&repo, &repo, None, &go), Checked::CouldNotRun(_)), "never in the person's checkout");
         let key = land(r#"["echo the reason; exit 3","touch after.txt"]"#);
         approve(&repo, &key).unwrap();
-        assert!(matches!(land_checks(&repo, &apart, &go), Checked::Fail(e) if e.contains("exited 3") && e.contains("the reason")));
+        assert!(matches!(land_checks(&repo, &apart, None, &go), Checked::Fail(e) if e.contains("exited 3") && e.contains("the reason")));
         assert!(!apart.join("after.txt").exists());
         let key = land(r#"["sleep 60"]"#);
         approve(&repo, &key).unwrap();
         let t = Instant::now();
-        assert_eq!(land_checks(&repo, &apart, &|| t.elapsed() > Duration::from_millis(700)), Checked::CouldNotRun("stopped".into()));
+        assert_eq!(land_checks(&repo, &apart, None, &|| t.elapsed() > Duration::from_millis(700)), Checked::CouldNotRun("stopped".into()));
         assert!(t.elapsed() < Duration::from_secs(20));
 
         // Writing the approvals file approves nothing: an entry with the right key but no coool HMAC is ignored.

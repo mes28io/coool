@@ -27,7 +27,7 @@ const full = (project: string): ProjectBook => {
       current: { step: "checking", entries: q.slice(0, 2), commit: "9f3c2ab".padEnd(40, "0") },
       results: [
         { step: "landed", entries: [e("coool/dark-mode", "Dark mode for the invoice page")], commit: "4b1d9ce".padEnd(40, "0"), flaky: false, at_ms: now - 3 * 3600_000 },
-        { step: "sent_back", entry: e("coool/export-csv", "Export as a spreadsheet"), reason: "A check failed: `pnpm test` exited 1", files: [], at_ms: now - 52 * 60_000 },
+        { step: "sent_back", entry: e("coool/export-csv", "Export as a spreadsheet"), reason: "`pnpm test` exited 1", files: [], at_ms: now - 52 * 60_000 },
         { step: "landed", entries: [e("coool/webhooks", "Webhooks try again after a failure"), e("coool/dates", "Dates in the person's own format")], commit: "77e0a1f".padEnd(40, "0"), flaky: true, at_ms: now - 14 * 60_000 },
       ],
     },

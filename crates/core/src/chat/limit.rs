@@ -400,6 +400,10 @@ impl LimitTrack {
                     self.coool_echo = false;
                     return;
                 }
+                // coool's own words (work that came back, a broken rule) are not the person taking over.
+                if crate::tags::by_coool(text).is_some() {
+                    return;
+                }
                 self.coool_echo = false;
                 self.auto_sent = 0;
                 if let Some(c) = self.current.as_mut().filter(|c| matches!(c.phase, LimitPhase::Ask | LimitPhase::Armed | LimitPhase::Expired)) {

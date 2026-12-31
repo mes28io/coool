@@ -320,7 +320,7 @@ function turnBlock(t: HandoffTurn, n: number, total: number, role: "first" | "mi
   const cap = (x: number) => Math.round(x * k);
   const head = role === "first" ? "## The first request (turn 1)" : role === "last" ? (total === 1 ? `## The request (the only turn)${END_WORD[t.end]}` : `## The last turn (${n} of ${total})${END_WORD[t.end]}`) : `## Turn ${n}${END_WORD[t.end]}`;
   const promptCap = cap(role === "first" ? CAPS.firstPrompt : role === "last" ? CAPS.lastPrompt : role === "recent" ? CAPS.recentPrompt : CAPS.prompt);
-  const lines = [head, "", t.byCoool ? "Sent by coool to resume after a usage limit:" : "The person:", t.prompt.trim() ? quote(trimHead(t.prompt, promptCap)) : "> (no text: the agent went on by itself, or only attachments were sent)"];
+  const lines = [head, "", t.byCoool ? "Sent by coool:" : "The person:", t.prompt.trim() ? quote(trimHead(t.prompt, promptCap)) : "> (no text: the agent went on by itself, or only attachments were sent)"];
   for (const note of t.notes) lines.push("", "The person, while it worked:", quote(trimHead(note, cap(CAPS.note))));
   if (role === "last") {
     if (t.steps.length) {

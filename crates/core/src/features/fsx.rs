@@ -196,24 +196,59 @@ pub fn valid_slug(s: &str) -> bool {
 /// Writes beside `name` and renames over it: a reader sees the old file or the new one, never half.
 pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
     static N: AtomicU64 = AtomicU64::new(0);
-    let tmp = dir.join(format!(".tmp-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let c = |s: &str| std::ffi::CString::new(s).map_err(std::io::Error::other);
     let r = (|| {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, dir.join(name))
+        // The folder is held open and proven to be where it is meant to be: swapping a folder on the way for a link
+        // while this runs can't send the file elsewhere.
+        let d = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(dir)?;
+        if real_path(&d)? != dir {
+            return Err(std::io::Error::other("the folder moved"));
+        }
+        let (tmp, to) = (c(&format!(".tmp-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)))?, c(name)?);
+        // SAFETY: a live folder descriptor and NUL-terminated names; the new descriptor is owned by the File.
+        let mut f = unsafe {
+            let fd = libc::openat(d.as_raw_fd(), tmp.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o644);
+            if fd < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            <File as std::os::fd::FromRawFd>::from_raw_fd(fd)
+        };
+        let done = f.write_all(bytes).and_then(|_| f.sync_all()).and_then(|_| {
+            // SAFETY: as above.
+            if unsafe { libc::renameat(d.as_raw_fd(), tmp.as_ptr(), d.as_raw_fd(), to.as_ptr()) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+        });
+        if done.is_err() {
+            // SAFETY: as above.
+            unsafe { libc::unlinkat(d.as_raw_fd(), tmp.as_ptr(), 0) };
+        }
+        done
     })();
-    if r.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
     r.map_err(|e| format!("can't write {}: {e}", dir.join(name).display()))
+}
+
+/// Where an open folder really is.
+fn real_path(f: &File) -> std::io::Result<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut b = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: F_GETPATH writes at most PATH_MAX bytes, NUL included.
+    if unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETPATH, b.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    b.truncate(b.iter().position(|x| *x == 0).unwrap_or(0));
+    Ok(std::ffi::OsString::from_vec(b).into())
 }
 
 /// Holds the folder itself (no lock file to commit by mistake) so two agents' read-then-write can't lose one.
 pub fn lock(dir: &Path) -> Result<File, String> {
     let f = File::open(dir).map_err(|e| format!("can't open {}: {e}", dir.display()))?;
-    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
-        return Err(format!("can't lock {}: {}", dir.display(), std::io::Error::last_os_error()));
+    let started = std::time::Instant::now();
+    // SAFETY: flock on a descriptor this function owns.
+    while unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let e = std::io::Error::last_os_error();
+        if e.kind() != std::io::ErrorKind::WouldBlock || started.elapsed().as_secs() >= 5 {
+            return Err(format!("can't lock {}: {e}", dir.display()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
     Ok(f)
 }

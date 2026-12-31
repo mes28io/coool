@@ -456,6 +456,11 @@ impl Gate {
         }
     }
 
+    /// Whether the chat only plans now (Claude's plan mode).
+    pub fn planning(&self, chat: usize) -> bool {
+        self.asker.get().and_then(|a| a.mode(chat)).as_deref() == Some("plan")
+    }
+
     /// Whether `act` may go ahead now, asking the person when the policy says so (blocking until they answer, the
     /// turn ends, or [`TIMEOUT`]). Err: why it was denied, for the agent.
     pub fn check(&self, chat: usize, project: Option<&str>, act: Act) -> Result<(), String> {

@@ -32,6 +32,12 @@ pub struct AgentContext {
     /// The 3D panel's `davids` tools (Davids is installed; the core drops it when the chat gets no `davids` server).
     #[serde(default)]
     pub view3d: bool,
+    /// The project book's tools (decisions, feature map, house rules, landing), on coool's device server.
+    #[serde(default)]
+    pub project: bool,
+    /// What the person decided for this project, as the app read it at launch ("": nothing).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub decisions: String,
 }
 
 impl AgentContext {
@@ -41,6 +47,7 @@ impl AgentContext {
         self.iphone = false;
         self.mac = false;
         self.show = false;
+        self.project = false;
         self
     }
     /// Without the `davids` server the agent has no 3D tools.
@@ -91,6 +98,13 @@ pub fn text(cli: Cli, c: &AgentContext, helpers: bool) -> String {
     if c.view3d {
         s.push_str("\n\n3D (`davids` tools): for any 3D request (a model, scene, asset, animation, render, \"make a … for my game/app\") use them directly; the first call opens the 3D panel by itself (the person watches, selects, pins: `get_view_context`). Follow the project's PROJECT.md, HISTORY.md, skills/. A 3D change is done once seen there.");
     }
+    if c.project {
+        s.push_str("\n\nThe project book (the person sees it on Home): before asking about taste, priorities or what is allowed, look in `decisions`; keep a new answer with `decision_add`. After changing what a user can do, `features_touched` names what to click through; record what you saw. Corrected twice on the same thing: `rule_add`. Where landing is set up, a branch gets into the main branch only through `land_submit`.");
+    }
+    if !c.decisions.is_empty() {
+        s.push_str("\n\n");
+        s.push_str(c.decisions.trim());
+    }
     if helpers {
         s.push_str("\n\nHelpers show in the person's Jobs panel; parallel helpers that change files each get their own git worktree.");
     }
@@ -115,7 +129,7 @@ mod tests {
     use crate::ladder::approx_tokens;
 
     fn all() -> AgentContext {
-        AgentContext { browser: true, iphone: true, mac: true, remote: true, show: true, view3d: true }
+        AgentContext { browser: true, iphone: true, mac: true, remote: true, show: true, view3d: true, project: true, decisions: String::new() }
     }
 
     #[test]
@@ -126,7 +140,7 @@ mod tests {
         assert!(!bare.contains("`show`"));
         assert!(bare.contains("press Restart (or type /restart continue)") && bare.contains("not \"restart Claude Code\""));
         assert!(text(Cli::Codex, &AgentContext::default(), false).contains("not \"restart Codex\""));
-        for absent in ["Browser panel", "iPhone", "Sandboxed Mac", "pilot_run", "Jobs panel", "3D panel", "davids"] {
+        for absent in ["Browser panel", "iPhone", "Sandboxed Mac", "pilot_run", "project book", "Jobs panel", "3D panel", "davids"] {
             assert!(!bare.contains(absent), "{absent} in {bare}");
         }
         let full = text(Cli::Claude, &all(), true);
@@ -144,6 +158,10 @@ mod tests {
         assert!(web.contains("justification") && !web.contains("`description`"));
         assert_eq!(all().without_devices(), AgentContext { remote: true, view3d: true, ..Default::default() });
         assert!(!all().without_view3d().view3d);
+        // The person's decisions go to every chat that has some, with or without the tools.
+        let told = text(Cli::Claude, &AgentContext { decisions: "Decided:\n- Never a pop-up\n".into(), ..Default::default() }, true);
+        assert!(told.contains("\n\nDecided:\n- Never a pop-up\n\nHelpers show") && !told.contains("project book"));
+        assert!(full.contains("project book") && full.contains("`land_submit`"));
         // Only the 3D panel: its paragraph, no device list.
         let d3 = text(Cli::Claude, &AgentContext { view3d: true, ..Default::default() }, false);
         assert!(d3.contains("3D panel") && d3.contains("game/app") && !d3.contains("Your own devices"));
@@ -153,10 +171,10 @@ mod tests {
     fn small() {
         let full = text(Cli::Claude, &all(), true);
         let bare = text(Cli::Claude, &AgentContext::default(), false);
-        // 340 until the `show` sentence (about 15 tokens, only with the device server); the 3D paragraph about 70 more
+        // The project book's paragraph is about 100 (only with the device server). 340 until the `show` sentence (about 15 tokens, only with the device server); the 3D paragraph about 70 more
         // (only while Davids is installed); the phone line about 20 more (only while a phone is paired).
-        assert!(approx_tokens(&full) < 500, "{} tokens", approx_tokens(&full));
-        assert!(approx_tokens(&text(Cli::Claude, &all().without_view3d(), true)) < 420);
+        assert!(approx_tokens(&full) < 610, "{} tokens", approx_tokens(&full));
+        assert!(approx_tokens(&text(Cli::Claude, &all().without_view3d(), true)) < 530);
         assert!(approx_tokens(&bare) < 190, "{} tokens", approx_tokens(&bare));
     }
 

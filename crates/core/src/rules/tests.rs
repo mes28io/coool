@@ -23,11 +23,40 @@ fn whole(p: &Proj) -> Report {
 }
 
 fn since(p: &Proj) -> Report {
-    check(&p.root, &Options { files: None, base: Some("HEAD".into()) }).unwrap()
+    check(&p.root, &Options { files: None, base: Some("HEAD".into()), hold: false }).unwrap()
 }
 
 fn at(r: &Report) -> Vec<(String, usize, Option<bool>)> {
     r.findings.iter().map(|f| (f.file.clone(), f.line, f.new)).collect()
+}
+
+#[test]
+fn a_change_cant_loosen_the_rule_it_breaks() {
+    let held = |p: &Proj| check(&p.root, &Options { files: None, base: Some("HEAD".into()), hold: true }).unwrap();
+    let p = project();
+    p.commit();
+    p.file("src/b.rs", "// TODO mine\n");
+    let file = p.root.join(".coool/rules/no-todo.json");
+    let was = std::fs::read(&file).unwrap();
+    let edits: [&dyn Fn(); 4] = [
+        &|| std::fs::remove_file(&file).unwrap(),
+        &|| std::fs::write(&file, "{").unwrap(),
+        &|| retire(&p.root, "no-todo", "the agent says so").unwrap(),
+        &|| std::fs::write(&file, String::from_utf8(was.clone()).unwrap().replace("src/**", "other/**")).unwrap(),
+    ];
+    for edit in edits {
+        std::fs::write(&file, &was).unwrap();
+        edit();
+        assert_eq!(since(&p).new, 0, "without holding, it slips through");
+        let r = held(&p);
+        assert_eq!((r.new, r.broken.len()), (1, 0), "{:?}", at(&r));
+    }
+    // One retired on the base, by the person, stays retired.
+    std::fs::write(&file, &was).unwrap();
+    retire(&p.root, "no-todo", "stop this one").unwrap();
+    p.commit();
+    p.file("src/c.rs", "// TODO too\n");
+    assert_eq!(held(&p).new, 0);
 }
 
 #[test]
@@ -94,7 +123,7 @@ fn only_what_was_added_is_new() {
     p.file("src/moved.rs", "// TODO old\n");
     p.file("src/fresh.rs", "// TODO fresh\n");
     assert_eq!(at(&since(&p)), [("src/fresh.rs".into(), 1, Some(true)), ("src/moved.rs".into(), 1, Some(false))]);
-    assert!(check(&p.root, &Options { files: None, base: Some("--all".into()) }).is_err());
+    assert!(check(&p.root, &Options { files: None, base: Some("--all".into()), hold: false }).is_err());
 }
 
 #[test]
@@ -144,9 +173,9 @@ fn skips_what_is_not_source_and_never_leaves_the_project() {
         assert!(skipped.contains(&f), "{f}: {skipped:?}");
     }
     // Asked for by name they are still refused, and outside paths are an error.
-    let r = check(&p.root, &Options { files: Some(vec!["src/ignored.rs".into(), "src/up/secret.txt".into()]), base: None }).unwrap();
+    let r = check(&p.root, &Options { files: Some(vec!["src/ignored.rs".into(), "src/up/secret.txt".into()]), base: None, hold: false }).unwrap();
     assert_eq!((r.total, r.skipped.len()), (0, 2));
-    assert!(check(&p.root, &Options { files: Some(vec!["../secret.txt".into()]), base: None }).is_err());
+    assert!(check(&p.root, &Options { files: Some(vec!["../secret.txt".into()]), base: None, hold: false }).is_err());
 }
 
 #[test]

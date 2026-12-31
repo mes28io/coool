@@ -73,7 +73,7 @@ struct Session<'a> {
     notify: &'a dyn Fn(&Step),
 }
 
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64
 }
 
@@ -170,8 +170,11 @@ impl Session<'_> {
                     self.finish(p)?;
                     continue;
                 }
-                if p.base == base && p.checks == l.config.checks && oid(&l.repo, TESTED).is_ok_and(|id| id == p.commit)
+                if p.base == base && p.checks == l.config.checks && p.key == l.config.key && oid(&l.repo, TESTED).is_ok_and(|id| id == p.commit)
                 {
+                    if !self.checks.still_approved() {
+                        return self.pause("coool.json changed while this was tested. Look at it in Settings, approve it, and try again.");
+                    }
                     if !self.advance(&p)? {
                         return Ok(());
                     }
@@ -279,7 +282,7 @@ impl Session<'_> {
             // A removal or replacement before this transaction cancels the batch.
             l.update(|state| {
                 if entries.iter().all(|e| state.status.queue.contains(e)) {
-                    state.pending = Some(Tested { base, commit, entries, checks: l.config.checks.clone(), flaky });
+                    state.pending = Some(Tested { base, commit, entries, checks: l.config.checks.clone(), key: l.config.key.clone(), flaky });
                 }
                 Ok(())
             })?;

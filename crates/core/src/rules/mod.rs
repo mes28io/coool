@@ -199,6 +199,8 @@ pub struct Options {
     pub files: Option<Vec<String>>,
     /// Tell what was added since this commit from what was there before.
     pub base: Option<String>,
+    /// The base's rules hold as they were there: a change can't edit, break, retire or delete a rule and pass by it.
+    pub hold: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -213,7 +215,7 @@ pub struct Finding {
     /// None: no base to compare with.
     pub new: Option<bool>,
     #[serde(skip)]
-    key: String,
+    key: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -288,8 +290,17 @@ fn text_of(root: &Path, p: &str) -> Result<String, Option<&'static str>> {
     Ok(text)
 }
 
+/// A line's own text, as a number: one very long line can match thousands of times.
+fn line_key(line: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    line.trim().hash(&mut h);
+    h.finish()
+}
+
 fn excerpt(line: &str) -> String {
-    crate::util::truncate(&crate::util::redact(line.trim()), 160)
+    let line = line.trim();
+    crate::util::truncate(&crate::util::redact(&line[..line.floor_char_boundary(2000)]), 160)
 }
 
 /// One file against the rules that apply to it.
@@ -301,7 +312,7 @@ fn check_text(rules: &[Compiled], path: &str, text: &str, findings: &mut Vec<Fin
             let at: Vec<usize> = if line == 0 { (0..lines.len().min(5)).collect() } else { [line.checked_sub(1), line.checked_sub(2)].into_iter().flatten().collect() };
             match at.iter().filter_map(|&i| lines.get(i)).find_map(|l| allows(l, &c.rule.id)) {
                 Some(reason) => allowed.push(Allowed { rule: c.rule.id.clone(), file: path.into(), line, reason }),
-                None => findings.push(Finding { rule: c.rule.id.clone(), file: path.into(), line, excerpt: excerpt(src), text: c.rule.rule.clone(), why: c.rule.why.clone(), new: None, key: src.trim().to_string() }),
+                None => findings.push(Finding { rule: c.rule.id.clone(), file: path.into(), line, excerpt: excerpt(src), text: c.rule.rule.clone(), why: c.rule.why.clone(), new: None, key: line_key(src) }),
             }
         }
     }
@@ -317,13 +328,13 @@ fn mark_new(root: &Path, rules: &[Compiled], sha: &str, findings: &mut [Finding]
     let gone: Vec<String> = if flagged.iter().all(|f| was.contains_key(f)) { Vec::new() } else { fsx::files_at(root, sha)?.into_iter().filter(|f| std::fs::symlink_metadata(root.join(f)).is_err()).take(2000).collect() };
     let moved = fsx::blobs_at(root, sha, &gone)?;
     // (rule, file or "" for moved, line text) -> the base's line numbers.
-    let mut before: HashMap<(String, String, String), Vec<usize>> = HashMap::new();
+    let mut before: HashMap<(String, String, u64), Vec<usize>> = HashMap::new();
     for (path, bytes, as_moved) in was.iter().map(|(p, b)| (p, b, false)).chain(moved.iter().map(|(p, b)| (p, b, true))) {
         let text = String::from_utf8_lossy(bytes);
         for c in rules.iter().filter(|c| c.applies(path)) {
             for (line, src) in c.hits(&text) {
                 let file = if as_moved { String::new() } else { path.clone() };
-                before.entry((c.rule.id.clone(), file, src.trim().to_string())).or_default().push(line);
+                before.entry((c.rule.id.clone(), file, line_key(src))).or_default().push(line);
             }
         }
     }
@@ -335,7 +346,7 @@ fn mark_new(root: &Path, rules: &[Compiled], sha: &str, findings: &mut [Finding]
             if file.is_empty() && f.line == 0 {
                 continue;
             }
-            if let Some(v) = before.get_mut(&(f.rule.clone(), file, f.key.clone())) {
+            if let Some(v) = before.get_mut(&(f.rule.clone(), file, f.key)) {
                 if let Some(i) = v.iter().position(|&l| !exact || l == f.line) {
                     v.swap_remove(i);
                     f.new = Some(false);
@@ -443,7 +454,30 @@ fn run(root: &Path, loaded: Loaded, opts: &Options) -> Result<Report, String> {
 /// Runs the project's rules.
 pub fn check(root: &Path, opts: &Options) -> Result<Report, String> {
     let root = fsx::root_of(root)?;
-    run(&root, load(&root)?, opts)
+    let mut loaded = load(&root)?;
+    if opts.hold {
+        hold(&root, &mut loaded, opts.base.as_deref().ok_or("nothing to hold the rules against")?)?;
+    }
+    run(&root, loaded, opts)
+}
+
+/// Puts the base's own rules in the place of what became of them since.
+fn hold(root: &Path, now: &mut Loaded, base: &str) -> Result<(), String> {
+    let sha = fsx::commit_of(root, base)?;
+    let paths: Vec<String> = fsx::files_at(root, &sha)?.into_iter().filter(|f| f.starts_with(".coool/rules/") && f.ends_with(".json")).take(MAX_RULES).collect();
+    for (path, bytes) in fsx::blobs_at(root, &sha, &paths)? {
+        let id = path[".coool/rules/".len()..path.len() - ".json".len()].to_string();
+        let Ok(rule) = serde_json::from_slice::<Rule>(&bytes) else { continue };
+        if rule.id != id || rule.retired.is_some() {
+            continue;
+        }
+        let Ok(c) = compile(rule) else { continue };
+        now.active.retain(|a| a.rule.id != id);
+        now.broken.retain(|b| b.id != id);
+        now.active.push(c);
+    }
+    now.active.sort_by(|a, b| a.rule.id.cmp(&b.rule.id));
+    Ok(())
 }
 
 /// What an agent is told when its turn broke a rule: only what it added. None: nothing to say.

@@ -426,7 +426,8 @@ pub fn update(project: &Path, id: &str, c: &Change) -> Result<Outcome, String> {
             }
             new.rule = v.clone();
         }
-        new.why = why.clone().or(new.why);
+        // An empty one was cleared by the person.
+        new.why = if c.why.is_some() { why.clone() } else { new.why };
         new.said = said.clone().or(new.said);
         new.date = Some(today());
         new.source = Some(Source::Edited.word().to_string());

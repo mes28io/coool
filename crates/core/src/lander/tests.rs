@@ -55,7 +55,7 @@ impl Repo {
         self.g(&["switch", "-q", "main"]);
     }
     fn lander(&self) -> Lander {
-        Lander::new(&self.1, &self.0, LandConfig { branch: "main".into(), checks: vec!["test".into()] }).unwrap()
+        Lander::new(&self.1, &self.0, LandConfig { branch: "main".into(), checks: vec!["test".into()], ..Default::default() }).unwrap()
     }
     fn queue(&self, names: &[&str]) -> Lander {
         let l = self.lander();
@@ -88,9 +88,9 @@ fn config_and_untrusted_inputs() {
         vec!["x\t".into()],
         vec![" ".into()],
     ] {
-        assert!(LandConfig { branch: "main".into(), checks }.validate(&r.1).is_err());
+        assert!(LandConfig { branch: "main".into(), checks, ..Default::default() }.validate(&r.1).is_err());
     }
-    assert!(LandConfig { branch: "main".into(), checks: vec!["字".repeat(300); 10] }.validate(&r.1).is_ok());
+    assert!(LandConfig { branch: "main".into(), checks: vec!["字".repeat(300); 10], ..Default::default() }.validate(&r.1).is_ok());
     assert!(LandConfig::parse(&r.1, &" ".repeat(65537)).is_err());
     assert!(
         matches!(land(&Lander::new(&r.1,&r.0,config).unwrap(),&never).current,Step::Paused{reason} if reason.contains("land.checks"))
@@ -580,4 +580,47 @@ fn blocked_reason_survives_submission_and_removal_clears_journal() {
     assert!(land(&l, &pass).queue.is_empty());
     assert_eq!(read(&r.1.join("a")).unwrap(), "local");
     assert!(r.1.join("b").exists());
+}
+
+#[test]
+fn another_target_starts_a_new_queue() {
+    let r = Repo::new();
+    let l = r.queue(&["a", "b"]);
+    r.g(&["branch", "release"]);
+    let to = Lander::new(&r.1, &r.0, LandConfig { branch: "release".into(), checks: l.config.checks.clone(), ..Default::default() }).unwrap();
+    let s = land(&to, &never);
+    assert!(s.queue.is_empty() && s.results.len() == 2, "nothing handed in for main goes to release");
+    assert!(
+        s.results.iter().all(|x| matches!(x,Step::SentBack{reason,..} if reason.contains("release instead of main")))
+    );
+    to.submit("a", "summary", "chat", |_| {}).unwrap();
+    assert!(matches!(land(&to, &pass).results.last(), Some(Step::Landed { .. })));
+    assert_eq!(r.g(&["log", "--format=%s", "-1", "main"]), "test", "main stays where it was");
+}
+
+#[test]
+fn a_changed_approval_is_tested_again_and_never_lands_on_the_old_one() {
+    struct Gone;
+    impl Checks for Gone {
+        fn run(&self, _: &Path, _: &Cancel) -> CheckOutcome {
+            Pass
+        }
+        fn still_approved(&self) -> bool {
+            false
+        }
+    }
+    let r = Repo::new();
+    let l = r.queue(&["a"]);
+    let main = r.g(&["rev-parse", "main"]);
+    assert!(matches!(land(&l, &Gone).current, Step::Paused { .. }));
+    assert_eq!(r.g(&["rev-parse", "main"]), main);
+    // Same checks, another setup: what was tested before says nothing.
+    let mut c = l.config.clone();
+    c.key = "other setup".into();
+    let runs = Cell::new(0);
+    let s = land(&Lander::new(&r.1, &r.0, c).unwrap(), &|_: &Path| {
+        runs.set(runs.get() + 1);
+        Pass
+    });
+    assert!(s.queue.is_empty() && runs.get() == 1);
 }

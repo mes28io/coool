@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { attachmentCount, buildPreamble, fileChip, nodeLine, selectionDetails, sendList, snapshotName, snapshotTarget, SNAPSHOT_MAX, stripPreamble, stripTitleTag, codeHeader, withCodeHeader, layerChip, pinChip, pinText, selectionText, withDesignContext } from "./chatContext.ts";
+import { FROM_COOOL, withoutCoool, attachmentCount, buildPreamble, fileChip, nodeLine, selectionDetails, sendList, snapshotName, snapshotTarget, SNAPSHOT_MAX, stripPreamble, stripTitleTag, codeHeader, withCodeHeader, layerChip, pinChip, pinText, selectionText, withDesignContext } from "./chatContext.ts";
 
 const REL = "design/main.coool-design.json";
 
@@ -147,4 +147,9 @@ test("a tag typed on the phone is the person's", () => {
   assert.equal(stripTitleTag("[Code mode] [Code mode] Do X"), "[Code mode] Do X");
   assert.equal(stripTitleTag("[Code mode]\n\n[Code mode] Do X"), "[Code mode] Do X");
   assert.equal(stripPreamble("[Code mode]\n\n[From iPhone]\n\nDo X"), "[From iPhone]\n\nDo X");
+});
+
+test("coool's own message loses its tag, and the person's words are never touched", () => {
+  assert.equal(withoutCoool(`${FROM_COOOL}Your change breaks a rule`), "Your change breaks a rule");
+  for (const t of ["Fix it", "I read [From coool]\n\nsomewhere", "[From iPhone]\n\nhi"]) assert.equal(withoutCoool(t), t);
 });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { byNeed, tiles, type FeatureArea, type Landing, type LandEntry, type ProjectBook } from "./projectBook.ts";
+import { byNeed, tiles, whyBack, type FeatureArea, type Landing, type LandEntry, type ProjectBook } from "./projectBook.ts";
 
 const e = (branch: string): LandEntry => ({ branch, commit: "a".repeat(40), summary: `Do ${branch}`, chat_id: "1" });
 const land = (o: Partial<Landing> = {}): Landing => ({ branch: "main", checks: ["true"], approved: true, error: null, queue: [], current: { step: "idle" }, results: [], ...o });
@@ -50,4 +50,11 @@ test("the map and the rules: broken first", () => {
   const r = { id: "r", rule: "r", why: "w" };
   assert.equal(tile(book({ rules: [r] }), "rules"), "1 rule | checked after every turn | plain");
   assert.equal(tile(book({ rules: [r], broken: [{ id: "x", why: "y" }] }), "rules"), "1 stopped working | of 2 rules | bad");
+});
+
+test("why work came back is one plain sentence", () => {
+  assert.equal(whyBack("`pnpm test` exited 1\nlots of output", []), "This check failed: pnpm test");
+  assert.equal(whyBack("merge conflict", ["a.ts"]), "Its changes couldn't be combined with the other work by themselves.");
+  assert.equal(whyBack("Your change breaks this project's rules:\n[x]", []), "It breaks a house rule.");
+  assert.equal(whyBack("`cargo test` ran past 40 min and was stopped", []), "cargo test ran past 40 min and was stopped");
 });

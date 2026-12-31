@@ -177,7 +177,7 @@ test("items: notes, coool's own prompts, unsent prompts, Codex commands, pending
   assert.equal(waitingOf([...perm, end()]), null);
   const t = buildHandoff(base(turns)).text;
   assert.doesNotMatch(t, /hunter2/);
-  assert.match(t, /Sent by coool to resume after a usage limit:/);
+  assert.match(t, /Sent by coool:/);
 });
 
 test("a transcript's activity: prompts and replies, a failed turn", () => {

@@ -2358,6 +2358,12 @@ impl Chat {
         &self.args
     }
 
+    /// The person set this chat to read only (Codex's sandbox mode, chosen in coool).
+    pub fn read_only(&self) -> bool {
+        let mode = self.sandbox.as_deref().or_else(|| self.opts.as_ref().and_then(|o| o.permission_mode.as_deref()));
+        self.provider == Provider::Codex && mode == Some("read-only")
+    }
+
     pub fn session_id(&self) -> Option<String> {
         lock(&self.shared).session_id.clone()
     }
@@ -3213,7 +3219,7 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
         let p = tmp.to_str().unwrap();
         let mcp = [McpServer { name: "coool-device".into(), command: "/x/coool".into(), args: vec!["--coool-device-mcp".into()], env: vec![], allow_all: true, tool_timeout_sec: Some(900) }];
-        let has = AgentContext { browser: true, iphone: true, mac: false, remote: false, show: false, view3d: false };
+        let has = AgentContext { browser: true, iphone: true, mac: false, remote: false, show: false, view3d: false, ..Default::default() };
         for ctx_on in [false, true] {
             for ladder_on in [false, true] {
                 for devices in [false, true] {
