@@ -152,30 +152,91 @@
   58%, 86% { transform: translateX(calc(9% * var(--cm-k))) scaleX(0.92); }
 }
 
-/* Writing: two paws tap away, a short rest between bursts; it watches them. */
+/* Writing: types on a small keyboard. Uneven bursts, first one paw then both, leaning to the one that types; a pause
+   to look up at what it wrote; then one firm Enter. All parts share one 3.4 s clock, so taps, bobs and bits agree. */
 .cm-live[data-do="write"] .cm-act {
-  animation: none;
+  animation: cm-type-lean calc(3.4s * var(--cm-t, 1)) ease-in-out infinite;
 }
 .cm-live[data-do="write"] .cm-body {
-  animation: cm-breathe calc(0.44s * var(--cm-t, 1)) ease-in-out infinite alternate;
+  animation: cm-type-bob calc(3.4s * var(--cm-t, 1)) ease-in-out infinite;
 }
 .cm-live[data-do="write"] .cm-gaze {
-  animation: cm-watch calc(3.5s * var(--cm-t, 1)) ease-in-out infinite;
+  animation: cm-type-gaze calc(3.4s * var(--cm-t, 1)) cubic-bezier(0.45, 0, 0.2, 1) infinite;
 }
 .cm-paw {
-  animation: cm-tap calc(1.76s * var(--cm-t, 1)) ease-in-out infinite;
+  animation: cm-type-left calc(3.4s * var(--cm-t, 1)) ease-in-out infinite;
 }
 .cm-paw-2 {
-  animation-delay: calc(0.17s * var(--cm-t, 1));
+  animation-name: cm-type-right;
 }
-@keyframes cm-tap {
-  0%, 18%, 36%, 54%, 72%, 100% { transform: translateY(0); }
-  9%, 27%, 45%, 63% { transform: translateY(calc(-10% * var(--cm-k))); }
+@keyframes cm-type-left {
+  0%, 7%, 14%, 27%, 34%, 47%, 54%, 100% { transform: translate(0, 0); }
+  3.5% { transform: translate(0, -11%); }
+  10.5% { transform: translate(6%, -9%); }
+  30.5% { transform: translate(8%, -9%); }
+  50.5% { transform: translate(0, -11%); }
 }
-@keyframes cm-watch {
-  0%, 100% { transform: translate(calc(-4% * var(--cm-k)), 3%); }
-  46% { transform: translate(calc(4% * var(--cm-k)), 3%); }
-  56%, 72% { transform: translate(calc(2% * var(--cm-k)), -4%); }
+@keyframes cm-type-right {
+  0%, 10%, 17%, 23%, 30%, 37%, 43%, 50%, 57%, 72% { transform: translate(0, 0); }
+  13.5% { transform: translate(0, -11%); }
+  20% { transform: translate(-7%, -9%); }
+  33.5% { transform: translate(0, -9%); }
+  40% { transform: translate(-6%, -11%); }
+  53.5% { transform: translate(-3%, -9%); }
+  79%, 82% { transform: translate(11%, -17%); }
+  86%, 91% { transform: translate(9%, 4%); }
+  97%, 100% { transform: translate(0, 0); }
+}
+@keyframes cm-type-lean {
+  0%, 60%, 76%, 96%, 100% { transform: rotate(0deg); }
+  6% { transform: rotate(calc(-2.5deg * var(--cm-k))); }
+  20% { transform: rotate(calc(2.5deg * var(--cm-k))); }
+  31% { transform: rotate(calc(-1.5deg * var(--cm-k))); }
+  42% { transform: rotate(calc(2.5deg * var(--cm-k))); }
+  52% { transform: rotate(calc(-1.5deg * var(--cm-k))); }
+  82% { transform: rotate(calc(-2deg * var(--cm-k))); }
+  87% { transform: rotate(calc(3deg * var(--cm-k))); }
+}
+@keyframes cm-type-bob {
+  0%, 10%, 20%, 30%, 40%, 50%, 100% { transform: scale(1, 1); }
+  6%, 16%, 26%, 36%, 46%, 56% { transform: translateY(calc(2.5% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.02 * var(--cm-sx)), calc(1 - 0.04 * var(--cm-s))); }
+  66%, 74% { transform: scale(calc(1 - 0.02 * var(--cm-sx)), calc(1 + 0.04 * var(--cm-s))); }
+  86% { transform: translateY(calc(5% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.06 * var(--cm-sx)), calc(1 - 0.1 * var(--cm-s))); }
+  93% { transform: scale(1, calc(1 + 0.03 * var(--cm-s))); }
+}
+@keyframes cm-type-gaze {
+  0%, 100% { transform: translate(calc(-6% * var(--cm-k)), 2%); }
+  24% { transform: translate(calc(-1% * var(--cm-k)), 2%); }
+  56% { transform: translate(calc(6% * var(--cm-k)), 2%); }
+  64%, 76% { transform: translate(calc(2% * var(--cm-k)), -8%); }
+  84%, 92% { transform: translate(calc(6% * var(--cm-k)), 3%); }
+}
+/* What it writes: small bits jump off the keys while it types, one bigger at Enter. */
+.cm-ink {
+  left: -4%;
+  top: 62%;
+  width: 13%;
+  height: 13%;
+  border-radius: 38%;
+  background: var(--mark);
+  opacity: 0;
+  animation: cm-ink-left calc(3.4s * var(--cm-t, 1)) ease-out infinite;
+}
+.cm-ink-2 {
+  left: 92%;
+  animation-name: cm-ink-right;
+}
+@keyframes cm-ink-left {
+  0%, 6%, 21%, 32%, 47%, 100% { opacity: 0; transform: translate(0, 0) scale(0.5); }
+  8%, 34% { opacity: 1; transform: translate(-20%, -50%) scale(1); }
+  20%, 46% { opacity: 0; transform: translate(-90%, -260%) scale(0.7); }
+}
+@keyframes cm-ink-right {
+  0%, 14%, 29%, 40%, 55%, 85%, 100% { opacity: 0; transform: translate(0, 0) scale(0.5); }
+  16%, 42% { opacity: 1; transform: translate(20%, -50%) scale(1); }
+  28%, 54% { opacity: 0; transform: translate(90%, -260%) scale(0.7); }
+  87% { opacity: 1; transform: translate(20%, -70%) scale(1.3); }
+  99% { opacity: 0; transform: translate(110%, -340%) scale(0.8); }
 }
 
 /* A command runs: crouch, hop, land, twice, then a breath. */
@@ -370,7 +431,7 @@
   68% { transform: translateX(calc(5% * var(--cm-k))); }
 }
 
-.reduce-motion .cm :is(.cm-act, .cm-body, .cm-gaze, .cm-eyes, .cm-paw, .cm-thought, .cm-toss, .cm-fist, .cm-spark) {
+.reduce-motion .cm :is(.cm-act, .cm-body, .cm-gaze, .cm-eyes, .cm-paw, .cm-thought, .cm-toss, .cm-fist, .cm-spark, .cm-ink) {
   animation: none !important;
   transition: none;
 }

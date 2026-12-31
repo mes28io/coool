@@ -32,9 +32,11 @@ export const CellMark = memo(function CellMark({ project, kid, size = 24, mood =
   const legs = hasLegs(body);
   const d = useMemo(() => [bodyPath(body, 0.42, 0.2, legs ? "top" : "all"), legs ? bodyPath(body, 0.42, 0.2, "legs") : ""], [body, legs]);
   const { move, squash } = strengthOf(size);
-  const eyes = eyesOf(body);
   const cut = Math.max(7, Math.round(size * 0.32));
   const live = mood === "working" && !still;
+  const typing = live && doing === "write";
+  // Low eyes come up while it types, to look over its paws.
+  const eyes = eyesOf(body).map(([x, y]) => [x, typing ? Math.min(y, 2.65) : y]);
   const end = useEnding(kid, mood) && !still;
   const cheer = end && mood !== "failed";
   const svg = { viewBox: VIEW, width: size, height: size };
@@ -52,6 +54,12 @@ export const CellMark = memo(function CellMark({ project, kid, size = 24, mood =
         {legs && (
           <svg {...svg} className="absolute inset-0">
             <path d={d[1]} fill="var(--mark)" />
+          </svg>
+        )}
+        {/* Behind the keyboard its legs would leave holes to see through. */}
+        {typing && legs && (
+          <svg {...svg} className="absolute inset-0">
+            <rect x={0.95} y={3.6} width={3.1} height={1.1} fill="var(--mark)" />
           </svg>
         )}
         <span className="cm-body absolute inset-0">
@@ -72,14 +80,21 @@ export const CellMark = memo(function CellMark({ project, kid, size = 24, mood =
             <Paw x={x} y={1.7} />
           </svg>
         ))}
-        {/* Low eyes: the paws go to the sides, or they would cover them. */}
-        {live && doing === "write" && (eyes[0][1] > 2.7 ? [0, 3.9] : [0.95, 2.95]).map((x, i) => (
-          <svg key={x} {...svg} className={cx("cm-paw absolute inset-0", i === 1 && "cm-paw-2")}>
-            <Paw x={x} y={3.95} />
-          </svg>
-        ))}
       </span>
+      {/* Not part of the body: the keyboard lies still while it leans. */}
+      {typing && (
+        <svg {...svg} className="absolute inset-0">
+          <rect x={-0.1} y={4.3} width={5.2} height={0.95} rx={0.34} fill="var(--mark-desk)" />
+          {size >= 24 && [0.45, 1.3, 2.15, 3, 3.85].map((x) => <rect key={x} x={x} y={4.62} width={0.5} height={0.32} rx={0.12} fill="var(--mark-paw)" fillOpacity={0.45} />)}
+        </svg>
+      )}
+      {typing && [0.55, 3.35].map((x, i) => (
+        <svg key={x} {...svg} className={cx("cm-paw absolute inset-0", i === 1 && "cm-paw-2")}>
+          <Paw x={x} y={3.75} />
+        </svg>
+      ))}
       {cheer && [0, 1, 2].map((i) => <span key={i} className={`cm-spark cm-spark-${i} absolute`} />)}
+      {typing && [0, 1].map((i) => <span key={i} className={cx("cm-ink absolute", i === 1 && "cm-ink-2")} />)}
       {live && doing === "think" && [0, 1].map((i) => (
         <svg key={i} {...svg} className={cx("cm-thought absolute inset-0", i === 1 && "cm-thought-2")}>
           <rect x={4.35} y={-0.1} width={0.95} height={0.95} rx={0.36} fill="var(--mark)" />
