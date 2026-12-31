@@ -11,7 +11,7 @@ import { api } from "../lib/backend";
 import { loadImage, pickFiles, useAttach, useDrafts, type Draft } from "../lib/attach";
 import { type Attachment, colorize, fmtSize, gridOf, TONE_VAR, toneOf, typeLabel, type AttachPreview } from "../lib/attachRules";
 import type { Provider } from "../lib/types";
-import { IBack, IClip, IClose, ICopy, IFile, IFit, IForward, IFolderOpen, IImage, IZoomIn, IZoomOut } from "./icons";
+import { IBack, IClose, ICopy, IFile, IFit, IForward, IFolderOpen, IImage, IPlus, IZoomIn, IZoomOut } from "./icons";
 import { useFullscreen } from "../lib/fullscreen";
 import { Chip, cx, ease } from "./primitives";
 import { AttachedMedia } from "./Media";
@@ -194,10 +194,10 @@ export function AttachButton({ chat, disabled, provider }: { chat: number; disab
       onClick={() => void pickFiles(chat).catch(() => {})}
       disabled={!!disabled}
       title={disabled ?? `Attach images or files\nImages go to ${PROVIDER_SHORT[provider]} as images; other files as paths it reads.\nYou can also paste, or drop files on the chat.`}
-      className="px-1.5"
+      className="cchip cchip-icon"
     >
       <span data-attach-button className="flex items-center">
-        <IClip size={15} />
+        <IPlus size={14} />
       </span>
     </Chip>
   );

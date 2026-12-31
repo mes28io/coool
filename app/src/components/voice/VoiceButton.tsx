@@ -30,7 +30,7 @@ export function VoiceButton({ target, disabled }: { target: string; disabled?: b
       aria-label={title}
       aria-pressed={on}
       className={cx(
-        "inline-flex size-[28px] shrink-0 items-center justify-center rounded-[8px] transition-[background-color,color] duration-150 disabled:opacity-45",
+        "inline-flex size-[32px] shrink-0 items-center justify-center rounded-full transition-[background-color,color] duration-150 disabled:opacity-45",
         on ? "bg-[color-mix(in_oklab,var(--error)_16%,transparent)] text-err-text" : "text-dim hover:bg-hover hover:text-fg",
       )}
     >

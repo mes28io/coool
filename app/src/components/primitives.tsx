@@ -1,5 +1,5 @@
 import { animate, AnimatePresence, motion, useMotionValue, useTransform } from "motion/react";
-import { memo, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { Provider, Status } from "../lib/types";
 import { folderName, homeShort, fmtApprox, fmtClock, fmtElapsed, fmtTokens } from "../lib/format";
 import { badgeHue, badgeInitials } from "../lib/sidebarRules";
@@ -406,6 +406,17 @@ export function Popover({
   useEffect(() => {
     if (open && ref.current) return registerOverlay(ref.current);
   }, [open]);
+  // In a chat pane it stays inside the pane: a narrow one has little room beside the button.
+  const [fit, setFit] = useState({ x: 0, max: undefined as number | undefined });
+  useLayoutEffect(() => {
+    const box = ref.current?.parentElement?.getBoundingClientRect();
+    const pane = ref.current?.closest("[data-chat-pane]")?.getBoundingClientRect();
+    if (!open || !box || !pane) return;
+    const max = pane.width - 16;
+    const w = Math.min(ref.current?.offsetWidth ?? 0, max);
+    const left = align === "start" ? box.left : box.right - w;
+    setFit({ x: Math.round(Math.max(pane.left + 8, Math.min(left, pane.right - 8 - w)) - left), max });
+  }, [open, align]);
   const y = side === "bottom" ? -6 : 6;
   return (
     <AnimatePresence>
@@ -416,7 +427,7 @@ export function Popover({
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: y / 2, scale: 0.985, transition: { duration: 0.12 } }}
           transition={{ type: "spring", stiffness: 620, damping: 40 }}
-          style={{ width, transformOrigin: `${side === "bottom" ? "top" : "bottom"} ${align === "start" ? "left" : "right"}` }}
+          style={{ width, x: fit.x, maxWidth: fit.max, transformOrigin: `${side === "bottom" ? "top" : "bottom"} ${align === "start" ? "left" : "right"}` }}
           className={cx(
             "absolute z-40 overflow-hidden rounded-[14px] border border-line bg-raised shadow-pop",
             side === "bottom" ? "top-full mt-1.5" : "bottom-full mb-1.5",

@@ -36,7 +36,7 @@ import {
 } from "../lib/folders";
 import { ago, displayTitle, fmtTokens } from "../lib/format";
 import { useLadderStatus } from "../lib/ladder";
-import { modelColor, modelLabel } from "../lib/models";
+import { modelLabel } from "../lib/models";
 import { getChatDefaults, getDefaultCli, useSeenModels } from "../lib/prefs";
 import { useOverlaps } from "../lib/projectChanges";
 import { accountLabel, folderDefault, keyOf, keyTail, loadPlatform, SUBSCRIPTION, usePlatform } from "../lib/platform";
@@ -747,7 +747,7 @@ export function NewSession({ initialCwd, initialProvider, initialPrompt, close }
       <div className="shrink-0 px-3 pt-3">
         <div
           data-chat-drop={SHEET_DRAFT}
-          className="relative rounded-[16px] border border-line bg-raised shadow-card transition-[border-color] duration-200 focus-within:border-[color-mix(in_oklab,var(--dim)_45%,var(--border))]"
+          className="composer-card relative rounded-[22px]"
         >
           {!terminal && <DropVeil chat={SHEET_DRAFT} provider={provider} compact />}
           <VoiceStrip target={voiceId} compact />
@@ -769,7 +769,7 @@ export function NewSession({ initialCwd, initialProvider, initialPrompt, close }
           <div className="flex flex-wrap items-center gap-1 px-2 pb-2" data-new-starts={terminal ? "" : starts}>
             {!terminal && <AttachButton chat={SHEET_DRAFT} provider={provider} />}
             <div className="relative">
-              <Chip active={pop === "model"} onClick={() => setPop(pop === "model" ? null : "model")} title={terminal ? "The terminal starts with the CLI's own model" : compare ? "Compare: one chat per checked model, each in its own worktree" : "Model for this chat"} disabled={terminal}>
+              <Chip className="cchip" active={pop === "model"} onClick={() => setPop(pop === "model" ? null : "model")} title={terminal ? "The terminal starts with the CLI's own model" : compare ? "Compare: one chat per checked model, each in its own worktree" : "Model for this chat"} disabled={terminal}>
                 {compare && !terminal ? (
                   <span data-ns-compare={compare.length} className="flex items-center gap-1.5">
                     <IFanout size={12} className="text-dim" />
@@ -777,13 +777,13 @@ export function NewSession({ initialCwd, initialProvider, initialPrompt, close }
                   </span>
                 ) : (
                   <>
-                    <span className="size-[6px] rounded-full" style={{ background: terminal ? "var(--faint)" : modelColor(modelNow) }} />
+                    <ProviderMark provider={provider} size={14} className={terminal ? "opacity-50" : undefined} />
                     <span data-ns-model={modelNow ?? ""}>{modelNow ? modelLabel(modelNow) : "Default model"}</span>
                   </>
                 )}
                 <Caret />
               </Chip>
-              <Popover open={pop === "model"} onClose={() => setPop(null)} side="top" width={compare ? 320 : 300}>
+              <Popover open={pop === "model"} onClose={() => setPop(null)} side="top" width={compare ? 320 : 300} className="composer-pop">
                 {compare ? (
                   <CompareMenu picks={compare} setPicks={setCompare} env={env} onOff={() => setCompare(null)} onDone={() => setPop(null)} />
                 ) : (
@@ -795,12 +795,12 @@ export function NewSession({ initialCwd, initialProvider, initialPrompt, close }
               </Popover>
             </div>
             <div className="relative">
-              <Chip active={pop === "mode"} onClick={() => setPop(pop === "mode" ? null : "mode")} title={terminal ? "The terminal starts in the CLI's own mode" : "Permission mode for this chat"} disabled={terminal}>
-                <ModeGlyph id={modeNow} />
+              <Chip className="cchip" active={pop === "mode"} onClick={() => setPop(pop === "mode" ? null : "mode")} title={terminal ? "The terminal starts in the CLI's own mode" : "Permission mode for this chat"} disabled={terminal}>
+                <ModeGlyph id={modeNow} chip />
                 <span data-ns-mode={modeNow ?? ""}>{PERMISSION_MODES[provider]?.find((m) => m.id === modeNow)?.label ?? "Default mode"}</span>
                 <Caret />
               </Chip>
-              <Popover open={pop === "mode"} onClose={() => setPop(null)} side="top" width={300}>
+              <Popover open={pop === "mode"} onClose={() => setPop(null)} side="top" width={320} className="composer-pop">
                 <ModeMenu
                   provider={provider}
                   current={modeNow}
@@ -813,6 +813,7 @@ export function NewSession({ initialCwd, initialProvider, initialPrompt, close }
             {showAccount && (
               <div className="relative">
                 <Chip
+                  className="cchip"
                   active={pop === "account"}
                   onClick={() => setPop(pop === "account" ? null : "account")}
                   disabled={terminal}
@@ -822,7 +823,7 @@ export function NewSession({ initialCwd, initialProvider, initialPrompt, close }
                   <span data-ns-account={terminal ? "" : accountNow}>{accountNow === SUBSCRIPTION ? "Subscription" : `API · ${accountLabel(accountNow, pkeys)}`}</span>
                   <Caret />
                 </Chip>
-                <Popover open={pop === "account"} onClose={() => setPop(null)} side="top" width={320}>
+                <Popover open={pop === "account"} onClose={() => setPop(null)} side="top" width={320} className="composer-pop">
                   <AccountMenu
                     current={accountNow}
                     folderName={target ? baseName(fdef?.folder ?? target) : null}
@@ -843,7 +844,7 @@ export function NewSession({ initialCwd, initialProvider, initialPrompt, close }
               </div>
             )}
             {canWorktree && (
-              <Chip active={worktree} onClick={() => setWorktree(!worktree)} title={"Start in a new git worktree of this repository: a copy of its own on a new branch (coool/…), so this chat's edits never collide with another agent's.\nIt goes in .coool/worktrees/ and shows in Settings > Git."}>
+              <Chip className="cchip" active={worktree} onClick={() => setWorktree(!worktree)} title={"Start in a new git worktree of this repository: a copy of its own on a new branch (coool/…), so this chat's edits never collide with another agent's.\nIt goes in .coool/worktrees/ and shows in Settings > Git."}>
                 <IBranch size={13} />
                 <span data-ns-worktree={worktree ? "on" : "off"}>{worktree ? "New worktree" : "Worktree"}</span>
               </Chip>
