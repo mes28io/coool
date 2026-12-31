@@ -1,17 +1,90 @@
-/* Searching: wide eyes, leaning out to peek left and right. */
+/* Searching: a magnifying glass. It sweeps along the floor with the body leaning after it, stops, comes closer; a
+   small gem hops out, a pleased bounce; then the glass goes up to one eye, which looks huge. One 4.8 s clock. */
 .cm-live[data-do="search"] .cm-act {
-  animation: cm-peek calc(2.8s * var(--cm-t, 1)) cubic-bezier(0.5, 0, 0.15, 1) infinite;
+  animation: cm-search-lean calc(4.8s * var(--cm-t, 1)) ease-in-out infinite;
+}
+.cm-live[data-do="search"] .cm-body {
+  animation: cm-search-bob calc(4.8s * var(--cm-t, 1)) ease-in-out infinite;
 }
 .cm-live[data-do="search"] .cm-gaze {
-  animation: cm-scan calc(2.8s * var(--cm-t, 1)) cubic-bezier(0.5, 0, 0.15, 1) infinite;
+  animation: cm-search-eyes calc(4.8s * var(--cm-t, 1)) cubic-bezier(0.45, 0, 0.2, 1) infinite;
 }
-@keyframes cm-peek {
-  0%, 100% { transform: rotate(0deg); }
-  18%, 42% { transform: translateX(calc(-4% * var(--cm-k))) rotate(calc(-8deg * var(--cm-k))); }
-  62%, 86% { transform: translateX(calc(4% * var(--cm-k))) rotate(calc(8deg * var(--cm-k))); }
+.cm-search-glass {
+  /* The middle of the lens. */
+  transform-origin: 53.6% 68.2%;
+  /* At rest, also what reduced motion shows: low on the right, under the eyes. */
+  transform: translate(14.5%, 9.5%);
+  animation: cm-search-glass calc(4.8s * var(--cm-t, 1)) ease-in-out infinite;
 }
-@keyframes cm-scan {
-  0%, 100% { transform: translateX(0); }
-  14%, 42% { transform: translateX(calc(-9% * var(--cm-k))) scaleX(0.92); }
-  58%, 86% { transform: translateX(calc(9% * var(--cm-k))) scaleX(0.92); }
+@keyframes cm-search-glass {
+  0%, 100% { transform: translate(14.5%, 9.5%) scale(1); }
+  7% { transform: translate(18%, 6%) scale(1); }
+  /* The sweep, with a hitch half way. */
+  16% { transform: translate(-6%, 11.5%) scale(1); }
+  20% { transform: translate(-4%, 9.5%) scale(1); }
+  30% { transform: translate(-31%, 11.5%) scale(1); }
+  33% { transform: translate(-29%, 11.5%) scale(1); }
+  39%, 50% { transform: translate(-33%, 11.5%) scale(1.15); }
+  56% { transform: translate(-27%, 11.5%) scale(1); }
+  /* Up to the eye: --cm-eye-y is its height, 68.2% the lens's. */
+  67% { transform: translate(16.5%, calc(var(--cm-eye-y) - 71%)) scale(1.22); }
+  70%, 81% { transform: translate(14.5%, calc(var(--cm-eye-y) - 68.2%)) scale(1.12); }
+  91% { transform: translate(14.5%, 9.5%) scale(1); }
+}
+.cm-search-big {
+  opacity: 0;
+  animation: cm-search-big calc(4.8s * var(--cm-t, 1)) linear infinite;
+}
+@keyframes cm-search-big {
+  0%, 64%, 85%, 100% { opacity: 0; }
+  67%, 82% { opacity: 1; }
+}
+@keyframes cm-search-eyes {
+  0%, 100% { transform: translate(calc(7% * var(--cm-k)), -1%); }
+  /* The eyes are there before the glass. */
+  10% { transform: translate(calc(-4% * var(--cm-k)), -1%); }
+  27%, 33% { transform: translate(calc(-11% * var(--cm-k)), -4%); }
+  39%, 43% { transform: translate(calc(-9% * var(--cm-k)), -2%); }
+  49% { transform: translate(calc(-11% * var(--cm-k)), -5%); }
+  55% { transform: translate(calc(-4% * var(--cm-k)), -3%); }
+  62% { transform: translate(calc(5% * var(--cm-k)), 3%); }
+  /* Dead still while it looks through: the big eye sits right on its own. */
+  67%, 82% { transform: translate(0, 0); }
+}
+@keyframes cm-search-lean {
+  0%, 100% { transform: rotate(calc(2deg * var(--cm-k))); }
+  7% { transform: rotate(calc(4deg * var(--cm-k))); }
+  30%, 34% { transform: rotate(calc(-3.5deg * var(--cm-k))); }
+  40%, 46% { transform: rotate(calc(-4.5deg * var(--cm-k))); }
+  53% { transform: rotate(calc(2deg * var(--cm-k))); }
+  58% { transform: rotate(calc(-1deg * var(--cm-k))); }
+  66%, 82% { transform: rotate(0deg); }
+}
+@keyframes cm-search-bob {
+  0%, 30%, 65%, 83%, 100% { transform: scale(1, 1); }
+  15% { transform: scale(1, calc(1 - 0.03 * var(--cm-s))); }
+  22% { transform: scale(1, 1); }
+  39%, 45% { transform: translateY(calc(2% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.05 * var(--cm-sx)), calc(1 - 0.09 * var(--cm-s))); }
+  50% { transform: scale(calc(1 - 0.03 * var(--cm-sx)), calc(1 + 0.09 * var(--cm-s))); }
+  54% { transform: translateY(calc(3% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.04 * var(--cm-sx)), calc(1 - 0.08 * var(--cm-s))); }
+  58% { transform: scale(1, calc(1 + 0.05 * var(--cm-s))); }
+  62% { transform: scale(1, calc(1 - 0.02 * var(--cm-s))); }
+}
+/* What it finds: a little gem, seen in the lens, that hops up. */
+.cm-bit.cm-search-find {
+  left: 10%;
+  top: 69%;
+  width: 21%;
+  height: 21%;
+  border-radius: 22%;
+  background: var(--mark-paw);
+  box-shadow: 0 0 0 1.5px var(--mark-desk);
+  opacity: 0;
+  animation: cm-search-find calc(4.8s * var(--cm-t, 1)) ease-in-out infinite;
+}
+@keyframes cm-search-find {
+  0%, 37%, 63%, 100% { opacity: 0; transform: translate(0, 0) scale(0.3) rotate(45deg); }
+  41%, 44% { opacity: 1; transform: translate(0, 0) scale(0.8) rotate(45deg); }
+  50% { opacity: 1; transform: translate(-115%, -200%) scale(1.15) rotate(135deg); }
+  56% { opacity: 1; transform: translate(-130%, -160%) scale(1) rotate(225deg); }
 }
