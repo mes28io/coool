@@ -184,6 +184,16 @@ fn an_added_line_after_many_old_ones_is_still_seen() {
 }
 
 #[test]
+fn of_two_same_lines_the_added_one_is_new() {
+    let p = Proj::new();
+    p.file("src/a.rs", "x\nTODO\n");
+    p.commit();
+    add(&p.root, rule("no-todo", json!({ "bad": ["TODO"] }))).unwrap();
+    p.file("src/a.rs", "TODO\nTODO\n");
+    assert_eq!(at(&since(&p)), [("src/a.rs".into(), 1, Some(true)), ("src/a.rs".into(), 2, Some(false))]);
+}
+
+#[test]
 fn the_message_holds_an_agent_to_what_it_added() {
     let p = project();
     assert!(fix_message(&since(&p).findings).is_none());
