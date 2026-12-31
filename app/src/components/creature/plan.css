@@ -37,9 +37,9 @@
   39% { transform: translate(calc(-7% * var(--cm-k)), 3%); }
   44% { transform: translate(calc(7% * var(--cm-k)), 3%); }
   50%, 55% { transform: translate(calc(-5% * var(--cm-k)), 3%); }
-  63%, 68% { transform: translate(0, -5%); }
+  63%, 68% { transform: translate(0, -1%); }
   71%, 79% { transform: translate(0, 1%); }
-  75% { transform: translate(0, -2%); }
+  75% { transform: translate(0, 0); }
   85% { transform: translate(calc(-7% * var(--cm-k)), 1%); }
   94% { transform: translate(calc(7% * var(--cm-k)), 1%); }
 }
@@ -48,7 +48,7 @@
 }
 @keyframes cm-plan-paw {
   0%, 6%, 100% { transform: translate(0, 0); }
-  11% { transform: translate(11%, -18%); }
+  11% { transform: translate(9%, -12%); }
   15% { transform: translate(14%, -9%); }
   20%, 25% { transform: translate(0, -3%); }
   29% { transform: translate(11%, -7%); }

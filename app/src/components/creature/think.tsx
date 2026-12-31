@@ -6,7 +6,7 @@ export const think: Act = {
   Held: ({ size }) => (
     <Layer size={size} className="cm-think-paw">
       {/* The thinking hand: under its chin, the first finger up along the cheek. */}
-      <path d="M2.75 3.65H3.85V3.15a0.32 0.32 0 0 1 0.64 0V4.3a0.45 0.45 0 0 1 -0.45 0.45H2.75a0.55 0.55 0 0 1 0 -1.1Z" fill="var(--mark-paw)" stroke="var(--mark-eye)" strokeOpacity={0.35} strokeWidth={0.12} />
+      <path d="M2.55 4.02H3.98V3.86a0.3 0.3 0 0 1 0.6 0V4.55a0.45 0.45 0 0 1 -0.45 0.45H2.55a0.49 0.49 0 0 1 0 -0.98Z" fill="var(--mark-paw)" stroke="var(--mark-eye)" strokeOpacity={0.35} strokeWidth={0.12} />
     </Layer>
   ),
   Front: () => (

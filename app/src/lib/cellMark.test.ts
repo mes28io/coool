@@ -29,6 +29,9 @@ test("every body has two eyes on one row, mirrored, and a drawable path", () => 
     assert.equal(e.length, 2, `body ${i}`);
     assert.equal(e[0][1], e[1][1]);
     assert.equal(e[0][0] + e[1][0], 5);
+    // Lifted to look over something, they still stay inside the head.
+    const up = eyesOf(i, 0)[0][1];
+    assert.ok(up <= e[0][1] && up > 0.5, `body ${i}`);
     assert.ok(!/NaN|undefined/.test(bodyPath(i)));
   }
 });

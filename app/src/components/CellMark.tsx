@@ -37,7 +37,7 @@ export const CellMark = memo(function CellMark({ project, kid, size = 24, mood =
   const cut = Math.max(7, Math.round(size * 0.32));
   const live = mood === "working" && !still;
   const act: Act = live ? ACTS[doing] : {};
-  const eyes = eyesOf(body).map(([x, y]) => [x, Math.min(y, act.eyesUpTo ?? GRID)]);
+  const eyes = eyesOf(body, act.eyesUpTo);
   const own = { size, legs, eyes };
   const turn = useTurn(kid, mood);
   const now = still ? null : turn;

@@ -41,7 +41,7 @@
   0%, 11%, 17%, 23%, 39%, 45%, 51%, 62%, 90%, 100% { transform: translate(0, 0); }
   14%, 20%, 42%, 48% { transform: translate(1%, 5%); }
   65% { transform: translate(0, 3%); }
-  70%, 80% { transform: translate(8%, -6%); }
+  70%, 80% { transform: translate(6%, -3%); }
 }
 /* The thoughts, smallest first, up to a cloud over its head (nothing goes higher than a quarter above it). */
 .cm-think-dot {

@@ -144,9 +144,18 @@ export function strengthOf(size: number): { move: number; squash: number } {
 }
 
 /** The centres of the two eyes. They sit lower where the body has a gap above them, so looking up stays on the body. */
-export function eyesOf(body: number): [number, number][] {
+export function eyesOf(body: number, upTo: number = GRID): [number, number][] {
   const b = BODIES[body % BODIES.length];
   const out: [number, number][] = [];
-  b.forEach((row, y) => [...row].forEach((c, x) => c === "o" && out.push([x + 0.5, y + 0.5 + (b[y - 1]?.includes(".") ? 0.38 : 0.06)])));
+  b.forEach((row, y) =>
+    [...row].forEach((c, x) => {
+      if (c !== "o") return;
+      let top = y;
+      while (top > 0 && b[top - 1][x] !== ".") top--;
+      const own = y + 0.5 + (b[y - 1]?.includes(".") ? 0.38 : 0.06);
+      // `upTo` lifts them to look over something, but never out of the top of the head.
+      out.push([x + 0.5, Math.min(own, Math.max(upTo, top + 0.6))]);
+    }),
+  );
   return out;
 }
