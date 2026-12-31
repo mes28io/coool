@@ -1,0 +1,21 @@
+{
+  "id": "git-no-auto-maintenance",
+  "rule": "Every git coool starts turns automatic gc and maintenance off.",
+  "why": "After many commands git detaches a forked child that can die inside coool's multi-threaded process (gitcfg.rs: no call of ours starts it).",
+  "on": [
+    "crates/core/src/{gitlog,changes/git,checkpoints/mod,folders/mod,pr/run}.rs",
+    "app/src-tauri/src/{ladder,projectfile}.rs",
+    "app/src-tauri/src/ladder/lanehelper.rs",
+    "app/src-tauri/src/prefs/worktrees.rs"
+  ],
+  "kind": "require",
+  "regex": "gitcfg::(quiet|NO_AUTO_MAINTENANCE)",
+  "mode": "file",
+  "bad": [
+    "let mut c = Command::new(\"git\");\nc.arg(\"status\");"
+  ],
+  "good": [
+    "crate::gitcfg::quiet(&mut c);",
+    "c.args(coool_core::gitcfg::NO_AUTO_MAINTENANCE);"
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "id": "ui-calls-backend-through-lib",
+  "rule": "Components never call Tauri commands directly: they go through app/src/lib.",
+  "why": "The UI must also run in a plain browser on the mock data source (APP_SPEC Engineering constraints, lib/backend.ts).",
+  "on": [
+    "app/src/components/**/*.tsx",
+    "app/src/App.tsx"
+  ],
+  "kind": "forbid",
+  "regex": "^\\s*import \\{[^}]*\\} from \"@tauri-apps/api/core\"|import\\(\"@tauri-apps/api/core\"\\)",
+  "mode": "line",
+  "bad": [
+    "import { invoke } from \"@tauri-apps/api/core\";",
+    "const { invoke } = await import(\"@tauri-apps/api/core\");"
+  ],
+  "good": [
+    "import { api } from \"../lib/backend\";",
+    "import type { InvokeArgs } from \"@tauri-apps/api/core\";"
+  ]
+}

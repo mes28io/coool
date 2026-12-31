@@ -1,0 +1,20 @@
+{
+  "id": "keys-never-printed",
+  "rule": "API keys and tokens are never printed or logged.",
+  "why": "A key is never logged, serialized or put into an error string (insights.rs, platform.rs).",
+  "on": [
+    "crates/core/src/{insights,platform,opencode_go,agyhome}.rs"
+  ],
+  "kind": "forbid",
+  "regex": "(println|eprintln|print|eprint|dbg)!\\(.*(\\{(api_key|key|token)\\b|,\\s*&?(api_key|key|token)\\b)",
+  "mode": "line",
+  "bad": [
+    "eprintln!(\"bad key {key}\");",
+    "println!(\"{}\", token);",
+    "dbg!(x, api_key);"
+  ],
+  "good": [
+    "eprintln!(\"usage: coool {HELPER_FLAG} <key id>\");",
+    "println!(\"{}\", key_id);"
+  ]
+}

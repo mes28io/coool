@@ -1,0 +1,19 @@
+{
+  "id": "public-appkit-only",
+  "rule": "The app uses no private macOS API.",
+  "why": "Glass is built from public AppKit only, so no macOSPrivateApi (APP_SPEC Frosted glass, glass.rs).",
+  "on": [
+    "app/src-tauri/tauri*.conf.json",
+    "app/src-tauri/Cargo.toml"
+  ],
+  "kind": "forbid",
+  "regex": "macOSPrivateApi|macos-private-api",
+  "mode": "line",
+  "bad": [
+    "\"macOSPrivateApi\": true",
+    "tauri = { version = \"2\", features = [\"macos-private-api\"] }"
+  ],
+  "good": [
+    "tauri = { version = \"2\", features = [\"webview-data-url\"] }"
+  ]
+}
