@@ -24,6 +24,7 @@ pub mod pyjudge;
 pub mod agent_context;
 pub mod agyhome;
 pub mod ladder;
+pub mod lander;
 pub mod lanes;
 pub mod lifecycle;
 pub mod lineage;
