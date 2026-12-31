@@ -42,7 +42,9 @@ export type ThemePref = "system" | "dark" | "light";
 export type SidebarView = "recent" | "projects";
 export type Sheet =
   | null
-  | { kind: "new"; cwd?: string; provider?: Provider }
+  | { kind: "new"; cwd?: string; provider?: Provider; prompt?: string }
+  /** The project book (components/ProjectBook.tsx), at one of its pages. */
+  | { kind: "book"; project: string; tab: import("./lib/projectBook").BookTab }
   | { kind: "quit"; running: number; keep?: number }
   | { kind: "stop"; label: string; managed: number | null; pid: number | null; chat?: number | null }
   /** Restart a chat while its turn runs (CHAT_SPEC "Restart"): asked first. `message`: sent once it is back. */

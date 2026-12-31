@@ -2423,7 +2423,9 @@ const scenarios: Record<string, (ctx: Ctx) => Promise<void>> = {
       const nav = await tool("navigate", { url });
       agent = tabs().current ?? -1;
       const other = nativeId(tabKey(panel(), agent));
-      if (!other || other === view || !(await webview(other)).hidden) throw new Fail("expected a hidden agent view");
+      // Out of sight but awake: parked outside the window, not hidden (browser.rs `park`).
+      const w = other ? await webview(other) : null;
+      if (!other || other === view || !w || !(w.hidden || (w.frame && w.frame[0] < -1000))) throw new Fail(`expected the agent's view out of sight: ${JSON.stringify(w)}`);
       await check();
       await tool("type", { id: idOf(nav.text, "textbox", "Name"), text: "Ada" });
       await check();

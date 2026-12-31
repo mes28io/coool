@@ -793,7 +793,7 @@ export function SessionView({
               k === "agents" ? (
                 <AgentsBody cards={cards} roles={cardRoles(ladderTiers, cards, ladderCross)} shells={shells} internal={internal} onOpenCard={onOpenCard} onStop={onStopCard} onStopShell={(pid) => api().stopShell(pid)} />
               ) : k === "browser" ? (
-                tabs ? <BrowserPanel panelKey={panelKey} chat={r.chat} state={tabs} active={active} onClose={onCloseBrowser} recent={recent} /> : null
+                tabs ? <BrowserPanel panelKey={panelKey} project={(r.session && projectOf(r.session)) || ctxCwd || ""} chat={r.chat} state={tabs} active={active} onClose={onCloseBrowser} recent={recent} /> : null
               ) : k === "device" ? (
                 <DevicePanel panelKey={panelKey} chat={r.chat} active={active} onClose={() => setPanel("closed")} />
               ) : k === "mac" ? (

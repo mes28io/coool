@@ -26,6 +26,7 @@ import { useStore, type Since } from "../store";
 import { CellMark } from "./CellMark";
 import { AgentLanes } from "./AgentLanes";
 import { AwayStrip } from "./Away";
+import { BookTiles } from "./ProjectBook";
 import { ChangeLedger } from "./ChangeLedger";
 import { CommitTrail, type Committing } from "./CommitTrail";
 import { FanOut } from "./FanOut";
@@ -128,6 +129,7 @@ export function MissionControl() {
                 <>
                   <ProjectTabs projects={projects} current={current} onPick={setPicked} />
                   <Hero p={current} />
+                  <BookTiles key={`book:${current.path}`} project={current.path} />
                   <ProjectSection key={current.path} p={current} att={att} stagger={stagger} />
                 </>
               )}

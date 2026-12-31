@@ -31,6 +31,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tauri::webview::{NewWindowFeatures, NewWindowResponse, PageLoadEvent, Url, WebviewBuilder};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect, Webview, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
@@ -51,21 +52,42 @@ const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleW
 
 #[derive(Default)]
 struct Live {
-    shown: u32,
-    agent: bool,
+    /// When the person last saw it or an agent last used it ([`Browsers::clock`]).
+    used: u32,
     visible: bool,
+    /// An agent's last action on it.
+    acted: Option<Instant>,
+    /// Not on screen but awake (see [`park`]).
+    parked: bool,
     // Each Page holds a clone until its action and settle finish.
     pin: Arc<()>,
 }
 
 fn victim(alive: &HashMap<String, Live>) -> Option<String> {
-    alive.iter().filter(|(_, v)| !v.visible && Arc::strong_count(&v.pin) == 1).min_by_key(|(_, v)| v.shown).map(|(k, _)| k.clone())
+    alive.iter().filter(|(_, v)| !v.visible && Arc::strong_count(&v.pin) == 1).min_by_key(|(_, v)| v.used).map(|(k, _)| k.clone())
+}
+
+/// How long a page an agent used stays awake off screen after its last action.
+const AWAKE: Duration = Duration::from_secs(30);
+
+impl Live {
+    fn awake(&self) -> bool {
+        Arc::strong_count(&self.pin) > 1 || self.acted.is_some_and(|t| t.elapsed() < AWAKE)
+    }
+    /// Whether a window the page opens now is the agent's doing: it is acting on the page (or did a moment ago), or
+    /// nobody sees the page. Whose tab it is says nothing: the person signs in and follows links in the agent's too.
+    fn agent_acting(&self) -> bool {
+        !self.visible || Arc::strong_count(&self.pin) > 1 || self.acted.is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+    }
 }
 
 #[derive(Default)]
 pub struct Browsers {
     next: AtomicU32,
-    /// label -> last time it was shown (an increasing counter), for [`MAX_ALIVE`].
+    /// Taken around showing, hiding and parking a page, so an agent's park never moves a page the person just opened.
+    /// Never taken on the main thread (the calls inside wait for it).
+    placing: Mutex<()>,
+    /// The live pages, for [`MAX_ALIVE`].
     alive: Mutex<HashMap<String, Live>>,
     clock: AtomicU32,
     /// The app's own http origin in `tauri dev` (the dev server); never loaded in a browser webview.
@@ -78,6 +100,7 @@ pub struct Browsers {
 }
 
 impl Browsers {
+    /// Holds the page against eviction while the clone lives.
     pub(crate) fn pin(&self, id: &str) -> Option<Arc<()>> {
         self.alive.lock().unwrap().get(id).map(|v| v.pin.clone())
     }
@@ -231,7 +254,7 @@ pub fn browser_open(app: AppHandle, url: String, bounds: Bounds) -> Result<Strin
         } else {
             None
         };
-        alive.insert(id.clone(), Live { agent: bounds.agent, visible: true, shown: b.clock.fetch_add(1, Ordering::SeqCst), ..Default::default() });
+        alive.insert(id.clone(), Live { visible: true, used: b.clock.fetch_add(1, Ordering::SeqCst), acted: bounds.agent.then(Instant::now), ..Default::default() });
         old
     };
     if let Some(old) = old {
@@ -254,10 +277,14 @@ pub fn browser_open(app: AppHandle, url: String, bounds: Bounds) -> Result<Strin
         let a = app.clone();
         let _ = w.with_webview(move |pw| native::install_close_hook(&a, pw.inner()));
     }
-    if !bounds.visible && let Err(e) = w.hide() {
-        b.alive.lock().unwrap().remove(&id);
-        let _ = w.close();
-        return Err(e.to_string());
+    let _placing = b.placing.lock().unwrap();
+    if !bounds.visible {
+        let off = if bounds.agent { park(&app, &w, &id) } else { w.hide().map_err(|e| e.to_string()) };
+        if let Err(e) = off {
+            b.alive.lock().unwrap().remove(&id);
+            let _ = w.close();
+            return Err(e);
+        }
     }
     note(&app, &id, bounds);
     Ok(id)
@@ -270,9 +297,67 @@ fn note(app: &AppHandle, id: &str, bounds: Bounds) {
     let Some(v) = alive.get_mut(id) else { return };
     v.visible = bounds.visible;
     if bounds.visible {
-        v.shown = b.clock.fetch_add(1, Ordering::SeqCst);
+        v.used = b.clock.fetch_add(1, Ordering::SeqCst);
+        v.parked = false;
     }
     b.placed.lock().unwrap().insert(id.to_string(), (bounds.visible, [bounds.x, bounds.y, bounds.w, bounds.h]));
+}
+
+/// Keeps a page nobody looks at awake for an agent: just outside the window instead of hidden. WebKit stops animation
+/// frames (and says `document.hidden`) in a hidden view, so a page that fades its content in would stay half drawn for
+/// the agent. It is hidden like any other once the agent has left it alone for [`AWAKE`]. The caller holds `placing`.
+fn park(app: &AppHandle, w: &Webview, id: &str) -> Result<(), String> {
+    release_keyboard(w);
+    w.set_position(LogicalPosition::new(-20_000.0, 0.0)).map_err(|e| e.to_string())?;
+    w.show().map_err(|e| e.to_string())?;
+    let core = app.state::<Arc<crate::Core>>().inner().clone();
+    let first = core.browsers.alive.lock().unwrap().get_mut(id).is_some_and(|v| !std::mem::replace(&mut v.parked, true));
+    if first {
+        let (app, id) = (app.clone(), id.to_string());
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(5));
+                let b = &core.browsers;
+                let _placing = b.placing.lock().unwrap();
+                {
+                    let mut alive = b.alive.lock().unwrap();
+                    let Some(v) = alive.get_mut(&id).filter(|v| v.parked) else { return };
+                    if v.awake() {
+                        continue;
+                    }
+                    v.parked = false;
+                }
+                if let Some(w) = app.get_webview(&id) {
+                    let _ = w.hide();
+                }
+                return;
+            }
+        });
+    }
+    Ok(())
+}
+
+/// An agent is about to use this page: keeps it (against eviction while the clone lives, and as recently used after),
+/// and wakes it when it is hidden.
+pub(crate) fn act_on(app: &AppHandle, id: &str) -> Option<Arc<()>> {
+    let st = app.state::<Arc<crate::Core>>();
+    let b = &st.browsers;
+    let (pin, asleep) = {
+        let mut alive = b.alive.lock().unwrap();
+        let v = alive.get_mut(id)?;
+        v.used = b.clock.fetch_add(1, Ordering::SeqCst);
+        v.acted = Some(Instant::now());
+        (v.pin.clone(), !v.visible && !v.parked)
+    };
+    if asleep {
+        let _placing = b.placing.lock().unwrap();
+        // The person may have opened it while this waited.
+        let still = b.alive.lock().unwrap().get(id).is_some_and(|v| !v.visible && !v.parked);
+        if still && let Some(w) = app.get_webview(id) {
+            let _ = park(app, &w, id);
+        }
+    }
+    Some(pin)
 }
 
 // Closing a background view must leave the responder in the other view alone.
@@ -301,10 +386,15 @@ fn release_keyboard(w: &Webview) {
 #[tauri::command(async)]
 pub fn browser_bounds(app: AppHandle, id: String, bounds: Bounds) -> Result<(), String> {
     let w = browser(&app, &id)?;
-    let _pin = app.state::<Arc<crate::Core>>().browsers.pin(&id).ok_or("browser closed")?;
+    let st = app.state::<Arc<crate::Core>>();
+    let _placing = st.browsers.placing.lock().unwrap();
+    let awake = st.browsers.alive.lock().unwrap().get(&id).map(Live::awake).ok_or("browser closed")?;
+    let _pin = st.browsers.pin(&id);
     if bounds.visible {
         w.set_bounds(rect(bounds.x, bounds.y, bounds.w, bounds.h)).map_err(|e| e.to_string())?;
         w.show().map_err(|e| e.to_string())?;
+    } else if awake {
+        park(&app, &w, &id)?;
     } else {
         release_keyboard(&w);
         w.hide().map_err(|e| e.to_string())?;
@@ -426,7 +516,7 @@ fn popup_handler(app: &AppHandle, opener: &str, origin: Option<String>) -> impl 
         let background = {
             let st = app.state::<Arc<crate::Core>>();
             let alive = st.browsers.alive.lock().unwrap();
-            alive.get(&id).is_none_or(|v| v.agent || !v.visible || Arc::strong_count(&v.pin) > 1)
+            alive.get(&id).is_none_or(Live::agent_acting)
         };
         match new_window_kind(&u, origin.as_deref(), features.size().is_some() || features.position().is_some()) {
             NewWindow::Deny => NewWindowResponse::Deny,
@@ -803,7 +893,7 @@ mod tests {
     fn eviction_skips_visible_and_in_flight_even_under_pressure() {
         let mut pages = HashMap::new();
         for i in 0..4 {
-            pages.insert(i.to_string(), Live { shown: i, visible: i == 0, ..Default::default() });
+            pages.insert(i.to_string(), Live { used: i, visible: i == 0, ..Default::default() });
         }
         let pin = pages["1"].pin.clone();
         assert_eq!(victim(&pages).as_deref(), Some("2"));
@@ -812,6 +902,30 @@ mod tests {
         assert_eq!(victim(&pages), None);
         drop(pin);
         assert_eq!(victim(&pages).as_deref(), Some("1"));
+        // A page an agent just used outlives one the person hid later than it was first shown.
+        pages.get_mut("2").unwrap().visible = false;
+        pages.get_mut("1").unwrap().used = 9;
+        assert_eq!(victim(&pages).as_deref(), Some("2"));
+    }
+
+    #[test]
+    fn windows_go_to_whoever_is_acting_and_used_pages_stay_awake() {
+        let seen = Live { visible: true, ..Default::default() };
+        assert!(!seen.agent_acting(), "the person's click opens a real window, whoever's tab it is");
+        let held = seen.pin.clone();
+        assert!(seen.agent_acting() && seen.awake());
+        drop(held);
+        assert!(!seen.awake());
+        assert!(Live::default().agent_acting(), "nobody sees it");
+        let just = Live { visible: true, acted: Some(Instant::now()), ..Default::default() };
+        assert!(just.agent_acting() && just.awake());
+        if let Some(t) = Instant::now().checked_sub(Duration::from_secs(2)) {
+            let v = Live { visible: true, acted: Some(t), ..Default::default() };
+            assert!(!v.agent_acting() && v.awake());
+        }
+        if let Some(t) = Instant::now().checked_sub(AWAKE) {
+            assert!(!Live { acted: Some(t), ..Default::default() }.awake());
+        }
     }
 
     #[test]

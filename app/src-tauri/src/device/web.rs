@@ -528,21 +528,23 @@ impl<'a> Browser<'a> {
         self.app().is_ok_and(|a| a.get_webview(label).is_some())
     }
 
-    fn live_page(&self, t: &Tab) -> Option<Page> {
+    /// The tab's live page, held while the clone lives. `act`: for an agent (it counts as used, and wakes up).
+    fn live_page(&self, t: &Tab, act: bool) -> Option<Page> {
         let label = t.id.clone()?;
-        let pin = self.app().ok()?.state::<Arc<crate::Core>>().browsers.pin(&label)?;
+        let app = self.app().ok()?;
+        let pin = if act { crate::browser::act_on(app, &label)? } else { app.state::<Arc<crate::Core>>().browsers.pin(&label)? };
         self.live(&label).then_some(Page { label, tab: t.tab, _pin: pin })
     }
 
     fn current(&self) -> Option<Page> {
         let target = self.web().panels.lock().unwrap().get(&self.chat)?.target()?.clone();
-        self.live_page(&target)
+        self.live_page(&target, true)
     }
 
     // Remote mirrors the person's view.
     fn visible(&self) -> Option<Page> {
         let p = self.panel()?;
-        self.live_page(p.tabs.iter().find(|t| Some(t.tab) == p.active)?)
+        self.live_page(p.tabs.iter().find(|t| Some(t.tab) == p.active)?, false)
     }
 
     fn panel(&self) -> Option<Panel> {
@@ -569,7 +571,7 @@ impl<'a> Browser<'a> {
         self.app()?;
         let panel = self.panel().ok_or(NO_PAGE)?;
         let t = panel.target().ok_or(NO_PAGE)?;
-        if let Some(page) = self.live_page(t) {
+        if let Some(page) = self.live_page(t, true) {
             return Ok(page);
         }
         self.emit("browser-agent", json!({ "chat": self.chat, "op": "ensure", "tab": t.tab }));
@@ -587,7 +589,7 @@ impl<'a> Browser<'a> {
         self.wait_sync(Duration::from_secs(10), |p| p.tabs.iter().any(|t| t.agent == Some(request) && t.id.is_some()));
         let panel = self.panel().ok_or(NO_PAGE)?;
         let t = panel.target().filter(|t| t.agent == Some(request)).ok_or(NO_PAGE)?;
-        let page = self.live_page(t).ok_or("no browser view available, try again shortly")?;
+        let page = self.live_page(t, true).ok_or("no browser view available, try again shortly")?;
         self.activity(Some(page.tab), "navigate", Some(url.to_string()));
         Ok(page)
     }

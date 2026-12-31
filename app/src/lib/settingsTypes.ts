@@ -1,6 +1,7 @@
 // What the Settings page reads from and sends to the backend (app/src-tauri/src/lib.rs "Settings page", prefs/,
 // power.rs, notify.rs, login.rs, apps.rs). Field names are the backend's own.
 
+import type { DecisionKind, ProjectBook } from "./projectBook";
 import type { ProjectFileStatus, ProjectOutcome } from "./projectFileRules";
 
 export interface NotifyPrefs {
@@ -282,6 +283,15 @@ export interface SettingsBackend {
   cliStatus(): Promise<CliStatus[]>;
   connections(project: string | null): Promise<Connections>;
   openConfigFile(path: string, project: string | null): Promise<void>;
+  /** The project book (lib/projectBook.ts, app/src-tauri/src/projectbook.rs). Each change answers with the book after it. */
+  projectBook(project: string): Promise<ProjectBook>;
+  /** The person writes a decision (`id` null) or rewords one. */
+  decisionSave(project: string, d: { id: string | null; kind: DecisionKind; rule: string; why: string | null }): Promise<ProjectBook>;
+  decisionRetire(project: string, id: string): Promise<ProjectBook>;
+  /** Starts the landing queue again (after a pause or a block). */
+  landNow(project: string): Promise<ProjectBook>;
+  landRemove(project: string, branch: string): Promise<ProjectBook>;
+  ruleRetire(project: string, id: string): Promise<ProjectBook>;
   worktreesList(project: string): Promise<Worktrees>;
   /** Refused unless merged, clean and an agent worktree; never forced. */
   worktreeRemove(project: string, path: string): Promise<Worktrees>;

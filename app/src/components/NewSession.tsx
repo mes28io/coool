@@ -87,7 +87,7 @@ const NAME = PROVIDER_NAME;
 
 type Layout = "full" | "two" | "one";
 
-export function NewSession({ initialCwd, initialProvider, close }: { initialCwd?: string; initialProvider?: Provider; close: () => void }) {
+export function NewSession({ initialCwd, initialProvider, initialPrompt, close }: { initialCwd?: string; initialProvider?: Provider; initialPrompt?: string; close: () => void }) {
   const env = useStore((s) => s.env);
   const all = useStore((s) => s.allSessions);
   const toast = useStore((s) => s.toast);
@@ -244,7 +244,7 @@ export function NewSession({ initialCwd, initialProvider, close }: { initialCwd?
   const [terminalOn, setTerminal] = useState(false);
   // A provider without a terminal UI (PROVIDER_CAPS) always starts a chat.
   const terminal = terminalOn && caps.terminal;
-  const [prompt, setPrompt] = useState("");
+  const [prompt, setPrompt] = useState(initialPrompt ?? "");
   const [busy, setBusy] = useState(false);
   // Compare models (APP_SPEC "New session"): the checked models, or null when one model is picked as usual.
   const [compare, setCompare] = useState<ModelPick[] | null>(null);

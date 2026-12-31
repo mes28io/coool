@@ -7,6 +7,7 @@ import { restartChat } from "../lib/actions";
 import { restartAsk } from "../lib/restartRules";
 import { useStore, type Sheet } from "../store";
 import { NewSession } from "./NewSession";
+import { BookSheet } from "./ProjectBook";
 import { Button, cx } from "./primitives";
 import type { Provider } from "../lib/types";
 
@@ -20,7 +21,7 @@ export function Sheets() {
         <motion.div
           key={sheet.kind}
           ref={sheetRef}
-          className={cx("fixed inset-0 z-50 flex items-start justify-center", sheet.kind === "new" ? "pt-[max(24px,5vh)]" : "pt-[14vh]")}
+          className={cx("fixed inset-0 z-50 flex items-start justify-center", sheet.kind === "new" ? "pt-[max(24px,5vh)]" : sheet.kind === "book" ? "pt-[max(24px,9vh)]" : "pt-[14vh]")}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0, transition: { duration: 0.14 } }}
@@ -34,7 +35,7 @@ export function Sheets() {
             transition={{ type: "spring", stiffness: 460, damping: 36 }}
             className={cx(
               "relative max-w-[calc(100vw-32px)] overflow-hidden rounded-[18px] border border-line bg-raised shadow-pop",
-              sheet.kind === "new" ? "h-[min(740px,calc(100vh-48px))] w-[1040px] stacked:h-[min(960px,calc(100vh-120px))]" : "w-[480px]",
+              sheet.kind === "new" ? "h-[min(740px,calc(100vh-48px))] w-[1040px] stacked:h-[min(960px,calc(100vh-120px))]" : sheet.kind === "book" ? "h-[min(640px,calc(100vh-72px))] w-[860px]" : "w-[480px]",
             )}
             onKeyDown={(e) => e.key === "Escape" && close()}
           >
@@ -47,7 +48,8 @@ export function Sheets() {
 }
 
 function SheetBody({ sheet, close }: { sheet: NonNullable<Sheet>; close: () => void }) {
-  if (sheet.kind === "new") return <NewSession initialCwd={sheet.cwd} initialProvider={sheet.provider} close={close} />;
+  if (sheet.kind === "new") return <NewSession initialCwd={sheet.cwd} initialProvider={sheet.provider} initialPrompt={sheet.prompt} close={close} />;
+  if (sheet.kind === "book") return <BookSheet key={sheet.project} project={sheet.project} tab={sheet.tab} close={close} />;
   if (sheet.kind === "quit") return <QuitConfirm running={sheet.running} keep={sheet.keep ?? 0} close={close} />;
   if (sheet.kind === "restart") return <RestartConfirm chat={sheet.chat} provider={sheet.provider} message={sheet.message} close={close} />;
   return <StopConfirm label={sheet.label} managed={sheet.managed} pid={sheet.pid} chat={sheet.chat ?? null} close={close} />;

@@ -3,6 +3,7 @@
 // (`allowed` / `unavailable` the others); `?login=enabled|approval|not_found|unavailable` the login item's states;
 // `?onboarding=1` shows the first-run onboarding (otherwise the mock counts it as seen, so other demos never see it).
 
+import { mockBook } from "./mockBook";
 import type { AppPrefs, Connections, InstalledApp, LidStatus, LoginStatus, NotifyPermission, SettingsBackend, StorageStatus, Worktrees } from "./settingsTypes";
 import type { ProjectFileStatus, ProjectRun } from "./projectFileRules";
 
@@ -305,6 +306,7 @@ export function mockSettings(sim: { shutdown(udid: string): Promise<void> }): Se
       return connections(project);
     },
     async openConfigFile() {},
+    ...mockBook(),
     async worktreesList(project) {
       await wait(500);
       const w = worktrees(project);

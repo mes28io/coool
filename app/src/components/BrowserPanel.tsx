@@ -16,6 +16,7 @@ import { useStore, type BrowserPage, type BrowserTab, type BrowserTabs } from ".
 import { artifactIcon } from "./ArtifactCard";
 import { IBack, IClose, IExternal, IForward, IGlobe, IPlus, IRefresh } from "./icons";
 import { PanelBeam, RIM } from "./Presence";
+import { CellMark } from "./CellMark";
 import { cx, IconButton } from "./primitives";
 
 const host = (url: string) => {
@@ -38,8 +39,11 @@ export function BrowserPanel({
   active,
   onClose,
   recent,
+  project,
 }: {
   panelKey: string;
+  /** The chat's project: its creature marks the agent's own tabs. */
+  project: string;
   /** The chat whose agent may drive this browser (its `browser_*` tools). */
   chat?: number | null;
   state: BrowserTabs;
@@ -76,7 +80,7 @@ export function BrowserPanel({
   const driving = presence.driving && agentTab === tab.id && !start;
   return (
     <div className="flex h-full flex-col" data-browser-panel={page.kind}>
-      <TabStrip panelKey={panelKey} state={state} agentTab={agentTab} current={{ url, canBack: native && !!st?.can_back, canForward: native && !!st?.can_forward, go: (a) => (native ? go(a) : a === "reload" && setFrameKey((k) => k + 1)), native: !!native }} />
+      <TabStrip panelKey={panelKey} project={project} state={state} agentTab={agentTab} current={{ url, canBack: native && !!st?.can_back, canForward: native && !!st?.can_forward, go: (a) => (native ? go(a) : a === "reload" && setFrameKey((k) => k + 1)), native: !!native }} />
       <div
         className="flex h-[40px] shrink-0 items-center gap-0.5 border-b border-hairline pl-2 pr-1.5"
         // The address field keeps its text menu (Cut / Copy / Paste).
@@ -138,11 +142,13 @@ export function BrowserPanel({
 /** The panel's tabs: click to switch, x (on hover, or a middle click) to close, + for a new tab. */
 function TabStrip({
   panelKey,
+  project,
   state,
   agentTab,
   current,
 }: {
   panelKey: string;
+  project: string;
   state: BrowserTabs;
   agentTab: number | null;
   /** What the tab on screen can do (the others have no live page state here). */
@@ -183,14 +189,15 @@ function TabStrip({
       <div className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
         {state.tabs.map((t) => {
           const on = t.id === state.active;
-          const title = (t.agent != null ? "Agent · " : "") + tabTitle(t);
+          const title = tabTitle(t);
+          const agents = t.agent != null;
           return (
             <div
               key={t.id}
               role="tab"
               aria-selected={on}
               tabIndex={0}
-              title={t.page.kind === "web" ? `${title}\n${t.url || t.page.url}` : title}
+              title={[title, t.page.kind === "web" && (t.url || t.page.url), agents && "The agent works here. Your own tabs stay yours; you can use this one too."].filter(Boolean).join("\n")}
               onClick={() => selectBrowserTab(panelKey, t.id)}
               onContextMenu={onContext(() => tabMenu(t, on))}
               onAuxClick={(e) => {
@@ -203,15 +210,20 @@ function TabStrip({
                 }
               }}
               className={cx(
-                "group relative flex h-[26px] min-w-[52px] max-w-[180px] flex-[0_1_180px] cursor-default items-center gap-1.5 rounded-[7px] pl-2 pr-1 outline-none transition-colors duration-150 focus-visible:ring-1 focus-visible:ring-[var(--dim)]",
+                "group relative flex h-[26px] min-w-[104px] max-w-[180px] flex-[0_1_180px] cursor-default items-center gap-1.5 rounded-[7px] pl-2 pr-1 outline-none transition-colors duration-150 focus-visible:ring-1 focus-visible:ring-[var(--dim)]",
                 on ? "bg-[color-mix(in_oklab,var(--dim)_13%,transparent)] text-fg" : "text-dim hover:bg-hover hover:text-fg",
               )}
               data-browser-tab={t.id}
-              data-browser-owner={t.agent != null ? "agent" : "person"}
+              data-browser-owner={agents ? "agent" : "person"}
               data-browser-tab-active={on || undefined}
             >
-              {agentTab === t.id ? (
-                // The agent's working in this tab.
+              {agents ? (
+                // The agent's own tab: the project's creature, looking around while it works there.
+                <span className="flex shrink-0" {...(agentTab === t.id ? { "data-browser-agent-tab": true } : {})} role="img" aria-label={agentTab === t.id ? "The agent is working in this tab" : "The agent's tab"}>
+                  <CellMark project={project || "?"} size={15} mood={agentTab === t.id ? "working" : "waiting"} />
+                </span>
+              ) : agentTab === t.id ? (
+                // The agent's working in one of the person's tabs.
                 <span className="flex size-[12px] shrink-0 items-center justify-center" data-browser-agent-tab aria-label="Agent is using this tab">
                   <span className="breathe size-[7px] rounded-full bg-[var(--status-running)]" />
                 </span>
