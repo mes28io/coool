@@ -256,8 +256,9 @@ export function CreaturesDemo() {
       </div>
       <div className="flex gap-8">
         {FACES.map(([m, word]) => (
-          <div key={m} className="flex w-[70px] flex-col items-center gap-3">
-            <CellMark project={home} kid="kid-1" size={40} mood={m} />
+          <div key={m} className="flex w-[70px] flex-col items-center gap-3" data-face={m}>
+            <CellMark project={home} kid={`face-${m}`} size={48} mood={t % 3 === 0 ? "working" : m} doing="think" />
+            <CellMark project={home} kid={`face-${m}`} size={18} mood={t % 3 === 0 ? "working" : m} doing="think" />
             {word}
           </div>
         ))}

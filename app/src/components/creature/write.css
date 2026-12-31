@@ -54,7 +54,7 @@
   0%, 100% { transform: translate(calc(-6% * var(--cm-k)), 2%); }
   24% { transform: translate(calc(-1% * var(--cm-k)), 2%); }
   56% { transform: translate(calc(6% * var(--cm-k)), 2%); }
-  64%, 76% { transform: translate(calc(2% * var(--cm-k)), -8%); }
+  64%, 76% { transform: translate(calc(2% * var(--cm-k)), -4%); }
   84%, 92% { transform: translate(calc(6% * var(--cm-k)), 3%); }
 }
 /* What it writes: small bits jump off the keys while it types, one bigger at Enter. */
