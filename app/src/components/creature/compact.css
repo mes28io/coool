@@ -1,21 +1,150 @@
-/* Compacting: presses itself flat, and pops back. */
+/* Compacting: pulls the loose cells in from both sides, piles them, presses hard until the pile is flat, and lets go:
+   out comes one neat block. It pats it and sends it off; new cells drop in. All parts share one 4.6 s clock. */
 .cm-live[data-do="compact"] .cm-act {
-  animation: none;
+  animation: cm-compact-lean calc(4.6s * var(--cm-t, 1)) ease-in-out infinite;
 }
 .cm-live[data-do="compact"] .cm-body {
-  animation: cm-press calc(2.4s * var(--cm-t, 1)) cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation: cm-compact-press calc(4.6s * var(--cm-t, 1)) ease-in-out infinite;
 }
 .cm-live[data-do="compact"] .cm-gaze {
-  animation: cm-press-gaze calc(2.4s * var(--cm-t, 1)) cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation: cm-compact-gaze calc(4.6s * var(--cm-t, 1)) ease-in-out infinite;
 }
-@keyframes cm-press {
+/* The piles and the block flatten and pop from the floor (y = 5). */
+.cm-compact-loose,
+.cm-compact-block {
+  transform-origin: 50% 95.45%;
+}
+.cm-compact-loose {
+  animation: cm-compact-left calc(4.6s * var(--cm-t, 1)) ease-in-out infinite;
+}
+.cm-compact-loose-2 {
+  animation-name: cm-compact-right;
+}
+.cm-compact-block {
+  animation: cm-compact-block calc(4.6s * var(--cm-t, 1)) ease-in-out infinite;
+}
+.cm-compact-paw {
+  animation: cm-compact-paw calc(4.6s * var(--cm-t, 1)) ease-in-out infinite;
+}
+.cm-compact-paw-2 {
+  animation-name: cm-compact-paw-2;
+}
+@keyframes cm-compact-left {
+  0%, 11% { opacity: 1; transform: translate(-37%, 0) scale(1, 1); }
+  24% { opacity: 1; transform: translate(0, 0) scale(1, 1); }
+  32% { opacity: 1; transform: translate(0, 0) scale(1, 1); animation-timing-function: cubic-bezier(0.6, 0, 1, 0.6); }
+  37% { opacity: 1; transform: translate(0, 0) scale(1.22, 0.48); }
+  41% { opacity: 1; transform: translate(0, 0) scale(1.19, 0.52); }
+  46% { opacity: 1; transform: translate(0, 0) scale(1.3, 0.4); }
+  49%, 89% { opacity: 0; transform: translate(0, 0) scale(0.8, 0.5); }
+  90% { opacity: 0; transform: translate(-37%, -30%) scale(1, 1); animation-timing-function: ease-in; }
+  95% { opacity: 1; transform: translate(-37%, 0) scale(1, 1); }
+  97% { opacity: 1; transform: translate(-37%, 0) scale(1.12, 0.84); }
+  100% { opacity: 1; transform: translate(-37%, 0) scale(1, 1); }
+}
+@keyframes cm-compact-right {
+  0%, 11% { opacity: 1; transform: translate(37%, 17.6%) scale(1, 1); }
+  20% { opacity: 1; transform: translate(14%, 3%) scale(1, 1); }
+  25% { opacity: 1; transform: translate(2%, -6%) scale(1, 1); }
+  29%, 32% { opacity: 1; transform: translate(0, 0) scale(1, 1); }
+  32% { animation-timing-function: cubic-bezier(0.6, 0, 1, 0.6); }
+  37% { opacity: 1; transform: translate(0, 0) scale(1.22, 0.48); }
+  41% { opacity: 1; transform: translate(0, 0) scale(1.19, 0.52); }
+  46% { opacity: 1; transform: translate(0, 0) scale(1.3, 0.4); }
+  49%, 91% { opacity: 0; transform: translate(0, 0) scale(0.8, 0.5); }
+  92% { opacity: 0; transform: translate(37%, -12%) scale(1, 1); animation-timing-function: ease-in; }
+  97% { opacity: 1; transform: translate(37%, 17.6%) scale(1, 1); }
+  100% { opacity: 1; transform: translate(37%, 17.6%) scale(1, 1); }
+}
+@keyframes cm-compact-block {
+  0%, 47% { opacity: 0; transform: translate(0, 0) scale(1.4, 0.3); }
+  49% { opacity: 1; transform: translate(0, 0) scale(1.2, 0.5); }
+  53% { opacity: 1; transform: translate(0, -13%) scale(0.88, 1.2); }
+  58% { opacity: 1; transform: translate(0, 0) scale(1.14, 0.86); }
+  61%, 63% { opacity: 1; transform: translate(0, 0) scale(1, 1); }
+  65.5% { opacity: 1; transform: translate(0, 0) scale(1.1, 0.82); }
+  68% { opacity: 1; transform: translate(0, 0) scale(1, 1); }
+  70.5% { opacity: 1; transform: translate(0, 0) scale(1.1, 0.82); }
+  73%, 76% { opacity: 1; transform: translate(0, 0) scale(1, 1); animation-timing-function: cubic-bezier(0.5, 0, 0.8, 0.5); }
+  82% { opacity: 1; transform: translate(34%, 0) scale(1, 1); animation-timing-function: linear; }
+  89% { opacity: 0; transform: translate(95%, 0) scale(0.9, 0.9); }
+  100% { opacity: 0; transform: translate(95%, 0) scale(0.9, 0.9); }
+}
+/* The left paw: reaches out, hauls in, presses, springs away, waits, then pushes the block off. */
+@keyframes cm-compact-paw {
+  0%, 3%, 100% { transform: translate(0, 0); }
+  11% { transform: translate(-33%, 0); }
+  24% { transform: translate(2%, 0); }
+  32% { transform: translate(-3%, -18%); animation-timing-function: cubic-bezier(0.6, 0, 1, 0.6); }
+  37% { transform: translate(5%, -1%); }
+  41% { transform: translate(5%, -3%); }
+  46% { transform: translate(6%, 1%); }
+  52% { transform: translate(-10%, -22%); }
+  58% { transform: translate(-3%, 2%); }
+  61%, 72% { transform: translate(-1%, 0); }
+  76% { transform: translate(7%, -1%); animation-timing-function: cubic-bezier(0.5, 0, 0.8, 0.5); }
+  82% { transform: translate(40%, -1%); }
+  85% { transform: translate(43%, -3%); }
+  94% { transform: translate(0, 0); }
+}
+/* The right one hauls and presses too, then pats the block twice and gets out of its way. */
+@keyframes cm-compact-paw-2 {
+  0%, 3%, 100% { transform: translate(0, 0); }
+  11% { transform: translate(33%, 0); }
+  24% { transform: translate(-3%, -4%); }
+  32% { transform: translate(3%, -18%); animation-timing-function: cubic-bezier(0.6, 0, 1, 0.6); }
+  37% { transform: translate(-5%, -1%); }
+  41% { transform: translate(-5%, -3%); }
+  46% { transform: translate(-6%, 1%); }
+  52% { transform: translate(10%, -22%); }
+  58% { transform: translate(-5%, -13%); }
+  63% { transform: translate(-11%, -12%); }
+  65.5% { transform: translate(-12%, -4%); }
+  68% { transform: translate(-10%, -12%); }
+  70.5% { transform: translate(-12%, -4%); }
+  75% { transform: translate(-2%, -15%); }
+  81% { transform: translate(8%, -20%); }
+  87% { transform: translate(5%, -12%); }
+  94% { transform: translate(0, 0); }
+}
+@keyframes cm-compact-lean {
+  0%, 32%, 58%, 100% { transform: rotate(0deg); }
+  11% { transform: rotate(calc(-2deg * var(--cm-k))); }
+  20% { transform: rotate(calc(3deg * var(--cm-k))); }
+  39% { transform: rotate(calc(-1.2deg * var(--cm-k))); }
+  42% { transform: rotate(calc(1.2deg * var(--cm-k))); }
+  45% { transform: rotate(0deg); }
+  65.5%, 70.5% { transform: rotate(calc(2.5deg * var(--cm-k))); }
+  76% { transform: rotate(calc(-4deg * var(--cm-k))); }
+  83% { transform: rotate(calc(4deg * var(--cm-k))); }
+  92% { transform: rotate(0deg); }
+}
+@keyframes cm-compact-press {
   0%, 100% { transform: scale(1, 1); }
-  45%, 62% { transform: translateY(calc(6% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.13 * var(--cm-sx)), calc(1 - 0.28 * var(--cm-s))); }
-  74% { transform: scale(calc(1 - 0.06 * var(--cm-sx)), calc(1 + 0.08 * var(--cm-s))); }
-  86% { transform: scale(calc(1 + 0.02 * var(--cm-sx)), calc(1 - 0.03 * var(--cm-s))); }
+  11% { transform: translateY(calc(2% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.03 * var(--cm-sx)), calc(1 - 0.05 * var(--cm-s))); }
+  24% { transform: scale(1, 1); }
+  32% { transform: scale(calc(1 - 0.07 * var(--cm-sx)), calc(1 + 0.11 * var(--cm-s))); animation-timing-function: cubic-bezier(0.6, 0, 1, 0.6); }
+  37% { transform: translateY(calc(5% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.14 * var(--cm-sx)), calc(1 - 0.23 * var(--cm-s))); }
+  41% { transform: translateY(calc(4% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.11 * var(--cm-sx)), calc(1 - 0.19 * var(--cm-s))); }
+  46% { transform: translateY(calc(6% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.17 * var(--cm-sx)), calc(1 - 0.27 * var(--cm-s))); }
+  52% { transform: scale(calc(1 - 0.09 * var(--cm-sx)), calc(1 + 0.13 * var(--cm-s))); }
+  58% { transform: translateY(calc(2% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.04 * var(--cm-sx)), calc(1 - 0.06 * var(--cm-s))); }
+  62% { transform: scale(1, 1); }
+  65.5%, 70.5% { transform: translateY(calc(2% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.02 * var(--cm-sx)), calc(1 - 0.04 * var(--cm-s))); }
+  68%, 74% { transform: scale(1, 1); }
+  94% { transform: scale(1, 1); }
 }
-@keyframes cm-press-gaze {
-  0%, 86%, 100% { transform: translateY(0); }
-  45%, 62% { transform: translateY(2%); }
-  74% { transform: translateY(-3%); }
+@keyframes cm-compact-gaze {
+  0%, 100% { transform: translate(0, 0); }
+  5% { transform: translate(calc(-7% * var(--cm-k)), 2%); }
+  10% { transform: translate(calc(7% * var(--cm-k)), 2%); }
+  15% { transform: translate(calc(-5% * var(--cm-k)), 3%); }
+  25%, 30% { transform: translate(0, 2%); }
+  37%, 46% { transform: translate(0, -1%); }
+  52% { transform: translate(0, -3%); }
+  58%, 62% { transform: translate(calc(2% * var(--cm-k)), 3%); }
+  65.5%, 72% { transform: translate(calc(4% * var(--cm-k)), 2%); }
+  76% { transform: translate(calc(-3% * var(--cm-k)), 2%); }
+  85%, 89% { transform: translate(calc(9% * var(--cm-k)), 1%); }
+  95% { transform: translate(calc(-4% * var(--cm-k)), 0); }
 }
