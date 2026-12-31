@@ -1,32 +1,291 @@
-/* A command runs: crouch, hop, land, twice, then a breath. */
+/* A command runs: it runs too, on a little treadmill. A steady jog, a sprint, a trip and a catch, then back in stride.
+   All parts share one 4.4 s clock: the belt moves one dash at every footfall. */
+/* Its own legs would clash with the running feet: the paws are its feet. */
+.cm-live[data-do="run"] .cm-act > svg:first-child {
+  opacity: 0;
+}
 .cm-live[data-do="run"] .cm-act {
-  animation: cm-hops calc(2.4s * var(--cm-t, 1)) linear infinite;
+  animation: cm-run-stride calc(4.4s * var(--cm-t, 1)) ease-in-out infinite;
 }
 .cm-live[data-do="run"] .cm-body {
-  animation: cm-hops-squash calc(2.4s * var(--cm-t, 1)) ease-in-out infinite;
+  animation: cm-run-squash calc(4.4s * var(--cm-t, 1)) ease-in-out infinite;
 }
 .cm-live[data-do="run"] .cm-gaze {
-  animation: cm-hops-gaze calc(2.4s * var(--cm-t, 1)) ease-in-out infinite;
+  animation: cm-run-gaze calc(4.4s * var(--cm-t, 1)) ease-in-out infinite;
 }
-@keyframes cm-hops {
-  0%, 8% { transform: translateY(0); animation-timing-function: cubic-bezier(0.15, 0.6, 0.4, 1); }
-  18% { transform: translateY(calc(-17% * var(--cm-k))) rotate(calc(-4deg * var(--cm-k))); animation-timing-function: cubic-bezier(0.6, 0, 0.85, 0.4); }
-  28%, 34% { transform: translateY(0); animation-timing-function: cubic-bezier(0.15, 0.6, 0.4, 1); }
-  44% { transform: translateY(calc(-17% * var(--cm-k))) rotate(calc(4deg * var(--cm-k))); animation-timing-function: cubic-bezier(0.6, 0, 0.85, 0.4); }
-  54%, 100% { transform: translateY(0); }
+.cm-run-foot {
+  animation: cm-run-left calc(4.4s * var(--cm-t, 1)) linear infinite;
 }
-@keyframes cm-hops-squash {
-  0%, 66%, 100% { transform: scale(1, 1); }
-  7% { transform: translateY(calc(6% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.08 * var(--cm-sx)), calc(1 - 0.14 * var(--cm-s))); }
-  15% { transform: scale(calc(1 - 0.05 * var(--cm-sx)), calc(1 + 0.07 * var(--cm-s))); }
-  31% { transform: translateY(calc(6% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.1 * var(--cm-sx)), calc(1 - 0.16 * var(--cm-s))); }
-  41% { transform: scale(calc(1 - 0.05 * var(--cm-sx)), calc(1 + 0.07 * var(--cm-s))); }
-  56% { transform: translateY(calc(6% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.08 * var(--cm-sx)), calc(1 - 0.12 * var(--cm-s))); }
-  61% { transform: scale(calc(1 - 0.02 * var(--cm-sx)), calc(1 + 0.03 * var(--cm-s))); }
-  82% { transform: translateY(calc(4% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.02 * var(--cm-sx)), calc(1 - 0.04 * var(--cm-s))); }
+.cm-run-foot-2 {
+  animation-name: cm-run-right;
 }
-@keyframes cm-hops-gaze {
-  0%, 60%, 100% { transform: translateY(0); }
-  7%, 31%, 56% { transform: translateY(2%); }
-  18%, 44% { transform: translateY(-4%); }
+.cm-run-belt {
+  animation: cm-run-belt calc(4.4s * var(--cm-t, 1)) linear infinite;
+}
+@keyframes cm-run-stride {
+  0% { transform: translate(calc(0% * var(--cm-k)), calc(-14% - 0% * var(--cm-k))) rotate(calc(4deg * var(--cm-k))) scale(0.9); }
+  3.3% { transform: translate(calc(0% * var(--cm-k)), calc(-14% - 4% * var(--cm-k))) rotate(calc(4deg * var(--cm-k))) scale(0.9); }
+  5.5% { transform: translate(calc(0% * var(--cm-k)), calc(-14% - 0% * var(--cm-k))) rotate(calc(4deg * var(--cm-k))) scale(0.9); }
+  8.8% { transform: translate(calc(0% * var(--cm-k)), calc(-14% - 4% * var(--cm-k))) rotate(calc(4deg * var(--cm-k))) scale(0.9); }
+  11% { transform: translate(calc(0% * var(--cm-k)), calc(-14% - 0% * var(--cm-k))) rotate(calc(4deg * var(--cm-k))) scale(0.9); }
+  14.3% { transform: translate(calc(0% * var(--cm-k)), calc(-14% - 4% * var(--cm-k))) rotate(calc(4deg * var(--cm-k))) scale(0.9); }
+  16.5% { transform: translate(calc(0% * var(--cm-k)), calc(-14% - 0% * var(--cm-k))) rotate(calc(4deg * var(--cm-k))) scale(0.9); }
+  19.8% { transform: translate(calc(0% * var(--cm-k)), calc(-14% - 4% * var(--cm-k))) rotate(calc(4deg * var(--cm-k))) scale(0.9); }
+  22% { transform: translate(calc(0% * var(--cm-k)), calc(-14% - 0% * var(--cm-k))) rotate(calc(4deg * var(--cm-k))) scale(0.9); }
+  25.3% { transform: translate(calc(0% * var(--cm-k)), calc(-14% - 4% * var(--cm-k))) rotate(calc(4deg * var(--cm-k))) scale(0.9); }
+  27.5% { transform: translate(calc(0% * var(--cm-k)), calc(-14% - 0% * var(--cm-k))) rotate(calc(4deg * var(--cm-k))) scale(0.9); }
+  30.8% { transform: translate(calc(0% * var(--cm-k)), calc(-14% - 4% * var(--cm-k))) rotate(calc(4deg * var(--cm-k))) scale(0.9); }
+  33% { transform: translate(calc(0% * var(--cm-k)), calc(-14% - 0% * var(--cm-k))) rotate(calc(4deg * var(--cm-k))) scale(0.9); }
+  36.3% { transform: translate(calc(0% * var(--cm-k)), calc(-14% - 4% * var(--cm-k))) rotate(calc(4deg * var(--cm-k))) scale(0.9); }
+  38.5% { transform: translate(calc(0% * var(--cm-k)), calc(-14% - 0% * var(--cm-k))) rotate(calc(4deg * var(--cm-k))) scale(0.9); }
+  41.8% { transform: translate(calc(0% * var(--cm-k)), calc(-14% - 4% * var(--cm-k))) rotate(calc(4deg * var(--cm-k))) scale(0.9); }
+  44% { transform: translate(calc(4% * var(--cm-k)), calc(-14% - 0% * var(--cm-k))) rotate(calc(8deg * var(--cm-k))) scale(0.9); }
+  45.95% { transform: translate(calc(4% * var(--cm-k)), calc(-14% - 5% * var(--cm-k))) rotate(calc(8deg * var(--cm-k))) scale(0.9); }
+  47.25% { transform: translate(calc(4% * var(--cm-k)), calc(-14% - 0% * var(--cm-k))) rotate(calc(8deg * var(--cm-k))) scale(0.9); }
+  49.2% { transform: translate(calc(4% * var(--cm-k)), calc(-14% - 5% * var(--cm-k))) rotate(calc(8deg * var(--cm-k))) scale(0.9); }
+  50.5% { transform: translate(calc(4% * var(--cm-k)), calc(-14% - 0% * var(--cm-k))) rotate(calc(8deg * var(--cm-k))) scale(0.9); }
+  52.45% { transform: translate(calc(4% * var(--cm-k)), calc(-14% - 5% * var(--cm-k))) rotate(calc(8deg * var(--cm-k))) scale(0.9); }
+  53.75% { transform: translate(calc(4% * var(--cm-k)), calc(-14% - 0% * var(--cm-k))) rotate(calc(8deg * var(--cm-k))) scale(0.9); }
+  55.7% { transform: translate(calc(4% * var(--cm-k)), calc(-14% - 5% * var(--cm-k))) rotate(calc(8deg * var(--cm-k))) scale(0.9); }
+  57% { transform: translate(calc(4% * var(--cm-k)), calc(-14% - 0% * var(--cm-k))) rotate(calc(8deg * var(--cm-k))) scale(0.9); }
+  58.95% { transform: translate(calc(4% * var(--cm-k)), calc(-14% - 5% * var(--cm-k))) rotate(calc(8deg * var(--cm-k))) scale(0.9); }
+  60.25% { transform: translate(calc(4% * var(--cm-k)), calc(-14% - 0% * var(--cm-k))) rotate(calc(8deg * var(--cm-k))) scale(0.9); }
+  62.2% { transform: translate(calc(4% * var(--cm-k)), calc(-14% - 5% * var(--cm-k))) rotate(calc(8deg * var(--cm-k))) scale(0.9); }
+  63.5% { transform: translate(calc(4% * var(--cm-k)), calc(-14% - 0% * var(--cm-k))) rotate(calc(8deg * var(--cm-k))) scale(0.9); }
+  66.5% { transform: translate(calc(7% * var(--cm-k)), calc(-14% - 4% * var(--cm-k))) rotate(calc(13deg * var(--cm-k))) scale(0.9); }
+  70% { transform: translate(calc(8% * var(--cm-k)), calc(-14% - -2% * var(--cm-k))) rotate(calc(15deg * var(--cm-k))) scale(0.9); }
+  74.5% { transform: translate(calc(-3% * var(--cm-k)), calc(-14% - 5% * var(--cm-k))) rotate(calc(-5deg * var(--cm-k))) scale(0.9); }
+  78% { transform: translate(calc(0% * var(--cm-k)), calc(-14% - 0% * var(--cm-k))) rotate(calc(4deg * var(--cm-k))) scale(0.9); }
+  81.3% { transform: translate(calc(0% * var(--cm-k)), calc(-14% - 4% * var(--cm-k))) rotate(calc(4deg * var(--cm-k))) scale(0.9); }
+  83.5% { transform: translate(calc(0% * var(--cm-k)), calc(-14% - 0% * var(--cm-k))) rotate(calc(4deg * var(--cm-k))) scale(0.9); }
+  86.8% { transform: translate(calc(0% * var(--cm-k)), calc(-14% - 4% * var(--cm-k))) rotate(calc(4deg * var(--cm-k))) scale(0.9); }
+  89% { transform: translate(calc(0% * var(--cm-k)), calc(-14% - 0% * var(--cm-k))) rotate(calc(4deg * var(--cm-k))) scale(0.9); }
+  92.3% { transform: translate(calc(0% * var(--cm-k)), calc(-14% - 4% * var(--cm-k))) rotate(calc(4deg * var(--cm-k))) scale(0.9); }
+  94.5% { transform: translate(calc(0% * var(--cm-k)), calc(-14% - 0% * var(--cm-k))) rotate(calc(4deg * var(--cm-k))) scale(0.9); }
+  97.8% { transform: translate(calc(0% * var(--cm-k)), calc(-14% - 4% * var(--cm-k))) rotate(calc(4deg * var(--cm-k))) scale(0.9); }
+  100% { transform: translate(calc(0% * var(--cm-k)), calc(-14% - 0% * var(--cm-k))) rotate(calc(4deg * var(--cm-k))) scale(0.9); }
+}
+@keyframes cm-run-squash {
+  0% { transform: scale(calc(1 + 0.04 * var(--cm-sx)), calc(1 - 0.07 * var(--cm-s))); }
+  3.3% { transform: scale(calc(1 - 0.02 * var(--cm-sx)), calc(1 + 0.03 * var(--cm-s))); }
+  5.5% { transform: scale(calc(1 + 0.04 * var(--cm-sx)), calc(1 - 0.07 * var(--cm-s))); }
+  8.8% { transform: scale(calc(1 - 0.02 * var(--cm-sx)), calc(1 + 0.03 * var(--cm-s))); }
+  11% { transform: scale(calc(1 + 0.04 * var(--cm-sx)), calc(1 - 0.07 * var(--cm-s))); }
+  14.3% { transform: scale(calc(1 - 0.02 * var(--cm-sx)), calc(1 + 0.03 * var(--cm-s))); }
+  16.5% { transform: scale(calc(1 + 0.04 * var(--cm-sx)), calc(1 - 0.07 * var(--cm-s))); }
+  19.8% { transform: scale(calc(1 - 0.02 * var(--cm-sx)), calc(1 + 0.03 * var(--cm-s))); }
+  22% { transform: scale(calc(1 + 0.04 * var(--cm-sx)), calc(1 - 0.07 * var(--cm-s))); }
+  25.3% { transform: scale(calc(1 - 0.02 * var(--cm-sx)), calc(1 + 0.03 * var(--cm-s))); }
+  27.5% { transform: scale(calc(1 + 0.04 * var(--cm-sx)), calc(1 - 0.07 * var(--cm-s))); }
+  30.8% { transform: scale(calc(1 - 0.02 * var(--cm-sx)), calc(1 + 0.03 * var(--cm-s))); }
+  33% { transform: scale(calc(1 + 0.04 * var(--cm-sx)), calc(1 - 0.07 * var(--cm-s))); }
+  36.3% { transform: scale(calc(1 - 0.02 * var(--cm-sx)), calc(1 + 0.03 * var(--cm-s))); }
+  38.5% { transform: scale(calc(1 + 0.04 * var(--cm-sx)), calc(1 - 0.07 * var(--cm-s))); }
+  41.8% { transform: scale(calc(1 - 0.02 * var(--cm-sx)), calc(1 + 0.03 * var(--cm-s))); }
+  44% { transform: scale(calc(1 + 0.04 * var(--cm-sx)), calc(1 - 0.07 * var(--cm-s))); }
+  45.95% { transform: scale(calc(1 - 0.02 * var(--cm-sx)), calc(1 + 0.03 * var(--cm-s))); }
+  47.25% { transform: scale(calc(1 + 0.04 * var(--cm-sx)), calc(1 - 0.07 * var(--cm-s))); }
+  49.2% { transform: scale(calc(1 - 0.02 * var(--cm-sx)), calc(1 + 0.03 * var(--cm-s))); }
+  50.5% { transform: scale(calc(1 + 0.04 * var(--cm-sx)), calc(1 - 0.07 * var(--cm-s))); }
+  52.45% { transform: scale(calc(1 - 0.02 * var(--cm-sx)), calc(1 + 0.03 * var(--cm-s))); }
+  53.75% { transform: scale(calc(1 + 0.04 * var(--cm-sx)), calc(1 - 0.07 * var(--cm-s))); }
+  55.7% { transform: scale(calc(1 - 0.02 * var(--cm-sx)), calc(1 + 0.03 * var(--cm-s))); }
+  57% { transform: scale(calc(1 + 0.04 * var(--cm-sx)), calc(1 - 0.07 * var(--cm-s))); }
+  58.95% { transform: scale(calc(1 - 0.02 * var(--cm-sx)), calc(1 + 0.03 * var(--cm-s))); }
+  60.25% { transform: scale(calc(1 + 0.04 * var(--cm-sx)), calc(1 - 0.07 * var(--cm-s))); }
+  62.2% { transform: scale(calc(1 - 0.02 * var(--cm-sx)), calc(1 + 0.03 * var(--cm-s))); }
+  63.5% { transform: scale(1, 1); }
+  66.5% { transform: scale(calc(1 - 0.03 * var(--cm-sx)), calc(1 + 0.08 * var(--cm-s))); }
+  70% { transform: scale(calc(1 + 0.08 * var(--cm-sx)), calc(1 - 0.13 * var(--cm-s))); }
+  74.5% { transform: scale(calc(1 - 0.03 * var(--cm-sx)), calc(1 + 0.06 * var(--cm-s))); }
+  78% { transform: scale(calc(1 + 0.04 * var(--cm-sx)), calc(1 - 0.07 * var(--cm-s))); }
+  81.3% { transform: scale(calc(1 - 0.02 * var(--cm-sx)), calc(1 + 0.03 * var(--cm-s))); }
+  83.5% { transform: scale(calc(1 + 0.04 * var(--cm-sx)), calc(1 - 0.07 * var(--cm-s))); }
+  86.8% { transform: scale(calc(1 - 0.02 * var(--cm-sx)), calc(1 + 0.03 * var(--cm-s))); }
+  89% { transform: scale(calc(1 + 0.04 * var(--cm-sx)), calc(1 - 0.07 * var(--cm-s))); }
+  92.3% { transform: scale(calc(1 - 0.02 * var(--cm-sx)), calc(1 + 0.03 * var(--cm-s))); }
+  94.5% { transform: scale(calc(1 + 0.04 * var(--cm-sx)), calc(1 - 0.07 * var(--cm-s))); }
+  97.8% { transform: scale(calc(1 - 0.02 * var(--cm-sx)), calc(1 + 0.03 * var(--cm-s))); }
+  100% { transform: scale(calc(1 + 0.04 * var(--cm-sx)), calc(1 - 0.07 * var(--cm-s))); }
+}
+@keyframes cm-run-gaze {
+  0% { transform: translate(calc(6% * var(--cm-k)), 0%) scaleY(1); }
+  20% { transform: translate(calc(7% * var(--cm-k)), 1%) scaleY(1); }
+  33% { transform: translate(calc(5% * var(--cm-k)), 0%) scaleY(1); }
+  42% { transform: translate(calc(9% * var(--cm-k)), 0%) scaleY(1); }
+  46% { transform: translate(calc(10% * var(--cm-k)), 2%) scaleY(0.8); }
+  61% { transform: translate(calc(10% * var(--cm-k)), 2%) scaleY(0.8); }
+  66.5% { transform: translate(calc(4% * var(--cm-k)), 7%) scaleY(1.15); }
+  71% { transform: translate(calc(4% * var(--cm-k)), 8%) scaleY(1.15); }
+  75.5% { transform: translate(calc(-4% * var(--cm-k)), -3%) scaleY(1.1); }
+  81% { transform: translate(calc(-6% * var(--cm-k)), 0%) scaleY(1); }
+  87% { transform: translate(calc(6% * var(--cm-k)), 0%) scaleY(1); }
+  100% { transform: translate(calc(6% * var(--cm-k)), 0%) scaleY(1); }
+}
+@keyframes cm-run-left {
+  0% { transform: translate(11%, 0%); }
+  2.75% { transform: translate(0%, 0%); }
+  5.5% { transform: translate(-11%, 0%); }
+  8.25% { transform: translate(0%, -13%); }
+  11% { transform: translate(11%, 0%); }
+  13.75% { transform: translate(0%, 0%); }
+  16.5% { transform: translate(-11%, 0%); }
+  19.25% { transform: translate(0%, -13%); }
+  22% { transform: translate(11%, 0%); }
+  24.75% { transform: translate(0%, 0%); }
+  27.5% { transform: translate(-11%, 0%); }
+  30.25% { transform: translate(0%, -13%); }
+  33% { transform: translate(11%, 0%); }
+  35.75% { transform: translate(0%, 0%); }
+  38.5% { transform: translate(-11%, 0%); }
+  41.25% { transform: translate(0%, -13%); }
+  44% { transform: translate(11%, 0%); }
+  45.63% { transform: translate(0%, 0%); }
+  47.25% { transform: translate(-11%, 0%); }
+  48.88% { transform: translate(0%, -13%); }
+  50.5% { transform: translate(11%, 0%); }
+  52.13% { transform: translate(0%, 0%); }
+  53.75% { transform: translate(-11%, 0%); }
+  55.38% { transform: translate(0%, -13%); }
+  57% { transform: translate(11%, 0%); }
+  58.63% { transform: translate(0%, 0%); }
+  60.25% { transform: translate(-11%, 0%); }
+  61.88% { transform: translate(0%, -13%); }
+  63.5% { transform: translate(11%, 0%); }
+  66% { transform: translate(15%, -3%); }
+  72% { transform: translate(14%, 0%); }
+  75% { transform: translate(-4%, -10%); }
+  78% { transform: translate(11%, 0%); }
+  80.75% { transform: translate(0%, 0%); }
+  83.5% { transform: translate(-11%, 0%); }
+  86.25% { transform: translate(0%, -13%); }
+  89% { transform: translate(11%, 0%); }
+  91.75% { transform: translate(0%, 0%); }
+  94.5% { transform: translate(-11%, 0%); }
+  97.25% { transform: translate(0%, -13%); }
+  100% { transform: translate(11%, 0%); }
+}
+@keyframes cm-run-right {
+  0% { transform: translate(-11%, 0%); }
+  2.75% { transform: translate(0%, -13%); }
+  5.5% { transform: translate(11%, 0%); }
+  8.25% { transform: translate(0%, 0%); }
+  11% { transform: translate(-11%, 0%); }
+  13.75% { transform: translate(0%, -13%); }
+  16.5% { transform: translate(11%, 0%); }
+  19.25% { transform: translate(0%, 0%); }
+  22% { transform: translate(-11%, 0%); }
+  24.75% { transform: translate(0%, -13%); }
+  27.5% { transform: translate(11%, 0%); }
+  30.25% { transform: translate(0%, 0%); }
+  33% { transform: translate(-11%, 0%); }
+  35.75% { transform: translate(0%, -13%); }
+  38.5% { transform: translate(11%, 0%); }
+  41.25% { transform: translate(0%, 0%); }
+  44% { transform: translate(-11%, 0%); }
+  45.63% { transform: translate(0%, -13%); }
+  47.25% { transform: translate(11%, 0%); }
+  48.88% { transform: translate(0%, 0%); }
+  50.5% { transform: translate(-11%, 0%); }
+  52.13% { transform: translate(0%, -13%); }
+  53.75% { transform: translate(11%, 0%); }
+  55.38% { transform: translate(0%, 0%); }
+  57% { transform: translate(-11%, 0%); }
+  58.63% { transform: translate(0%, -13%); }
+  60.25% { transform: translate(11%, 0%); }
+  61.88% { transform: translate(0%, 0%); }
+  63.5% { transform: translate(-11%, 0%); }
+  66% { transform: translate(-14%, -12%); }
+  69% { transform: translate(-12%, -16%); }
+  72% { transform: translate(14%, -3%); }
+  75% { transform: translate(8%, 0%); }
+  78% { transform: translate(-11%, 0%); }
+  80.75% { transform: translate(0%, -13%); }
+  83.5% { transform: translate(11%, 0%); }
+  86.25% { transform: translate(0%, 0%); }
+  89% { transform: translate(-11%, 0%); }
+  91.75% { transform: translate(0%, -13%); }
+  94.5% { transform: translate(11%, 0%); }
+  97.25% { transform: translate(0%, 0%); }
+  100% { transform: translate(-11%, 0%); }
+}
+@keyframes cm-run-belt {
+  0% { transform: translate(0%, 0%); }
+  5.49% { transform: translate(-19.27%, 0%); }
+  5.5% { transform: translate(0%, 0%); }
+  10.99% { transform: translate(-19.27%, 0%); }
+  11% { transform: translate(0%, 0%); }
+  16.49% { transform: translate(-19.27%, 0%); }
+  16.5% { transform: translate(0%, 0%); }
+  21.99% { transform: translate(-19.27%, 0%); }
+  22% { transform: translate(0%, 0%); }
+  27.49% { transform: translate(-19.27%, 0%); }
+  27.5% { transform: translate(0%, 0%); }
+  32.99% { transform: translate(-19.27%, 0%); }
+  33% { transform: translate(0%, 0%); }
+  38.49% { transform: translate(-19.27%, 0%); }
+  38.5% { transform: translate(0%, 0%); }
+  43.99% { transform: translate(-19.27%, 0%); }
+  44% { transform: translate(0%, 0%); }
+  47.24% { transform: translate(-19.27%, 0%); }
+  47.25% { transform: translate(0%, 0%); }
+  50.49% { transform: translate(-19.27%, 0%); }
+  50.5% { transform: translate(0%, 0%); }
+  53.74% { transform: translate(-19.27%, 0%); }
+  53.75% { transform: translate(0%, 0%); }
+  56.99% { transform: translate(-19.27%, 0%); }
+  57% { transform: translate(0%, 0%); }
+  60.24% { transform: translate(-19.27%, 0%); }
+  60.25% { transform: translate(0%, 0%); }
+  63.49% { transform: translate(-19.27%, 0%); }
+  63.5% { transform: translate(0%, 0%); }
+  66% { transform: translate(-7%, 0%); }
+  72% { transform: translate(-7%, 0%); }
+  77.99% { transform: translate(-19.27%, 0%); }
+  78% { transform: translate(0%, 0%); }
+  83.49% { transform: translate(-19.27%, 0%); }
+  83.5% { transform: translate(0%, 0%); }
+  88.99% { transform: translate(-19.27%, 0%); }
+  89% { transform: translate(0%, 0%); }
+  94.49% { transform: translate(-19.27%, 0%); }
+  94.5% { transform: translate(0%, 0%); }
+  99.99% { transform: translate(-19.27%, 0%); }
+  100% { transform: translate(0%, 0%); }
+}
+/* Dust kicked up behind, more of it in the sprint. */
+.cm-run-dust {
+  left: -2%;
+  top: 72%;
+  width: 14%;
+  height: 14%;
+  opacity: 0;
+  animation: cm-run-dust calc(4.4s * var(--cm-t, 1)) ease-out infinite;
+}
+@keyframes cm-run-dust {
+  0%, 10.9%, 21%, 32.9%, 43%, 76%, 77.9%, 100% { opacity: 0; transform: translate(0, 0) scale(0.6); }
+  12%, 34%, 79% { opacity: 0.8; transform: translate(-30%, -20%) scale(0.9); }
+  19%, 41%, 86% { opacity: 0; transform: translate(-130%, -110%) scale(0.5); }
+  44%, 50.5%, 57%, 63.5% { opacity: 0; transform: translate(0, 0) scale(0.7); }
+  45%, 51.5%, 58% { opacity: 1; transform: translate(-40%, -30%) scale(1.3); }
+  50%, 56.5%, 63% { opacity: 0; transform: translate(-190%, -140%) scale(0.7); }
+  66% { opacity: 1; transform: translate(10%, -20%) scale(1.3); }
+  73% { opacity: 0; transform: translate(-90%, -150%) scale(0.8); }
+}
+/* A drop of sweat after the near fall. */
+.cm-bit.cm-run-sweat {
+  left: 4%;
+  top: 14%;
+  width: 11%;
+  height: 16%;
+  border-radius: 60% 60% 50% 50%;
+  background: var(--mark-paw);
+  box-shadow: 0 0 0 0.5px var(--mark-desk);
+  opacity: 0;
+  animation: cm-run-sweat calc(4.4s * var(--cm-t, 1)) ease-in infinite;
+}
+@keyframes cm-run-sweat {
+  0%, 73%, 93%, 100% { opacity: 0; transform: translate(0, 0) scale(0.5); }
+  76% { opacity: 1; transform: translate(-30%, -50%) scale(1.15); }
+  84% { opacity: 1; transform: translate(-90%, -10%) scale(1); }
+  92% { opacity: 0; transform: translate(-130%, 150%) scale(0.8); }
 }
