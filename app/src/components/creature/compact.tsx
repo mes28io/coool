@@ -2,19 +2,19 @@ import { Layer, Paw, type Act } from "./parts";
 import "./compact.css";
 
 export const compact: Act = {
-  eyesUpTo: 2.55,
+  eyesUpTo: 2.45,
   Front: ({ size }) => {
-    const cell = (x: number, y: number) => <rect x={x} y={y} width={0.98} height={0.95} rx={0.32} fill="var(--mark-desk)" />;
+    const cell = (x: number, y: number) => <rect x={x} y={y} width={0.98} height={0.8} rx={0.3} fill="var(--mark-desk)" />;
     return (
       <>
         {/* Loose cells, one pair from each side; drawn where they end up, piled. */}
         <Layer size={size} className="cm-compact-loose cm-fx">
-          {cell(1.45, 4.05)}
-          {cell(2.57, 4.05)}
+          {cell(1.45, 4.2)}
+          {cell(2.57, 4.2)}
         </Layer>
         <Layer size={size} className="cm-compact-loose cm-compact-loose-2 cm-fx">
-          {cell(1.45, 3.08)}
-          {cell(2.57, 3.08)}
+          {cell(1.45, 3.42)}
+          {cell(2.57, 3.42)}
         </Layer>
         {/* What comes out: one neat block with a band round it. */}
         <Layer size={size} className="cm-compact-block">

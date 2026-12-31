@@ -43,9 +43,9 @@
   100% { opacity: 1; transform: translate(-37%, 0) scale(1, 1); }
 }
 @keyframes cm-compact-right {
-  0%, 11% { opacity: 1; transform: translate(37%, 17.6%) scale(1, 1); }
+  0%, 11% { opacity: 1; transform: translate(37%, 14.2%) scale(1, 1); }
   20% { opacity: 1; transform: translate(14%, 3%) scale(1, 1); }
-  25% { opacity: 1; transform: translate(2%, -6%) scale(1, 1); }
+  25% { opacity: 1; transform: translate(2%, -2%) scale(1, 1); }
   29%, 32% { opacity: 1; transform: translate(0, 0) scale(1, 1); }
   32% { animation-timing-function: cubic-bezier(0.6, 0, 1, 0.6); }
   37% { opacity: 1; transform: translate(0, 0) scale(1.22, 0.48); }
@@ -53,8 +53,8 @@
   46% { opacity: 1; transform: translate(0, 0) scale(1.3, 0.4); }
   49%, 91% { opacity: 0; transform: translate(0, 0) scale(0.8, 0.5); }
   92% { opacity: 0; transform: translate(37%, -12%) scale(1, 1); animation-timing-function: ease-in; }
-  97% { opacity: 1; transform: translate(37%, 17.6%) scale(1, 1); }
-  100% { opacity: 1; transform: translate(37%, 17.6%) scale(1, 1); }
+  97% { opacity: 1; transform: translate(37%, 14.2%) scale(1, 1); }
+  100% { opacity: 1; transform: translate(37%, 14.2%) scale(1, 1); }
 }
 @keyframes cm-compact-block {
   0%, 47% { opacity: 0; transform: translate(0, 0) scale(1.4, 0.3); }
@@ -67,8 +67,8 @@
   70.5% { opacity: 1; transform: translate(0, 0) scale(1.1, 0.82); }
   73%, 76% { opacity: 1; transform: translate(0, 0) scale(1, 1); animation-timing-function: cubic-bezier(0.5, 0, 0.8, 0.5); }
   82% { opacity: 1; transform: translate(34%, 0) scale(1, 1); animation-timing-function: linear; }
-  89% { opacity: 0; transform: translate(95%, 0) scale(0.9, 0.9); }
-  100% { opacity: 0; transform: translate(95%, 0) scale(0.9, 0.9); }
+  89% { opacity: 0; transform: translate(66%, 0) scale(0.9, 0.9); }
+  100% { opacity: 0; transform: translate(66%, 0) scale(0.9, 0.9); }
 }
 /* The left paw: reaches out, hauls in, presses, springs away, waits, then pushes the block off. */
 @keyframes cm-compact-paw {
