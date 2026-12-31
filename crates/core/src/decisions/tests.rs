@@ -280,9 +280,10 @@ fn what_a_dead_writer_left_is_swept_and_ignored() {
     let t = Tmp::new();
     written(add(&t.0, &new(Kind::Goal, "Ship it")).unwrap());
     t.write(".tmp-decisions-999-0", "- half writ");
+    t.write(".tmp-decisions-backup.md", "mine");
     assert_eq!(load(&t.0).entries.len(), 1);
     written(add(&t.0, &new(Kind::Goal, "Keep it small")).unwrap());
-    assert!(!t.file(".tmp-decisions-999-0").exists());
+    assert!(!t.file(".tmp-decisions-999-0").exists() && t.file(".tmp-decisions-backup.md").exists());
 }
 
 #[test]

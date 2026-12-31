@@ -275,9 +275,17 @@ fn exclude_worktrees(file: &Path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(_) => return,
     };
-    if let Some(new) = excluded(&cur) {
-        let _ = std::fs::create_dir_all(file.parent().unwrap_or(Path::new(".")));
+    let Some(new) = excluded(&cur) else { return };
+    let _ = std::fs::create_dir_all(file.parent().unwrap_or(Path::new(".")));
+    // A link leads to a file of the person's own: written through, never replaced. Else whole or not at all, and not
+    // over an edit saved meanwhile.
+    if std::fs::symlink_metadata(file).is_ok_and(|m| m.is_symlink()) {
         let _ = std::fs::write(file, new);
+        return;
+    }
+    let tmp = file.with_extension(format!("coool-{}", std::process::id()));
+    if std::fs::write(&tmp, new).is_err() || std::fs::read_to_string(file).unwrap_or_default() != cur || std::fs::rename(&tmp, file).is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 

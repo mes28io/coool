@@ -586,7 +586,15 @@ impl<'a> Browser<'a> {
         let request = self.web().request.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         self.emit("browser-agent", json!({ "chat": self.chat, "op": "new", "url": url.as_str(), "request": request }));
         // A simultaneous open by the person cannot acknowledge this request.
-        self.wait_sync(Duration::from_secs(10), |p| p.tabs.iter().any(|t| t.agent == Some(request) && t.id.is_some()));
+        // The tab came and went: its page couldn't open.
+        let came = std::cell::Cell::new(false);
+        self.wait_sync(Duration::from_secs(10), |p| match p.tabs.iter().find(|t| t.agent == Some(request)) {
+            Some(t) => {
+                came.set(true);
+                t.id.is_some()
+            }
+            None => came.get(),
+        });
         let panel = self.panel().ok_or(NO_PAGE)?;
         let t = panel.target().filter(|t| t.agent == Some(request)).ok_or(NO_PAGE)?;
         let page = self.live_page(t, true).ok_or("no browser view available, try again shortly")?;
@@ -602,6 +610,7 @@ impl<'a> Browser<'a> {
             }
             std::thread::sleep(Duration::from_millis(75));
         }
+        crate::browser::poke(self.app()?, &p.label);
         Ok(())
     }
 

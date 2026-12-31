@@ -100,7 +100,8 @@ pub fn start(core: Arc<Core>, devices: Arc<crate::device::Devices>) {
                                 snap.kind = Kind::Late;
                             }
                             // The house rules look at what the turn changed (projectbook.rs).
-                            match j.kind {
+                            match snap.kind {
+                                Kind::Late => crate::projectbook::turn_lost(j.id, j.prompt.as_deref()),
                                 Kind::Start => crate::projectbook::turn_started(j.id, &snap.commit, j.prompt.as_deref()),
                                 _ if j.ok => crate::projectbook::turn_ended(&core, &devices, j.id, &folder),
                                 _ => {}
@@ -118,7 +119,7 @@ pub fn start(core: Arc<Core>, devices: Arc<crate::device::Devices>) {
                         }
                         Err(skip) => {
                             if j.kind == Kind::Start {
-                                crate::projectbook::turn_lost(j.id);
+                                crate::projectbook::turn_lost(j.id, j.prompt.as_deref());
                             }
                             set_status(&folder, Some(skip.reason()));
                         }

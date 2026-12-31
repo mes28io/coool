@@ -15,7 +15,8 @@ const inflight = new Map<string, Promise<void>>();
 
 export function putBook(project: string, book: ProjectBook) {
   useBooks.setState((s) => {
-    const prev = s.by[project]?.book;
+    const was = s.by[project];
+    const prev = was?.error ? null : was?.book;
     // Unchanged: keep the object, so nothing re-renders.
     return prev && JSON.stringify(prev) === JSON.stringify(book) ? s : { by: { ...s.by, [project]: { book, error: null } } };
   });

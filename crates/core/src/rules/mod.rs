@@ -83,11 +83,11 @@ impl Compiled {
     /// Where `text` breaks the rule: (line from 1, or 0 for "the file lacks it"; that line).
     fn hits<'a>(&self, text: &'a str) -> Vec<(usize, &'a str)> {
         match (self.rule.kind, self.rule.mode) {
-            (Kind::Forbid, Mode::Line) => text.lines().enumerate().filter(|(_, l)| self.re.is_match(l)).map(|(i, l)| (i + 1, l)).take(PER_FILE).collect(),
+            (Kind::Forbid, Mode::Line) => text.lines().enumerate().filter(|(_, l)| self.re.is_match(l)).map(|(i, l)| (i + 1, l)).take(PER_FILE + 1).collect(),
             (Kind::Forbid, Mode::File) => {
                 let (mut line, mut seen) = (1, 0);
                 let mut out = Vec::new();
-                for m in self.re.find_iter(text).take(PER_FILE) {
+                for m in self.re.find_iter(text).take(PER_FILE + 1) {
                     line += text.as_bytes()[seen..m.start()].iter().filter(|b| **b == b'\n').count();
                     seen = m.start();
                     let from = text[..m.start()].rfind('\n').map_or(0, |i| i + 1);
@@ -148,6 +148,7 @@ pub struct Loaded {
     pub retired: Vec<Rule>,
     /// Never skipped silently: every answer carries these.
     pub broken: Vec<Broken>,
+    lost: Vec<String>,
 }
 
 impl Loaded {
@@ -249,6 +250,9 @@ pub struct Report {
     pub dead: Vec<String>,
     /// Rule files changed or removed since the base.
     pub rules_changed: Vec<String>,
+    /// With [`Options::hold`]: the base's rules that are gone, broken or check something else now. (A retired one isn't
+    /// here: that is how a rule ends.)
+    pub lost: Vec<String>,
     pub skipped: Vec<Skipped>,
     pub files_checked: usize,
     pub ms: u64,
@@ -259,7 +263,7 @@ static ALLOW: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"cooo
 /// The reason of an exception for `id` on this line, if it gives one.
 fn allows(line: &str, id: &str) -> Option<String> {
     let c = ALLOW.captures(line)?;
-    let reason = c[2].trim().trim_end_matches("*/").trim_end_matches("-->").trim_end_matches('}').trim_matches(|x: char| x.is_whitespace() || ":-".contains(x));
+    let reason = c[2][..c[2].floor_char_boundary(500)].trim().trim_end_matches("*/").trim_end_matches("-->").trim_end_matches('}').trim_matches(|x: char| x.is_whitespace() || ":-".contains(x));
     (&c[1] == id && reason.chars().filter(|c| c.is_alphanumeric()).count() >= 3).then(|| reason.to_string())
 }
 
@@ -303,19 +307,30 @@ fn excerpt(line: &str) -> String {
     crate::util::truncate(&crate::util::redact(&line[..line.floor_char_boundary(2000)]), 160)
 }
 
-/// One file against the rules that apply to it.
-fn check_text(rules: &[Compiled], path: &str, text: &str, findings: &mut Vec<Finding>, allowed: &mut Vec<Allowed>) {
+/// One file against the rules that apply to it. False: it has more matches than are looked at.
+fn check_text(rules: &[Compiled], path: &str, text: &str, findings: &mut Vec<Finding>, allowed: &mut Vec<Allowed>) -> bool {
     let mut lines: Option<Vec<&str>> = None;
+    let mut all = true;
     for c in rules.iter().filter(|c| c.applies(path)) {
-        for (line, src) in c.hits(text) {
+        let mut hits = c.hits(text);
+        all &= hits.len() <= PER_FILE;
+        hits.truncate(PER_FILE);
+        // Many matches on one very long line: looked at once.
+        let mut last: Option<(usize, Option<String>, u64, String)> = None;
+        for (line, src) in hits {
             let lines = lines.get_or_insert_with(|| text.lines().collect());
             let at: Vec<usize> = if line == 0 { (0..lines.len().min(5)).collect() } else { [line.checked_sub(1), line.checked_sub(2)].into_iter().flatten().collect() };
-            match at.iter().filter_map(|&i| lines.get(i)).find_map(|l| allows(l, &c.rule.id)) {
+            if last.as_ref().is_none_or(|l| l.0 != line) {
+                last = Some((line, at.iter().filter_map(|&i| lines.get(i)).find_map(|l| allows(l, &c.rule.id)), line_key(src), excerpt(src)));
+            }
+            let Some((_, reason, key, excerpt)) = last.clone() else { continue };
+            match reason {
                 Some(reason) => allowed.push(Allowed { rule: c.rule.id.clone(), file: path.into(), line, reason }),
-                None => findings.push(Finding { rule: c.rule.id.clone(), file: path.into(), line, excerpt: excerpt(src), text: c.rule.rule.clone(), why: c.rule.why.clone(), new: None, key: line_key(src) }),
+                None => findings.push(Finding { rule: c.rule.id.clone(), file: path.into(), line, excerpt, text: c.rule.rule.clone(), why: c.rule.why.clone(), new: None, key }),
             }
         }
     }
+    all
 }
 
 /// Marks each finding new or old against commit `sha`: old ones are those the base already had, matched by the line's
@@ -332,9 +347,13 @@ fn mark_new(root: &Path, rules: &[Compiled], sha: &str, findings: &mut [Finding]
     for (path, bytes, as_moved) in was.iter().map(|(p, b)| (p, b, false)).chain(moved.iter().map(|(p, b)| (p, b, true))) {
         let text = String::from_utf8_lossy(bytes);
         for c in rules.iter().filter(|c| c.applies(path)) {
+            let mut last = (0, 0);
             for (line, src) in c.hits(&text) {
                 let file = if as_moved { String::new() } else { path.clone() };
-                before.entry((c.rule.id.clone(), file, line_key(src))).or_default().push(line);
+                if last.0 != line || line == 0 {
+                    last = (line, line_key(src));
+                }
+                before.entry((c.rule.id.clone(), file, last.1)).or_default().push(line);
             }
         }
     }
@@ -404,20 +423,22 @@ fn run(root: &Path, loaded: Loaded, opts: &Options) -> Result<Report, String> {
             .map(|files| {
                 s.spawn(move || {
                     let (mut found, mut allowed, mut skipped, mut read) = (Vec::new(), Vec::new(), Vec::new(), 0);
+                    let mut all = true;
                     for f in files {
-                        if found.len() >= PER_RUN {
+                        if found.len() + allowed.len() >= PER_RUN {
+                            all = false;
                             break;
                         }
                         match text_of(root, f) {
                             Ok(t) => {
                                 read += 1;
-                                check_text(rules, f, &t, &mut found, &mut allowed);
+                                all &= check_text(rules, f, &t, &mut found, &mut allowed);
                             }
                             Err(Some(why)) => skipped.push(Skipped { file: (*f).clone(), why }),
                             Err(None) => {}
                         }
                     }
-                    (found, allowed, skipped, read)
+                    (found, allowed, skipped, read, all)
                 })
             })
             .collect();
@@ -425,8 +446,8 @@ fn run(root: &Path, loaded: Loaded, opts: &Options) -> Result<Report, String> {
     });
     let mut findings = Vec::new();
     for p in parts {
-        let (found, allowed, skipped, read) = p.map_err(|_| "the check stopped unexpectedly")?;
-        report.truncated |= found.len() >= PER_RUN;
+        let (found, allowed, skipped, read, all) = p.map_err(|_| "the check stopped unexpectedly")?;
+        report.truncated |= !all;
         findings.extend(found);
         report.allowed.extend(allowed);
         report.skipped.extend(skipped);
@@ -447,6 +468,7 @@ fn run(root: &Path, loaded: Loaded, opts: &Options) -> Result<Report, String> {
     report.allowed.truncate(50);
     report.skipped.truncate(50);
     report.broken = loaded.broken;
+    report.lost = loaded.lost;
     report.ms = started.elapsed().as_millis() as u64;
     Ok(report)
 }
@@ -472,8 +494,11 @@ fn hold(root: &Path, now: &mut Loaded, base: &str) -> Result<(), String> {
             continue;
         }
         let Ok(c) = compile(rule) else { continue };
+        let same = |a: &Rule| a.kind == c.rule.kind && a.mode == c.rule.mode && a.regex == c.rule.regex && a.on == c.rule.on && a.except == c.rule.except;
+        if !now.retired.iter().any(|r| r.id == id) && !now.active.iter().any(|a| a.rule.id == id && same(&a.rule)) {
+            now.lost.push(id.clone());
+        }
         now.active.retain(|a| a.rule.id != id);
-        now.broken.retain(|b| b.id != id);
         now.active.push(c);
     }
     now.active.sort_by(|a, b| a.rule.id.cmp(&b.rule.id));
@@ -486,15 +511,17 @@ pub fn fix_message(findings: &[Finding]) -> Option<String> {
     if mine.is_empty() {
         return None;
     }
+    // The project's words, each kept to its own line.
+    let flat = |s: &str| s.split(char::is_control).filter(|p| !p.trim().is_empty()).collect::<Vec<_>>().join(" ");
     let mut by_rule: BTreeMap<&str, Vec<&Finding>> = BTreeMap::new();
     for f in &mine {
         by_rule.entry(&f.rule).or_default().push(f);
     }
     let mut s = String::from("Your change breaks this project's rules:\n");
     for (id, found) in by_rule.iter().take(8) {
-        s += &format!("\n[{id}] {} ({})\n", found[0].text, found[0].why);
+        s += &format!("\n[{id}] {} ({})\n", flat(&found[0].text), flat(&found[0].why));
         for f in found.iter().take(5) {
-            s += &if f.line == 0 { format!("  {}: missing what the rule requires\n", f.file) } else { format!("  {}:{}: {}\n", f.file, f.line, f.excerpt) };
+            s += &if f.line == 0 { format!("  {}: missing what the rule requires\n", flat(&f.file)) } else { format!("  {}:{}: {}\n", flat(&f.file), f.line, flat(&f.excerpt)) };
         }
         if found.len() > 5 {
             s += &format!("  and {} more\n", found.len() - 5);

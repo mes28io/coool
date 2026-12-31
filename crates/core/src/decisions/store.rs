@@ -133,11 +133,17 @@ impl Dir {
         let Ok(list) = std::fs::read_dir(project.join(".coool/decisions")) else { return };
         for e in list.take(200).flatten() {
             let name = e.file_name();
-            let Some(name) = name.to_str().filter(|n| n.starts_with(TMP)) else { continue };
+            let Some(name) = name.to_str().filter(|n| ours(n)) else { continue };
             // SAFETY: unlinked from the held folder, so a swapped path can't point the removal elsewhere.
             unsafe { libc::unlinkat(self.0.as_raw_fd(), c(name).as_ptr(), 0) };
         }
     }
+}
+
+/// A temporary name this file makes (`<TMP><pid>-<n>`), never one of the person's that only begins like it.
+fn ours(name: &str) -> bool {
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    name.strip_prefix(TMP).and_then(|r| r.split_once('-')).is_some_and(|(a, b)| number(a) && number(b))
 }
 
 fn too_big(name: &str) -> String {

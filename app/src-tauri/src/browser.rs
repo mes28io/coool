@@ -57,6 +57,8 @@ struct Live {
     visible: bool,
     /// An agent's last action on it.
     acted: Option<Instant>,
+    /// An agent's last click, key or navigation on it: what can open a window (looking at the page can't).
+    poked: Option<Instant>,
     /// Not on screen but awake (see [`park`]).
     parked: bool,
     /// A thread watches the parked page ([`park`]).
@@ -85,10 +87,10 @@ impl Live {
     fn awake(&self) -> bool {
         Arc::strong_count(&self.acting) > 1 || self.acted.is_some_and(|t| t.elapsed() < AWAKE)
     }
-    /// Whether a window the page opens now is the agent's doing: it is acting on the page (or did a moment ago), or
+    /// Whether a window the page opens now is the agent's doing: it just clicked, typed or navigated there, or
     /// nobody sees the page. Whose tab it is says nothing: the person signs in and follows links in the agent's too.
     fn agent_acting(&self) -> bool {
-        !self.visible || Arc::strong_count(&self.acting) > 1 || self.acted.is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+        !self.visible || self.poked.is_some_and(|t| t.elapsed() < Duration::from_secs(3))
     }
 }
 
@@ -354,6 +356,13 @@ fn park(app: &AppHandle, w: &Webview, id: &str) -> Result<(), String> {
         });
     }
     Ok(())
+}
+
+/// An agent is about to click, type or navigate on this page.
+pub(crate) fn poke(app: &AppHandle, id: &str) {
+    if let Some(v) = app.state::<Arc<crate::Core>>().browsers.alive.lock().unwrap().get_mut(id) {
+        v.poked = Some(Instant::now());
+    }
 }
 
 /// An agent is about to use this page: keeps it (against eviction while the clone lives, and as recently used after),
@@ -935,14 +944,14 @@ mod tests {
         assert!(!seen.agent_acting() && !seen.awake(), "placing the page or the phone's mirror isn't an agent at work");
         drop(shown);
         let held = seen.acting.clone();
-        assert!(seen.agent_acting() && seen.awake());
+        assert!(!seen.agent_acting() && seen.awake(), "an agent reading the page opens nothing");
         drop(held);
         assert!(!seen.awake());
         assert!(Live::default().agent_acting(), "nobody sees it");
-        let just = Live { visible: true, acted: Some(Instant::now()), ..Default::default() };
+        let just = Live { visible: true, acted: Some(Instant::now()), poked: Some(Instant::now()), ..Default::default() };
         assert!(just.agent_acting() && just.awake());
-        if let Some(t) = Instant::now().checked_sub(Duration::from_secs(2)) {
-            let v = Live { visible: true, acted: Some(t), ..Default::default() };
+        if let Some(t) = Instant::now().checked_sub(Duration::from_secs(4)) {
+            let v = Live { visible: true, acted: Some(t), poked: Some(t), ..Default::default() };
             assert!(!v.agent_acting() && v.awake());
         }
         if let Some(t) = Instant::now().checked_sub(AWAKE) {

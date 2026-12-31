@@ -642,6 +642,7 @@ pub fn write(root: &Path, w: Write) -> Result<Area, String> {
     let name = format!("{}.md", w.area);
     let exists = std::fs::symlink_metadata(dir.join(&name)).is_ok();
     let mut text = if exists { read_area(&root, &w.area)? } else { "---\n---\n".to_string() };
+    let was = text.clone();
     for (key, v) in [("title", &w.title), ("start", &w.start), ("device", &w.device)] {
         if let Some(v) = v {
             text = set_key(&text, key, &format!("{key}: {}\n", one_line(key, v)?))?;
@@ -675,6 +676,10 @@ pub fn write(root: &Path, w: Write) -> Result<Area, String> {
     }
     if let Some(other) = load(&root)?.areas.iter().find(|o| o.area != area.area && o.title.eq_ignore_ascii_case(&area.title)) {
         return Err(format!("not written: area `{}` already has the title {:?}", other.area, area.title));
+    }
+    // Saved in an editor meanwhile: that stays.
+    if exists != std::fs::symlink_metadata(dir.join(&name)).is_ok() || (exists && read_area(&root, &w.area)? != was) {
+        return Err(format!("not written: {name} changed just now. Read it again and repeat."));
     }
     fsx::write_atomic(&dir, &name, text.as_bytes())?;
     fsx::write_atomic(&dir, INDEX, index(&load(&root)?).as_bytes())?;

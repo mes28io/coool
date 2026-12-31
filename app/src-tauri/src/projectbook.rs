@@ -118,6 +118,8 @@ fn landing(root: &Path) -> Landing {
     }
     let busy = match &l.status.current {
         Step::Merging { .. } | Step::Checking { .. } | Step::Queued { .. } => true,
+        // Between two batches (the queue isn't empty, see below).
+        Step::Idle | Step::Landed { .. } | Step::SentBack { .. } => true,
         // Only quitting coool cancels.
         Step::Paused { reason } => reason.starts_with(CANCELLED),
         _ => false,
@@ -218,6 +220,13 @@ pub fn project_land_remove(project: String, branch: String) -> Res<Book> {
     let p = at(&project)?;
     let root = projectfile::main_root(&p).ok_or("Not in a git repository")?;
     lander(&root, config(&projectfile::status(&root).lists.unwrap_or_default(), String::new())?)?.remove(&branch).map_err(words)?;
+    // What it held up goes on.
+    if let Ok(s) = ready(&root).and_then(|c| lander(&root, c)?.status().map_err(words))
+        && !s.queue.is_empty()
+        && matches!(s.current, Step::Idle)
+    {
+        kick(&root);
+    }
     Ok(book(&p))
 }
 
@@ -315,6 +324,9 @@ fn house(dir: &Path, base: &str) -> Res<Option<String>> {
     let r = rules::check(dir, &rules::Options { files: None, base: Some(base.into()), hold: true })?;
     if let Some(m) = rules::fix_message(&added(r.findings)) {
         return Ok(Some(m));
+    }
+    if let Some(id) = r.lost.first() {
+        return Ok(Some(format!("Your change removes, breaks or changes what the house rule `{id}` checks. Put .coool/rules/{id}.json back as it is on the main branch. A rule ends only when the person says so: then call rule_retire with their words.")));
     }
     if let Some(b) = r.broken.first() {
         return Ok(Some(format!("Your change breaks this project's rules: the rule `{}` doesn't work: {}", b.id, b.why)));
@@ -496,8 +508,12 @@ pub fn turn_started(chat: usize, commit: &str, prompt: Option<&str>) {
     }
 }
 
-/// The turn's start couldn't be recorded: what it changed can't be told, so nothing is checked until the next one.
-pub fn turn_lost(chat: usize) {
+/// The turn's start couldn't be recorded (in time): what it changed can't be told, so nothing is checked until the next
+/// one. A message of coool's own goes on with the person's turn, whose start is known.
+pub fn turn_lost(chat: usize, prompt: Option<&str>) {
+    if prompt.is_some_and(|p| p.starts_with(tags::FROM_COOOL)) {
+        return;
+    }
     if let Some(t) = lock(&TURNS).as_mut().and_then(|t| t.get_mut(&chat)) {
         t.turn = None;
     }
@@ -542,7 +558,8 @@ pub fn turn_ended(core: &Arc<Core>, devices: &Devices, chat: usize, folder: &Pat
             let Some(t) = t.as_mut().and_then(|t| t.get_mut(&chat)).filter(|t| t.turn.as_deref() == Some(&base) && t.fixes < FIXES) else { return };
             t.fixes += 1;
         }
-        let _ = core.with_chat(chat, |c| c.send_with(&m, &[]));
+        // Looked at once more with the chat held: the person's own message goes first.
+        let _ = core.with_chat(chat, |c| if c.state() == ChatState::Idle { c.send_with(&m, &[]) } else { Ok(()) });
     });
 }
 
@@ -635,6 +652,8 @@ fn submit(root: &Path, top: &Path, home: &Path, chat: &str, a: &Value) -> Result
     }
     let into = c.branch.clone();
     let l = lander(root, c)?;
+    // Everything below is about this commit.
+    let tip = projectfile::commit_of(top, &branch).ok_or("This branch has no commit yet.")?;
     let mut unchecked = Vec::new();
     // What can be told right away, before anything runs.
     let base = projectfile::fork_of(top, &into).ok_or(format!("Your branch and `{into}` have no common start, so coool can't tell what you changed."))?;
@@ -642,9 +661,17 @@ fn submit(root: &Path, top: &Path, home: &Path, chat: &str, a: &Value) -> Result
         return Err(format!("Not handed in. {m}"));
     }
     let store = results_of(home)?;
-    for t in features::touched(top, &features::changed_since(top, &base)?)?.areas {
+    let changed = features::changed_since(top, &base)?;
+    for t in features::touched(top, &changed)?.areas {
         if features::state(top, &store, &t.area)? != features::State::Checked {
             unchecked.push(t.title);
+        }
+    }
+    // An area whose file this work took away or broke asks for nothing by itself.
+    let map = features::load(top)?;
+    for area in changed.iter().filter_map(|f| f.strip_prefix(".coool/features/")?.strip_suffix(".md")).filter(|a| *a != "INDEX") {
+        if !map.areas.iter().any(|a| a.area == area) {
+            unchecked.push(format!("`{area}` (its file in the map is gone or can't be read)"));
         }
     }
     let why = a["unchecked_why"].as_str().map(str::trim).filter(|s| s.chars().filter(|c| c.is_alphanumeric()).count() > 5);
@@ -656,7 +683,7 @@ fn submit(root: &Path, top: &Path, home: &Path, chat: &str, a: &Value) -> Result
         Some(why) if !unchecked.is_empty() => format!("{} (not clicked through: {})", coool_core::util::truncate(summary, 140), coool_core::util::truncate(why, 120)),
         _ => summary.to_string(),
     };
-    let e = l.submit(&branch, &summary, chat, |_| {}).map_err(words)?;
+    let e = l.submit_at(&branch, Some(&tip), &summary, chat, |s| told(root, &into, s)).map_err(words)?;
     prefs::worktrees::unhide_project_folder(root);
     kick(root);
     Ok(json!({ "handed_in": e.branch, "commit": e.commit, "into": into, "unchecked": unchecked, "note": "coool tests it with the newest main branch and adds it if everything passes. You get a message if it comes back; don't wait for it. If you commit more, hand in again." }))

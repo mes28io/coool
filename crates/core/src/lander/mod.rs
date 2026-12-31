@@ -257,12 +257,12 @@ impl Lander {
 
     fn snapshot(&self) -> Result<State> {
         let _guard = self.lock(Lock::State)?;
-        self.load()
+        self.current()
     }
 
     fn update<T>(&self, edit: impl FnOnce(&mut State) -> Result<T>) -> Result<T> {
         let _guard = self.lock(Lock::State)?;
-        let mut state = self.load()?;
+        let mut state = self.current()?;
         let result = edit(&mut state)?;
         self.save(&state)?;
         Ok(result)
@@ -282,17 +282,6 @@ impl Lander {
             state.branch = self.config.branch.clone()
         }
         // The person chose another branch to land on: nothing handed in for the old one goes there by itself.
-        if state.branch != self.config.branch {
-            let was = std::mem::replace(&mut state.branch, self.config.branch.clone());
-            state.pending = None;
-            state.status.current = Step::Idle;
-            for entry in std::mem::take(&mut state.status.queue) {
-                let reason = format!("Work now lands on {} instead of {was}. Hand this in again.", state.branch);
-                state.status.results.push(Step::SentBack { at_ms: land::now_ms(), entry, reason, files: vec![] });
-            }
-            let extra = state.status.results.len().saturating_sub(20);
-            state.status.results.drain(..extra);
-        }
         for e in &state.status.queue {
             valid_id(&e.commit)?;
             line(&e.summary)?;
@@ -308,6 +297,49 @@ impl Lander {
                 "invalid pending batch"
             );
         }
+        Ok(state)
+    }
+
+    /// Sends back what was handed in for another branch.
+    fn send_back_others(&self, state: &mut State) -> Vec<Step> {
+        if state.branch == self.config.branch {
+            return vec![];
+        }
+        let was = std::mem::replace(&mut state.branch, self.config.branch.clone());
+        state.pending = None;
+        state.status.current = Step::Idle;
+        let back: Vec<Step> = std::mem::take(&mut state.status.queue)
+            .into_iter()
+            .map(|entry| {
+                let reason = format!("Work now lands on {} instead of {was}. Hand this in again.", state.branch);
+                Step::SentBack { at_ms: land::now_ms(), entry, reason, files: vec![] }
+            })
+            .collect();
+        state.status.results.extend(back.iter().cloned());
+        let extra = state.status.results.len().saturating_sub(20);
+        state.status.results.drain(..extra);
+        back
+    }
+
+    /// Stores and says what goes back because the person chose another branch.
+    fn retarget(&self, notify: &dyn Fn(&Step)) -> Result<()> {
+        let back = {
+            let _guard = self.lock(Lock::State)?;
+            let mut state = self.load()?;
+            let back = self.send_back_others(&mut state);
+            if !back.is_empty() {
+                self.save(&state)?
+            }
+            back
+        };
+        back.iter().for_each(notify);
+        Ok(())
+    }
+
+    /// The state to work on. A landing still running for the earlier branch must not touch the new queue.
+    fn current(&self) -> Result<State> {
+        let state = self.load()?;
+        ensure!(state.branch == self.config.branch, "The branch to land on changed. Try again.");
         Ok(state)
     }
 
@@ -327,7 +359,10 @@ impl Lander {
     }
 
     pub fn status(&self) -> Result<Status> {
-        Ok(self.snapshot()?.status)
+        let _guard = self.lock(Lock::State)?;
+        let mut state = self.load()?;
+        self.send_back_others(&mut state);
+        Ok(state.status)
     }
 
     /// Says why landing can't go on (the runner failed); nothing is lost, "try again" starts over.
@@ -339,11 +374,18 @@ impl Lander {
     }
 
     pub fn submit(&self, name: &str, summary: &str, chat_id: &str, notify: impl Fn(&Step)) -> Result<Entry> {
+        self.submit_at(name, None, summary, chat_id, notify)
+    }
+
+    /// `expect`: the commit the caller looked at; one made since is refused.
+    pub fn submit_at(&self, name: &str, expect: Option<&str>, summary: &str, chat_id: &str, notify: impl Fn(&Step)) -> Result<Entry> {
         line(summary)?;
         line(chat_id)?;
+        self.retarget(&notify)?;
 
         let reference = branch(&self.repo, name)?;
         let commit = oid(&self.repo, &reference)?;
+        ensure!(expect.is_none_or(|e| e == commit), "The branch got another commit meanwhile. Hand it in again.");
         if let Some(dir) = self.checkout(&reference, &mut Vec::new())? {
             let files = dirty(&dir)?;
             ensure!(files.is_empty(), "uncommitted changes: {}", files.join(", "));
@@ -356,7 +398,7 @@ impl Lander {
             self.config.branch
         );
         let guard = self.lock(Lock::State)?;
-        let mut state = self.load()?;
+        let mut state = self.current()?;
         let entry = Entry { branch: name.into(), commit, summary: summary.into(), chat_id: chat_id.into() };
         if let Some(old) = state.status.queue.iter_mut().find(|e| e.branch == name) {
             if old.commit == entry.commit {

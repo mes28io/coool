@@ -588,12 +588,17 @@ fn another_target_starts_a_new_queue() {
     let l = r.queue(&["a", "b"]);
     r.g(&["branch", "release"]);
     let to = Lander::new(&r.1, &r.0, LandConfig { branch: "release".into(), checks: l.config.checks.clone(), ..Default::default() }).unwrap();
-    let s = land(&to, &never);
+    assert!(l.status().unwrap().queue.len() == 2 && to.status().unwrap().queue.is_empty());
+    let told = std::cell::RefCell::new(vec![]);
+    let s = to.land(&never, &Cancel::default(), |s| if let Step::SentBack { entry, .. } = s { told.borrow_mut().push(entry.branch.clone()) }).unwrap();
+    assert_eq!(told.into_inner(), ["a", "b"], "each chat is told");
     assert!(s.queue.is_empty() && s.results.len() == 2, "nothing handed in for main goes to release");
     assert!(
         s.results.iter().all(|x| matches!(x,Step::SentBack{reason,..} if reason.contains("release instead of main")))
     );
+    assert!(to.submit_at("a", Some(&"0".repeat(40)), "summary", "chat", |_| {}).is_err(), "not the commit that was looked at");
     to.submit("a", "summary", "chat", |_| {}).unwrap();
+    assert!(l.pause("late").is_err() && to.status().unwrap().queue.len() == 1, "a landing for main leaves release's queue alone");
     assert!(matches!(land(&to, &pass).results.last(), Some(Step::Landed { .. })));
     assert_eq!(r.g(&["log", "--format=%s", "-1", "main"]), "test", "main stays where it was");
 }

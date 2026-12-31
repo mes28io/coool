@@ -58,6 +58,7 @@ impl Lander {
 
     pub fn land(&self, checks: &dyn Checks, cancel: &Cancel, notify: impl Fn(&Step)) -> Result<Status> {
         let _guard = self.lock(Lock::Landing)?;
+        self.retarget(&notify)?;
         let mut session = Session { lander: self, checks, cancel, notify: &notify };
         let result = session.process();
         self.cleanup()?;

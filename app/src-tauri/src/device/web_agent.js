@@ -35,7 +35,7 @@
     var lastInput = -Infinity;
     var personField = null;
     var agentField = null;
-    var draft = null; // the field the person last typed in, and when
+    var drafts = new WeakMap(); // the fields the person typed in -> when
     var down = false;
     function personBusy(age, held, editing) {
       return held || editing || age < 1500;
@@ -53,8 +53,12 @@
       if (e.type === "pointerup" || e.type === "pointercancel") down = false;
       if (e.type !== "wheel" && e.target && editable(e.target)) {
         personField = e.target;
-        if (e.type === "keydown" || e.type === "paste" || e.type === "compositionstart") draft = { el: e.target, at: lastInput };
+        if (e.type === "keydown" || e.type === "paste" || e.type === "compositionstart") drafts.set(e.target, lastInput);
       }
+    }
+    /** Their half-written words stay, also while they look at something else. */
+    function leaveDraft(el) {
+      if (now() - (drafts.get(el) || 0) < 120000 && (el.value || (el.isContentEditable && el.textContent))) throw new Error("the person is writing in " + short(el) + "; leave it to them, or work in your own tab");
     }
     if (g.addEventListener) {
       ["pointerdown", "pointerup", "pointercancel", "click", "wheel", "keydown", "compositionstart", "paste"].forEach(function (type) {
@@ -1005,6 +1009,8 @@
     }
     function focusEl(el) {
       agentField = el;
+      // Focused by the agent now, not by the person (their words there stay protected, see leaveDraft).
+      if (el === personField) personField = null;
       if (!ownsKeyboard()) return;
       if (el.focus) {
         try {
@@ -1094,8 +1100,7 @@
       if (!el) throw new Error(short(el0) + " is not a text field (click checkboxes and buttons; use browser_select for a <select>)");
       if (el.disabled) throw new Error(short(el) + " is disabled");
       if (el.readOnly) throw new Error(short(el) + " is read-only");
-      // Their half-written words stay, also while they look at something else.
-      if (draft && draft.el === el && now() - draft.at < 120000 && (el.value || (el.isContentEditable && el.textContent))) throw new Error("the person is writing in " + short(el) + "; leave it to them, or work in your own tab");
+      leaveDraft(el);
       var text = String(c.text == null ? "" : c.text);
       var r = reveal(el);
       var arrive = aim(c, r, typingPhrase(plain(el)));
@@ -1225,6 +1230,7 @@
       });
       var el = c.id != null ? get(c) : keyTarget();
       var k = keyInfo(c.key);
+      if (editable(el) && (k[0].length === 1 || /^(Enter|Backspace|Delete)$/.test(k[0]))) leaveDraft(el);
       var say = "Pressing " + (k[0] === " " ? "Space" : k[0]);
       if (c.id != null) {
         var pr = reveal(el);

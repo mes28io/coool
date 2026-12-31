@@ -61,7 +61,8 @@ fn finished_work_goes_in_one_way() {
     ask("feature_write", json!({"area": "text", "title": "The text", "paths": ["app.txt"], "start": "app.txt", "device": "none", "what": "The text.", "how": "Open it.", "steps": [{"action": "Open it", "see": "two"}], "lies": "An old copy."})).unwrap();
     g(&wt, &["add", "-A"]);
     g(&wt, &["commit", "-qm", "map"]);
-    assert!(ask("land_submit", json!({"summary": "Two"})).unwrap_err().contains("The text"));
+    let e = ask("land_submit", json!({"summary": "Two"})).unwrap_err();
+    assert!(e.contains("The text"), "{e}");
     let print = ask("features_touched", json!({"base": "main"})).unwrap()["areas"][0]["fingerprint"].clone();
     fs::write(base.join("seen.txt"), "two").unwrap();
     let shot = wt.join("seen.log");
@@ -114,6 +115,20 @@ fn finished_work_goes_in_one_way() {
     g(&wt, &["rm", "-q", ".coool/rules/no-debug.json"]);
     g(&wt, &["commit", "-qm", "no more rule"]);
     assert!(ask("land_submit", json!({"summary": "Debug"})).unwrap_err().contains("No DEBUG left in"));
+
+    // Taking a rule or an area of the map away is seen even when nothing else is wrong.
+    let quiet = base.join("quiet");
+    g(&repo, &["worktree", "add", "-q", quiet.to_str().unwrap(), "-b", "quiet", "main"]);
+    let hand = || answer(&quiet, &home_of(&quiet), "claude:abc", None, "land_submit", &json!({"summary": "Quiet"})).unwrap_err();
+    g(&quiet, &["rm", "-q", ".coool/rules/no-debug.json"]);
+    g(&quiet, &["commit", "-qm", "rule gone"]);
+    let e = hand();
+    assert!(e.contains("removes, breaks or changes") && e.contains("no-debug"), "{e}");
+    g(&quiet, &["reset", "-q", "--hard", "main"]);
+    g(&quiet, &["rm", "-q", ".coool/features/text.md"]);
+    g(&quiet, &["commit", "-qm", "area gone"]);
+    let e = hand();
+    assert!(e.contains("`text` (its file in the map is gone"), "{e}");
 
     // More work than one batch takes: all of it lands, without anyone asking again.
     for i in 0..5 {

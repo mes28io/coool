@@ -31,6 +31,18 @@ fn at(r: &Report) -> Vec<(String, usize, Option<bool>)> {
 }
 
 #[test]
+fn very_many_matches_are_said_and_stay_small() {
+    let p = project();
+    p.file("src/a.rs", &"// TODO x\n".repeat(PER_FILE));
+    p.commit();
+    assert!(!since(&p).truncated);
+    p.file("src/a.rs", &"// TODO x\n".repeat(PER_FILE + 1));
+    assert!(since(&p).truncated, "the one added can't hide behind the others");
+    let long = "r".repeat(5000);
+    assert_eq!(allows(&format!("coool-allow: a {long}"), "a").unwrap().len(), 499);
+}
+
+#[test]
 fn a_change_cant_loosen_the_rule_it_breaks() {
     let held = |p: &Proj| check(&p.root, &Options { files: None, base: Some("HEAD".into()), hold: true }).unwrap();
     let p = project();
@@ -49,7 +61,10 @@ fn a_change_cant_loosen_the_rule_it_breaks() {
         edit();
         assert_eq!(since(&p).new, 0, "without holding, it slips through");
         let r = held(&p);
-        assert_eq!((r.new, r.broken.len()), (1, 0), "{:?}", at(&r));
+        assert_eq!(r.new, 1, "{:?}", at(&r));
+        // Nor does it take the rule away for the next change (retiring it is the way to end one).
+        let retired = std::fs::read_to_string(&file).is_ok_and(|t| t.contains("retired"));
+        assert_eq!(r.lost.is_empty(), retired, "{:?}", r.lost);
     }
     // One retired on the base, by the person, stays retired.
     std::fs::write(&file, &was).unwrap();
