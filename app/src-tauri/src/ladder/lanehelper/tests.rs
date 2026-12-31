@@ -140,9 +140,9 @@ fn the_checks_refuse_what_they_must() {
     assert!(e.contains("not a model OpenCode lists") && e.contains(OC), "{e}");
     assert!(check(&req(LaneCli::Opencode, OC), &ctx(&i, "default", &[], false)).unwrap_err().contains("couldn't read"));
     // Depth.
-    let deep = Inputs { ladder: Ladder { helper: Some(HelperOf { parent: 1, depth: 2, devices: None }), ..ladder() }, ..inputs() };
+    let deep = Inputs { ladder: Ladder { helper: Some(HelperOf { parent: 1, depth: 2, devices: None, write: false }), ..ladder() }, ..inputs() };
     assert!(check(&req(LaneCli::Opencode, OC), &ctx(&deep, "default", &m, false)).unwrap_err().contains("depth limit"));
-    let one = Inputs { ladder: Ladder { helper: Some(HelperOf { parent: 1, depth: 1, devices: None }), ..ladder() }, ..inputs() };
+    let one = Inputs { ladder: Ladder { helper: Some(HelperOf { parent: 1, depth: 1, devices: None, write: false }), ..ladder() }, ..inputs() };
     assert_eq!(check(&req(LaneCli::Opencode, OC), &ctx(&one, "default", &m, false)).unwrap().depth, 2);
     // `can`'s preflight: not installed, signed out, no wall, lanes off in Settings, usage inside the reserve.
     let gone = Inputs { opencode: budget::Cli::default(), ..inputs() };

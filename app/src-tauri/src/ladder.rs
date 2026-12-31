@@ -1768,8 +1768,9 @@ fn brief_after_setup(core: &Arc<Core>, id: usize, worktree: Option<&(String, Str
             .name("coool-ladder setup".into())
             .spawn(move || {
                 let o = crate::projectfile::setup(&path);
+                // After the brief: a chat is named after its first words, which are the brief's, not this note's.
                 let brief = match o.note {
-                    Some(n) => format!("{n}\n\n{brief}"),
+                    Some(n) => format!("{brief}\n\n{n}"),
                     None => brief,
                 };
                 send_brief(&core, id, &brief);
@@ -1909,7 +1910,10 @@ fn child_ladder(l: &Launched, plan: &budget::SpawnPlan, parent: usize, devices: 
         None => Vec::new(),
     };
     c.lead = plan.model.clone();
-    c.helper = Some(HelperOf { parent, depth: plan.depth, devices });
+    // Edits without asking carry over to a Codex helper only from a lead whose mode says so for certain: a Codex
+    // lead reports its approval policy, not its sandbox, so it may itself be read-only.
+    let write = l.provider == Provider::Claude && plan.provider == Provider::Codex && budget::mode_level(plan.provider, &plan.permission_mode) == 2;
+    c.helper = Some(HelperOf { parent, depth: plan.depth, devices, write });
     c.swarm = false;
     c.tools = true;
     c
@@ -2633,7 +2637,7 @@ mod tests {
         let c = child_ladder(&l, &plan, 7, None);
         assert_eq!(c.tiers.iter().map(|t| t.model.as_str()).collect::<Vec<_>>(), ["sonnet", "haiku"]);
         assert_eq!(c.cross.iter().map(|t| t.model.as_str()).collect::<Vec<_>>(), ["gpt-6-luna"], "Sonnet doesn't get Codex's top");
-        assert_eq!(c.helper, Some(HelperOf { parent: 7, depth: 1, devices: None }));
+        assert_eq!(c.helper, Some(HelperOf { parent: 7, depth: 1, devices: None, write: false }));
         assert!(!c.swarm);
         // A Codex helper of a Claude lead: Codex tiers become its own, Claude's its cross lanes.
         let plan = budget::SpawnPlan { provider: Provider::Codex, model: "gpt-6-luna".into(), permission_mode: "untrusted".into(), depth: 1 };

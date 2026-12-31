@@ -485,7 +485,14 @@ impl Core {
                 let ai_on = ins.enabled();
                 for s in sessions.iter_mut() {
                     let ai = if ai_on { ins.get(s.provider, &s.id).and_then(|i| i.title.clone()) } else { None };
-                    s.name = Some(titles.resolve(s, ai_on, ai.as_deref()));
+                    let mut name = titles.resolve(s, ai_on, ai.as_deref());
+                    // A helper keeps the title its lead gave it (`spawn`), unless the person or the CLI renamed it.
+                    if !matches!(name.source, coool_core::titles::Source::Manual | coool_core::titles::Source::Cli)
+                        && let Some(t) = s.chat.and_then(|c| self.ladder.helper_row(c)).map(|h| h.title).filter(|t| !t.trim().is_empty())
+                    {
+                        name.title = t;
+                    }
+                    s.name = Some(name);
                 }
                 titles.save();
             }

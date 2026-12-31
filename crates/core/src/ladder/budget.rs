@@ -1633,7 +1633,7 @@ mod tests {
     fn spawn_refusals() {
         // Depth.
         let mut d = inputs();
-        d.ladder.helper = Some(HelperOf { parent: 0, depth: 2, devices: None });
+        d.ladder.helper = Some(HelperOf { parent: 0, depth: 2, devices: None, write: false });
         let e = spawn_check(&d, &SpawnReq { provider: None, model: "haiku".into() }, &caller("default")).unwrap_err();
         assert!(e.contains("depth limit (2 of 2)"), "{e}");
         // A model above the caller's.

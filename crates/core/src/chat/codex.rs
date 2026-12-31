@@ -309,6 +309,10 @@ impl Codex {
                 c.approval = m.to_string();
             }
         }
+        // A helper whose lead edits without asking (HelperOf::write): said outright, not left to Codex's guess.
+        if c.sandbox.is_empty() && c.approval == "on-request" && opts.ladder.as_ref().and_then(|l| l.helper).is_some_and(|h| h.write) {
+            c.sandbox = "workspace-write".to_string();
+        }
         c
     }
 
@@ -1662,6 +1666,18 @@ mod tests {
 
     fn opts() -> ChatOptions {
         ChatOptions { provider: Provider::Codex, cwd: "/work".into(), resume: None, model: Some("gpt-5.6-luna".into()), permission_mode: Some("untrusted".into()), ladder: None, context: None, account: None, fork: None, safe_commands: None, effort: None, ultracode: None }
+    }
+
+    #[test]
+    fn a_helper_that_may_edit_gets_the_workspace_sandbox_and_no_other_chat_does() {
+        let start = |mode: &str, write: Option<bool>| {
+            let ladder = write.map(|write| crate::ladder::Ladder { helper: Some(crate::ladder::HelperOf { parent: 1, depth: 1, devices: None, write }), ..Default::default() });
+            Codex::new(&ChatOptions { ladder, permission_mode: Some(mode.into()), ..opts() }).sandbox
+        };
+        assert_eq!(start("on-request", Some(true)), "workspace-write");
+        for (mode, write) in [("on-request", Some(false)), ("on-request", None), ("untrusted", Some(true)), ("never", Some(true))] {
+            assert_eq!(start(mode, write), "", "{mode} {write:?}");
+        }
     }
 
     #[test]

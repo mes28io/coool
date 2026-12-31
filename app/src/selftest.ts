@@ -4033,7 +4033,9 @@ const sweep: Record<string, (ctx: Ctx) => Promise<void>> = {
   async "sweep-usage"() {
     await step("usage: the rail ring and the rolling pill show real limits", async () => {
       await waitFor("a usage payload", () => (useStore.getState() as { usage?: { claude: unknown } }).usage?.claude, 30_000);
-      const ring = await waitFor("the ring", () => $("[data-usage-ring]"), 10_000);
+      // The rolling pill belongs to the narrow rail: fold the sidebar (its foot says the tightest limit in words).
+      if (useStore.getState().sidebarOpen) useStore.getState().toggleSidebar();
+      const ring = await waitFor("the ring", () => $("nav [data-usage-ring]"), 10_000);
       const halves = [...ring.querySelectorAll("path[stroke-dasharray]")].map((p) => p.getAttribute("stroke-dasharray")?.split(" ")[0]);
       await shot("sweep-usage-rail-ring", undefined, 300);
       // Hover: React's pointer enter comes from pointerover.
@@ -4052,6 +4054,7 @@ const sweep: Record<string, (ctx: Ctx) => Promise<void>> = {
       }
       btn.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse" }));
       btn.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
+      useStore.getState().toggleSidebar();
       if (pills.length < 2) throw new Fail(`the pill didn't roll: ${pills.join(" → ") || "never showed"}`);
       return `ring halves (left of 100, 5-hour | weekly) ${halves.join(" | ")}; button "${btn.getAttribute("aria-label")}"; pill rolled through: ${pills.join(" → ")}`;
     });

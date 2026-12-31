@@ -125,6 +125,11 @@ pub struct HelperOf {
     /// (sandbox Mac, Browser panel, iPhone simulator) its `coool-device` tools drive, never the person's own screen.
     #[serde(default)]
     pub devices: Option<usize>,
+    /// Its lead edits without asking, so it may too, inside its own folder: a Codex helper starts in Codex's
+    /// workspace-write sandbox. Without it Codex takes an unknown folder (a fresh worktree) as read-only, and every
+    /// `mkdir` waited for the person.
+    #[serde(default)]
+    pub write: bool,
 }
 
 /// The chat whose device panels chat `id`'s `coool-device` tools drive: its own, or for a computer-use helper the
@@ -869,7 +874,7 @@ mod tests {
     fn depth_reaches_both_clis_and_shrinks_for_helpers() {
         let l = Ladder { depth: 3, ..full() };
         assert_eq!(claude_env(&l), vec![("CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH".to_string(), "3".to_string())]);
-        let h = Ladder { helper: Some(HelperOf { parent: 0, depth: 2, devices: None }), ..l.clone() };
+        let h = Ladder { helper: Some(HelperOf { parent: 0, depth: 2, devices: None, write: false }), ..l.clone() };
         assert_eq!(claude_env(&h)[0].1, "1");
         assert!(codex_args(&h).contains(&"agents.max_depth=1".to_string()));
         let p = policy(Cli::Claude, &h, Path::new("/nope"), Playbook::Skill);
@@ -1103,9 +1108,9 @@ mod tests {
         let off = Ladder { tools: false, ..fresh.clone() };
         assert!(!renewed(&old, off, true).tools, "Settings turned the tools off");
         // A helper stays the same helper: its record, no swarm, its tools as spawn gave them.
-        let helper = Ladder { helper: Some(HelperOf { parent: 3, depth: 1, devices: None }), swarm: false, tools: true, ..old.clone() };
+        let helper = Ladder { helper: Some(HelperOf { parent: 3, depth: 1, devices: None, write: false }), swarm: false, tools: true, ..old.clone() };
         let r = renewed(&helper, Ladder { tools: false, swarm: true, ..fresh.clone() }, true);
-        assert_eq!((r.helper, r.swarm, r.tools), (Some(HelperOf { parent: 3, depth: 1, devices: None }), false, true));
+        assert_eq!((r.helper, r.swarm, r.tools), (Some(HelperOf { parent: 3, depth: 1, devices: None, write: false }), false, true));
         assert_eq!(r.extra, fresh.extra, "its lanes follow today's settings");
     }
 
