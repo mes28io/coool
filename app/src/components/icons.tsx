@@ -3,18 +3,15 @@ import { AgentMark } from "./AgentMark";
 import { parseMcp } from "../lib/toolNames";
 
 /*
- * coool's icon set: original drawings made in the style of Vercel's Geist icons (no Geist paths are copied).
- * Rules inferred from that set and used for every icon here:
- * - 16x16 viewBox, drawn with a 1.5 stroke in currentColor, no fills (except tiny dots, which are filled r=.75-1 circles).
- * - Round ends: round caps and round joins everywhere, as in Geist (soft line ends and corners, never spiky).
- * - Big and quiet: ~1px of air inside the box; frames run on the 1.75 / 14.25 lines, circles are r 6.25 at the centre.
- * - Small corner radii: 1-1.5 on frames, 1 on small tiles; geometry is straight lines, 45-degree diagonals and arcs.
- * - Pixel grid: straight strokes sit on .25 / .75 centre lines so both edges land on whole device pixels at 2x;
- *   symmetric marks (plus, arrows, dividers) stay on the true centre (8) instead.
+ * coool's icon set: original drawings, soft and round.
+ * - 16x16 viewBox, 1.5 stroke in currentColor, round caps and joins; about 1px of air inside the box, frames on the
+ *   1.75 / 14.25 lines, circles r 6.25 at the centre.
+ * - No hard corners: a frame has radius 3.5 (`frame`), a small tile 1.75, and every bend of a drawn line is a curve
+ *   (`soft`), arrowheads and chevrons too. A new icon with a bare corner looks like it came from another set.
  * - Two tones, one colour: a closed shape carries a soft fill of the same colour (`tone`), so an icon has a body and
  *   not only an outline. Never a second colour, never a tile behind it. A selected button deepens it (--icon-tone).
- * - Metaphors kept literal and minimal: chevrons are open 90-degree corners, arrows are a shaft + open corner head,
- *   containers (terminal, split, sidebar) are a rounded frame with one divider.
+ * - Metaphors kept literal and minimal.
+ * `?icons=demo` shows every icon: look at it in light and dark after any change here.
  */
 
 type P = SVGProps<SVGSVGElement> & { size?: number };
@@ -42,58 +39,101 @@ const mk = (d: React.ReactNode, tone?: string) =>
       </svg>
     );
   };
+/**
+ * A line through `pts` ("x y x y …") whose bends are curves: each starts `r` before its corner (at most half a side).
+ * `r`: one for all, or one per point. `z`: closed.
+ */
+function soft(pts: string, r: number | number[] = 1.5, z = false): string {
+  const n = pts.trim().split(/\s+/).map(Number);
+  const p = Array.from({ length: n.length / 2 }, (_, i) => [n[2 * i], n[2 * i + 1]]);
+  const f = (v: number) => +v.toFixed(3);
+  const out: string[] = [];
+  p.forEach((c, i) => {
+    const a = p[i - 1] ?? (z ? p[p.length - 1] : null);
+    const b = p[i + 1] ?? (z ? p[0] : null);
+    if (!a || !b) return void out.push(`${out.length ? "L" : "M"}${f(c[0])} ${f(c[1])}`);
+    const to = (q: number[]) => {
+      const len = Math.hypot(q[0] - c[0], q[1] - c[1]);
+      const d = Math.min(Array.isArray(r) ? r[i] : r, len / 2) / len;
+      return `${f(c[0] + (q[0] - c[0]) * d)} ${f(c[1] + (q[1] - c[1]) * d)}`;
+    };
+    out.push(`${out.length ? "L" : "M"}${to(a)}Q${f(c[0])} ${f(c[1])} ${to(b)}`);
+  });
+  return out.join("") + (z ? "z" : "");
+}
+/** An icon that is one closed soft shape, with its body. */
+const solid = (pts: string, r: number | number[], more?: string) => mk(<path d={soft(pts, r, true) + (more ?? "")} />, soft(pts, r, true));
+
 /** Tone paths for the plain shapes. */
-const box = (x: number, y: number, w: number, h: number, r = 1.5) => `M${x + r} ${y}h${w - 2 * r}a${r} ${r} 0 01${r} ${r}v${h - 2 * r}a${r} ${r} 0 01${-r} ${r}h${-(w - 2 * r)}a${r} ${r} 0 01${-r} ${-r}v${-(h - 2 * r)}a${r} ${r} 0 01${r} ${-r}z`;
+const box = (x: number, y: number, w: number, h: number, r = 3.5) => `M${x + r} ${y}h${w - 2 * r}a${r} ${r} 0 01${r} ${r}v${h - 2 * r}a${r} ${r} 0 01${-r} ${r}h${-(w - 2 * r)}a${r} ${r} 0 01${-r} ${-r}v${-(h - 2 * r)}a${r} ${r} 0 01${r} ${-r}z`;
 const disc = (cx: number, cy: number, r: number) => `M${cx - r} ${cy}a${r} ${r} 0 10${2 * r} 0a${r} ${r} 0 10${-2 * r} 0z`;
+
+/** A rounded frame, outline only. */
+const frame = (x: number, y: number, w: number, h: number, r = 3.5) => <rect x={x} y={y} width={w} height={h} rx={r} />;
 
 /** A filled dot (bullets, the point of "!"). */
 const dot = (cx: number, cy: number, r = 0.9) => <circle cx={cx} cy={cy} r={r} fill="currentColor" stroke="none" />;
 
-export const IPlus = mk(<path d="M8 1.75v12.5M1.75 8h12.5" />);
-export const IClose = mk(<path d="M3.25 3.25l9.5 9.5M12.75 3.25l-9.5 9.5" />);
+/* Shapes used twice: as the line and as its body. */
+const MOON = "M13.95 9.9a6.2 6.2 0 11-7.8-7.85c.55-.17 1 .43.72.93a4.55 4.55 0 006.15 6.2c.5-.27 1.1.17.93.72z";
+const FOLDER = soft("1.75 2.75 6.25 2.75 7.9 4.5 14.25 4.5 14.25 13.25 1.75 13.25", [2.25, 1.2, 1.2, 2.5, 2.75, 2.75], true);
+const FLAP = "3.6 6.75 15 6.75 13.2 13.25 1.7 13.25";
+const FLAP_R = [2, 1.7, 2, 1.7];
+const SHEET = soft("2.75 1.5 8.75 1.5 13.25 6 13.25 14.5 2.75 14.5", [3, 1.3, 1.3, 3, 3], true);
+const SPARK = "M7.3 2.1c.2-.8 1.2-.8 1.4 0 .75 2.9 2.3 4.45 5.2 5.2.8.2.8 1.2 0 1.4-2.9.75-4.45 2.3-5.2 5.2-.2.8-1.2.8-1.4 0-.75-2.9-2.3-4.45-5.2-5.2-.8-.2-.8-1.2 0-1.4 2.9-.75 4.45-2.3 5.2-5.2z";
+const STACK_TOP = "8 1.5 14.6 5 8 8.5 1.4 5";
+const STACK_R = [1.7, 1.1, 1.7, 1.1];
+const HOUSE = "M2.25 7.3c0-.75.33-1.45.9-1.92l3.3-2.75a2.42 2.42 0 013.1 0l3.3 2.75c.57.47.9 1.17.9 1.92v3.7a3 3 0 01-3 3h-5.5a3 3 0 01-3-3z";
+const BELL = "M8 1.75A4.6 4.6 0 003.4 6.35c0 1.9-.45 2.95-1 3.8-.6.95 0 2 1.1 2h9c1.1 0 1.7-1.05 1.1-2-.55-.85-1-1.9-1-3.8A4.6 4.6 0 008 1.75z";
+const SHIELD = "M7.2 1.85a2.3 2.3 0 011.6 0l3.1 1.13c.8.3 1.35 1.05 1.35 1.92v2.85c0 2.95-1.85 5.15-4.5 6.3-.48.2-1.02.2-1.5 0-2.65-1.15-4.5-3.35-4.5-6.3V4.9c0-.87.55-1.62 1.35-1.92z";
+const BIN = "M3.65 4.25l.5 7.2a2.6 2.6 0 002.6 2.4h2.5a2.6 2.6 0 002.6-2.4l.5-7.2";
+const PLUG = "M4.75 4.75h6.5c.6 0 1 .4 1 1V7.25a4.25 4.25 0 01-8.5 0V5.75c0-.6.4-1 1-1z";
+
+export const IPlus = mk(<path d="M8 2.25v11.5M2.25 8h11.5" />);
+export const IClose = mk(<path d="M3.75 3.75l8.5 8.5M12.25 3.75l-8.5 8.5" />);
 /** Points right; call sites rotate it. */
-export const IChevron = mk(<path d="M5.75 3.25L10.5 8l-4.75 4.75" />);
+export const IChevron = mk(<path d={soft("6 3.5 10.5 8 6 12.5")} />);
 export const ISearch = mk(
   <>
-    <circle cx="6.75" cy="6.75" r="5" />
-    <path d="M10.5 10.5l3.75 3.75" />
-  </>, disc(6.75, 6.75, 5));
+    <circle cx="7" cy="7" r="5.25" />
+    <path d="M11 11l3.25 3.25" />
+  </>, disc(7, 7, 5.25));
 export const ITerminal = mk(
   <>
-    <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5" />
-    <path d="M4.75 6l2 2-2 2M8.25 10.25h3" />
-  </>, box(1.75, 2.75, 12.5, 10.5));
-export const IActivity = mk(<path d="M1 8.25h3l1.75-4.5 3.5 8.5 1.75-4H15" strokeLinejoin="round" />);
+    {frame(1.75, 2.25, 12.5, 11.5)}
+    <path d={soft("4.75 6 6.85 8 4.75 10", 0.9) + "M8.75 10.25h2.5"} />
+  </>, box(1.75, 2.25, 12.5, 11.5));
+export const IActivity = mk(<path d={soft("1.25 8.25 4 8.25 5.85 3 9.5 13 11.35 8.25 14.75 8.25", 1.5)} />);
 export const IGrid = mk(
   <>
-    <rect x="1.75" y="1.75" width="4.5" height="4.5" rx="1" />
-    <rect x="9.75" y="1.75" width="4.5" height="4.5" rx="1" />
-    <rect x="1.75" y="9.75" width="4.5" height="4.5" rx="1" />
-    <rect x="9.75" y="9.75" width="4.5" height="4.5" rx="1" />
-  </>, box(1.75, 1.75, 4.5, 4.5, 1) + box(9.75, 9.75, 4.5, 4.5, 1));
-export const ISingle = mk(<rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5" />);
+    {frame(1.75, 1.75, 5, 5, 1.75)}
+    {frame(9.25, 1.75, 5, 5, 1.75)}
+    {frame(1.75, 9.25, 5, 5, 1.75)}
+    {frame(9.25, 9.25, 5, 5, 1.75)}
+  </>, box(1.75, 1.75, 5, 5, 1.75) + box(9.25, 9.25, 5, 5, 1.75));
+export const ISingle = mk(frame(1.75, 2.25, 12.5, 11.5), box(1.75, 2.25, 12.5, 11.5));
 export const ISplitRight = mk(
   <>
-    <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5" />
-    <path d="M8 2.75v10.5" />
-  </>, "M8 2.75h4.75a1.5 1.5 0 011.5 1.5v7.5a1.5 1.5 0 01-1.5 1.5H8z");
+    {frame(1.75, 2.25, 12.5, 11.5)}
+    <path d="M8 2.25v11.5" />
+  </>, "M8 2.25h2.75a3.5 3.5 0 013.5 3.5v4.5a3.5 3.5 0 01-3.5 3.5H8z");
 export const ISplitDown = mk(
   <>
-    <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5" />
+    {frame(1.75, 2.25, 12.5, 11.5)}
     <path d="M1.75 8h12.5" />
-  </>, "M1.75 8h12.5v3.75a1.5 1.5 0 01-1.5 1.5h-9.5a1.5 1.5 0 01-1.5-1.5z");
+  </>, "M1.75 8h12.5v2.25a3.5 3.5 0 01-3.5 3.5h-5.5a3.5 3.5 0 01-3.5-3.5z");
 export const ISun = mk(
   <>
-    <circle cx="8" cy="8" r="2.75" />
-    <path d="M8 1v1.75M8 13.25V15M1 8h1.75M13.25 8H15M3.05 3.05l1.24 1.24M11.71 11.71l1.24 1.24M3.05 12.95l1.24-1.24M11.71 4.29l1.24-1.24" />
-  </>, disc(8, 8, 2.75));
-export const IMoon = mk(<path d="M14 9.75A6 6 0 016.25 2 6.25 6.25 0 1014 9.75z" />, "M14 9.75A6 6 0 016.25 2 6.25 6.25 0 1014 9.75z");
-export const IStop = mk(<rect x="3.75" y="3.75" width="8.5" height="8.5" rx="1.25" />, box(3.75, 3.75, 8.5, 8.5, 1.25));
-export const IPlay = mk(<path d="M4.75 2.75v10.5L12.75 8z" />, "M4.75 2.75v10.5L12.75 8z");
-export const IFolder = mk(<path d="M1.75 3.75a1 1 0 011-1h3.69l1.5 1.5h5.31a1 1 0 011 1v7a1 1 0 01-1 1H2.75a1 1 0 01-1-1z" />, "M1.75 6.25h12.5v6a1 1 0 01-1 1H2.75a1 1 0 01-1-1z");
-export const IFile = mk(<path d="M2.75 1.75h6l4.5 4.5v8H2.75zM8.75 1.75v4.5h4.5" />, "M2.75 1.75h6v4.5h4.5v8H2.75z");
+    <circle cx="8" cy="8" r="3" />
+    <path d="M8 1.25v1M8 13.75v1M1.25 8h1M13.75 8h1M3.23 3.23l.7.7M12.07 12.07l.7.7M3.23 12.77l.7-.7M12.07 3.93l.7-.7" />
+  </>, disc(8, 8, 3));
+export const IMoon = mk(<path d={MOON} />, MOON);
+export const IStop = mk(frame(3, 3, 10, 10, 3), box(3, 3, 10, 10, 3));
+export const IPlay = solid("4 1.5 14 8 4 14.5", 2.6);
+export const IFolder = mk(<path d={FOLDER} />, FOLDER);
+export const IFile = mk(<path d={SHEET + soft("8.75 1.75 8.75 6 13 6", 1.75)} />, SHEET);
 /** What a chat starts with (the Context panel): a sheet of instructions behind another. */
-export const IContext = mk(<path d="M4.75 1.75h7.5a1 1 0 011 1v8.5M2.75 4.75a1 1 0 011-1h6.5a1 1 0 011 1v8.5a1 1 0 01-1 1h-6.5a1 1 0 01-1-1zM5.25 7.25h3.5M5.25 9.75h3.5M5.25 12.25h2" />, box(2.75, 3.75, 8.5, 10.5, 1));
+export const IContext = mk(<path d={"M5.5 1.75h4.75a3 3 0 013 3v5.75" + box(2.75, 4, 7.75, 10.25, 2.5) + "M5.25 7.5h2.75M5.25 10.5h2.75"} />, box(2.75, 4, 7.75, 10.25, 2.5));
 export const IGlobe = mk(
   <>
     <circle cx="8" cy="8" r="6.25" />
@@ -111,26 +151,26 @@ export const IGlobeOff = mk(
 export const IGlobeLocal = mk(
   <>
     <circle cx="8" cy="8" r="6.25" />
-    <path d="M5.5 8.5L8 6.25l2.5 2.25v2.25h-5z" strokeWidth={1.25} />
+    <path d={soft("5.4 8.1 8 5.6 10.6 8.1 10.6 10.9 5.4 10.9", [0.6, 1, 0.6, 1, 1], true)} strokeWidth={1.25} />
   </>,
 );
 /** iPhone (the right panel's device): a tall rounded frame, the dynamic-island pill drawn thinner and lighter like the globe's lines. */
 export const IPhone = mk(
   <>
-    <rect x="4.25" y="1.75" width="7.5" height="12.5" rx="2" />
-    <path d="M7 3.75h2" strokeWidth={1} opacity={0.8} />
-  </>, box(4.25, 1.75, 7.5, 12.5, 2));
+    {frame(3.75, 1.5, 8.5, 13, 2.75)}
+    <path d="M7.25 3.9h1.5" strokeWidth={1.25} opacity={0.8} />
+  </>, box(3.75, 1.5, 8.5, 13, 2.75));
 /** Mac (a sandbox Mac, coming): a laptop, its screen frame over a wider base line. */
 export const IMac = mk(
   <>
-    <rect x="3.25" y="2.75" width="9.5" height="8" rx="1.25" />
-    <path d="M1.75 12.75h12.5" />
-  </>, box(3.25, 2.75, 9.5, 8, 1.25));
+    {frame(2.75, 2.5, 10.5, 8.25, 2.5)}
+    <path d="M1.75 13.25h12.5" />
+  </>, box(2.75, 2.5, 10.5, 8.25, 2.5));
 /** 3D (the 3D panel, Davids View): a cube seen from above a corner, its three visible faces' edges meeting in the middle. */
-export const ICube = mk(<path d="M8 1.75l5.75 3.25v6L8 14.25 2.25 11V5zM2.25 5L8 8.25 13.75 5M8 8.25v6" />, "M8 8.25l5.75-3.25v6L8 14.25z");
+export const ICube = mk(<path d={soft("8 1.5 13.9 4.8 13.9 11.2 8 14.5 2.1 11.2 2.1 4.8", 1.8, true) + soft("2.6 5.1 8 8.1 13.4 5.1", 0.9) + "M8 8.1v6"} />, "M8 8.1l5.6-3.1.3.8v4.4a1.6 1.6 0 01-.9 1.5L8 14.3z");
 /** More (a panel's ⋯ menu): three dots in a row. */
 export const IMore = mk(<>{dot(3.5, 8, 1)}{dot(8, 8, 1)}{dot(12.5, 8, 1)}</>);
-export const ISpark = mk(<path d="M8 1.75l1.5 4.75 4.75 1.5-4.75 1.5L8 14.25 6.5 9.5 1.75 8 6.5 6.5z" strokeLinejoin="round" />, "M8 1.75l1.5 4.75 4.75 1.5-4.75 1.5L8 14.25 6.5 9.5 1.75 8 6.5 6.5z");
+export const ISpark = mk(<path d={SPARK} />, SPARK);
 export const IAlert = mk(
   <>
     <circle cx="8" cy="8" r="6.25" />
@@ -140,22 +180,19 @@ export const IAlert = mk(
 /** About / information: the alert circle turned over (dot on top). */
 export const IKeyboard = mk(
   <>
-    <rect x="1.75" y="3.75" width="12.5" height="8.5" rx="1.75" />
-    <path d="M4.5 6.5h.01M7 6.5h.01M9.5 6.5h.01M11.5 6.5h.01M5 9.5h6" />
-  </>,
-);
+    {frame(1.5, 3.25, 13, 9.5, 3)}
+    <path d="M4.5 6.4h.01M7 6.4h.01M9.25 6.4h.01M11.5 6.4h.01M5.25 9.6h5.5" />
+  </>, box(1.5, 3.25, 13, 9.5, 3));
 export const IInfo = mk(
   <>
     <circle cx="8" cy="8" r="6.25" />
     <path d="M8 7.25v4" />
     {dot(8, 4.75)}
   </>, disc(8, 8, 6.25));
-export const ICheck = mk(<path d="M2.75 8.5L6.25 12l7-7.5" />);
-export const IReturn = mk(<path d="M13.25 2.75v5a1.5 1.5 0 01-1.5 1.5H3.25M6.25 6.25l-3 3 3 3" />);
-export const IStack = mk(<path d="M8 1.75l6 3.25-6 3.25L2 5zM2 8l6 3.25L14 8M2 11l6 3.25L14 11" />, "M8 1.75l6 3.25-6 3.25L2 5z");
-export const ICommand = mk(
-  <path d="M5.75 5.75h4.5v4.5h-4.5zM5.75 5.75V4A1.75 1.75 0 104 5.75h1.75M10.25 5.75V4A1.75 1.75 0 1112 5.75h-1.75M10.25 10.25V12A1.75 1.75 0 1012 10.25h-1.75M5.75 10.25V12A1.75 1.75 0 114 10.25h1.75" />,
-);
+export const ICheck = mk(<path d={soft("2.75 8.4 6.25 12 13.25 4.5", 1.1)} />);
+export const IReturn = mk(<path d={"M13.25 3v3.5a3 3 0 01-3 3H3.25" + soft("6.25 6.25 2.75 9.5 6.25 12.75", 1.3)} />);
+export const IStack = mk(<path d={soft(STACK_TOP, STACK_R, true) + soft("2 8.1 8 11.4 14 8.1", 1.6) + soft("2 11.2 8 14.5 14 11.2", 1.6)} />, soft(STACK_TOP, STACK_R, true));
+export const ICommand = mk(<path d="M5.75 5.75h4.5v4.5h-4.5zM5.75 5.75V3.9A1.95 1.95 0 103.8 5.75h1.95M10.25 5.75V3.9a1.95 1.95 0 111.95 1.85h-1.95M10.25 10.25v1.85a1.95 1.95 0 101.95-1.85h-1.95M5.75 10.25v1.85a1.95 1.95 0 11-1.95-1.85h1.95" />);
 /** Settings: two sliders (minimal, as Geist draws settings). */
 export const IGear = mk(
   <>
@@ -163,22 +200,22 @@ export const IGear = mk(
     <circle cx="10.5" cy="5" r="2.25" />
     <circle cx="5.5" cy="11" r="2.25" />
   </>, disc(10.5, 5, 2.25) + disc(5.5, 11, 2.25));
-export const IArrowDown = mk(<path d="M8 1.75V13M3.75 9.25L8 13.5l4.25-4.25" />);
-export const IArrowUp = mk(<path d="M8 14.25V3M3.75 6.75L8 2.5l4.25 4.25" />);
+export const IArrowDown = mk(<path d={"M8 2.25V13" + soft("3.75 9 8 13.5 12.25 9", 1.5)} />);
+export const IArrowUp = mk(<path d={"M8 13.75V3" + soft("3.75 7 8 2.5 12.25 7", 1.5)} />);
 
 /** Home: a rounded house with a doorway. */
-export const IHome = mk(<path d="M2.25 7.1a1.5 1.5 0 01.54-1.15l4.25-3.54a1.5 1.5 0 011.92 0l4.25 3.54a1.5 1.5 0 01.54 1.15v5.65a1.5 1.5 0 01-1.5 1.5h-8.5a1.5 1.5 0 01-1.5-1.5zM6.25 14.25v-3a1.75 1.75 0 013.5 0v3" />, "M2.25 7.1a1.5 1.5 0 01.54-1.15l4.25-3.54a1.5 1.5 0 011.92 0l4.25 3.54a1.5 1.5 0 01.54 1.15v5.65a1.5 1.5 0 01-1.5 1.5h-8.5a1.5 1.5 0 01-1.5-1.5z");
-export const IBell = mk(<path d="M3.5 6.5a4.5 4.5 0 019 0c0 2.6.65 3.9 1.3 4.7a.65.65 0 01-.5 1.05H2.7a.65.65 0 01-.5-1.05c.65-.8 1.3-2.1 1.3-4.7zM6.5 14.5h3" />, "M3.5 6.5a4.5 4.5 0 019 0c0 2.6.65 3.9 1.3 4.7a.65.65 0 01-.5 1.05H2.7a.65.65 0 01-.5-1.05c.65-.8 1.3-2.1 1.3-4.7z");
-export const ICompose = mk(<path d="M7.25 2.75h-4a1.5 1.5 0 00-1.5 1.5v8.5a1.5 1.5 0 001.5 1.5h8.5a1.5 1.5 0 001.5-1.5v-4M11.75 1.75l2.5 2.5L8.5 10H6V7.5z" />, box(1.75, 2.75, 11.5, 11.5));
-export const IFolderOpen = mk(<path d="M1.75 13.25v-9.5a1 1 0 011-1h3.69l1.5 1.5h4.31a1 1 0 011 1v2M1.75 13.25l1.75-6h10.75l-1.75 6z" />, "M1.75 13.25l1.75-6h10.75l-1.75 6z");
+export const IHome = mk(<path d={HOUSE + "M6.25 14v-2.5a1.75 1.75 0 013.5 0V14"} />, HOUSE);
+export const IBell = mk(<path d={BELL + "M6.6 14.4c.8.45 2 .45 2.8 0"} />, BELL);
+export const ICompose = mk(<path d={"M7.25 2.5h-2a3.5 3.5 0 00-3.5 3.5v4.75a3.5 3.5 0 003.5 3.5H10a3.5 3.5 0 003.5-3.5v-2" + soft("12.1 1.25 14.75 3.9 8.9 9.75 6 10 6.25 7.1", [1.6, 1.6, 0.9, 0.9, 0.9], true)} />, box(1.75, 2.5, 11.75, 11.75));
+export const IFolderOpen = mk(<path d={soft("2 11.5 1.75 2.75 6.25 2.75 7.9 4.5 12.75 4.5 12.75 6.75", [0, 2.25, 1.2, 1.2, 2, 0]) + soft(FLAP, FLAP_R, true)} />, soft(FLAP, FLAP_R, true));
 
-export const IGauge = mk(<path d="M2.59 12.63a6.25 6.25 0 1110.82 0M8 9.5l2.75-3" />);
-export const IBack = mk(<path d="M14.25 8H3M6.75 3.75L2.5 8l4.25 4.25" />);
-export const IForward = mk(<path d="M1.75 8H13M9.25 3.75L13.5 8l-4.25 4.25" />);
+export const IGauge = mk(<path d="M3.2 13a6.25 6.25 0 119.6 0M8 9.5l2.6-2.9" />);
+export const IBack = mk(<path d={"M13.75 8H3" + soft("7 3.75 2.5 8 7 12.25", 1.5)} />);
+export const IForward = mk(<path d={"M2.25 8H13" + soft("9 3.75 13.5 8 9 12.25", 1.5)} />);
 /** Open elsewhere (the system browser). */
-export const IExternal = mk(<path d="M6.75 2.75h-3.5a1 1 0 00-1 1v9a1 1 0 001 1h9a1 1 0 001-1v-3.5M9.25 2.25h4.5v4.5M13.75 2.25l-6 6" />);
+export const IExternal = mk(<path d={"M6.5 2.5h-1a3.25 3.25 0 00-3.25 3.25v4.75a3.25 3.25 0 003.25 3.25h4.75a3.25 3.25 0 003.25-3.25v-1" + soft("9.5 2.25 13.75 2.25 13.75 6.5", 1.5) + "M13.1 2.9L7.75 8.25"} />);
 /** "Open": an arrow leaving up and to the right (Jobs cards). */
-export const IArrowUpRight = mk(<path d="M3.75 12.25l8-8M5.25 4.25h6.5v6.5" />);
+export const IArrowUpRight = mk(<path d={"M4 12l7.25-7.25" + soft("5.5 4.25 11.75 4.25 11.75 10.5", 1.75)} />);
 /** The "!" of the Needs-you badge, without a frame. */
 export const IExclaim = mk(
   <>
@@ -187,8 +224,8 @@ export const IExclaim = mk(
   </>,
 );
 /** A small dropdown caret: a flatter open corner than IChevron, pointing down. */
-export const ICaret = mk(<path d="M3.75 6l4.25 4.25L12.25 6" />);
-export const IRefresh = mk(<path d="M13.25 8a5.25 5.25 0 11-1.54-3.71M12.25 1.75v3h-3" />);
+export const ICaret = mk(<path d={soft("3.75 6 8 10.25 12.25 6", 1.6)} />);
+export const IRefresh = mk(<path d={"M13.4 8.6a5.45 5.45 0 11-1.3-4.2" + soft("12.75 1.75 12.75 5 9.5 5", 1.2)} />);
 
 /** The subagent mark (a cube), static, in the parent's colour. Takes the same props as the stroke icons. */
 export function IAgent({ size = 14, className }: P) {
@@ -216,10 +253,10 @@ export function toolIcon(name: string) {
 /** Two nodes joined by a fork: checkpoints / branches. */
 export const IBranch = mk(
   <>
-    <circle cx="4.25" cy="3.75" r="1.75" />
-    <circle cx="11.75" cy="12.25" r="1.75" />
-    <path d="M4.25 5.5v3.25a3.5 3.5 0 003.5 3.5H10" />
-  </>, disc(4.25, 3.75, 1.75) + disc(11.75, 12.25, 1.75));
+    <circle cx="4.25" cy="3.75" r="2" />
+    <circle cx="11.75" cy="12.25" r="2" />
+    <path d="M4.25 5.75v2.5a4 4 0 004 4h1.5" />
+  </>, disc(4.25, 3.75, 2) + disc(11.75, 12.25, 2));
 
 export const IList = mk(
   <>
@@ -230,32 +267,28 @@ export const IList = mk(
   </>,
 );
 /** Asks first: a shield. */
-export const IShield = mk(<path d="M8 1.75l5.25 2v4c0 3.1-2.1 5.4-5.25 6.5-3.15-1.1-5.25-3.4-5.25-6.5v-4z" />, "M8 1.75l5.25 2v4c0 3.1-2.1 5.4-5.25 6.5-3.15-1.1-5.25-3.4-5.25-6.5v-4z");
-export const IBolt = mk(<path d="M9.25 1.75l-6 7.5h4.5l-1 5 6-7.5h-4.5z" strokeLinejoin="round" />, "M9.25 1.75l-6 7.5h4.5l-1 5 6-7.5h-4.5z");
+export const IShield = mk(<path d={SHIELD} />, SHIELD);
+export const IBolt = solid("9.75 1 2.75 9.25 7.5 9.25 6.25 15 13.25 6.75 8.5 6.75", [1.1, 1.5, 0.8, 1.1, 1.5, 0.8]);
 
 /** A commit: a node on a line. */
 export const ICommit = mk(
   <>
-    <circle cx="8" cy="8" r="2.75" />
-    <path d="M1.75 8h3.5M10.75 8h3.5" />
-  </>, disc(8, 8, 2.75));
+    <circle cx="8" cy="8" r="3" />
+    <path d="M1.75 8H5M11 8h3.25" />
+  </>, disc(8, 8, 3));
 /** Changes: a page with a line added and a line taken out (the Changes panel). */
-export const IDiff = mk(
-  <>
-    <path d="M4 1.75h5.5l3 3v8.5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10.5a1 1 0 0 1 1-1Z" />
-    <path d="M8 5.5v4M6 7.5h4M6 11.75h4" />
-  </>, box(3, 1.75, 9.5, 12.5, 1));
+export const IDiff = mk(<path d={SHEET + "M8 5v3.5M6.25 6.75h3.5M6.25 11.25h3.5"} />, SHEET);
 /** A pull request: a branch that comes back with an arrowhead into its base. */
 export const IPullRequest = mk(
   <>
-    <circle cx="4.25" cy="3.75" r="1.75" />
-    <circle cx="4.25" cy="12.25" r="1.75" />
-    <circle cx="11.75" cy="12.25" r="1.75" />
-    <path d="M4.25 5.5v5M11.75 10.5V6.25a1.5 1.5 0 00-1.5-1.5H7.5M9 3.25L7.5 4.75 9 6.25" />
-  </>, disc(4.25, 3.75, 1.75) + disc(4.25, 12.25, 1.75) + disc(11.75, 12.25, 1.75));
+    <circle cx="4.25" cy="3.75" r="2" />
+    <circle cx="4.25" cy="12.25" r="2" />
+    <circle cx="11.75" cy="12.25" r="2" />
+    <path d={"M4.25 5.75v4.5M11.75 10.25V7a2.75 2.75 0 00-2.75-2.75H8" + soft("9.5 2.25 7.5 4.25 9.5 6.25", 0.9)} />
+  </>, disc(4.25, 3.75, 2) + disc(4.25, 12.25, 2) + disc(11.75, 12.25, 2));
 /** A deploy: an arrow leaving a base line. */
-export const IDeploy = mk(<path d="M8 10.75V2.25M4.75 5.5L8 2.25l3.25 3.25M2.25 10.25v2.5a1 1 0 001 1h9.5a1 1 0 001-1v-2.5" />);
-export const ITrash = mk(<path d="M2.25 4.25h11.5M6.25 4.25v-2h3.5v2M3.75 4.25l.75 9.5h7l.75-9.5M6.5 7v4M9.5 7v4" />, "M3.75 4.25l.75 9.5h7l.75-9.5z");
+export const IDeploy = mk(<path d={"M8 10.25V2.75" + soft("4.75 5.5 8 2 11.25 5.5", 1.3) + "M2.25 10v.75a3 3 0 003 3h5.5a3 3 0 003-3V10"} />);
+export const ITrash = mk(<path d={"M2.25 4.25h11.5M5.75 4.25V4A2.25 2.25 0 018 1.75 2.25 2.25 0 0110.25 4v.25" + BIN + "M6.6 7.25v3.5M9.4 7.25v3.5"} />, BIN + "z");
 /** One job handed to many workers: a node fanning out to three. */
 export const IFanout = mk(
   <>
@@ -267,20 +300,20 @@ export const IFanout = mk(
   </>,
 );
 /** Connections (MCP servers, hooks, plugins): a plug, two prongs over a rounded body and its cord. */
-export const IPlug = mk(<path d="M5.75 1.75v3M10.25 1.75v3M3.75 4.75h8.5v2a4.25 4.25 0 01-8.5 0zM8 11v3.25" />, "M3.75 4.75h8.5v2a4.25 4.25 0 01-8.5 0z");
+export const IPlug = mk(<path d={"M5.75 1.75v2.75M10.25 1.75v2.75" + PLUG + "M8 11.5v2.75"} />, PLUG);
 /** Storage: a drive, a wide frame with its light and a label line. */
 export const IDisk = mk(
   <>
-    <rect x="1.75" y="4.25" width="12.5" height="7.5" rx="1.5" />
-    <path d="M4.25 8h3.5" />
+    {frame(1.5, 3.75, 13, 8.5, 3)}
+    <path d="M4.5 8h3" />
     {dot(11.25, 8)}
-  </>, box(1.75, 4.25, 12.5, 7.5));
+  </>, box(1.5, 3.75, 13, 8.5, 3));
 /** One file, two agents: two frames offset on the diagonal, overlapping in the middle. */
 export const IOverlap = mk(
   <>
-    <rect x="1.75" y="1.75" width="8.5" height="8.5" rx="1.25" />
-    <rect x="5.75" y="5.75" width="8.5" height="8.5" rx="1.25" />
-  </>, box(5.75, 5.75, 4.5, 4.5, 0.5));
+    {frame(1.75, 1.75, 8.5, 8.5, 2.75)}
+    {frame(5.75, 5.75, 8.5, 8.5, 2.75)}
+  </>, box(5.75, 5.75, 4.5, 4.5, 1.75));
 /** Time away: a clock face with its hands at ten past. */
 export const IClock = mk(
   <>
@@ -295,35 +328,32 @@ export const IClip = mk(<path d="M13.25 7.5l-5.5 5.5a3.18 3.18 0 01-4.5-4.5l5.75
 /** Copy: two overlapping sheets. */
 export const ICopy = mk(
   <>
-    <rect x="5.25" y="5.25" width="9" height="9" rx="1.5" />
-    <path d="M10.75 2.75v-.25a.75.75 0 00-.75-.75H2.5a.75.75 0 00-.75.75V10a.75.75 0 00.75.75h.25" />
-  </>, box(5.25, 5.25, 9, 9));
+    {frame(5.25, 5.25, 9, 9, 2.75)}
+    <path d="M10.6 2.75a2.5 2.5 0 00-1.85-1h-4.5a2.5 2.5 0 00-2.5 2.5v4.5c0 .75.4 1.4 1 1.85" />
+  </>, box(5.25, 5.25, 9, 9, 2.75));
 
 /** A favourite (pinned) folder: a five-point star, its tips rounded. */
-export const IStar = mk(<path d="M8 1.9l1.8 3.75 4.1.55-3 2.85.75 4.1L8 11.15l-3.65 2 .75-4.1-3-2.85 4.1-.55z" />, "M8 1.9l1.8 3.75 4.1.55-3 2.85.75 4.1L8 11.15l-3.65 2 .75-4.1-3-2.85 4.1-.55z");
+export const IStar = solid("8 1 10.1 5.5 15 6.1 11.4 9.4 12.3 14.3 8 11.9 3.7 14.3 4.6 9.4 1 6.1 5.9 5.5", [1.5, 1, 1.5, 1, 1.5, 1, 1.5, 1, 1.5, 1]);
 
 /** A folder with a plus: New folder. */
 export const IFolderPlus = mk(
   <>
-    <path d="M14.25 8V5.25a1 1 0 00-1-1H8L6.5 2.5H2.75a1 1 0 00-1 1v8.75a1 1 0 001 1H8" />
-    <path d="M12 10.25v4M10 12.25h4" />
-  </>,
-);
+    <path d={soft("8 13.25 1.75 13.25 1.75 2.75 6.25 2.75 7.9 4.5 14.25 4.5 14.25 7.75", [0, 2.75, 2.25, 1.2, 1.2, 2.5, 0])} />
+    <path d="M12 10v4.5M9.75 12.25h4.5" />
+  </>, soft("9 9.5 9 13.25 1.75 13.25 1.75 2.75 6.25 2.75 7.9 4.5 14.25 4.5 14.25 8", [1, 1, 2.75, 2.25, 1.2, 1.2, 2.5, 1], true));
 /** Media: two stacked pictures (the Media panel). */
 export const IGallery = mk(
   <>
-    <rect x="3.75" y="1.75" width="10.5" height="9" rx="1.25" />
-    <path d="M1.75 5.25v7.75a1.25 1.25 0 001.25 1.25h8.25" />
-    <path d="M3.75 9l2.75-2.5 2.25 2 1.5-1.25 4 3.25" />
-  </>,
-);
+    {frame(4, 1.75, 10.25, 9.25, 2.75)}
+    <path d="M1.75 5.5v5.25a3.5 3.5 0 003.5 3.5h5.5" />
+    <path d={soft("4.25 9.25 7 6 9.5 8.5 11 7.25 14 9.75", 1.1)} />
+  </>, box(4, 1.75, 10.25, 9.25, 2.75));
 /** A video: a frame with a play triangle. */
 export const IFilm = mk(
   <>
-    <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5" />
-    <path d="M6.5 5.75v4.5l3.75-2.25z" />
-  </>,
-);
+    {frame(1.75, 2.25, 12.5, 11.5)}
+    <path d={soft("6.35 4.9 11.1 8 6.35 11.1", 1.2, true)} />
+  </>, box(1.75, 2.25, 12.5, 11.5));
 /** A sound: a waveform. */
 export const IWave = mk(<path d="M1.75 8h1M4.25 5.75v4.5M6.75 3v10M9.25 5v6M11.75 6.5v3M14.25 8h0" />);
 /** Pause: two bars. */
@@ -341,14 +371,14 @@ export const IPause = mk(<path d="M5.5 3.25v9.5M10.5 3.25v9.5" />);
 /** A component: four small diamonds in a square. */
 /** An instance of a component: one diamond. */
 /** Export: a tray with an arrow leaving upward. */
-export const IExport = mk(<path d="M8 10V1.75M5 4.5l3-2.75 3 2.75M2.75 9v4.25h10.5V9" />);
+export const IExport = mk(<path d={"M8 10V2.5" + soft("4.75 5.25 8 1.75 11.25 5.25", 1.3) + "M2.25 9.5v1.25a3 3 0 003 3h5.5a3 3 0 003-3V9.5"} />);
 /** Layers (the Design panel's list toggle): three stacked sheets. */
-export const ILayers = mk(<path d="M8 2l6 3.25-6 3.25-6-3.25zM2 8.25l6 3.25 6-3.25M2 11.25L8 14.5l6-3.25" />);
+export const ILayers = IStack;
 /** Sliders: the inspector's toggle. */
 
 // ---- Design mode (APP_SPEC "Design mode"): the mode switch and the tools whose canvas work comes later ----
 /** Code (the mode switch): angle brackets around a slash. */
-export const ICode = mk(<path d="M5.25 4.5L1.75 8l3.5 3.5M10.75 4.5L14.25 8l-3.5 3.5M9.25 2.75l-2.5 10.5" />);
+export const ICode = mk(<path d={soft("5 4.25 1.5 8 5 11.75", 1.3) + soft("11 4.25 14.5 8 11 11.75", 1.3) + "M9.2 3L6.8 13"} />);
 /** Pen (vector paths): a nib, point down, with its breather hole and the holder's edge above. */
 /** Scale (resizing scales what is inside): a small square with an arrow growing out of its corner. */
 /** Slice (an export region): a knife. */
@@ -364,7 +394,7 @@ export const ICode = mk(<path d="M5.25 4.5L1.75 8l3.5 3.5M10.75 4.5L14.25 8l-3.5
  * granted, provided that the above copyright notice and this permission notice appear in all copies.
  * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE.
  * Glyphs marked "own" below are drawn on the same grid in Lucide's style (no Lucide match).
- * Rule: viewBox 0 0 24 24, stroke currentColor 1.75, round caps and joins, no fills unless the meaning needs one.
+ * Rule: viewBox 0 0 24 24, stroke currentColor 2 (as heavy as the 16 grid's), round caps and joins, no fills unless the meaning needs one.
  */
 const base24 = (size = 16, p: P) => ({
   width: size,
@@ -372,7 +402,7 @@ const base24 = (size = 16, p: P) => ({
   viewBox: "0 0 24 24",
   fill: "none",
   stroke: "currentColor",
-  strokeWidth: 1.75,
+  strokeWidth: 2,
   strokeLinecap: "round" as const,
   strokeLinejoin: "round" as const,
   "aria-hidden": true as const,
@@ -391,8 +421,8 @@ const mk24 = (d: React.ReactNode, tone?: string) =>
 /** Design (the mode switch): a pen nib, point down, with its breather hole and slit (own). */
 export const IDesign = mk24(
   <>
-    <path d="M5.5 14L8.5 3.5h7L18.5 14 12 21.5z" />
-    <path d="M12 12.5v9" />
+    <path d="M8.1 5.1A2.6 2.6 0 0 1 10.6 3.25h2.8a2.6 2.6 0 0 1 2.5 1.85l2.2 7.4a2.6 2.6 0 0 1-.55 2.45l-4.4 5a1.55 1.55 0 0 1-2.3 0l-4.4-5a2.6 2.6 0 0 1-.55-2.45z" />
+    <path d="M12 12v7.5" />
     <circle cx="12" cy="9.5" r="1.5" />
   </>,
 );
@@ -407,13 +437,13 @@ export const IPointerSolid = (p: P) => (
 /** Hand (pan): Lucide hand. */
 export const IHand = mk24(<path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" />);
 /** Scale: Lucide scaling. */
-export const IScale = mk24(<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7M14 15H9v-5M16 3h5v5M21 3L9 15" />);
+export const IScale = mk24(<path d="M11 3H8a5 5 0 0 0-5 5v8a5 5 0 0 0 5 5h8a5 5 0 0 0 5-5v-3M13.5 15H11a2 2 0 0 1-2-2v-2.5M16 3h3a2 2 0 0 1 2 2v3M20.4 3.6L9.6 14.4" />);
 /** Frame: Lucide frame, the '#'. */
 export const IFrame = mk24(<path d="M22 6H2M22 18H2M6 2v20M18 2v20" />);
 /** Slice: Lucide crop. */
-export const ISlice = mk24(<path d="M6 2v14a2 2 0 0 0 2 2h14M18 22V8a2 2 0 0 0-2-2H2" />);
+export const ISlice = mk24(<path d="M6 2v12a4 4 0 0 0 4 4h12M18 22V10a4 4 0 0 0-4-4H2" />);
 /** Rectangle: Lucide square. */
-export const IRect = mk24(<rect x="3" y="3" width="18" height="18" rx="2" />);
+export const IRect = mk24(<rect x="3" y="3" width="18" height="18" rx="5.25" />);
 /** Ellipse: Lucide circle. */
 export const IEllipse = mk24(<circle cx="12" cy="12" r="9" />);
 /** Line: a diagonal (own). */
@@ -428,15 +458,15 @@ export const IPen = mk24(
   </>,
 );
 /** Pencil: Lucide pencil. */
-export const IPencil = mk24(<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497zM15 5l4 4" />);
+export const IPencil = mk24(<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497zM15 5l4 4" />, "M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z");
 /** Text: Lucide type. */
-export const IText = mk24(<path d="M12 4v16M4 7V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2M9 20h6" />);
+export const IText = mk24(<path d="M12 4v16M4 7.5V7a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v.5M9 20h6" />);
 /** Picture: Lucide image. */
 export const IImage = mk24(
   <>
-    <rect x="3" y="3" width="18" height="18" rx="2" />
+    <rect x="3" y="3" width="18" height="18" rx="5.25" />
     <circle cx="9" cy="9" r="2" />
-    <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
+    <path d="m20.75 14.75-2.836-2.836a2 2 0 0 0-2.828 0L6.6 20.4" />
   </>,
 );
 /** Pin a note: Lucide map-pin. */
@@ -447,19 +477,19 @@ export const IPin = mk24(
   </>,
 );
 /** Comment: Lucide message-circle. */
-export const IComment = mk24(<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22z" />);
+export const IComment = mk24(<path d="M8.4 20.2a9 9 0 1 0-4.6-4.6c.15.4.2.8.1 1.2l-.85 3.2a.8.8 0 0 0 1 1l3.2-.85c.4-.1.8-.1 1.15.05z" />);
 /** Group: Lucide group. */
 export const IGroup = mk24(
   <>
-    <path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2" />
-    <rect x="7" y="7" width="7" height="5" rx="1" />
-    <rect x="10" y="12" width="7" height="5" rx="1" />
+    <path d="M3 7.5V7a4 4 0 0 1 4-4h.5M16.5 3h.5a4 4 0 0 1 4 4v.5M21 16.5v.5a4 4 0 0 1-4 4h-.5M7.5 21H7a4 4 0 0 1-4-4v-.5" />
+    <rect x="7" y="7" width="7" height="5" rx="2" />
+    <rect x="10" y="12" width="7" height="5" rx="2" />
   </>,
 );
 /** Component: four diamonds (own, after Lucide component). */
-export const IComponent = mk24(<path d="M12 2.5l3 3-3 3-3-3zM12 15.5l3 3-3 3-3-3zM5.5 9l3 3-3 3-3-3zM18.5 9l3 3-3 3-3-3z" />);
+export const IComponent = mk24(<path d={["12 2 15.5 5.5 12 9 8.5 5.5", "12 15 15.5 18.5 12 22 8.5 18.5", "5.5 8.5 9 12 5.5 15.5 2 12", "18.5 8.5 22 12 18.5 15.5 15 12"].map((d) => soft(d, 1.6, true)).join("")} />);
 /** Instance: one diamond outline (own). */
-export const IInstance = mk24(<path d="M12 3l9 9-9 9-9-9z" />);
+export const IInstance = mk24(<path d={soft("12 2 22 12 12 22 2 12", 4, true)} />);
 /** Eye / eye off: Lucide eye, eye-off. */
 export const IEye = mk24(
   <>
@@ -471,51 +501,51 @@ export const IEyeOff = mk24(<path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.
 /** Lock / unlock: Lucide lock, lock-open. */
 export const ILock = mk24(
   <>
-    <rect x="3" y="11" width="18" height="11" rx="2" />
+    <rect x="3" y="11" width="18" height="11" rx="4" />
     <path d="M7 11V7a5 5 0 0 1 10 0v4" />
   </>,
 );
 export const IUnlock = mk24(
   <>
-    <rect x="3" y="11" width="18" height="11" rx="2" />
+    <rect x="3" y="11" width="18" height="11" rx="4" />
     <path d="M7 11V7a5 5 0 0 1 9.9-1" />
   </>,
 );
 /** Undo / redo: Lucide undo-2, redo-2. */
-export const IUndo = mk24(<path d="M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11" />);
-export const IRedo = mk24(<path d="m15 14 5-5-5-5M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13" />);
+export const IUndo = mk24(<path d="M8.5 13.5 4.9 9.9a1.3 1.3 0 0 1 0-1.8l3.6-3.6M4.75 9h9.75a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11" />);
+export const IRedo = mk24(<path d="m15.5 13.5 3.6-3.6a1.3 1.3 0 0 0 0-1.8l-3.6-3.6M19.25 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13" />);
 /** Present: Lucide presentation. */
-export const IPresent = mk24(<path d="M2 3h20M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3M7 21l5-5 5 5" />);
+export const IPresent = mk24(<path d="M2 3h20M21 3v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V3M7.5 21l3.6-3.8a1.25 1.25 0 0 1 1.8 0l3.6 3.8" />);
 /** Sliders: Lucide sliders-horizontal. */
 export const ISliders = mk24(<path d="M10 5H3M12 19H3M14 3v4M16 17v4M21 12h-9M21 19h-5M21 5h-7M8 10v4M8 12H3" />);
 /** Sidebar: Lucide panel-left. */
 export const ISidebar = mk24(
   <>
-    <rect x="3" y="3" width="18" height="18" rx="2" />
+    <rect x="3" y="3" width="18" height="18" rx="5.25" />
     <path d="M9 3v18" />
   </>,
-  "M9 3H5a2 2 0 00-2 2v14a2 2 0 002 2h4z",
+  "M9 3h-.75A5.25 5.25 0 003 8.25v7.5A5.25 5.25 0 008.25 21H9z",
 );
 /** Fit: Lucide maximize. */
-export const IFit = mk24(<path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3" />);
+export const IFit = mk24(<path d="M8 3a5 5 0 0 0-5 5M21 8a5 5 0 0 0-5-5M3 16a5 5 0 0 0 5 5M16 21a5 5 0 0 0 5-5" />);
 /** Zoom: Lucide zoom-in, zoom-out. */
 export const IZoomIn = mk24(<path d="M11 3a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM21 21l-4.3-4.3M11 8v6M8 11h6" />);
 export const IZoomOut = mk24(<path d="M11 3a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM21 21l-4.3-4.3M8 11h6" />);
 /** Align and distribute (own, in Lucide's align-* style). */
-export const IAlignLeft = mk24(<><path d="M4 3v18" /><rect x="8" y="6" width="12" height="4" rx="1" /><rect x="8" y="14" width="7" height="4" rx="1" /></>);
-export const IAlignHCenter = mk24(<><path d="M12 3v18" /><rect x="5" y="6" width="14" height="4" rx="1" /><rect x="8" y="14" width="8" height="4" rx="1" /></>);
-export const IAlignRight = mk24(<><path d="M20 3v18" /><rect x="4" y="6" width="12" height="4" rx="1" /><rect x="9" y="14" width="7" height="4" rx="1" /></>);
-export const IAlignTop = mk24(<><path d="M3 4h18" /><rect x="6" y="8" width="4" height="12" rx="1" /><rect x="14" y="8" width="4" height="7" rx="1" /></>);
-export const IAlignVCenter = mk24(<><path d="M3 12h18" /><rect x="6" y="5" width="4" height="14" rx="1" /><rect x="14" y="8" width="4" height="8" rx="1" /></>);
-export const IAlignBottom = mk24(<><path d="M3 20h18" /><rect x="6" y="4" width="4" height="12" rx="1" /><rect x="14" y="9" width="4" height="7" rx="1" /></>);
-export const IDistH = mk24(<><path d="M4 3v18M20 3v18" /><rect x="9" y="7" width="6" height="10" rx="1" /></>);
-export const IDistV = mk24(<><path d="M3 4h18M3 20h18" /><rect x="7" y="9" width="10" height="6" rx="1" /></>);
+export const IAlignLeft = mk24(<><path d="M4 3v18" /><rect x="8" y="6" width="12" height="4" rx="2" /><rect x="8" y="14" width="7" height="4" rx="2" /></>);
+export const IAlignHCenter = mk24(<><path d="M12 3v18" /><rect x="5" y="6" width="14" height="4" rx="2" /><rect x="8" y="14" width="8" height="4" rx="2" /></>);
+export const IAlignRight = mk24(<><path d="M20 3v18" /><rect x="4" y="6" width="12" height="4" rx="2" /><rect x="9" y="14" width="7" height="4" rx="2" /></>);
+export const IAlignTop = mk24(<><path d="M3 4h18" /><rect x="6" y="8" width="4" height="12" rx="2" /><rect x="14" y="8" width="4" height="7" rx="2" /></>);
+export const IAlignVCenter = mk24(<><path d="M3 12h18" /><rect x="6" y="5" width="4" height="14" rx="2" /><rect x="14" y="8" width="4" height="8" rx="2" /></>);
+export const IAlignBottom = mk24(<><path d="M3 20h18" /><rect x="6" y="4" width="4" height="12" rx="2" /><rect x="14" y="9" width="4" height="7" rx="2" /></>);
+export const IDistH = mk24(<><path d="M4 3v18M20 3v18" /><rect x="9" y="7" width="6" height="10" rx="2" /></>);
+export const IDistV = mk24(<><path d="M3 4h18M3 20h18" /><rect x="7" y="9" width="10" height="6" rx="2" /></>);
 
 /** A dedicated 8 x 8 caret for split-tool menus: 1.25 stroke, pointing down. */
 export function ICaretSmall({ size = 8, ...p }: P) {
   return (
     <svg width={size} height={size} viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth={1.25} strokeLinecap="round" strokeLinejoin="round" aria-hidden {...p}>
-      <path d="M1.5 3 4 5.5 6.5 3" />
+      <path d={soft("1.5 3 4 5.5 6.5 3", 0.9)} />
     </svg>
   );
 }
@@ -523,7 +553,7 @@ export function ICaretSmall({ size = 8, ...p }: P) {
 export function IDisclosure({ size = 12, ...p }: P) {
   return (
     <svg width={size} height={size} viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden {...p}>
-      <path d="M4.5 2.5 8 6 4.5 9.5" />
+      <path d={soft("4.5 2.5 8 6 4.5 9.5", 1.2)} />
     </svg>
   );
 }

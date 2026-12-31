@@ -1,0 +1,11 @@
+// The stand-in number of an ended session (lib/reopen.ts); its own file so a node test can load it.
+
+const ids = new Map<string, number>();
+
+/** The same number for the same session as long as the app runs. Far from the New session sheet's own. */
+export function standInId(provider: string, session: string): number {
+  const k = `${provider}:${session}`;
+  let id = ids.get(k);
+  if (id === undefined) ids.set(k, (id = -1000 - ids.size));
+  return id;
+}

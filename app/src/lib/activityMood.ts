@@ -50,3 +50,9 @@ export function moodOfCurrent(current: string | null | undefined, runningAgents 
   if (parseMcp(name)) return { mood: toolMood(name), name, detail: rowText(toolRowFromText(current)) };
   return { mood: toolMood(name), name, detail: m ? m[2] : "" };
 }
+
+/** What a chat's creature acts out while it works: its own tool, or handing out work when only its jobs still run. */
+export function doingOf(session: { current: string | null } | null | undefined, background: boolean | undefined, starting = false): Mood {
+  if (starting) return "start";
+  return moodOfCurrent(background ? null : session?.current, background ? 1 : 0).mood;
+}

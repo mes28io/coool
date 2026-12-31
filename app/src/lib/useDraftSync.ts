@@ -4,7 +4,7 @@
 import { useEffect, type RefObject } from "react";
 import { onDraftChange, setDraft } from "./drafts";
 
-export function useDraftSync(chat: number, text: string, setText: (t: string) => void, field: RefObject<HTMLTextAreaElement | null>) {
+export function useDraftSync(chat: number | string, text: string, setText: (t: string) => void, field: RefObject<HTMLTextAreaElement | null>) {
   useEffect(() => setDraft(chat, text), [chat, text]);
   useEffect(
     () =>

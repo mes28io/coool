@@ -20,7 +20,7 @@ import { EffortBars, EffortMenu } from "./EffortMenu";
 import { InfoPanel, type InfoTab } from "./InfoPanel";
 import { useInfoRequest } from "../lib/infoRequest";
 import { flushLocal, steer } from "../lib/steer";
-import { draftOf, onFillDraft, restoreDraft } from "../lib/drafts";
+import { draftOf, offerDraft, onFillDraft, restoreDraft, setDraft } from "../lib/drafts";
 import { useDraftSync } from "../lib/useDraftSync";
 import { fitTextarea } from "../lib/fitTextarea";
 import { SteerStrip } from "./SteerStrip";
@@ -36,6 +36,10 @@ import { AttachButton, AttachTray } from "./Attachments";
 import { View3dChips } from "./View3dChips";
 import { clearPick, useView3dPicks } from "../lib/view3d";
 import { EMPTY_PICK, withContext } from "../lib/view3dRules";
+import { useLadderStatus } from "../lib/ladder";
+import { useSeenModels } from "../lib/prefs";
+import { chatModels } from "../lib/providers";
+import type { Reopen, ReopenPick } from "../lib/reopen";
 import { useStore } from "../store";
 import { withCodeHeader } from "../lib/design/chatContext";
 import { chatPanelKey } from "../lib/browserAgent";
@@ -119,11 +123,18 @@ function rankItem(it: MenuItem, q: string): number {
   return q.length >= 3 && new RegExp(`\\b${q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "i").test(it.description) ? 0.5 : 0;
 }
 
-export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?: boolean; focused?: boolean }) {
+/** What works before an ended chat is open again; the rest of coool's own commands need it running. */
+const BEFORE_OPEN: Native[] = ["model", "mode", "clear"];
+
+/** `reopen`: the chat has ended (lib/reopen.ts). The box works all the same, and the first message opens the chat again. */
+export function ChatComposer({ chat, compact, focused, reopen }: { chat: Chat; compact?: boolean; focused?: boolean; reopen?: Reopen }) {
+  const key = reopen?.key ?? chat.id;
+  const [picked, setPicked] = useState<ReopenPick>({});
+  const [opening, setOpening] = useState(false);
   // Starts with what was typed here before and not sent (kept across project and chat switches: lib/drafts.ts).
-  const [text, setText] = useState(() => draftOf(chat.id));
+  const [text, setText] = useState(() => draftOf(key));
   const ta = useRef<HTMLTextAreaElement>(null);
-  useDraftSync(chat.id, text, setText, ta);
+  useDraftSync(key, text, setText, ta);
   // A message offered for this chat (lib/drafts.ts `offerDraft`: the PR notice's Tell the agent) lands in the box.
   useEffect(() => {
     const on = (e: Event) => (e as CustomEvent<{ chat: number }>).detail?.chat === chat.id && setText(draftOf(chat.id));
@@ -150,9 +161,9 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
   const list = useRef<HTMLDivElement>(null);
   const failed = chat.openFailed;
   const working = chat.running && chat.state !== "idle" && !failed;
-  const disabled = !chat.running || !!failed;
+  const disabled = !!failed || (reopen ? opening : !chat.running);
   // Why the chips can't be used (their tooltip): the conversation never opened, or the chat ended.
-  const off = failed ? `This chat couldn't ${failed.resumed ? "be opened" : "start"}, so there's nothing to change here` : !chat.running ? "This chat has ended" : null;
+  const off = failed ? `This chat couldn't ${failed.resumed ? "be opened" : "start"}, so there's nothing to change here` : !chat.running && !reopen ? "This chat has ended" : null;
   // Voice (APP_SPEC "Voice"): this textarea is a dictation target; "send when I release" sends through `send`.
   const sendRef = useRef<() => void>(() => {});
   // Attachments (paste, drop, the attach button): lib/attach.ts.
@@ -202,8 +213,8 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
       if (!nativeFor(name, chat) || covered.has(name)) continue;
       by.set(name, { name, description: n.description, native: n.native, group: "app", hint: "", aliases: [], keys: [name] });
     }
-    return [...by.values()].sort((a, b) => GROUP_RANK[a.group] - GROUP_RANK[b.group] || a.name.localeCompare(b.name));
-  }, [chat.commands, chat.slashCommands, chat.provider, chat.effort]);
+    return [...by.values()].filter((i) => !reopen || !i.native || BEFORE_OPEN.includes(i.native)).sort((a, b) => GROUP_RANK[a.group] - GROUP_RANK[b.group] || a.name.localeCompare(b.name));
+  }, [chat.commands, chat.slashCommands, chat.provider, chat.effort, !!reopen]);
   const matches = useMemo(() => {
     if (menuQuery === null) return [];
     if (!menuQuery) return items;
@@ -248,11 +259,11 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
     const t = (raw ?? text).trim();
     const { atts, reading } = raw === undefined ? readyAttachments(chat.id) : { atts: [], reading: false };
     // Review notes on diff lines (ReviewNotes.tsx) go after the message, not with a slash command; alone if nothing is typed.
-    const notes = raw === undefined && !t.startsWith("/") ? reviewNotesOf(chat.id) : [];
+    const notes = raw === undefined && !t.startsWith("/") ? reviewNotesOf(key) : [];
     if ((!t && !atts.length && !notes.length) || disabled || reading) return;
     // `/restart [message]`: coool's own, also while a turn runs (asked first then).
     const restart = atts.length ? null : parseRestart(t);
-    if (restart) {
+    if (restart && !reopen) {
       hist.current = { i: null, draft: "" };
       setText("");
       askRestart(chat.id, restart.message);
@@ -268,8 +279,31 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
     // The chips clear once the message went (a refused or failed send keeps them), unless the pick changed meanwhile.
     const sentOk = () => {
       if (pick && out !== said && useView3dPicks.getState().byChat[chat.id] === pick) clearPick(chat.id);
-      if (notes.length) clearNotes(chat.id, notes.map((n) => n.id));
+      if (notes.length) clearNotes(key, notes.map((n) => n.id));
     };
+    if (reopen) {
+      // Everything stays in the box until the chat is open and has taken the message.
+      const files = useAttach.getState().drafts[chat.id] ?? [];
+      setOpening(true);
+      void reopen
+        .open(picked)
+        .then(async (id) => {
+          if (id === undefined) return;
+          // `/restart` on an ended chat is only this: open it again, and say what follows it.
+          const first = restart ? (restart.message ?? "") : out;
+          noteSent(voiceId, t);
+          setText("");
+          setDraft(key, "");
+          useAttach.getState().clear(chat.id);
+          if (!first && !atts.length) return;
+          if (await chatCall(id, () => api().chatSend(id, first, atts))) return sentOk();
+          // Not sent: it waits in the box of the chat that is open now.
+          offerDraft(id, t);
+          for (const d of files) useAttach.getState().put(id, d);
+        })
+        .finally(() => setOpening(false));
+      return;
+    }
     if (atts.length) {
       // While a turn runs, they go with a steering note (both CLIs take images mid-turn); else a message of their own.
       if (working && (chat.pendingPermission || chat.pendingQuestion)) return;
@@ -302,8 +336,8 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
   };
   sendRef.current = () => send();
   // ⌘↵ in a review note's field sends from here: what is typed, and every note.
-  useReviewSend(chat.id, () => sendRef.current());
-  const noteN = useReviewNotes(chat.id).length;
+  useReviewSend(key, () => sendRef.current());
+  const noteN = useReviewNotes(key).length;
 
   const pick = (it: MenuItem, run: boolean) => {
     // Tab completes `/restart ` so a message can follow it; Enter restarts.
@@ -334,7 +368,7 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
       if (!can) return;
       const cmd = text.trim().startsWith("/");
       send();
-      if (!cmd) goNextAfterSend(chat.id);
+      if (!cmd && !reopen) goNextAfterSend(chat.id);
       return;
     }
     if (e.key === "Enter" && !e.shiftKey) {
@@ -377,9 +411,10 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
   useEffect(() => {
     if (!working) flushLocal(chat);
   }, [working]); // eslint-disable-line react-hooks/exhaustive-deps
-  const model = pendingModel ?? chat.model;
+  const model = picked.model ?? pendingModel ?? chat.model;
+  const permissionMode = picked.permissionMode ?? chat.permissionMode;
   const modes = PERMISSION_MODES[chat.provider] ?? [];
-  const mode = modes.find((m) => m.id === chat.permissionMode);
+  const mode = modes.find((m) => m.id === permissionMode);
   // "Keep working with the lid closed" is on (Settings > General): the mode menu says which modes pause such a run.
   const [lidOn, setLidOn] = useState(false);
   useEffect(() => {
@@ -395,6 +430,10 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
   }, [chat.permissionMode]);
   const placeholder = failed
     ? "This chat can't take messages"
+    : reopen
+      ? opening
+        ? "Reopening the chat…"
+        : reopen.placeholder
     : disabled
       ? "This chat has ended"
       : chat.pendingPermission || chat.pendingQuestion
@@ -404,7 +443,7 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
           : `Message ${PROVIDER_SHORT[chat.provider]}…  (/ for commands)`;
 
   return (
-    <div className={cx("composer-dock flex min-h-0 shrink flex-col pb-3", compact ? "px-3" : "px-6")}>
+    <div className={cx("composer-dock flex min-h-0 shrink flex-col pb-3", compact ? "px-3" : "px-6")} data-ended-composer={reopen ? "" : undefined}>
       <div className="relative mx-auto flex min-h-0 w-full max-w-[700px] flex-col">
         {/* slash menu */}
         <AnimatePresence>
@@ -481,12 +520,12 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
           <VoiceStrip target={voiceId} compact={compact} />
           <AttachTray chat={chat.id} />
           <View3dChips chat={chat.id} />
-          <ReviewChips k={chat.id} empty={!text.trim()} canSend={can && !text.trim().startsWith("/")} onSend={() => send()} />
+          <ReviewChips k={key} empty={!text.trim()} canSend={can && !text.trim().startsWith("/")} onSend={() => send()} />
           <div className="relative">
           <FixLayer target={voiceId} ta={ta} text={text} />
           <textarea
             ref={ta}
-            data-chat-composer
+            data-chat-composer={reopen ? undefined : ""}
             rows={1}
             value={text}
             disabled={disabled}
@@ -517,31 +556,32 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
             {/* permission mode */}
             {modes.length > 0 && (
               <div className="relative">
-                <Chip className="cchip" active={pop === "mode"} onClick={() => openPop(pop === "mode" ? null : "mode")} title={off ?? `What it may do: ${mode?.label ?? (chat.permissionMode || "its own mode")}`} disabled={!!off}>
-                  <ModeGlyph id={chat.permissionMode} chip />
+                <Chip className="cchip" active={pop === "mode"} onClick={() => openPop(pop === "mode" ? null : "mode")} title={off ?? `What it may do: ${mode?.label ?? (permissionMode || "its own mode")}`} disabled={!!off}>
+                  <ModeGlyph id={permissionMode} chip />
                   {/* A mode switched from elsewhere (an approval's "Allow all edits") flashes in, so it's noticed. */}
                   <motion.span
                     key={chat.permissionMode ?? ""}
-                    data-mode-chip={chat.permissionMode ?? ""}
+                    data-mode-chip={permissionMode ?? ""}
                     className={cx("hidden @[340px]:inline", seenMode.current !== null && seenMode.current !== chat.permissionMode && "mode-flash")}
                     initial={seenMode.current === null || seenMode.current === chat.permissionMode ? false : { opacity: 0, y: 4 }}
                     animate={{ opacity: 1, y: 0 }}
                     transition={{ duration: 0.35, ease }}
                     onAnimationComplete={() => (seenMode.current = chat.permissionMode)}
                   >
-                    {mode?.label ?? (chat.permissionMode || "Mode")}
+                    {mode?.label ?? (permissionMode || "Mode")}
                   </motion.span>
                 </Chip>
                 <Popover open={pop === "mode"} onClose={() => setPop(null)} side="top" width={320} className="composer-pop">
                   <ModeMenu
                     provider={chat.provider}
-                    current={chat.permissionMode}
+                    current={permissionMode}
                     lidOn={lidOn}
                     onPick={(m) => {
                       setPop(null);
+                      if (reopen) return setPicked((p) => ({ ...p, permissionMode: m }));
                       void chatCall(chat.id, () => api().chatSetPermissionMode(chat.id, m));
                     }}
-                    onSandbox={(m) => {
+                    onSandbox={reopen ? undefined : (m) => {
                       setPop(null);
                       void chatCall(chat.id, () => api().chatSetPermissionMode(chat.id, m.id)).then(
                         (ok) => ok && useChats.getState().local(chat.id, { level: "info", text: `Sandbox: ${m.label.toLowerCase()} from the next turn on.` }),
@@ -552,8 +592,8 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
               </div>
             )}
             <div className="ml-auto flex min-w-0 items-center gap-0.5">
-            {/* info panel (context / status / usage) */}
-            <div className={cx("relative", pop !== "info" && "hidden @[340px]:block")}>
+            {/* info panel (context / status / usage); a stand-in has no chat to ask yet, the header shows its context */}
+            {chat.id >= 0 && <div className={cx("relative", pop !== "info" && "hidden @[340px]:block")}>
               <Chip
                 className="cchip"
                 active={pop === "info"}
@@ -567,7 +607,7 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
               <Popover open={pop === "info"} onClose={() => setPop(null)} side="top" align="end" width={400} className="composer-pop">
                 <InfoPanel chat={chat} tab={infoTab} onTab={setInfoTab} turn={infoTurn} onTurn={setInfoTurn} />
               </Popover>
-            </div>
+            </div>}
             {/* model */}
             <div className="relative min-w-0">
               <Chip className="cchip cchip-model" active={pop === "model"} onClick={() => openPop(pop === "model" ? null : "model")} title={off ?? "Model (/model)"} disabled={!!off}>
@@ -583,6 +623,7 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
                   current={model}
                   onPick={(m) => {
                     setPop(null);
+                    if (reopen) return setPicked((p) => ({ ...p, model: m }));
                     if (m === chat.model) return;
                     setPendingModel(m);
                     void chatCall(chat.id, () => api().chatSetModel(chat.id, m)).then((ok) => !ok && setPendingModel(null));
@@ -591,7 +632,7 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
               </Popover>
             </div>
             {/* effort: only where the CLI says what the model can do */}
-            {chat.effort && effortChip(chat.effort) && (
+            {!reopen && chat.effort && effortChip(chat.effort) && (
               <div className={cx("relative", pop !== "effort" && "hidden @[245px]:block")}>
                 <Chip className="cchip" active={pop === "effort"} onClick={() => openPop(pop === "effort" ? null : "effort")} title={off ?? "Effort (/effort)"} disabled={!!off}>
                   <EffortBars effort={chat.effort} />
@@ -784,7 +825,11 @@ export function ModeGlyph({ id, chip }: { id: string | null; chip?: boolean }) {
 }
 
 function ModelPicker({ chat, current, onPick }: { chat: Chat; current: string | null; onPick: (m: string) => void }) {
-  return <ModelMenu provider={chat.provider} listed={chat.modelOptions} used={chat.models} ready={chat.ready} current={current} onPick={onPick} />;
+  const seen = useSeenModels()[chat.provider];
+  const status = useLadderStatus();
+  // A chat that isn't open yet: the models this CLI reported before.
+  const listed = chat.modelOptions.length || chat.id >= 0 ? chat.modelOptions : chatModels(chat.provider, seen, status);
+  return <ModelMenu provider={chat.provider} listed={listed} used={chat.models} ready={chat.ready} current={current} onPick={onPick} />;
 }
 
 /** The model menu (the composer's chip, and the New session sheet before a chat exists: `ready` false, `listed` the models this CLI reported before). */

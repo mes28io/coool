@@ -48,7 +48,7 @@ import {
   type Place,
   type Subject,
 } from "../lib/triage";
-import { moodOfCurrent, type Mood } from "../lib/activityMood";
+import { doingOf, type Mood } from "../lib/activityMood";
 import { stepParts } from "../lib/toolNames";
 import { CellMark, type MarkMood } from "./CellMark";
 import { AutoTag, CompareTag, ModelTag, cx, ease, ProviderMark, statusLabel, type UiStatus } from "./primitives";
@@ -666,7 +666,7 @@ const RecentSessionRow = memo(function RecentSessionRow({ s, att, selected, auto
         provider={s.provider}
         age={ran ?? resumes ?? age}
         line={line}
-        doing={busy ? moodOfCurrent(att.background ? null : s.current, att.background ? 1 : 0).mood : undefined}
+        doing={busy ? doingOf(s, !!att.background) : undefined}
         path={pathOf(s.cwd)}
         ended={att.status === "ended"}
         auto={auto}

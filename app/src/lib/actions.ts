@@ -75,7 +75,7 @@ export async function newChat(a: { provider: Provider; cwd: string; prompt?: str
 }
 
 /** Resume an ended (or external, stopped) session as a chat; terminal as fallback or on request. */
-export async function resumeSession(s: Session, leaf?: string, opts?: { terminal?: boolean }): Promise<number | undefined> {
+export async function resumeSession(s: Session, leaf?: string, opts?: { terminal?: boolean; permissionMode?: string | null }): Promise<number | undefined> {
   const st = useStore.getState();
   try {
     if (!opts?.terminal) {
@@ -84,7 +84,7 @@ export async function resumeSession(s: Session, leaf?: string, opts?: { terminal
         const own = chatLadderOf({ id: -1, provider: s.provider, sessionId: s.id });
         const ladder = ladderOptions(s.provider, s.model || null, seenModelsNow(), own);
         const context = contextOptions();
-        const id = await api().startChat({ provider: s.provider, cwd: s.cwd, resume: s.id, model: s.model || null, ladder, context });
+        const id = await api().startChat({ provider: s.provider, cwd: s.cwd, resume: s.id, model: s.model || null, permission_mode: opts?.permissionMode ?? null, ladder, context });
         noteLaunched(id, ladder);
         noteContextLaunched(id, !!context);
         useChats.getState().ensure({ id, provider: s.provider, cwd: s.cwd, session_id: s.id, model: s.model || null, state: "idle", running: true });

@@ -2,10 +2,8 @@ import { useShallow } from "zustand/react/shallow";
 import { splitCompareTitle } from "../lib/flowRules";
 import { AttachSource, DropVeil } from "./Attachments";
 import { htmlDrop } from "../lib/attach";
-import { draftOf, setDraft } from "../lib/drafts";
-import { clearNotes, useReviewNotes, useReviewSend } from "../lib/reviewNotes";
-import { withReviewNotes } from "../lib/reviewRules";
-import { ReviewChips } from "./ReviewNotes";
+import { type ReopenPick, standInChat } from "../lib/reopen";
+import { standInId } from "../lib/standIn";
 import { AnimatePresence, motion } from "motion/react";
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BrowserContext, closeNative, recentPages, tabKey, useBrowserState, type OpenPage } from "../lib/browser";
@@ -47,7 +45,8 @@ import { ChatPrChip, PrNotices } from "./PrShip";
 import { WallBackdrop } from "./WallBackdrop";
 import { ChatTimeline } from "./Chat";
 import { Composer } from "./Composer";
-import { IActivity, IArrowUp, IClose, IContext, ICube, IDiff, IMac, IPhone, IRefresh, ITerminal } from "./icons";
+import { IActivity, IClose, IContext, ICube, IDiff, IMac, IPhone, IRefresh, ITerminal } from "./icons";
+import { doingOf } from "../lib/activityMood";
 import { CellMark, Family } from "./CellMark";
 import { MediaContext } from "./Media";
 import { collectMedia } from "../lib/mediaRules";
@@ -57,7 +56,6 @@ import type { CtxTarget } from "../lib/chatContext";
 import { ModelsChip, ModelsPanelBody, sessionModelsData, type ModelsData } from "./Models";
 import { SessionSkeleton, Skel } from "./Skeletons";
 import { CompareTag, ContextMeter, ModelTag, cx, ease, IconButton, PathText } from "./primitives";
-import { modelLabel } from "../lib/models";
 import { useShellFocus } from "../lib/shellFocus";
 import { countRender } from "../lib/perfCount";
 import { useLayout, useLayoutMode } from "../lib/layout";
@@ -563,6 +561,8 @@ export function SessionView({
   const external = !!session && !hasTerm && !isChat;
   const model = chat?.model ?? session?.model ?? null;
   const context = chat && chat.context ? chat.context : (session?.tokens.context ?? 0);
+  // Files let go over the pane go to its message box, an ended session's too (its stand-in: lib/reopen.ts).
+  const dropId = mode === "terminal" ? null : chat ? chat.id : external && session.status === "ended" && session.id && session.cwd ? standInId(session.provider, session.id) : null;
   const showTokens = !!session || !!chat?.tokens.output;
   const openTerm = () => r.chat !== null && openChatInTerminal(r.chat, session);
   const onOpenCard = (c: AgentCardData) => {
@@ -584,7 +584,7 @@ export function SessionView({
     <div ref={setRoot} className="flex h-full min-w-0 flex-col" data-chat-pane={chat && mode !== "terminal" ? chat.id : undefined}>
       {/* header */}
       <div className={cx("flex shrink-0 items-center gap-3 ", compact ? "h-[52px] px-3" : "h-[64px] px-5")}>
-        {cwd && <CellMark project={session ? projectOf(session) || cwd : cwd} size={compact ? 24 : 30} still mood={att?.needs ? "needs" : att?.status === "busy" || (!att && !!chat?.running && chat.state !== "idle") ? "working" : att?.status === "ended" ? "asleep" : "waiting"} />}
+        {cwd && <CellMark project={session ? projectOf(session) || cwd : cwd} size={compact ? 24 : 30} doing={doingOf(session, !!att?.background, !session && !chat)} mood={att?.needs ? "needs" : att?.status === "busy" || (!att && !!chat?.running && chat.state !== "idle") ? "working" : att?.status === "ended" ? "asleep" : "waiting"} />}
         {/* No provider logo here: the model can change mid-chat, so the logo sits on the model chip instead. */}
         <div className="min-w-0 flex-1">
           <div className="relative flex min-w-0 items-center gap-2 overflow-hidden" onDoubleClick={titleEdit.start} onContextMenu={titleEdit.onContextMenu}>
@@ -724,10 +724,10 @@ export function SessionView({
         <AttachSource.Provider value={attachSource}>
         <div
           className="relative flex min-h-0 min-w-0 flex-1 flex-col"
-          data-chat-drop={chat && mode !== "terminal" ? chat.id : undefined}
-          {...(chat && mode !== "terminal" && !isTauri ? htmlDrop(chat.id) : {})}
+          data-chat-drop={dropId ?? undefined}
+          {...(dropId !== null && !isTauri ? htmlDrop(dropId) : {})}
         >
-          {chat && mode !== "terminal" && <DropVeil chat={chat.id} provider={chat.provider} />}
+          {dropId !== null && <DropVeil chat={dropId} provider={provider} />}
           {/* body */}
           <div className="relative min-h-0 flex-1">
             <AnimatePresence initial={false} mode="popLayout">
@@ -771,12 +771,18 @@ export function SessionView({
           ) : chat ? (
             <>
               <PrNotices chat={chat} />
-              <ChatComposer key={chat.id} chat={chat} compact={compact} focused={focused} />
+              <ChatComposer
+                key={chat.id}
+                chat={chat}
+                compact={compact}
+                focused={focused}
+                reopen={session && !chatLive && !running && !chat.openFailed ? { key: chat.id, placeholder: `Message ${PROVIDER_SHORT[provider]}… (continues this chat)`, open: (pick) => reopenChat({ ...session, model: chat.model ?? session.model }, leaf, pick) } : undefined}
+              />
             </>
           ) : hasTerm ? (
             <Composer key={pty!} pty={pty!} provider={provider} disabled={!running} compact={compact} />
           ) : external ? (
-            <ExternalNotice session={session!} leaf={leaf} compact={compact} />
+            <ExternalNotice session={session!} leaf={leaf} compact={compact} focused={focused} />
           ) : null}
         </div>
         </AttachSource.Provider>
@@ -882,9 +888,8 @@ function SegmentedMode({ mode, chat, onChange, compact }: { mode: ViewMode; chat
   );
 }
 
-function ExternalNotice({ session, leaf, compact }: { session: Session; leaf: string; compact: boolean }) {
+function ExternalNotice({ session, leaf, compact, focused }: { session: Session; leaf: string; compact: boolean; focused: boolean }) {
   const ended = session.status === "ended";
-  const model = session.model ? modelLabel(session.model) : null;
   // A session from long ago may have lost its folder (moved or deleted): the history still reads, and continuing
   // says what is possible (Codex continues in another folder; Claude Code only where it ran).
   const [folder, setFolder] = useState<HistoryFolder | null>(null);
@@ -902,99 +907,37 @@ function ExternalNotice({ session, leaf, compact }: { session: Session; leaf: st
   }, [ended, session.cwd]);
   const gone = folder?.exists === false && !elsewhere;
   const canType = ended && !!session.id && !!session.cwd && !gone;
-  // What was typed here and not sent comes back after a project or chat switch (lib/drafts.ts).
-  const draftKey = `ended:${session.provider}:${session.id}`;
-  const [text, setText] = useState(() => draftOf(draftKey));
-  const [textKey, setTextKey] = useState(draftKey);
-  if (textKey !== draftKey) {
-    // The pane now shows another ended session: its own text, not the last one's.
-    setTextKey(draftKey);
-    setText(draftOf(draftKey));
-  }
-  useEffect(() => {
-    if (textKey === draftKey) setDraft(draftKey, text);
-  }, [draftKey, textKey, text]);
-  const [busy, setBusy] = useState(false);
-  const cli = PROVIDER_SHORT[session.provider];
-  // An ended session is just a chat you can keep writing in: the first message reopens it and is sent.
-  // Review notes made in the Changes panel on this session's diffs ride on the message that reopens it.
-  const notes = useReviewNotes(draftKey);
-  const send = async () => {
-    const t = text.trim();
-    const sent = notes;
-    if ((!t && !sent.length) || busy || !canType) return;
-    setBusy(true);
-    try {
-      const id = await resumeSession(elsewhere ? { ...session, cwd: elsewhere } : session, leaf);
-      if (id !== undefined) {
-        await api().chatSend(id, withReviewNotes(t, sent));
-        setText("");
-        clearNotes(draftKey, sent.map((n) => n.id));
-      }
-    } catch (e) {
-      useStore.getState().toast(`The message wasn't sent: ${e instanceof Error ? e.message : String(e)}`, "error");
-    } finally {
-      setBusy(false);
-    }
-  };
-  useReviewSend(draftKey, () => void send());
+  const cwd = elsewhere ?? session.cwd;
+  const { provider, id, model, tokens } = session;
+  const standIn = useMemo(() => standInChat({ provider, id, model, tokens }, cwd), [provider, id, model, tokens, cwd]);
   if (ended && gone && folder) return <FolderGone session={session} folder={folder} compact={compact} onMade={() => setFolder({ exists: true, moved_to: [] })} onElsewhere={setElsewhere} />;
-  // Clicking the empty box (or pressing a key in it) with nothing typed yet is enough to bring the full composer back.
+  // An ended session is just a chat you can keep writing in: the first message reopens it and is sent (lib/reopen.ts).
+  if (canType) {
+    const cli = PROVIDER_SHORT[session.provider];
+    return (
+      <ChatComposer
+        key={standInId(session.provider, session.id)}
+        chat={standIn}
+        compact={compact}
+        focused={focused}
+        reopen={{
+          key: `ended:${session.provider}:${session.id}`,
+          placeholder: elsewhere ? `Message ${cli}… (continues this chat in ${homeShort(elsewhere)})` : `Message ${cli}… (continues this chat)`,
+          open: (pick) => reopenChat({ ...session, cwd }, leaf, pick),
+        }}
+      />
+    );
+  }
   return (
     <div className={cx("composer-dock shrink-0 pb-3", compact ? "px-3" : "px-6")}>
-      <div
-        aria-disabled={canType ? undefined : "true"}
-        className={cx("mx-auto max-w-[700px] rounded-[20px] border border-line px-3.5 pb-2.5 pt-3.5 shadow-card", canType ? "bg-raised" : "cursor-not-allowed bg-raised/60")}
-        title={canType ? undefined : "This session runs outside coool, so you can't type into it here"}
-        data-ended-composer={canType ? "" : undefined}
-      >
-        <div className="-mx-3.5 -mt-3 mb-2 empty:hidden">
-          <ReviewChips k={draftKey} empty={!text.trim()} canSend={canType && !busy} onSend={() => void send()} />
-        </div>
-        {canType ? (
-          <textarea
-            value={text}
-            disabled={busy}
-            rows={1}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                void send();
-              }
-            }}
-            placeholder={busy ? "Reopening the chat…" : elsewhere ? `Message ${cli}… (continues this chat in ${homeShort(elsewhere)})` : `Message ${cli}… (continues this chat)`}
-            className="block max-h-[200px] min-h-[26px] w-full resize-none bg-transparent px-0.5 text-prose text-fg outline-none placeholder:text-faint [field-sizing:content]"
-          />
-        ) : (
-          <div className="min-h-[26px] select-none px-0.5 text-prose text-faint">Running outside coool. When it ends you can continue it here.</div>
-        )}
-        <div className="mt-2 flex h-[34px] items-center gap-2">
-          {model && (
-            <span className="inline-flex h-[28px] items-center gap-1.5 rounded-[8px] px-2 text-small font-medium text-faint">
-              <span className="size-[6px] rounded-full bg-current opacity-60" />
-              {model}
-            </span>
-          )}
-          <span className="flex-1" />
-          <button
-            type="button"
-            disabled={!canType || busy || (!text.trim() && !notes.length)}
-            onClick={() => void send()}
-            title={canType ? "Send (Enter). The chat reopens and carries on." : undefined}
-            aria-label="Send"
-            className={cx(
-              "flex size-[32px] items-center justify-center rounded-[12px] transition-colors",
-              canType && (text.trim() || notes.length) && !busy ? "bg-fg text-bg" : "bg-[color-mix(in_oklab,var(--text)_8%,transparent)] text-faint",
-            )}
-          >
-            <IArrowUp size={17} strokeWidth={1.9} />
-          </button>
-        </div>
+      <div aria-disabled="true" className="mx-auto max-w-[700px] cursor-not-allowed rounded-[26px] border border-line bg-raised/60 px-5 py-4 shadow-card" title={ended ? undefined : "This session runs outside coool, so you can't type into it here"}>
+        <div className="select-none text-prose text-faint">{ended ? "This session can't be continued here." : "Running outside coool. When it ends you can continue it here."}</div>
       </div>
     </div>
   );
 }
+
+const reopenChat = (s: Session, leaf: string, pick: ReopenPick) => resumeSession({ ...s, model: pick.model ?? s.model }, leaf, { permissionMode: pick.permissionMode });
 
 /**
  * The ended-session box when the session's folder is gone: the history above still reads; continuing depends on the

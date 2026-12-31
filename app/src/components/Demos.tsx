@@ -1,6 +1,7 @@
 // Standalone demo pages for the browser build: `?ledger=demo` (Ledger with a working
 // in-memory undo). Mounted from main.tsx in place of the app.
 
+import * as icons from "./icons";
 import { useEffect, useState } from "react";
 import { IBell, IGlobe, IFile, IGear } from "./icons";
 import { MOODS, type Mood } from "../lib/activityMood";
@@ -110,9 +111,9 @@ export function PlanDemo() {
 
 
 /** Which demo page, if any, `?x=demo` asks for. */
-export function demoPage(): "ledger" | "plan" | "glyphs" | "creatures" | null {
+export function demoPage(): "ledger" | "plan" | "glyphs" | "creatures" | "icons" | null {
   const q = location.search;
-  return /[?&]ledger=demo/.test(q) ? "ledger" : /[?&]plan=demo/.test(q) ? "plan" : /[?&]glyphs=demo/.test(q) ? "glyphs" : /[?&]creatures=demo/.test(q) ? "creatures" : null;
+  return /[?&]ledger=demo/.test(q) ? "ledger" : /[?&]plan=demo/.test(q) ? "plan" : /[?&]glyphs=demo/.test(q) ? "glyphs" : /[?&]creatures=demo/.test(q) ? "creatures" : /[?&]icons=demo/.test(q) ? "icons" : null;
 }
 
 
@@ -263,6 +264,24 @@ export function CreaturesDemo() {
           </div>
         ))}
       </div>
+    </div>
+  );
+}
+
+/** `?icons=demo`: every icon, large and at the size it is used. */
+export function IconsDemo() {
+  const all = Object.entries(icons).filter(([k]) => /^I[A-Z]/.test(k)) as [string, (p: { size?: number }) => React.ReactNode][];
+  return (
+    <div className="grid min-h-screen grid-cols-[repeat(auto-fill,minmax(92px,1fr))] content-start gap-y-5 bg-bg p-6 text-[10px] text-dim">
+      {all.map(([k, Icon]) => (
+        <div key={k} className="flex flex-col items-center gap-1.5">
+          <span className="flex items-end gap-2 text-fg">
+            <Icon size={36} />
+            <Icon size={16} />
+          </span>
+          {k.slice(1)}
+        </div>
+      ))}
     </div>
   );
 }
