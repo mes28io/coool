@@ -1,9 +1,5 @@
 /* A command runs: it runs too, on a little treadmill. A steady jog, a sprint, a trip and a catch, then back in stride.
    All parts share one 4.4 s clock: the belt moves one dash at every footfall. */
-/* Its own legs would clash with the running feet: the paws are its feet. */
-.cm-live[data-do="run"] .cm-act > svg:first-child {
-  opacity: 0;
-}
 .cm-live[data-do="run"] .cm-act {
   animation: cm-run-stride calc(4.4s * var(--cm-t, 1)) ease-in-out infinite;
 }

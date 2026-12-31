@@ -52,7 +52,7 @@ export const CellMark = memo(function CellMark({ project, kid, size = 24, mood =
       style={{ width: size, height: size, ["--mark-h" as string]: hue, ["--mark-l" as string]: shade * 0.065, ["--cm-k" as string]: move, ["--cm-s" as string]: squash, ["--cm-sx" as string]: legs ? 0 : squash, ["--cm-waist" as string]: legs ? "77%" : "95%", ["--cm-sink" as string]: legs ? 1 : 0, ["--cm-t" as string]: pace, ["--cm-b" as string]: `${blink}s`, ["--cm-eye-y" as string]: `${((eyes[0][1] + 0.25) / (GRID + 0.5)) * 100}%` }}
     >
       <span className="cm-act absolute inset-0">
-        {legs && (
+        {legs && !act.noLegs && (
           <Layer size={size}>
             <path d={d[1]} fill="var(--mark)" />
           </Layer>

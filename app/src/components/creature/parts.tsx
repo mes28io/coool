@@ -23,6 +23,8 @@ export interface Act {
   /** Eyes lower than this come up to it, to look over what is in front. */
   eyesUpTo?: number;
   wideEyes?: boolean;
+  /** Its own legs are not drawn: paws are its feet. */
+  noLegs?: boolean;
 }
 
 const VIEW = `-0.25 -0.25 ${GRID + 0.5} ${GRID + 0.5}`;
