@@ -30,7 +30,7 @@ const host = (url: string) => {
  * under the beam (`RIM`: its 4 px line set in, dark on both sides while it runs, so it reads beside a white page in the
  * light theme as it does around the iPhone and the Mac; the panel's resize handle covers the first 6 px). */
 const PAGE_INSET = { inset: RIM } as const;
-const tabTitle = (t: BrowserTab) => (t.page.kind === "start" ? "New tab" : t.title?.trim() || host(t.url || t.page.url));
+const tabTitle = (t: BrowserTab) => (t.page.kind === "start" ? "New tab" : t.title?.trim() || host(t.url || t.page.url) || "Untitled page");
 
 export function BrowserPanel({
   panelKey,
