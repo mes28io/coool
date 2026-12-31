@@ -1,0 +1,28 @@
+/* Handing work out: tosses a cell from side to side and follows it with its eyes. */
+.cm-toss {
+  left: 41%;
+  top: -22%;
+  width: 18%;
+  height: 18%;
+  transform-origin: 50% 490%;
+  animation: cm-toss calc(1.5s * var(--cm-t, 1)) cubic-bezier(0.4, 0, 0.6, 1) infinite alternate;
+}
+.cm-live[data-do="delegate"] .cm-act {
+  animation: cm-sway calc(1.5s * var(--cm-t, 1)) cubic-bezier(0.4, 0, 0.6, 1) infinite alternate;
+}
+.cm-live[data-do="delegate"] .cm-gaze {
+  animation: cm-follow calc(1.5s * var(--cm-t, 1)) cubic-bezier(0.4, 0, 0.6, 1) infinite alternate;
+}
+@keyframes cm-toss {
+  from { transform: rotate(-42deg); }
+  to { transform: rotate(42deg); }
+}
+@keyframes cm-sway {
+  from { transform: rotate(calc(-4deg * var(--cm-k))); }
+  to { transform: rotate(calc(4deg * var(--cm-k))); }
+}
+@keyframes cm-follow {
+  0% { transform: translate(calc(-8% * var(--cm-k)), -1%); }
+  50% { transform: translate(0, -7%); }
+  100% { transform: translate(calc(8% * var(--cm-k)), -1%); }
+}

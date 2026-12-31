@@ -1,0 +1,16 @@
+/* Reading: the eyes go along a line, jump back, and take the next one. */
+.cm-live[data-do="read"] .cm-act {
+  animation: none;
+}
+.cm-live[data-do="read"] .cm-gaze {
+  animation: cm-lines calc(3.9s * var(--cm-t, 1)) linear infinite;
+}
+@keyframes cm-lines {
+  0% { transform: translate(calc(-8% * var(--cm-k)), -2%); }
+  28% { transform: translate(calc(8% * var(--cm-k)), -2%); }
+  33% { transform: translate(calc(-8% * var(--cm-k)), 2%); }
+  61% { transform: translate(calc(8% * var(--cm-k)), 2%); }
+  66% { transform: translate(calc(-8% * var(--cm-k)), 6%); }
+  94% { transform: translate(calc(8% * var(--cm-k)), 6%); }
+  100% { transform: translate(calc(-8% * var(--cm-k)), -2%); }
+}

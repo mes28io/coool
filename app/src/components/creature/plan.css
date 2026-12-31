@@ -1,0 +1,20 @@
+/* Planning: looks at one side, then the other, and nods. */
+.cm-live[data-do="plan"] .cm-act {
+  animation: cm-nod calc(3.6s * var(--cm-t, 1)) ease-in-out infinite;
+}
+.cm-live[data-do="plan"] .cm-gaze {
+  animation: cm-weigh calc(3.6s * var(--cm-t, 1)) cubic-bezier(0.45, 0, 0.2, 1) infinite;
+}
+@keyframes cm-nod {
+  0%, 60%, 100% { transform: translateY(0); }
+  67% { transform: translateY(calc(5% * var(--cm-k))) scaleY(0.95); }
+  74% { transform: translateY(calc(-2% * var(--cm-k))); }
+  82% { transform: translateY(calc(5% * var(--cm-k))) scaleY(0.95); }
+  90% { transform: translateY(0); }
+}
+@keyframes cm-weigh {
+  0%, 58%, 100% { transform: translate(0, 0); }
+  8%, 24% { transform: translate(calc(-8% * var(--cm-k)), -5%); }
+  32%, 50% { transform: translate(calc(8% * var(--cm-k)), -5%); }
+  67%, 82% { transform: translate(0, 6%); }
+}

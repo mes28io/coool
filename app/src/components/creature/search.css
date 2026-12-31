@@ -1,0 +1,17 @@
+/* Searching: wide eyes, leaning out to peek left and right. */
+.cm-live[data-do="search"] .cm-act {
+  animation: cm-peek calc(2.8s * var(--cm-t, 1)) cubic-bezier(0.5, 0, 0.15, 1) infinite;
+}
+.cm-live[data-do="search"] .cm-gaze {
+  animation: cm-scan calc(2.8s * var(--cm-t, 1)) cubic-bezier(0.5, 0, 0.15, 1) infinite;
+}
+@keyframes cm-peek {
+  0%, 100% { transform: rotate(0deg); }
+  18%, 42% { transform: translateX(calc(-4% * var(--cm-k))) rotate(calc(-8deg * var(--cm-k))); }
+  62%, 86% { transform: translateX(calc(4% * var(--cm-k))) rotate(calc(8deg * var(--cm-k))); }
+}
+@keyframes cm-scan {
+  0%, 100% { transform: translateX(0); }
+  14%, 42% { transform: translateX(calc(-9% * var(--cm-k))) scaleX(0.92); }
+  58%, 86% { transform: translateX(calc(9% * var(--cm-k))) scaleX(0.92); }
+}

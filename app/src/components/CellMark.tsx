@@ -1,14 +1,17 @@
 // A creature (rules in lib/cellMark.ts): a body of melted cells and two eyes that show how a chat is doing. A project's
 // main agent has the project's creature; a sub-agent (`kid`) has its own body in the project's colour.
 //
-// While it works it acts out what the agent does (`doing`, lib/activityMood.ts): it reads line by line, taps with two
-// paws while writing, hops while a command runs, looks up while it thinks. Three things keep that from looking like a
+// While it works it acts out what the agent does (`doing`, lib/activityMood.ts): one file for each
+// activity in creature/. Three things keep that from looking like a
 // loop: the eyes travel further than the body, so it seems to turn; blinking has its own clock; every creature has its
 // own pace. Each moving part is a whole element moved by transform or opacity (cellMark.css), so WebKit hands it to
 // the compositor. A creature that isn't working is still; reduced motion keeps the faces and drops the movement.
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { Mood } from "../lib/activityMood";
 import { bodyPath, END_MS, eyesOf, GRID, hasLegs, justEnded, kidOf, markOf, paceOf, strengthOf } from "../lib/cellMark";
+import { ACTS } from "./creature";
+import "./creature/ends.css";
+import { Bit, Layer, Paw, type Act } from "./creature/parts";
 import { cx } from "./primitives";
 import "./cellMark.css";
 
@@ -19,7 +22,6 @@ export type MarkMood = "working" | "needs" | "new" | "waiting" | "asleep" | "don
 /** The project whose colour the sub-agents of this pane wear. */
 export const Family = createContext<string>("?");
 
-const VIEW = `-0.25 -0.25 ${GRID + 0.5} ${GRID + 0.5}`;
 const seen = new Map<string, { mood: string; ended: number }>();
 
 type Props = { project?: string; kid?: string; size?: number; mood?: MarkMood; doing?: Mood; still?: boolean; className?: string };
@@ -34,12 +36,11 @@ export const CellMark = memo(function CellMark({ project, kid, size = 24, mood =
   const { move, squash } = strengthOf(size);
   const cut = Math.max(7, Math.round(size * 0.32));
   const live = mood === "working" && !still;
-  const typing = live && doing === "write";
-  // Low eyes come up while it types, to look over its paws.
-  const eyes = eyesOf(body).map(([x, y]) => [x, typing ? Math.min(y, 2.65) : y]);
+  const act: Act = live ? ACTS[doing] : {};
+  const eyes = eyesOf(body).map(([x, y]) => [x, Math.min(y, act.eyesUpTo ?? GRID)]);
+  const own = { size, legs, eyes };
   const end = useEnding(kid, mood) && !still;
   const cheer = end && mood !== "failed";
-  const svg = { viewBox: VIEW, width: size, height: size };
   return (
     <span
       aria-hidden
@@ -52,68 +53,39 @@ export const CellMark = memo(function CellMark({ project, kid, size = 24, mood =
     >
       <span className="cm-act absolute inset-0">
         {legs && (
-          <svg {...svg} className="absolute inset-0">
+          <Layer size={size}>
             <path d={d[1]} fill="var(--mark)" />
-          </svg>
+          </Layer>
         )}
-        {/* Behind the keyboard its legs would leave holes to see through. */}
-        {typing && legs && (
-          <svg {...svg} className="absolute inset-0">
-            <rect x={0.95} y={3.6} width={3.1} height={1.1} fill="var(--mark)" />
-          </svg>
-        )}
+        {act.Behind?.(own)}
         <span className="cm-body absolute inset-0">
-          <svg {...svg} className="absolute inset-0">
+          <Layer size={size}>
             <path d={d[0]} fill="var(--mark)" />
-          </svg>
+          </Layer>
           <span className="cm-gaze absolute inset-0">
             {/* Keyed by the face: a new activity opens its eyes with a blink, which hides the change of movement. */}
-            <svg {...svg} key={live ? doing : mood} className="cm-eyes absolute inset-0">
+            <Layer size={size} key={live ? doing : mood} className="cm-eyes">
               {eyes.map(([x, y], i) => (
-                <Eye key={x} x={x} y={y} left={i === 0} glint={size >= 20} mood={mood} wide={mood === "needs" || (live && doing === "search")} />
+                <Eye key={x} x={x} y={y} left={i === 0} glint={size >= 20} mood={mood} wide={mood === "needs" || !!act.wideEyes} />
               ))}
-            </svg>
+            </Layer>
           </span>
         </span>
+        {act.Held?.(own)}
         {cheer && [0.05, 3.85].map((x, i) => (
-          <svg key={x} {...svg} className={cx("cm-fist absolute inset-0", i === 1 && "cm-fist-2")}>
+          <Layer key={x} size={size} className={cx("cm-fist cm-fx", i === 1 && "cm-fist-2")}>
             <Paw x={x} y={1.7} />
-          </svg>
+          </Layer>
         ))}
       </span>
-      {/* Not part of the body: the keyboard lies still while it leans. */}
-      {typing && (
-        <svg {...svg} className="absolute inset-0">
-          <rect x={-0.1} y={4.3} width={5.2} height={0.95} rx={0.34} fill="var(--mark-desk)" />
-          {size >= 24 && [0.45, 1.3, 2.15, 3, 3.85].map((x) => <rect key={x} x={x} y={4.62} width={0.5} height={0.32} rx={0.12} fill="var(--mark-paw)" fillOpacity={0.45} />)}
-        </svg>
-      )}
-      {typing && [0.55, 3.35].map((x, i) => (
-        <svg key={x} {...svg} className={cx("cm-paw absolute inset-0", i === 1 && "cm-paw-2")}>
-          <Paw x={x} y={3.75} />
-        </svg>
-      ))}
-      {cheer && [0, 1, 2].map((i) => <span key={i} className={`cm-spark cm-spark-${i} absolute`} />)}
-      {typing && [0, 1].map((i) => <span key={i} className={cx("cm-ink absolute", i === 1 && "cm-ink-2")} />)}
-      {live && doing === "think" && [0, 1].map((i) => (
-        <svg key={i} {...svg} className={cx("cm-thought absolute inset-0", i === 1 && "cm-thought-2")}>
-          <rect x={4.35} y={-0.1} width={0.95} height={0.95} rx={0.36} fill="var(--mark)" />
-        </svg>
-      ))}
-      {live && doing === "delegate" && (
-        // Its own small box, not a full-size layer: it flies above the creature, where such a layer would cut it off.
-        <span className="cm-toss absolute" />
-      )}
+      {act.Front?.(own)}
+      {cheer && [0, 1, 2].map((i) => <Bit key={i} className={`cm-spark cm-spark-${i}`} />)}
       {(mood === "needs" || mood === "new") && (
         <span className="absolute rounded-full" style={{ width: cut, height: cut, right: -cut * 0.3, bottom: -cut * 0.2, background: mood === "needs" ? "var(--status-needs)" : "var(--status-waiting)", boxShadow: "0 0 0 2px var(--mark-ground, var(--bg))" }} />
       )}
     </span>
   );
 });
-
-function Paw({ x, y }: { x: number; y: number }) {
-  return <rect x={x} y={y} width={1.1} height={1.1} rx={0.42} fill="var(--mark-paw)" stroke="var(--mark-eye)" strokeOpacity={0.35} strokeWidth={0.12} />;
-}
 
 function Eye({ x, y, left, glint, mood, wide }: { x: number; y: number; left: boolean; glint: boolean; mood: MarkMood; wide: boolean }) {
   const line = { fill: "none", stroke: "var(--mark-eye)", strokeWidth: 0.27, strokeLinecap: "round", strokeLinejoin: "round" } as const;

@@ -1,0 +1,21 @@
+/* Starting: a long stretch after waking up. */
+.cm-live[data-do="start"] .cm-act {
+  animation: none;
+}
+.cm-live[data-do="start"] .cm-body {
+  animation: cm-stretch calc(2.6s * var(--cm-t, 1)) ease-in-out infinite;
+}
+.cm-live[data-do="start"] .cm-gaze {
+  animation: cm-stretch-gaze calc(2.6s * var(--cm-t, 1)) ease-in-out infinite;
+}
+@keyframes cm-stretch {
+  0%, 100% { transform: scale(1, 1); }
+  20% { transform: translateY(calc(6% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.06 * var(--cm-sx)), calc(1 - 0.12 * var(--cm-s))); }
+  45%, 60% { transform: scale(calc(1 - 0.07 * var(--cm-sx)), calc(1 + 0.1 * var(--cm-s))); }
+  78% { transform: scale(calc(1 + 0.03 * var(--cm-sx)), calc(1 - 0.04 * var(--cm-s))); }
+}
+@keyframes cm-stretch-gaze {
+  0%, 100% { transform: translateY(0); }
+  20% { transform: translateY(2%); }
+  45%, 60% { transform: translateY(-3%); }
+}

@@ -1,0 +1,33 @@
+/* Thinking: looks up, tips its head one way then the other, and small thoughts float off. */
+.cm-live[data-do="think"] .cm-act {
+  animation: cm-ponder calc(5s * var(--cm-t, 1)) ease-in-out infinite;
+}
+.cm-live[data-do="think"] .cm-gaze {
+  animation: cm-look-up calc(5s * var(--cm-t, 1)) cubic-bezier(0.45, 0, 0.2, 1) infinite;
+}
+@keyframes cm-ponder {
+  0%, 100% { transform: rotate(0deg); }
+  22%, 44% { transform: rotate(calc(5deg * var(--cm-k))); }
+  64%, 84% { transform: rotate(calc(-4deg * var(--cm-k))); }
+}
+@keyframes cm-look-up {
+  0%, 100% { transform: translate(0, 0); }
+  14%, 46% { transform: translate(calc(7% * var(--cm-k)), -7%); }
+  60%, 86% { transform: translate(calc(-6% * var(--cm-k)), -7%); }
+}
+.cm-thought {
+  left: 84%;
+  top: 2%;
+  width: 17%;
+  height: 17%;
+  opacity: 0;
+  animation: cm-thought calc(2.5s * var(--cm-t, 1)) ease-out infinite;
+}
+.cm-thought-2 {
+  animation-delay: calc(1.25s * var(--cm-t, 1));
+}
+@keyframes cm-thought {
+  0% { opacity: 0; transform: translate(-35%, 45%) scale(0.4); }
+  25% { opacity: 0.85; }
+  100% { opacity: 0; transform: translate(35%, -125%) scale(1); }
+}

@@ -1,0 +1,24 @@
+/* Anything else, and work we have no word for: breathes and looks around. */
+.cm-live[data-do="other"] .cm-body {
+  animation: cm-breathe calc(1.7s * var(--cm-t, 1)) ease-in-out infinite alternate;
+}
+.cm-live[data-do="other"] .cm-act {
+  animation: cm-turn calc(4.4s * var(--cm-t, 1)) cubic-bezier(0.45, 0, 0.2, 1) infinite;
+}
+.cm-live[data-do="other"] .cm-gaze {
+  animation: cm-look calc(4.4s * var(--cm-t, 1)) cubic-bezier(0.45, 0, 0.2, 1) infinite;
+}
+@keyframes cm-breathe {
+  from { transform: scale(1, 1); }
+  to { transform: translateY(calc(4% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.025 * var(--cm-sx)), calc(1 - 0.04 * var(--cm-s))); }
+}
+@keyframes cm-turn {
+  0%, 12%, 88%, 100% { transform: rotate(0deg); }
+  24%, 42% { transform: translateX(calc(-1.5% * var(--cm-k))) rotate(calc(-3deg * var(--cm-k))); }
+  56%, 76% { transform: translateX(calc(1.5% * var(--cm-k))) rotate(calc(3deg * var(--cm-k))); }
+}
+@keyframes cm-look {
+  0%, 10%, 90%, 100% { transform: translateX(0); }
+  20%, 42% { transform: translateX(calc(-8% * var(--cm-k))) scaleX(0.93); }
+  52%, 76% { transform: translate(calc(8% * var(--cm-k)), -3%) scaleX(0.93); }
+}

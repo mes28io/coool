@@ -1,0 +1,32 @@
+/* A command runs: crouch, hop, land, twice, then a breath. */
+.cm-live[data-do="run"] .cm-act {
+  animation: cm-hops calc(2.4s * var(--cm-t, 1)) linear infinite;
+}
+.cm-live[data-do="run"] .cm-body {
+  animation: cm-hops-squash calc(2.4s * var(--cm-t, 1)) ease-in-out infinite;
+}
+.cm-live[data-do="run"] .cm-gaze {
+  animation: cm-hops-gaze calc(2.4s * var(--cm-t, 1)) ease-in-out infinite;
+}
+@keyframes cm-hops {
+  0%, 8% { transform: translateY(0); animation-timing-function: cubic-bezier(0.15, 0.6, 0.4, 1); }
+  18% { transform: translateY(calc(-17% * var(--cm-k))) rotate(calc(-4deg * var(--cm-k))); animation-timing-function: cubic-bezier(0.6, 0, 0.85, 0.4); }
+  28%, 34% { transform: translateY(0); animation-timing-function: cubic-bezier(0.15, 0.6, 0.4, 1); }
+  44% { transform: translateY(calc(-17% * var(--cm-k))) rotate(calc(4deg * var(--cm-k))); animation-timing-function: cubic-bezier(0.6, 0, 0.85, 0.4); }
+  54%, 100% { transform: translateY(0); }
+}
+@keyframes cm-hops-squash {
+  0%, 66%, 100% { transform: scale(1, 1); }
+  7% { transform: translateY(calc(6% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.08 * var(--cm-sx)), calc(1 - 0.14 * var(--cm-s))); }
+  15% { transform: scale(calc(1 - 0.05 * var(--cm-sx)), calc(1 + 0.07 * var(--cm-s))); }
+  31% { transform: translateY(calc(6% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.1 * var(--cm-sx)), calc(1 - 0.16 * var(--cm-s))); }
+  41% { transform: scale(calc(1 - 0.05 * var(--cm-sx)), calc(1 + 0.07 * var(--cm-s))); }
+  56% { transform: translateY(calc(6% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.08 * var(--cm-sx)), calc(1 - 0.12 * var(--cm-s))); }
+  61% { transform: scale(calc(1 - 0.02 * var(--cm-sx)), calc(1 + 0.03 * var(--cm-s))); }
+  82% { transform: translateY(calc(4% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.02 * var(--cm-sx)), calc(1 - 0.04 * var(--cm-s))); }
+}
+@keyframes cm-hops-gaze {
+  0%, 60%, 100% { transform: translateY(0); }
+  7%, 31%, 56% { transform: translateY(2%); }
+  18%, 44% { transform: translateY(-4%); }
+}

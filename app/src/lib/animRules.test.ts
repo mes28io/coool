@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 
 const src = new URL("..", import.meta.url);
-const files = ["styles.css", ...readdirSync(new URL("components/", src)).filter((f) => f.endsWith(".css")).map((f) => `components/${f}`)];
+const files = ["styles.css", ...readdirSync(new URL("components/", src), { recursive: true }).map(String).filter((f) => f.endsWith(".css")).map((f) => `components/${f}`)];
 const css = files.map((f) => [f, readFileSync(new URL(f, src), "utf8").replace(/\/\*[\s\S]*?\*\//g, "")] as const);
 
 /** Keyframes that may move something else: one-offs, or a loop that runs only briefly and is documented. */
