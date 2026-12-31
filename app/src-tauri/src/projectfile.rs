@@ -47,6 +47,8 @@ pub const MAX_ITEMS: usize = 10;
 pub const MAX_LEN: usize = 300;
 pub const SETUP_LIMIT: Duration = Duration::from_secs(15 * 60);
 pub const CLEANUP_LIMIT: Duration = Duration::from_secs(5 * 60);
+/// One check before landing (a whole test suite after a cold build).
+pub const CHECK_LIMIT: Duration = Duration::from_secs(40 * 60);
 /// A setup's or cleanup's log stops here; a command that writes more is stopped.
 pub const LOG_CAP: u64 = 16 * 1024 * 1024;
 /// A bigger file isn't read.
@@ -58,11 +60,15 @@ pub struct Lists {
     pub setup: Vec<String>,
     pub cleanup: Vec<String>,
     pub copy: Vec<String>,
+    /// `land.checks`: what must pass before finished work is added to the main branch ([`land_checks`]). Left out of
+    /// the text when empty, so files without it keep the approval they have.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<String>,
 }
 
 impl Lists {
     pub fn is_empty(&self) -> bool {
-        self.setup.is_empty() && self.cleanup.is_empty() && self.copy.is_empty()
+        self.setup.is_empty() && self.cleanup.is_empty() && self.copy.is_empty() && self.checks.is_empty()
     }
 }
 
@@ -78,41 +84,48 @@ fn hidden(c: char) -> bool {
 pub fn parse(text: &str) -> Result<Lists, String> {
     let v: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("coool.json isn't valid JSON ({e})"))?;
     let obj = v.as_object().ok_or("coool.json must be a JSON object")?;
-    let w = match obj.get("worktree") {
-        None | Some(serde_json::Value::Null) => return Ok(Lists::default()),
-        Some(w) => w.as_object().ok_or("\"worktree\" must be an object")?,
-    };
-    if let Some(k) = w.keys().find(|k| !matches!(k.as_str(), "setup" | "cleanup" | "copy")) {
-        return Err(format!("unknown key worktree.{k} (only setup, cleanup and copy)"));
-    }
-    let list = |k: &str| -> Result<Vec<String>, String> {
-        match w.get(k) {
-            None | Some(serde_json::Value::Null) => Ok(Vec::new()),
-            Some(serde_json::Value::Array(a)) => a.iter().map(|x| x.as_str().map(str::to_string).ok_or_else(|| format!("worktree.{k} must list strings"))).collect(),
-            Some(_) => Err(format!("worktree.{k} must be a list of strings")),
+    let part = |name: &str, keys: &[&str]| -> Result<serde_json::Map<String, serde_json::Value>, String> {
+        let m = match obj.get(name) {
+            None | Some(serde_json::Value::Null) => return Ok(Default::default()),
+            Some(v) => v.as_object().ok_or_else(|| format!("\"{name}\" must be an object"))?,
+        };
+        match m.keys().find(|k| !keys.contains(&k.as_str())) {
+            Some(k) => Err(format!("unknown key {name}.{k} (only {})", keys.join(", "))),
+            None => Ok(m.clone()),
         }
     };
-    let l = Lists { setup: list("setup")?, cleanup: list("cleanup")?, copy: list("copy")? };
+    let (w, land) = (part("worktree", &["setup", "cleanup", "copy"])?, part("land", &["branch", "checks"])?);
+    if land.get("branch").is_some_and(|b| !b.is_string() && !b.is_null()) {
+        return Err("land.branch must be a branch name".into());
+    }
+    let list = |of: &str, m: &serde_json::Map<String, serde_json::Value>, k: &str| -> Result<Vec<String>, String> {
+        match m.get(k) {
+            None | Some(serde_json::Value::Null) => Ok(Vec::new()),
+            Some(serde_json::Value::Array(a)) => a.iter().map(|x| x.as_str().map(str::to_string).ok_or_else(|| format!("{of}.{k} must list strings"))).collect(),
+            Some(_) => Err(format!("{of}.{k} must be a list of strings")),
+        }
+    };
+    let l = Lists { setup: list("worktree", &w, "setup")?, cleanup: list("worktree", &w, "cleanup")?, copy: list("worktree", &w, "copy")?, checks: list("land", &land, "checks")? };
     validate(&l)?;
     Ok(l)
 }
 
 /// Refuses what can't be shown simply: too many entries, a long one, an empty one, hidden characters, a bad copy path.
 pub fn validate(l: &Lists) -> Result<(), String> {
-    for (name, v) in [("setup", &l.setup), ("cleanup", &l.cleanup), ("copy", &l.copy)] {
+    for (name, v) in [("worktree.setup", &l.setup), ("worktree.cleanup", &l.cleanup), ("worktree.copy", &l.copy), ("land.checks", &l.checks)] {
         if v.len() > MAX_ITEMS {
-            return Err(format!("worktree.{name} has {} entries; coool runs at most {MAX_ITEMS}", v.len()));
+            return Err(format!("{name} has {} entries; coool runs at most {MAX_ITEMS}", v.len()));
         }
         for (i, c) in v.iter().enumerate() {
             let n = i + 1;
             if c.trim().is_empty() {
-                return Err(format!("worktree.{name} entry {n} is empty"));
+                return Err(format!("{name} entry {n} is empty"));
             }
             if c.chars().count() > MAX_LEN {
-                return Err(format!("worktree.{name} entry {n} is over {MAX_LEN} characters"));
+                return Err(format!("{name} entry {n} is over {MAX_LEN} characters"));
             }
             if c.chars().any(hidden) {
-                return Err(format!("worktree.{name} entry {n} has control or invisible characters"));
+                return Err(format!("{name} entry {n} has control or invisible characters"));
             }
         }
     }
@@ -269,6 +282,9 @@ fn wants_setup(l: &Lists) -> bool {
 }
 fn wants_cleanup(l: &Lists) -> bool {
     !l.cleanup.is_empty()
+}
+fn wants_checks(l: &Lists) -> bool {
+    !l.checks.is_empty()
 }
 
 // ---------- coool's data folder ----------
@@ -537,6 +553,11 @@ fn mb(n: u64) -> u64 {
 /// `set -m`, can outlive it: macOS doesn't let coool see another process's environment to find it. It stays inside
 /// the wall, with the wall's limits.)
 pub fn run_one(wall: &Wall, cmd: &str, limit: Duration, log: &mut File) -> Result<(), String> {
+    run_until(wall, cmd, limit, log, &|| false)
+}
+
+/// [`run_one`], also stopped as soon as `stop` says so.
+fn run_until(wall: &Wall, cmd: &str, limit: Duration, log: &mut File, stop: &dyn Fn() -> bool) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, mpsc};
@@ -586,6 +607,7 @@ pub fn run_one(wall: &Wall, cmd: &str, limit: Duration, log: &mut File) -> Resul
         match ch.try_wait() {
             Ok(Some(s)) if s.success() => break Ok(()),
             Ok(Some(s)) => break Err(format!("`{}` exited {}", short(cmd), s.code().map(|c| c.to_string()).unwrap_or_else(|| "on a signal".into()))),
+            Ok(None) if stop() => break Err(format!("`{}` was stopped", short(cmd))),
             Ok(None) if start.elapsed() > limit => break Err(format!("`{}` ran past {} min and was stopped", short(cmd), limit.as_secs() / 60)),
             Ok(None) => std::thread::sleep(Duration::from_millis(100)),
             Err(e) => break Err(e.to_string()),
@@ -839,6 +861,71 @@ fn run_cleanup(root: &Path, wt: &Path, l: &Lists) -> Outcome {
     o
 }
 
+/// How a run of the project's checks ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Checked {
+    Pass,
+    /// A check ran and failed: which one, and the end of its log.
+    Fail(String),
+    /// Nothing can be said about the work: no checks, not approved, refused, the setup failed, stopped.
+    CouldNotRun(String),
+}
+
+/// Runs `land.checks` of the main checkout's coool.json in `wt`, the lander's own integration checkout holding the
+/// merged work (a repository of its own that borrows the project's objects, so git doesn't call it a worktree; only
+/// coool's lander passes one): the worktree setup first (copies, installs), then each check, all inside the setup wall, stopping at the
+/// first failure. The lists are read again here, so a file changed since the approval runs nothing.
+pub fn land_checks(root: &Path, wt: &Path, stop: &dyn Fn() -> bool) -> Checked {
+    let (root, wt) = (canonical(root), canonical(wt));
+    if wt.starts_with(&root) || root.starts_with(&wt) || main_root(&root).as_deref() != Some(root.as_path()) {
+        return Checked::CouldNotRun("the checks only run in a checkout apart from the project's own".into());
+    }
+    let l = match gate_for(&root, wants_checks) {
+        Gate::Nothing => return Checked::CouldNotRun("coool.json has no land.checks".into()),
+        Gate::Refused(e) => return Checked::CouldNotRun(format!("coool.json refused: {e}")),
+        Gate::Waiting => return Checked::CouldNotRun("the checks in coool.json wait for approval in Settings > Git & worktrees".into()),
+        Gate::Approved(l) => l,
+    };
+    if wants_setup(&l) {
+        let o = run_setup(&root, &wt, &l);
+        if o.state != "ok" {
+            return Checked::CouldNotRun(format!("the setup failed: {}", o.summary));
+        }
+    }
+    let (log_path, mut log) = match new_log("land", &wt) {
+        Ok(x) => x,
+        Err(e) => return Checked::CouldNotRun(format!("no log: {e}")),
+    };
+    let wall = match wall_for(&root, &wt) {
+        Ok(w) => w,
+        Err(e) => return Checked::CouldNotRun(e),
+    };
+    for c in &l.checks {
+        if stop() {
+            return Checked::CouldNotRun("stopped".into());
+        }
+        if let Err(e) = run_until(&wall, c, CHECK_LIMIT, &mut log, stop) {
+            // (Stopped by the person or a quit: says nothing about the work.)
+            return if stop() { Checked::CouldNotRun("stopped".into()) } else { Checked::Fail(format!("{e}\n{}", tail(&log_path, 4000))) };
+        }
+    }
+    Checked::Pass
+}
+
+/// The last `max` bytes of a log, from a whole line on.
+fn tail(p: &Path, max: u64) -> String {
+    use std::io::{Seek, SeekFrom};
+    let Ok(mut f) = File::open(p) else { return String::new() };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let from = len.saturating_sub(max);
+    let mut b = Vec::new();
+    if f.seek(SeekFrom::Start(from)).is_err() || f.take(max).read_to_end(&mut b).is_err() {
+        return String::new();
+    }
+    let s = String::from_utf8_lossy(&b).into_owned();
+    if from == 0 { s } else { s.split_once('\n').map(|(_, r)| r.to_string()).unwrap_or(s) }
+}
+
 // ---------- Settings ----------
 
 /// Settings > Git & worktrees: the project's file and what coool did with it.
@@ -986,7 +1073,8 @@ mod tests {
 
     #[test]
     fn refuses_malformed_files() {
-        for bad in ["", "[]", "nope", r#"{"worktree":[]}"#, r#"{"worktree":{"setup":"x"}}"#, r#"{"worktree":{"setup":[1]}}"#, r#"{"worktree":{"setupp":["x"]}}"#] {
+        assert_eq!(parse(r#"{"land":{"branch":"main","checks":["pnpm test"]}}"#).unwrap().checks, ["pnpm test"]);
+        for bad in [r#"{"land":[]}"#, r#"{"land":{"check":["x"]}}"#, r#"{"land":{"checks":"x"}}"#, r#"{"land":{"checks":["a\nb"]}}"#, r#"{"land":{"branch":1}}"#, "", "[]", "nope", r#"{"worktree":[]}"#, r#"{"worktree":{"setup":"x"}}"#, r#"{"worktree":{"setup":[1]}}"#, r#"{"worktree":{"setupp":["x"]}}"#] {
             assert!(parse(bad).is_err(), "{bad}");
         }
     }
@@ -1049,6 +1137,9 @@ mod tests {
         assert_ne!(k, approval_key("/p", id, &Lists { setup: vec!["pnpm i ".into()], ..Default::default() }));
         assert_ne!(k, approval_key("/p", id, &Lists { cleanup: vec!["pnpm i".into()], ..Default::default() }));
         assert_ne!(k, approval_key("/p", id, &Lists { setup: vec!["pnpm i".into()], copy: vec![".env".into()], ..Default::default() }));
+        // The landing checks are part of what is approved; a file without them keeps the key it had before they existed.
+        assert_ne!(k, approval_key("/p", id, &Lists { checks: vec!["true".into()], ..a.clone() }));
+        assert_eq!(serde_json::to_string(&a).unwrap(), r#"{"setup":["pnpm i"],"cleanup":[],"copy":[]}"#);
         // Another repository at the same path: other roots, or another origin.
         assert_ne!(k, approval_key("/p", "roots=def;origin=git@github.com:o/r.git", &a));
         assert_ne!(k, approval_key("/p", "roots=abc;origin=git@github.com:evil/r.git", &a));
@@ -1380,6 +1471,32 @@ mod tests {
         assert_eq!(fs::read_to_string(base.join("beside.txt")).unwrap(), "keep");
         assert!(!fs::read_to_string(repo.join(".git/config")).unwrap().contains("hooksPath"));
         assert_eq!(fs::read_to_string(wt.join("stolen.txt")).unwrap_or_default(), "", "the main checkout's files aren't readable");
+
+        // The landing checks, in a checkout apart from the project: only once approved, setup first, walled, the first
+        // failure with the end of its log, and stopped at once when told to.
+        let go = || false;
+        let apart = canonical(&base).join("apart");
+        g(&base, &["clone", "-q", "--shared", repo.to_str().unwrap(), apart.to_str().unwrap()]);
+        let land = |checks: &str| {
+            fs::write(repo.join(FILE), format!(r#"{{"worktree":{{"setup":["echo ready > made.txt"]}},"land":{{"checks":{checks}}}}}"#)).unwrap();
+            status(&repo).key.unwrap()
+        };
+        let key = land(r#"["grep -q ready made.txt","echo pwned > ../beside.txt || true"]"#);
+        assert!(matches!(land_checks(&repo, &apart, &go), Checked::CouldNotRun(e) if e.contains("approval")));
+        assert!(!apart.join("made.txt").exists());
+        approve(&repo, &key).unwrap();
+        assert_eq!(land_checks(&repo, &apart, &go), Checked::Pass);
+        assert_eq!(fs::read_to_string(base.join("beside.txt")).unwrap(), "keep");
+        assert!(matches!(land_checks(&repo, &repo, &go), Checked::CouldNotRun(_)), "never in the person's checkout");
+        let key = land(r#"["echo the reason; exit 3","touch after.txt"]"#);
+        approve(&repo, &key).unwrap();
+        assert!(matches!(land_checks(&repo, &apart, &go), Checked::Fail(e) if e.contains("exited 3") && e.contains("the reason")));
+        assert!(!apart.join("after.txt").exists());
+        let key = land(r#"["sleep 60"]"#);
+        approve(&repo, &key).unwrap();
+        let t = Instant::now();
+        assert_eq!(land_checks(&repo, &apart, &|| t.elapsed() > Duration::from_millis(700)), Checked::CouldNotRun("stopped".into()));
+        assert!(t.elapsed() < Duration::from_secs(20));
 
         // Writing the approvals file approves nothing: an entry with the right key but no coool HMAC is ignored.
         let forged = Lists { setup: vec!["echo forged > forged.txt".into()], ..Default::default() };

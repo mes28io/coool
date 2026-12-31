@@ -92,7 +92,7 @@ function projectFile(project: string): ProjectFileStatus {
     root: project,
     path: `${project}/coool.json`,
     exists: true,
-    lists: { setup: ["pnpm -C app install --frozen-lockfile"], cleanup: ["cargo clean", "rm -rf app/node_modules"], copy: [".env.local"] },
+    lists: { setup: ["pnpm -C app install --frozen-lockfile"], cleanup: ["cargo clean", "rm -rf app/node_modules"], copy: [".env.local"], checks: ["cargo test", "pnpm -C app test"] },
     error: null,
     approved: approvedFiles.has(project),
     key: "mock-key",

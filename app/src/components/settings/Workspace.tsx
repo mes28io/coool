@@ -122,7 +122,7 @@ function ProjectFile({ project, pf, set }: { project: string; pf: ProjectFileSta
       footer={
         state === "none"
           ? undefined
-          : "Setup and cleanup commands run walled off from your files and logins: they can only change the worktree and the package caches, and use the network. They can't read your ~/.npmrc, so a private registry needs its token passed another way (for example a project .npmrc listed under copy). coool asks again when the lists change or the folder holds another repository. Agents can't approve. At most 15 min per setup command and 5 min per cleanup command."
+          : "These commands run walled off from your files and logins: they can only change the worktree and the package caches, and use the network. They can't read your ~/.npmrc, so a private registry needs its token passed another way (for example a project .npmrc listed under copy). coool asks again when the lists change or the folder holds another repository. Agents can't approve. At most 15 min per setup command, 40 min per check and 5 min per cleanup command."
       }
     >
       <Row
@@ -162,9 +162,10 @@ function ProjectFile({ project, pf, set }: { project: string; pf: ProjectFileSta
         }
       >
         {state === "refused" && <Note tone="err">coool won’t run this file: {pf?.error}</Note>}
-        {state === "waiting" && <Note tone="warn">Once you approve, coool runs these by itself in the worktrees it makes and cleans, walled off from your files and logins.</Note>}
+        {state === "waiting" && <Note tone="warn">Once you approve, coool runs these by itself in the worktrees it makes, tests and cleans, walled off from your files and logins.</Note>}
         {block("Setup", "project-file-setup", lists?.setup, "runs in each new worktree coool makes, before the agent starts")}
         {block("Copy", "project-file-copy", lists?.copy, "copied from the main checkout into each new worktree")}
+        {block("Checks", "project-file-checks", lists?.checks, "must pass before coool adds finished work to the main branch")}
         {block("Cleanup", "project-file-cleanup", lists?.cleanup, "runs when coool removes a worktree, or on Clean")}
         <ErrorLine>{err}</ErrorLine>
       </Row>

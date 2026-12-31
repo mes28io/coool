@@ -11,20 +11,21 @@ test("file state", () => {
   assert.equal(fileState(st({ exists: false, lists: null })), "none");
   assert.equal(fileState(st({ error: "too long", lists: null })), "refused");
   assert.equal(fileState(st({ lists: { setup: [], cleanup: [], copy: [] } })), "empty");
+  assert.equal(fileState(st({ lists: { setup: [], cleanup: [], copy: [], checks: ["true"] } })), "waiting");
   assert.equal(fileState(st({})), "waiting");
   assert.equal(fileState(st({ approved: true })), "approved");
 });
 
 test("the Approve row matches every word of every list (so a search never shows Approve without them)", () => {
-  const l = { setup: ["pnpm -C app install --frozen-lockfile"], cleanup: ["cargo clean", "rm  -rf  dist"], copy: [".env.local"] };
+  const l = { setup: ["pnpm -C app install --frozen-lockfile"], cleanup: ["cargo clean", "rm  -rf  dist"], copy: [".env.local"], checks: ["pnpm vitest"] };
   const hay = approveRowText(l).toLowerCase();
   // Settings' search: every word of the query must be in the row's text (ui.tsx textMatches).
   const shows = (q: string) => q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w));
   for (const q of ["approve", "setup", "cleanup", "copy", "pnpm", "frozen-lockfile", "cargo clean", "dist", ".env.local", "coool.json"]) {
     assert.ok(shows(q), q);
   }
-  for (const word of [...l.setup, ...l.cleanup, ...l.copy].flatMap((c) => c.split(/\s+/)).filter(Boolean)) assert.ok(shows(word), word);
-  assert.equal(approveRowText(null), "coool.json project file setup cleanup copy approve");
+  for (const word of [...l.setup, ...l.cleanup, ...l.copy, ...l.checks].flatMap((c) => c.split(/\s+/)).filter(Boolean)) assert.ok(shows(word), word);
+  assert.equal(approveRowText(null), "coool.json project file setup cleanup copy checks landing approve");
 });
 
 test("the setup line goes above the first message, on one line", () => {

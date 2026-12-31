@@ -6,6 +6,8 @@ export interface ProjectLists {
   setup: string[];
   cleanup: string[];
   copy: string[];
+  /** land.checks: what must pass before finished work is added to the main branch (left out when there are none). */
+  checks?: string[];
 }
 
 export interface ProjectRun {
@@ -47,18 +49,18 @@ export function fileState(s: ProjectFileStatus | undefined | null): FileState {
   if (!s || !s.exists) return "none";
   if (s.error) return "refused";
   const l = s.lists;
-  if (!l || (l.setup.length === 0 && l.cleanup.length === 0 && l.copy.length === 0)) return "empty";
+  if (!l || (l.setup.length === 0 && l.cleanup.length === 0 && l.copy.length === 0 && !l.checks?.length)) return "empty";
   return s.approved ? "approved" : "waiting";
 }
 
 /**
- * What Settings' search matches for the row that holds Approve. The three lists are shown inside that same row, so
+ * What Settings' search matches for the row that holds Approve. The lists are shown inside that same row, so
  * the row (and the button) shows with every command it approves or not at all: a search can't leave Approve with a
  * list hidden. Any word of any command, copy path or the section's words finds it.
  */
 export function approveRowText(l: ProjectLists | null | undefined): string {
-  const words = "coool.json project file setup cleanup copy approve";
-  return l ? `${words} ${[...l.setup, ...l.copy, ...l.cleanup].join(" ")}` : words;
+  const words = "coool.json project file setup cleanup copy checks landing approve";
+  return l ? `${words} ${[...l.setup, ...l.copy, ...l.cleanup, ...(l.checks ?? [])].join(" ")}` : words;
 }
 
 /** The chat's first message with the setup's one line above it (unchanged when there is none or no message). */

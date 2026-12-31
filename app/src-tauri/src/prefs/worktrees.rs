@@ -248,9 +248,53 @@ pub fn slug(name: &str) -> String {
     if s.is_empty() { "chat".into() } else { s }
 }
 
+const EXCLUDE_NOTE: &str = "# coool's chat worktrees";
+
+/// The exclude file with coool's worktrees in it, or None when it already says so. Up to 0.13.6 coool wrote `.coool/`
+/// under its note, which hid the whole folder: that pair becomes the narrow line. A `.coool/` line of the person's own
+/// stays as it is (and covers the worktrees too).
+fn excluded(cur: &str) -> Option<String> {
+    const LINE: &str = "/.coool/worktrees/";
+    let lines: Vec<&str> = cur.lines().collect();
+    if let Some(i) = lines.windows(2).position(|w| w[0].trim() == EXCLUDE_NOTE && w[1].trim() == ".coool/") {
+        let mut v = lines;
+        v[i + 1] = LINE;
+        return Some(v.join("\n") + "\n");
+    }
+    if lines.iter().any(|l| matches!(l.trim().trim_start_matches('/').trim_end_matches('/'), ".coool" | ".coool/worktrees")) {
+        return None;
+    }
+    let sep = if cur.is_empty() || cur.ends_with('\n') { "" } else { "\n" };
+    Some(format!("{cur}{sep}{EXCLUDE_NOTE}\n{LINE}\n"))
+}
+
+fn exclude_worktrees(file: &Path) {
+    // Unreadable (not UTF-8): left alone rather than replaced.
+    let cur = match std::fs::read_to_string(file) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return,
+    };
+    if let Some(new) = excluded(&cur) {
+        let _ = std::fs::create_dir_all(file.parent().unwrap_or(Path::new(".")));
+        let _ = std::fs::write(file, new);
+    }
+}
+
+/// Repositories where an older coool hid all of `.coool/` get the narrow line, so what the project keeps there shows
+/// in git. Only that one pair of lines is touched, and only when it is there.
+pub fn unhide_project_folder(project: &Path) {
+    let Ok(common) = git(Some(project), &["rev-parse", "--path-format=absolute", "--git-common-dir"]) else { return };
+    let file = Path::new(common.trim()).join("info").join("exclude");
+    if std::fs::read_to_string(&file).is_ok_and(|s| s.contains(EXCLUDE_NOTE)) {
+        exclude_worktrees(&file);
+    }
+}
+
 /// A new worktree for a chat to start in (the New session sheet's "Start in a new worktree"): `.coool/worktrees/<slug>`
 /// in the main repository, on a new branch `coool/<slug>` from the folder's HEAD (a number added when either is taken).
-/// `.coool/` goes into the repository's `info/exclude` so it never shows as untracked. Returns (path, branch); the
+/// `.coool/worktrees/` goes into the repository's `info/exclude` so it never shows as untracked (the rest of `.coool/`
+/// is the project's own: decisions, feature map and rules, committed with it). Returns (path, branch); the
 /// path is the same folder inside the worktree when `project` is a folder inside the repository.
 pub fn create(project: &Path, name: &str) -> Result<(String, String), String> {
     let top = git(Some(project), &["rev-parse", "--show-toplevel"]).map_err(|_| "Not in a git repository".to_string())?.trim().to_string();
@@ -274,12 +318,7 @@ pub fn create(project: &Path, name: &str) -> Result<(String, String), String> {
         }
     };
     let exclude = Path::new(&common).join("info").join("exclude");
-    let cur = std::fs::read_to_string(&exclude).unwrap_or_default();
-    if !cur.lines().any(|l| matches!(l.trim(), ".coool/" | ".coool" | "/.coool/" | "/.coool")) {
-        let _ = std::fs::create_dir_all(exclude.parent().unwrap_or(Path::new(".")));
-        let sep = if cur.is_empty() || cur.ends_with('\n') { "" } else { "\n" };
-        let _ = std::fs::write(&exclude, format!("{cur}{sep}# coool's chat worktrees\n.coool/\n"));
-    }
+    exclude_worktrees(&exclude);
     git(Some(project), &["worktree", "add", "-q", "-b", &branch, path.to_str().ok_or("path isn't UTF-8")?, "HEAD"])?;
     // (`join("")` would add a trailing slash: the root itself when the folder is the repository's root.)
     let inside = path.join(&sub);
@@ -308,6 +347,15 @@ mod tests {
     }
 
     #[test]
+    fn exclude_lines() {
+        assert_eq!(excluded("").as_deref(), Some("# coool's chat worktrees\n/.coool/worktrees/\n"));
+        assert_eq!(excluded("a").as_deref(), Some("a\n# coool's chat worktrees\n/.coool/worktrees/\n"));
+        for theirs in [".coool\n", "/.coool/\n", ".coool/\n", ".coool/worktrees\n", "# coool's chat worktrees\n/.coool/worktrees/\n"] {
+            assert_eq!(excluded(theirs), None, "{theirs:?}");
+        }
+    }
+
+    #[test]
     fn create_a_chat_worktree() {
         if crate::env::which("git").is_none() {
             return;
@@ -331,6 +379,15 @@ mod tests {
         // Excluded once, so the main checkout stays clean; both list as agent worktrees.
         let ex = std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap();
         assert_eq!(ex.matches(".coool/").count(), 1);
+        // The project's own files there are git's business, not hidden.
+        std::fs::create_dir_all(repo.join(".coool/decisions")).unwrap();
+        std::fs::write(repo.join(".coool/decisions/goals.md"), "x").unwrap();
+        assert!(git(Some(&repo), &["status", "--porcelain", "-uall"]).unwrap().contains(".coool/decisions/goals.md"));
+        std::fs::remove_dir_all(repo.join(".coool/decisions")).unwrap();
+        // An older coool's line is narrowed, once.
+        std::fs::write(repo.join(".git/info/exclude"), "*.log\n# coool's chat worktrees\n.coool/\nmine\n").unwrap();
+        unhide_project_folder(&repo);
+        assert_eq!(std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap(), "*.log\n# coool's chat worktrees\n/.coool/worktrees/\nmine\n");
         assert!(git(Some(&repo), &["status", "--porcelain"]).unwrap().trim().is_empty());
         assert_eq!(list(&repo).list.iter().filter(|w| w.agent).count(), 2);
         assert!(create(&base.join("nope"), "x").is_err());
