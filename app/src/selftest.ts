@@ -2390,6 +2390,99 @@ const scenarios: Record<string, (ctx: Ctx) => Promise<void>> = {
     }
   },
 
+  // No model or external site. The two copies of the form must stay independent.
+  async "browser-together"(ctx) {
+    const { id } = await gateChat(ctx, "claude", PERF_MODEL, "bypassPermissions");
+    const url = ((await invoke("selftest_probe_server")) as string).replace(/\/probe$/, "/form");
+    const st = () => useStore.getState();
+    const panel = () => chatPanelKey(id);
+    const tabs = () => st().browser[panel()];
+    const tool = (name: string, args: Record<string, unknown> = {}) => browserTool(id, "browser_" + name, args);
+    let person = -1, agent = -1;
+    let view = "";
+    await step("browser-together: keep a selection in the composer beside a personal page", async () => {
+      st().openBrowser(panel(), { kind: "web", url });
+      person = tabs().active;
+      view = await waitFor("personal webview", () => nativeId(tabKey(panel(), person)), 10000);
+      await sleep(900);
+      const bad = await tracks(view);
+      if (bad) throw new Fail(bad);
+      type("Keep İstanbul here");
+      composer().focus();
+      composer().setSelectionRange(5, 13);
+      return view;
+    });
+    const check = async () => {
+      const el = composer();
+      if (document.activeElement !== el || el.value !== "Keep İstanbul here" || el.selectionStart !== 5 || el.selectionEnd !== 13) throw new Fail("composer focus or selection changed");
+      if (tabs().active !== person || nativeId(tabKey(panel(), person)) !== view) throw new Fail("personal tab changed");
+      const bad = await tracks(view);
+      if (bad) throw new Fail(bad);
+    };
+    await step("browser-together: type, click, settle and snapshot in a hidden copy", async () => {
+      const nav = await tool("navigate", { url });
+      agent = tabs().current ?? -1;
+      const other = nativeId(tabKey(panel(), agent));
+      if (!other || other === view || !(await webview(other)).hidden) throw new Fail("expected a hidden agent view");
+      await check();
+      await tool("type", { id: idOf(nav.text, "textbox", "Name"), text: "Ada" });
+      await check();
+      await tool("click", { id: idOf(nav.text, "button", "Add cup") });
+      await tool("wait_for", { idle: true });
+      const snap = await browserTool(id, "browser_observe", { screenshot: true }, "browser-together-hidden");
+      if (!snap.images.length || !snap.text.includes("Ada") || !(await probeResults()).some((r) => r.name === "Ada" && r.cups === 1)) throw new Fail("hidden form or screenshot missing");
+      await check();
+      return snap.images[0];
+    });
+    await step("browser-together: switch explicitly, exceed the view cap and close the agent tab", async () => {
+      const list = await tool("tabs");
+      if (!list.text.includes(`owner=person person-selected [tab ${person}]`) || !list.text.includes(`owner=agent current [tab ${agent}]`)) throw new Fail("wrong tab ownership");
+      const own = await tool("tabs", { action: "switch", tab: person });
+      if (own.text.includes("Ada")) throw new Fail("personal form overwritten");
+      await tool("tabs", { action: "switch", tab: agent });
+      for (let i = 0; i < 4; i++) {
+        await tool("tabs", { action: "new", url });
+        await check();
+      }
+      const current = tabs().current;
+      const close = $(`[data-browser-tab-close="${current}"]`);
+      if (!close) throw new Fail("missing close button");
+      close.click();
+      await sleep(150);
+      const error = await tool("observe").then(() => "", String);
+      if (!/closed/i.test(error)) throw new Fail("no closed-tab error");
+      await tool("navigate", { url });
+      await check();
+      await invoke("selftest_native", { x: 0, y: 0, click: false, text: "x" });
+      await waitFor("native key replaces the selection", () => composer().value === "Keep x here", 2000);
+      return error;
+    });
+    await step("browser-together: the person types in the watched tab and keeps the field", async () => {
+      const target = tabs().current!;
+      st().selectBrowserTab(panel(), target);
+      const other = await waitFor("watched view", () => nativeId(tabKey(panel(), target)), 5000);
+      await sleep(700);
+      const bad = await tracks(other);
+      if (bad) throw new Fail(bad);
+      // Place the field at a known point for a trusted AppKit click.
+      await invoke("selftest_browser_eval", { id: other, js: 'document.getElementById("name").style.cssText="position:fixed;top:20px;left:20px;width:220px;height:40px;z-index:10"' });
+      await sleep(150);
+      const r = $("[data-browser-native]")!.getBoundingClientRect();
+      const point = { x: r.left + 70, y: r.top + 40 };
+      await invoke("selftest_native", { ...point, click: true, text: "mine" });
+      const snap = await tool("observe");
+      if (!snap.text.includes("mine")) throw new Fail("native typing did not reach the page");
+      const field = idOf(snap.text, "textbox", "Name");
+      const blocked = await tool("type", { id: field, text: "agent" }).then(() => "", String);
+      if (!blocked.includes("person")) throw new Fail("tool failed to yield to the editor");
+      await tool("tabs", { action: "new", url });
+      await invoke("selftest_native", { ...point, click: false, text: "2" });
+      const watched = await tool("tabs", { action: "switch", tab: target });
+      if (!watched.text.includes("mine2") || tabs().active !== target) throw new Fail("lost the watched field or caret");
+      return blocked;
+    });
+  },
+
   /**
    * The browser tools' settle rules against a local test site (no model): navigate to a client-rendered page that draws
    * 300–800 ms after load (is the content in the result?), act on a page that never stops changing (a 100 ms timer, an

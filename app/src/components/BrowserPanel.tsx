@@ -71,9 +71,9 @@ export function BrowserPanel({
   // "Agent is browsing": for 3 s after the chat's agent acted on a tab of this panel (the tab's mark), and the beam
   // around the page while it drives.
   const agent = useAgentBrowsing(chat);
-  const agentTab = agent ? (agent.tab ?? state.active) : null;
+  const agentTab = agent?.tab ?? null;
   const presence = usePresenceOf(chat == null ? null : browserTarget(chat));
-  const driving = presence.driving && !start;
+  const driving = presence.driving && agentTab === tab.id && !start;
   return (
     <div className="flex h-full flex-col" data-browser-panel={page.kind}>
       <TabStrip panelKey={panelKey} state={state} agentTab={agentTab} current={{ url, canBack: native && !!st?.can_back, canForward: native && !!st?.can_forward, go: (a) => (native ? go(a) : a === "reload" && setFrameKey((k) => k + 1)), native: !!native }} />
@@ -125,7 +125,7 @@ export function BrowserPanel({
               <NativeHost key={key} tabKey={key} page={page} active={active} loading={!st || st.loading} />
             ) : (
               <div className="absolute" style={PAGE_INSET}>
-                <iframe key={`${key}:${page.n}:${frameKey}`} title={tabTitle(tab)} src={page.url} sandbox="allow-scripts allow-forms" referrerPolicy="no-referrer" className="block size-full border-0 bg-white" />
+                <iframe data-browser-frame={tab.id} key={`${key}:${page.n}:${frameKey}`} title={tabTitle(tab)} src={page.url} sandbox="allow-scripts allow-forms" referrerPolicy="no-referrer" className="block size-full border-0 bg-white" />
               </div>
             )}
           </PanelBeam>
@@ -183,7 +183,7 @@ function TabStrip({
       <div className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
         {state.tabs.map((t) => {
           const on = t.id === state.active;
-          const title = tabTitle(t);
+          const title = (t.agent != null ? "Agent · " : "") + tabTitle(t);
           return (
             <div
               key={t.id}
@@ -207,6 +207,7 @@ function TabStrip({
                 on ? "bg-[color-mix(in_oklab,var(--dim)_13%,transparent)] text-fg" : "text-dim hover:bg-hover hover:text-fg",
               )}
               data-browser-tab={t.id}
+              data-browser-owner={t.agent != null ? "agent" : "person"}
               data-browser-tab-active={on || undefined}
             >
               {agentTab === t.id ? (

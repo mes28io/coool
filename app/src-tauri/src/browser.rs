@@ -30,7 +30,7 @@
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::webview::{NewWindowFeatures, NewWindowResponse, PageLoadEvent, Url, WebviewBuilder};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect, Webview, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
@@ -50,10 +50,23 @@ const MAX_ALIVE: usize = 4;
 const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 
 #[derive(Default)]
+struct Live {
+    shown: u32,
+    agent: bool,
+    visible: bool,
+    // Each Page holds a clone until its action and settle finish.
+    pin: Arc<()>,
+}
+
+fn victim(alive: &HashMap<String, Live>) -> Option<String> {
+    alive.iter().filter(|(_, v)| !v.visible && Arc::strong_count(&v.pin) == 1).min_by_key(|(_, v)| v.shown).map(|(k, _)| k.clone())
+}
+
+#[derive(Default)]
 pub struct Browsers {
     next: AtomicU32,
     /// label -> last time it was shown (an increasing counter), for [`MAX_ALIVE`].
-    alive: Mutex<HashMap<String, u64>>,
+    alive: Mutex<HashMap<String, Live>>,
     clock: AtomicU32,
     /// The app's own http origin in `tauri dev` (the dev server); never loaded in a browser webview.
     app_origin: Mutex<Option<String>>,
@@ -65,6 +78,10 @@ pub struct Browsers {
 }
 
 impl Browsers {
+    pub(crate) fn pin(&self, id: &str) -> Option<Arc<()>> {
+        self.alive.lock().unwrap().get(id).map(|v| v.pin.clone())
+    }
+
     pub fn set_app_origin(&self, url: Option<&Url>) {
         *self.app_origin.lock().unwrap() = url.filter(|u| matches!(u.scheme(), "http" | "https")).map(|u| u.origin().ascii_serialization());
     }
@@ -77,6 +94,9 @@ impl Browsers {
 /// A URL the browser may be asked to load: http(s) with a host, no credentials, not the app's own origin, not a
 /// Tauri custom-protocol host (`*.localhost` subdomains, how custom schemes are served on Windows/Android).
 pub fn loadable(url: &str, app_origin: Option<&str>) -> Option<Url> {
+    if url.len() > 16384 {
+        return None;
+    }
     let u = Url::parse(url.trim()).ok()?;
     if !matches!(u.scheme(), "http" | "https") || !u.username().is_empty() || u.password().is_some() {
         return None;
@@ -159,6 +179,8 @@ pub struct Bounds {
     w: f64,
     h: f64,
     visible: bool,
+    #[serde(default)]
+    agent: bool,
 }
 
 /// Opens `url` in a new browser webview at `bounds` (CSS pixels of the main window); returns its id.
@@ -174,10 +196,16 @@ pub fn browser_open(app: AppHandle, url: String, bounds: Bounds) -> Result<Strin
     let mut builder = WebviewBuilder::new(&id, tauri::WebviewUrl::External(url))
         .accept_first_mouse(true)
         .focused(false)
+        .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
         .on_navigation(move |u| navigable(u, nav_origin.as_deref()))
         .on_new_window(popup_handler(&app, &id, origin))
         .on_download(|_, _| false)
-        .on_page_load(|w, p| report(&w, Some(p.url()), Some(matches!(p.event(), PageLoadEvent::Started))))
+        .on_page_load(|w, p| {
+            report(&w, Some(p.url()), Some(matches!(p.event(), PageLoadEvent::Started)));
+            // Listen before the first tool call, including on pages the person opened.
+            #[cfg(target_os = "macos")]
+            let _ = w.with_webview(|pw| native::eval_isolated(pw.inner(), &format!(r#"{}({{"op":"busy"}})"#, crate::device::web::LIB), |_| {}));
+        })
         .on_document_title_changed(|w, _| report(&w, None, None));
     if st.selftest.is_some() {
         // Self-test pages never touch the person's browser profile.
@@ -193,38 +221,79 @@ pub fn browser_open(app: AppHandle, url: String, bounds: Bounds) -> Result<Strin
     {
         builder = builder.user_agent(USER_AGENT);
     }
-    let w = window.add_child(builder, LogicalPosition::new(bounds.x, bounds.y), LogicalSize::new(bounds.w.max(1.0), bounds.h.max(1.0))).map_err(|e| e.to_string())?;
+    // Reserve before creating. Never hold the map lock across a main-thread call.
+    let old = {
+        let mut alive = b.alive.lock().unwrap();
+        let old = if alive.len() >= MAX_ALIVE {
+            let old = victim(&alive).ok_or("all four browser views are visible or busy, try again shortly")?;
+            alive.remove(&old);
+            Some(old)
+        } else {
+            None
+        };
+        alive.insert(id.clone(), Live { agent: bounds.agent, visible: true, shown: b.clock.fetch_add(1, Ordering::SeqCst), ..Default::default() });
+        old
+    };
+    if let Some(old) = old {
+        b.placed.lock().unwrap().remove(&old);
+        close_popups(&app, &old);
+        if let Some(w) = app.get_webview(&old) {
+            let _ = w.close();
+        }
+        let _ = app.emit_to("main", "browser-closed", &old);
+    }
+    // add_child initially shows even a background page. Keep it outside hit testing until hidden.
+    let x = if bounds.visible { bounds.x } else { -bounds.w.max(1.0) - 100.0 };
+    let w = window.add_child(builder, LogicalPosition::new(x, bounds.y), LogicalSize::new(bounds.w.max(1.0), bounds.h.max(1.0))).map_err(|e| {
+        b.alive.lock().unwrap().remove(&id);
+        e.to_string()
+    })?;
     // Before any pop-up exists (see native::install_close_hook).
     #[cfg(target_os = "macos")]
     {
         let a = app.clone();
         let _ = w.with_webview(move |pw| native::install_close_hook(&a, pw.inner()));
     }
-    if !bounds.visible {
-        let _ = w.hide();
+    if !bounds.visible && let Err(e) = w.hide() {
+        b.alive.lock().unwrap().remove(&id);
+        let _ = w.close();
+        return Err(e.to_string());
     }
     note(&app, &id, bounds);
     Ok(id)
 }
 
-/// Records that `id` was placed (and shown), closing the least recently shown page beyond [`MAX_ALIVE`].
 fn note(app: &AppHandle, id: &str, bounds: Bounds) {
     let st = app.state::<std::sync::Arc<crate::Core>>();
     let b = &st.browsers;
-    b.placed.lock().unwrap().insert(id.to_string(), (bounds.visible, [bounds.x, bounds.y, bounds.w, bounds.h]));
     let mut alive = b.alive.lock().unwrap();
-    let t = b.clock.fetch_add(1, Ordering::SeqCst) as u64;
-    if bounds.visible || !alive.contains_key(id) {
-        alive.insert(id.to_string(), t);
+    let Some(v) = alive.get_mut(id) else { return };
+    v.visible = bounds.visible;
+    if bounds.visible {
+        v.shown = b.clock.fetch_add(1, Ordering::SeqCst);
     }
-    while alive.len() > MAX_ALIVE {
-        let Some(old) = alive.iter().min_by_key(|(_, t)| **t).map(|(k, _)| k.clone()) else { break };
-        alive.remove(&old);
-        close_popups(app, &old);
-        if let Some(w) = app.get_webview(&old) {
-            let _ = w.close();
-        }
-        let _ = app.emit_to("main", "browser-closed", &old);
+    b.placed.lock().unwrap().insert(id.to_string(), (bounds.visible, [bounds.x, bounds.y, bounds.w, bounds.h]));
+}
+
+// Closing a background view must leave the responder in the other view alone.
+fn release_keyboard(w: &Webview) {
+    #[cfg(target_os = "macos")]
+    {
+        let app = w.app_handle().clone();
+        let _ = w.with_webview(move |pw| {
+            use objc2::{msg_send, runtime::AnyObject};
+            // SAFETY: main thread getters on the live view and its window.
+            unsafe {
+                let view = pw.inner() as *mut AnyObject;
+                let win: *mut AnyObject = msg_send![&*view, window];
+                if !win.is_null() {
+                    let first: *mut AnyObject = msg_send![&*win, firstResponder];
+                    if first == view {
+                        focus_app(&app);
+                    }
+                }
+            }
+        });
     }
 }
 
@@ -232,12 +301,13 @@ fn note(app: &AppHandle, id: &str, bounds: Bounds) {
 #[tauri::command(async)]
 pub fn browser_bounds(app: AppHandle, id: String, bounds: Bounds) -> Result<(), String> {
     let w = browser(&app, &id)?;
+    let _pin = app.state::<Arc<crate::Core>>().browsers.pin(&id).ok_or("browser closed")?;
     if bounds.visible {
         w.set_bounds(rect(bounds.x, bounds.y, bounds.w, bounds.h)).map_err(|e| e.to_string())?;
         w.show().map_err(|e| e.to_string())?;
     } else {
+        release_keyboard(&w);
         w.hide().map_err(|e| e.to_string())?;
-        focus_app(&app);
     }
     note(&app, &id, bounds);
     Ok(())
@@ -295,8 +365,8 @@ pub fn browser_close(app: AppHandle, id: String) -> Result<(), String> {
     st.browsers.alive.lock().unwrap().remove(&id);
     st.browsers.placed.lock().unwrap().remove(&id);
     close_popups(&app, &id);
+    release_keyboard(&w);
     w.close().map_err(|e| e.to_string())?;
-    focus_app(&app);
     Ok(())
 }
 
@@ -331,6 +401,7 @@ struct NewTab {
     /// The panel webview the tab opens next to.
     id: String,
     url: String,
+    agent: bool,
 }
 
 /// The panel webview a webview or pop-up belongs to (a pop-up's opener, up the chain).
@@ -350,21 +421,32 @@ fn root_browser(app: &AppHandle, label: &str) -> Option<String> {
 fn popup_handler(app: &AppHandle, opener: &str, origin: Option<String>) -> impl Fn(Url, NewWindowFeatures) -> NewWindowResponse<tauri::Wry> + Send + 'static {
     let app = app.clone();
     let opener = opener.to_string();
-    move |u, features| match new_window_kind(&u, origin.as_deref(), features.size().is_some() || features.position().is_some()) {
-        NewWindow::Deny => NewWindowResponse::Deny,
-        NewWindow::Tab => {
-            if let Some(id) = root_browser(&app, &opener) {
-                let _ = app.emit_to("main", "browser-new-tab", NewTab { id, url: u.to_string() });
-            }
-            NewWindowResponse::Deny
-        }
-        NewWindow::Popup => match open_popup(&app, &opener, origin.clone(), &u, features) {
-            Ok(window) => NewWindowResponse::Create { window },
-            Err(e) => {
-                eprintln!("coool: pop-up refused: {e}");
+    move |u, features| {
+        let Some(id) = root_browser(&app, &opener) else { return NewWindowResponse::Deny };
+        let background = {
+            let st = app.state::<Arc<crate::Core>>();
+            let alive = st.browsers.alive.lock().unwrap();
+            alive.get(&id).is_none_or(|v| v.agent || !v.visible || Arc::strong_count(&v.pin) > 1)
+        };
+        match new_window_kind(&u, origin.as_deref(), features.size().is_some() || features.position().is_some()) {
+            NewWindow::Deny => NewWindowResponse::Deny,
+            NewWindow::Popup if background && loadable(u.as_str(), origin.as_deref()).is_none() => NewWindowResponse::Deny,
+            NewWindow::Tab | NewWindow::Popup if background => {
+                let _ = app.emit_to("main", "browser-new-tab", NewTab { id, url: u.to_string(), agent: true });
                 NewWindowResponse::Deny
             }
-        },
+            NewWindow::Tab => {
+                let _ = app.emit_to("main", "browser-new-tab", NewTab { id, url: u.to_string(), agent: false });
+                NewWindowResponse::Deny
+            }
+            NewWindow::Popup => match open_popup(&app, &opener, origin.clone(), &u, features) {
+                Ok(window) => NewWindowResponse::Create { window },
+                Err(e) => {
+                    eprintln!("coool: pop-up refused: {e}");
+                    NewWindowResponse::Deny
+                }
+            },
+        }
     }
 }
 
@@ -373,6 +455,9 @@ fn popup_handler(app: &AppHandle, opener: &str, origin: Option<String>) -> impl 
 /// (`window_features` sets it): that is what gives the page its `window.opener` and the opener's data store.
 fn open_popup(app: &AppHandle, opener: &str, origin: Option<String>, url: &Url, features: NewWindowFeatures) -> Result<WebviewWindow, String> {
     let b = &app.state::<std::sync::Arc<crate::Core>>().browsers;
+    if b.popups.lock().unwrap().len() >= 8 {
+        return Err("too many browser pop-ups".into());
+    }
     let label = format!("{POPUP_PREFIX}{}", b.next_popup.fetch_add(1, Ordering::SeqCst) + 1);
     let (w, h) = features.size().map(|s| (s.width.clamp(200.0, 1600.0), s.height.clamp(200.0, 1200.0))).unwrap_or(POPUP_SIZE);
     // Centred on the main window (Safari places pop-ups over their opener's window too).
@@ -713,6 +798,21 @@ pub(crate) mod native {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eviction_skips_visible_and_in_flight_even_under_pressure() {
+        let mut pages = HashMap::new();
+        for i in 0..4 {
+            pages.insert(i.to_string(), Live { shown: i, visible: i == 0, ..Default::default() });
+        }
+        let pin = pages["1"].pin.clone();
+        assert_eq!(victim(&pages).as_deref(), Some("2"));
+        pages.get_mut("2").unwrap().visible = true;
+        pages.get_mut("3").unwrap().visible = true;
+        assert_eq!(victim(&pages), None);
+        drop(pin);
+        assert_eq!(victim(&pages).as_deref(), Some("1"));
+    }
 
     #[test]
     fn only_http_pages_load() {
