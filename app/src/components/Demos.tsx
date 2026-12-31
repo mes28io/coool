@@ -8,6 +8,7 @@ import { Ledger, type LedgerChange } from "./Ledger";
 import { PlanCard, type PlanPhase, type PlanStep } from "./PlanCard";
 import { AgentMark } from "./AgentMark";
 import { CellMark, type MarkMood } from "./CellMark";
+import { BODY_COUNT, HUES, markOf } from "../lib/cellMark";
 import { MoodGlyph, MoodSvg } from "./MoodGlyph";
 
 const m = (n: number) => Date.now() - n * 60_000;
@@ -193,6 +194,38 @@ export function GlyphsDemo() {
 
 const FACES: [MarkMood, string][] = [["waiting", "waiting"], ["needs", "needs you"], ["new", "new"], ["done", "finished"], ["failed", "failed"], ["asleep", "ended"]];
 
+/** One project for each body, going round the hues. */
+const EVERY_BODY = Array.from({ length: BODY_COUNT }, (_, body) => {
+  for (let i = 0; ; i++) {
+    const m = markOf(`/demo/p-${i}`);
+    if (m.body === body && m.hue === HUES[body % HUES.length]) return `/demo/p-${i}`;
+  }
+});
+
+/** `?creatures=demo&all`: every body with every activity, and how it ends (the last two columns, again and again). */
+function EveryCreature() {
+  const [busy, setBusy] = useState(true);
+  useEffect(() => {
+    const i = setInterval(() => setBusy((b) => !b), 1500);
+    return () => clearInterval(i);
+  }, []);
+  return (
+    <div className="flex min-h-screen flex-col items-center gap-7 bg-bg py-8" data-every-creature>
+      {EVERY_BODY.map((p) => (
+        <div key={p} className="flex gap-8">
+          {MOOD_LIST.map((m) => <CellMark key={m} project={p} size={40} mood="working" doing={m} />)}
+          {(["done", "failed"] as const).map((end) => <Ending key={end} project={p} end={end} busy={busy} />)}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** A sub-agent with the project's own body would need its id searched for: any body does here. */
+function Ending({ project, end, busy }: { project: string; end: "done" | "failed"; busy: boolean }) {
+  return <CellMark project={project} kid={`${project}:${end}`} size={40} mood={busy ? "working" : end} doing="run" />;
+}
+
 /** `?creatures=demo`: every activity and face of the creatures, and one chat with its sub-agents (they finish in turn). */
 export function CreaturesDemo() {
   const home = "/Users/you/code/atlas-api";
@@ -201,12 +234,13 @@ export function CreaturesDemo() {
     const i = setInterval(() => setT((x) => (x + 1) % 9), 1500);
     return () => clearInterval(i);
   }, []);
+  if (/[?&]all\b/.test(location.search)) return <EveryCreature />;
   return (
     <div className="flex min-h-screen flex-col items-center gap-10 bg-bg py-10 text-small text-dim">
       <div className="flex items-end gap-6">
         <CellMark project={home} size={64} mood={t > 6 ? "new" : "working"} doing="delegate" />
         {(["read", "write", "run", "search", "think"] as const).map((m, i) => (
-          <CellMark key={m} project={home} kid={`kid-${i}`} size={40} mood={t > i + 1 ? "done" : "working"} doing={m} />
+          <CellMark key={m} project={home} kid={`kid-${i}`} size={40} mood={t > i + 1 ? (m === "search" ? "failed" : "done") : "working"} doing={m} />
         ))}
       </div>
       <div className="grid grid-cols-5 gap-x-10 gap-y-7">

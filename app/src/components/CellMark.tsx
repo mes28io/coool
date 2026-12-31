@@ -8,7 +8,7 @@
 // the compositor. A creature that isn't working is still; reduced motion keeps the faces and drops the movement.
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { Mood } from "../lib/activityMood";
-import { bodyPath, eyesOf, GRID, HOP_MS, justDone, kidOf, markOf, paceOf } from "../lib/cellMark";
+import { bodyPath, END_MS, eyesOf, GRID, hasLegs, justEnded, kidOf, markOf, paceOf, strengthOf } from "../lib/cellMark";
 import { cx } from "./primitives";
 import "./cellMark.css";
 
@@ -29,11 +29,14 @@ export const CellMark = memo(function CellMark({ project, kid, size = 24, mood =
   const home = project ?? family;
   const { body, hue, shade } = useMemo(() => (kid ? kidOf(home, kid) : { ...markOf(home), shade: 0 }), [home, kid]);
   const { pace, blink } = useMemo(() => paceOf(kid ?? home), [home, kid]);
-  const d = useMemo(() => bodyPath(body), [body]);
+  const legs = hasLegs(body);
+  const d = useMemo(() => [bodyPath(body, 0.42, 0.2, legs ? "top" : "all"), legs ? bodyPath(body, 0.42, 0.2, "legs") : ""], [body, legs]);
+  const { move, squash } = strengthOf(size);
   const eyes = eyesOf(body);
   const cut = Math.max(7, Math.round(size * 0.32));
   const live = mood === "working" && !still;
-  const hop = useHop(kid, mood) && !still;
+  const end = useEnding(kid, mood) && !still;
+  const cheer = end && mood !== "failed";
   const svg = { viewBox: VIEW, width: size, height: size };
   return (
     <span
@@ -42,27 +45,41 @@ export const CellMark = memo(function CellMark({ project, kid, size = 24, mood =
       data-kid={kid}
       data-mood={mood}
       data-do={live ? doing : undefined}
-      className={cx("cm relative inline-flex shrink-0", live && "cm-live", hop && "cm-hop", className)}
-      style={{ width: size, height: size, ["--mark-h" as string]: hue, ["--mark-l" as string]: shade * 0.065, ["--cm-t" as string]: pace, ["--cm-b" as string]: `${blink}s`, ["--cm-eye-y" as string]: `${((eyes[0][1] + 0.25) / (GRID + 0.5)) * 100}%` }}
+      className={cx("cm relative inline-flex shrink-0", live && "cm-live", cheer && "cm-cheer", end && !cheer && "cm-shake", className)}
+      style={{ width: size, height: size, ["--mark-h" as string]: hue, ["--mark-l" as string]: shade * 0.065, ["--cm-k" as string]: move, ["--cm-s" as string]: squash, ["--cm-sx" as string]: legs ? 0 : squash, ["--cm-waist" as string]: legs ? "77%" : "95%", ["--cm-sink" as string]: legs ? 1 : 0, ["--cm-t" as string]: pace, ["--cm-b" as string]: `${blink}s`, ["--cm-eye-y" as string]: `${((eyes[0][1] + 0.25) / (GRID + 0.5)) * 100}%` }}
     >
       <span className="cm-act absolute inset-0">
-        <svg {...svg} className="cm-body absolute inset-0">
-          <path d={d} fill="var(--mark)" />
-        </svg>
-        <span className="cm-gaze absolute inset-0">
-          {/* Keyed by the face: a new activity opens its eyes with a blink, which hides the change of movement. */}
-          <svg {...svg} key={live ? doing : mood} className="cm-eyes absolute inset-0">
-            {eyes.map(([x, y], i) => (
-              <Eye key={x} x={x} y={y} left={i === 0} glint={size >= 20} mood={mood} wide={mood === "needs" || (live && doing === "search")} />
-            ))}
+        {legs && (
+          <svg {...svg} className="absolute inset-0">
+            <path d={d[1]} fill="var(--mark)" />
           </svg>
+        )}
+        <span className="cm-body absolute inset-0">
+          <svg {...svg} className="absolute inset-0">
+            <path d={d[0]} fill="var(--mark)" />
+          </svg>
+          <span className="cm-gaze absolute inset-0">
+            {/* Keyed by the face: a new activity opens its eyes with a blink, which hides the change of movement. */}
+            <svg {...svg} key={live ? doing : mood} className="cm-eyes absolute inset-0">
+              {eyes.map(([x, y], i) => (
+                <Eye key={x} x={x} y={y} left={i === 0} glint={size >= 20} mood={mood} wide={mood === "needs" || (live && doing === "search")} />
+              ))}
+            </svg>
+          </span>
         </span>
-        {live && doing === "write" && [0.95, 2.95].map((x, i) => (
+        {cheer && [0.05, 3.85].map((x, i) => (
+          <svg key={x} {...svg} className={cx("cm-fist absolute inset-0", i === 1 && "cm-fist-2")}>
+            <Paw x={x} y={1.7} />
+          </svg>
+        ))}
+        {/* Low eyes: the paws go to the sides, or they would cover them. */}
+        {live && doing === "write" && (eyes[0][1] > 2.7 ? [0, 3.9] : [0.95, 2.95]).map((x, i) => (
           <svg key={x} {...svg} className={cx("cm-paw absolute inset-0", i === 1 && "cm-paw-2")}>
-            <rect x={x} y={3.95} width={1.1} height={1.1} rx={0.42} fill="var(--mark-paw)" stroke="var(--mark-eye)" strokeOpacity={0.35} strokeWidth={0.12} />
+            <Paw x={x} y={3.95} />
           </svg>
         ))}
       </span>
+      {cheer && [0, 1, 2].map((i) => <span key={i} className={`cm-spark cm-spark-${i} absolute`} />)}
       {live && doing === "think" && [0, 1].map((i) => (
         <svg key={i} {...svg} className={cx("cm-thought absolute inset-0", i === 1 && "cm-thought-2")}>
           <rect x={4.35} y={-0.1} width={0.95} height={0.95} rx={0.36} fill="var(--mark)" />
@@ -78,6 +95,10 @@ export const CellMark = memo(function CellMark({ project, kid, size = 24, mood =
     </span>
   );
 });
+
+function Paw({ x, y }: { x: number; y: number }) {
+  return <rect x={x} y={y} width={1.1} height={1.1} rx={0.42} fill="var(--mark-paw)" stroke="var(--mark-eye)" strokeOpacity={0.35} strokeWidth={0.12} />;
+}
 
 function Eye({ x, y, left, glint, mood, wide }: { x: number; y: number; left: boolean; glint: boolean; mood: MarkMood; wide: boolean }) {
   const line = { fill: "none", stroke: "var(--mark-eye)", strokeWidth: 0.27, strokeLinecap: "round", strokeLinejoin: "round" } as const;
@@ -95,17 +116,17 @@ function Eye({ x, y, left, glint, mood, wide }: { x: number; y: number; left: bo
   );
 }
 
-/** True for the moment after the work ended well. */
-function useHop(kid: string | undefined, mood: MarkMood): boolean {
+/** True for the moment after the work ended. */
+function useEnding(kid: string | undefined, mood: MarkMood): boolean {
   const was = useRef(mood);
-  const [hop, setHop] = useState(false);
+  const [on, setOn] = useState(false);
   useEffect(() => {
     const own = !kid && was.current === "working" && mood === "new";
     was.current = mood;
-    if (!(kid ? justDone(seen, kid, mood, Date.now()) : own)) return setHop(false);
-    setHop(true);
-    const t = setTimeout(() => setHop(false), HOP_MS);
+    if (!(kid ? justEnded(seen, kid, mood, Date.now()) : own)) return setOn(false);
+    setOn(true);
+    const t = setTimeout(() => setOn(false), END_MS);
     return () => clearTimeout(t);
   }, [kid, mood]);
-  return hop;
+  return on;
 }

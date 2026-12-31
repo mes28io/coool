@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BODY_COUNT, bodyPath, eyesOf, HOP_MS, HUES, justDone, kidOf, markOf, paceOf } from "./cellMark.ts";
+import { BODY_COUNT, bodyPath, END_MS, eyesOf, hasLegs, HUES, justEnded, kidOf, markOf, paceOf, strengthOf } from "./cellMark.ts";
 
 test("a project keeps its mark, with or without a trailing slash", () => {
   assert.deepEqual(markOf("/Users/you/code/atlas"), markOf("/Users/you/code/atlas/"));
@@ -55,18 +55,35 @@ test("creatures keep their own pace, near the normal one", () => {
   assert.ok(paces.size > 15);
 });
 
-test("a creature hops once, in all its places, only when seen at work before it finished well", () => {
+test("a creature shows its ending once, in all its places, only when seen at work before", () => {
   const seen = new Map();
-  assert.equal(justDone(seen, "old", "done", 1000), false, "an old chat opened: no hop");
-  justDone(seen, "a", "working", 1000);
-  assert.equal(justDone(seen, "a", "done", 2000), true);
-  assert.equal(justDone(seen, "a", "done", 2100), true, "its second place joins in");
-  assert.equal(justDone(seen, "a", "done", 2000 + HOP_MS), false);
-  justDone(seen, "c", "working", 1000);
-  assert.equal(justDone(seen, "c", "asleep", 1500), false);
-  assert.equal(justDone(seen, "c", "done", 1600), true, "its sidebar row fell asleep first");
-  justDone(seen, "b", "working", 1000);
-  assert.equal(justDone(seen, "b", "failed", 2000), false);
-  for (let i = 0; i < 1000; i++) justDone(seen, `x${i}`, "working", 1);
+  assert.equal(justEnded(seen, "old", "done", 1000), false, "an old chat opened: no hop");
+  justEnded(seen, "a", "working", 1000);
+  assert.equal(justEnded(seen, "a", "done", 2000), true);
+  assert.equal(justEnded(seen, "a", "done", 2100), true, "its second place joins in");
+  assert.equal(justEnded(seen, "a", "done", 2000 + END_MS), false);
+  justEnded(seen, "c", "working", 1000);
+  assert.equal(justEnded(seen, "c", "asleep", 1500), false);
+  assert.equal(justEnded(seen, "c", "done", 1600), true, "its sidebar row fell asleep first");
+  justEnded(seen, "b", "working", 1000);
+  assert.equal(justEnded(seen, "b", "failed", 2000), true, "it shakes its head");
+  for (let i = 0; i < 1000; i++) justEnded(seen, `x${i}`, "working", 1);
   assert.ok(seen.size <= 401);
+});
+
+test("the body and the legs together are the whole creature; bodies without legs have no gap to stand on", () => {
+  const cells = (d: string) => (d.match(/M/g) ?? []).length;
+  let legged = 0;
+  for (let i = 0; i < BODY_COUNT; i++) {
+    if (!hasLegs(i)) continue;
+    legged++;
+    assert.ok(cells(bodyPath(i, 0.42, 0.2, "top")) < cells(bodyPath(i)));
+    assert.ok(bodyPath(i, 0.42, 0.2, "legs").length > 0);
+  }
+  assert.ok(legged > 4 && legged < BODY_COUNT);
+});
+
+test("small creatures move more, so no move is lost under a pixel", () => {
+  // The breath's 4% sink, on the sizes in use.
+  for (const size of [17, 18, 22, 26, 40, 60]) assert.ok(size * 0.04 * strengthOf(size).move >= 1, `${size}px`);
 });
