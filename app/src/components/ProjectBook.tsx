@@ -9,10 +9,10 @@ import { ASKS, byNeed, GROUPS, tiles, whyBack, type AreaState, type BookTab, typ
 import { putBook, useProjectBook } from "../lib/useProjectBook";
 import { useStore } from "../store";
 import { CellMark } from "./CellMark";
-import { IBranch, ICheck, IClose, IGlobe, IHand, IList, IMac, IPencil, IPhone, IPlus, IReturn, IStar } from "./icons";
+import { IBranch, ICheck, IClose, IGlobe, IList, IMac, IPencil, IPhone, IPlus, IPointer, IReturn, IStar } from "./icons";
 import { Button, cx, IconButton } from "./primitives";
 
-const ICON: Record<BookTab, typeof IStar> = { taste: IStar, landing: IBranch, features: IHand, rules: IList };
+const ICON: Record<BookTab, typeof IStar> = { taste: IStar, landing: IBranch, features: IPointer, rules: IList };
 const TONE = { plain: "text-fg", quiet: "text-dim", busy: "text-running-text", needs: "text-needs-text", bad: "text-err" } as const;
 
 /** Home's row: how the project stands, in four short sentences. */
@@ -373,7 +373,7 @@ const AREA: Record<AreaState, { text: string; dot: string; tone: string }> = {
   never: { text: "Never clicked through", dot: "bg-[var(--dim)] opacity-40", tone: "text-faint" },
   checked: { text: "Checked as it is now", dot: "bg-[var(--status-waiting)]", tone: "text-dim" },
 };
-const DEVICE = { browser: IGlobe, iphone: IPhone, mac: IMac, none: IHand } as const;
+const DEVICE = { browser: IGlobe, iphone: IPhone, mac: IMac, none: IPointer } as const;
 
 function Problems({ of }: { of: string[] }) {
   return of.map((p) => (
@@ -394,7 +394,7 @@ function Features({ book, ask }: { book: ProjectBook; ask: Ask }) {
       <Problems of={unread} />
       <div className="mb-5">
         {byNeed(book.areas).map((a) => {
-          const D = DEVICE[a.device] ?? IHand;
+          const D = DEVICE[a.device] ?? IPointer;
           const s = AREA[a.state];
           return (
             <div key={a.area} className="flex min-h-[44px] items-center gap-3" data-book-area={a.area} data-state={a.state}>

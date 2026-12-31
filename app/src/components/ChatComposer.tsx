@@ -15,7 +15,7 @@ import { score } from "../lib/fuzzy";
 import { fmtTokens } from "../lib/format";
 import { modelLabel, tokTotal } from "../lib/models";
 import type { CommandKind, Provider } from "../lib/types";
-import { IArrowUp, IBolt, ICaret, ICheck, IHand, IList, IPencil, ITerminal } from "./icons";
+import { IArrowUp, IBolt, ICaret, ICheck, IList, IPencil, IShield, ITerminal } from "./icons";
 import { EffortBars, EffortMenu } from "./EffortMenu";
 import { InfoPanel, type InfoTab } from "./InfoPanel";
 import { useInfoRequest } from "../lib/infoRequest";
@@ -507,24 +507,23 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
             className={cx("selectable relative block max-h-[200px] min-h-[56px] w-full resize-none bg-transparent px-5 pb-1.5 pt-4 text-prose outline-none placeholder:text-faint", !text && "overflow-hidden whitespace-nowrap text-ellipsis")}
           />
           </div>
-          {/* In a narrow composer (under 470px: a wide side panel beside the chat) the chips drop what isn't needed to
-              read them, so they stay on one line: the effort chip is its bars, the context chip is its ring.
-              Narrower still, the chips on the left wrap onto a second line; the buttons on the right never move out
-              of the box. A container: the newline hint fits the composer's own width (a narrow pane or a wide side
-              panel), not the window's. */}
+          {/* One line at every width: as the composer gets narrower (a wide side panel beside the chat) the chips drop what
+              can be told without words. Under 470px the numbers and the effort's name, under 340px the mode's name and the
+              context ring (the header has it), under 290px the model's logo, under 245px the effort (/effort); last, a long model name is cut. A container:
+              it is the composer's own width that counts, not the window's. */}
           <div className="@container flex items-end gap-1.5 px-2.5 pb-2.5" data-composer-row>
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-0.5" data-composer-chips>
+            <div className="flex min-w-0 flex-1 items-center gap-0.5" data-composer-chips>
             <AttachButton chat={chat.id} disabled={off} provider={chat.provider} />
             {/* permission mode */}
             {modes.length > 0 && (
               <div className="relative">
-                <Chip className="cchip" active={pop === "mode"} onClick={() => openPop(pop === "mode" ? null : "mode")} title={off ?? "Permission mode"} disabled={!!off}>
+                <Chip className="cchip" active={pop === "mode"} onClick={() => openPop(pop === "mode" ? null : "mode")} title={off ?? `What it may do: ${mode?.label ?? (chat.permissionMode || "its own mode")}`} disabled={!!off}>
                   <ModeGlyph id={chat.permissionMode} chip />
                   {/* A mode switched from elsewhere (an approval's "Allow all edits") flashes in, so it's noticed. */}
                   <motion.span
                     key={chat.permissionMode ?? ""}
                     data-mode-chip={chat.permissionMode ?? ""}
-                    className={seenMode.current !== null && seenMode.current !== chat.permissionMode ? "mode-flash" : undefined}
+                    className={cx("hidden @[340px]:inline", seenMode.current !== null && seenMode.current !== chat.permissionMode && "mode-flash")}
                     initial={seenMode.current === null || seenMode.current === chat.permissionMode ? false : { opacity: 0, y: 4 }}
                     animate={{ opacity: 1, y: 0 }}
                     transition={{ duration: 0.35, ease }}
@@ -554,7 +553,7 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
             )}
             <div className="ml-auto flex min-w-0 items-center gap-0.5">
             {/* info panel (context / status / usage) */}
-            <div className="relative">
+            <div className={cx("relative", pop !== "info" && "hidden @[340px]:block")}>
               <Chip
                 className="cchip"
                 active={pop === "info"}
@@ -570,10 +569,12 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
               </Popover>
             </div>
             {/* model */}
-            <div className="relative">
-              <Chip className="cchip" active={pop === "model"} onClick={() => openPop(pop === "model" ? null : "model")} title={off ?? "Model (/model)"} disabled={!!off}>
-                <ProviderMark provider={chat.provider} size={14} className={off ? "opacity-50" : undefined} />
-                <span data-model-chip={model ?? ""}>{model ? modelLabel(model) : chat.ready ? "Default model" : "Model"}</span>
+            <div className="relative min-w-0">
+              <Chip className="cchip cchip-model" active={pop === "model"} onClick={() => openPop(pop === "model" ? null : "model")} title={off ?? "Model (/model)"} disabled={!!off}>
+                <span className={cx("hidden shrink-0 @[290px]:flex", off && "opacity-50")}>
+                  <ProviderMark provider={chat.provider} size={14} />
+                </span>
+                <span data-model-chip={model ?? ""} className="min-w-0 truncate">{model ? modelLabel(model) : chat.ready ? "Default model" : "Model"}</span>
                 {pendingModel && <span className="spin size-[9px] rounded-full border border-current border-t-transparent" />}
               </Chip>
               <Popover open={pop === "model"} onClose={() => setPop(null)} side="top" align="end" width={280} className="composer-pop">
@@ -591,7 +592,7 @@ export function ChatComposer({ chat, compact, focused }: { chat: Chat; compact?:
             </div>
             {/* effort: only where the CLI says what the model can do */}
             {chat.effort && effortChip(chat.effort) && (
-              <div className="relative">
+              <div className={cx("relative", pop !== "effort" && "hidden @[245px]:block")}>
                 <Chip className="cchip" active={pop === "effort"} onClick={() => openPop(pop === "effort" ? null : "effort")} title={off ?? "Effort (/effort)"} disabled={!!off}>
                   <EffortBars effort={chat.effort} />
                   <span data-effort-chip={chat.effort.level ?? ""} className="hidden @[470px]:inline">{effortChip(chat.effort)}</span>
@@ -778,7 +779,7 @@ function Hi({ text, q }: { text: string; q: string }) {
 export function ModeGlyph({ id, chip }: { id: string | null; chip?: boolean }) {
   const free = id === "bypassPermissions" || id === "never";
   const edits = id === "acceptEdits" || id === "on-failure" || id === "build";
-  const Icon = free ? IBolt : edits ? IPencil : id === "plan" ? IList : IHand;
+  const Icon = free ? IBolt : edits ? IPencil : id === "plan" ? IList : IShield;
   return <Icon size={15} aria-hidden className={cx("shrink-0", free ? "text-err-text" : !chip && "text-dim")} />;
 }
 

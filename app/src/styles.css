@@ -1030,12 +1030,25 @@ html.page-hidden *::after {
   justify-content: center;
   padding: 0;
 }
+.cchip-model {
+  max-width: 100%;
+  flex-shrink: 1;
+}
+@container (max-width: 340px) {
+  .cchip {
+    padding-inline: 8px;
+  }
+  .cchip-icon {
+    padding: 0;
+  }
+}
 .composer-pop {
   background: var(--composer);
   border-width: 0;
   border-radius: 20px;
   margin-bottom: 10px;
-  box-shadow: var(--composer-edge), var(--shadow-pop);
+  /* Falls behind the box under it, not across it. */
+  box-shadow: var(--composer-edge), 0 -6px 36px -10px rgb(20 10 50 / 0.18), 0 4px 12px -6px rgb(20 10 50 / 0.12);
 }
 
 /* The chat composer (and the read-only notice in its place) docks over the bottom of the timeline: the

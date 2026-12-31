@@ -229,6 +229,8 @@ export const IList = mk(
     {dot(2.5, 12.25)}
   </>,
 );
+/** Asks first: a shield. */
+export const IShield = mk(<path d="M8 1.75l5.25 2v4c0 3.1-2.1 5.4-5.25 6.5-3.15-1.1-5.25-3.4-5.25-6.5v-4z" />, "M8 1.75l5.25 2v4c0 3.1-2.1 5.4-5.25 6.5-3.15-1.1-5.25-3.4-5.25-6.5v-4z");
 export const IBolt = mk(<path d="M9.25 1.75l-6 7.5h4.5l-1 5 6-7.5h-4.5z" strokeLinejoin="round" />, "M9.25 1.75l-6 7.5h4.5l-1 5 6-7.5h-4.5z");
 
 /** A commit: a node on a line. */
