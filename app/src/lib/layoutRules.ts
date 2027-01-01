@@ -98,8 +98,19 @@ export function splitDir(mode: LayoutMode, dir: "row" | "col", boxW: number): "r
   return mode === "stacked" && dir === "row" && boxW > 0 && boxW < SPLIT_SIDE_MIN * 2 ? "col" : dir;
 }
 
-/** The sidebar is remembered per arrangement: open or closed, and its width (narrower by default when stacked). */
-export const SIDEBAR_DEFAULT: Record<LayoutMode, number> = { wide: 300, stacked: 256 };
+/** The sidebar is remembered per arrangement: open or closed, and its width. */
+export const SIDEBAR_MIN = 220;
+export const SIDEBAR_MAX = 420;
+/** It opens as narrow as it goes, leaving the room to the chat; dragging makes it wider. */
+export const SIDEBAR_DEFAULT: Record<LayoutMode, number> = { wide: SIDEBAR_MIN, stacked: SIDEBAR_MIN };
+
+/**
+ * Dragging the sidebar's edge to `w`: its width, or folded to the icon rail once pulled well under its narrowest.
+ * It takes more to come back than it took to fold, so it doesn't flicker at the edge.
+ */
+export function sidebarDrag(w: number, open: boolean): { open: boolean; width: number } {
+  return { open: w >= (open ? SIDEBAR_MIN - 50 : SIDEBAR_MIN - 20), width: Math.round(Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, w))) };
+}
 export function sidebarKeys(mode: LayoutMode): { open: string; width: string } {
   return mode === "wide" ? { open: "coool.sidebarOpen", width: "coool.sidebar" } : { open: "coool.sidebarOpen.stacked", width: "coool.sidebar.stacked" };
 }

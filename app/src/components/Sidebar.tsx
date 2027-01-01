@@ -24,6 +24,7 @@ import { agentOf, LEDGER_WINDOW_MS, publishOverlaps, useProjectChanges, useSessi
 import { AutoTag, ModelTag, cx, ease, ProviderMark, spring, StatusDot } from "./primitives";
 import { moodOfCurrent } from "../lib/activityMood";
 import { useMotion } from "../lib/motion";
+import { sidebarDrag } from "../lib/layoutRules";
 import { CellMark } from "./CellMark";
 import { SidebarFoot, SidebarPlaces } from "./Rail";
 import { SidebarSkeleton } from "./Skeletons";
@@ -183,7 +184,6 @@ export function Sidebar({ shown: open }: { shown: boolean }) {
   countRender("Sidebar");
   const { projects, digest } = useProjects();
   const width = useStore((s) => s.sidebarWidth);
-  const setWidth = useStore((s) => s.setSidebarWidth);
   const setSheet = useStore((s) => s.setSheet);
   const ready = useStore((s) => s.ready);
   const loading = useStore((s) => s.loading);
@@ -273,7 +273,7 @@ export function Sidebar({ shown: open }: { shown: boolean }) {
     <motion.aside
       initial={false}
       animate={{ width: open ? width : 0 }}
-      transition={dragging ? { duration: 0 } : spring}
+      transition={dragging && open ? { duration: 0 } : spring}
       className="relative h-full shrink-0 overflow-hidden"
       aria-hidden={!open}
       inert={!open}
@@ -297,7 +297,7 @@ export function Sidebar({ shown: open }: { shown: boolean }) {
           </div>
           <SidebarFoot />
         </div>
-        <ResizeHandle width={width} onChange={setWidth} onDragging={setDragging} />
+        <ResizeHandle width={width} onDragging={setDragging} />
       </div>
       </AnimateScope>
     </motion.aside>
@@ -328,22 +328,43 @@ function ViewSwitch({ view }: { view: SidebarView }) {
   );
 }
 
-function ResizeHandle({ width, onChange, onDragging }: { width: number; onChange: (w: number) => void; onDragging: (d: boolean) => void }) {
-  const start = useRef<{ x: number; w: number } | null>(null);
+/**
+ * The sidebar's edge. Dragged: wider or narrower; pulled well under its narrowest it folds to the icon rail, and comes
+ * back if the same drag returns. The window listens, as the folded sidebar takes no input.
+ */
+function ResizeHandle({ width, onDragging }: { width: number; onDragging: (d: boolean) => void }) {
+  const stop = useRef<(() => void) | null>(null);
+  useEffect(() => () => stop.current?.(), []);
+  const down = (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    stop.current?.();
+    const from = width - e.clientX;
+    const move = (ev: PointerEvent) => {
+      const st = useStore.getState();
+      const next = sidebarDrag(from + ev.clientX, st.sidebarOpen);
+      if (next.open !== st.sidebarOpen) st.toggleSidebar();
+      if (next.open) st.setSidebarWidth(next.width);
+    };
+    const end = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+      window.removeEventListener("blur", end);
+      document.documentElement.style.cursor = "";
+      stop.current = null;
+      onDragging(false);
+    };
+    stop.current = end;
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+    window.addEventListener("blur", end);
+    document.documentElement.style.cursor = "col-resize";
+    onDragging(true);
+  };
   return (
-    <div
-      className="group absolute inset-y-0 right-0 z-10 w-[6px] cursor-col-resize"
-      onPointerDown={(e) => {
-        start.current = { x: e.clientX, w: width };
-        onDragging(true);
-        (e.target as HTMLElement).setPointerCapture(e.pointerId);
-      }}
-      onPointerMove={(e) => start.current && onChange(start.current.w + e.clientX - start.current.x)}
-      onPointerUp={() => {
-        start.current = null;
-        onDragging(false);
-      }}
-    >
+    <div className="group absolute inset-y-0 right-0 z-10 w-[6px] cursor-col-resize" onPointerDown={down} data-sidebar-resize>
       <div className="mx-auto h-full w-[2px] bg-fg opacity-0 transition-opacity duration-150 group-hover:opacity-40" />
     </div>
   );

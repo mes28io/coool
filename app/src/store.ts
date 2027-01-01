@@ -13,7 +13,7 @@ import type { HistoryFilters } from "./lib/history";
 import { byAgent } from "./lib/historyRules";
 import { markOnce } from "./lib/perfCount";
 import { layoutMode, useLayout } from "./lib/layout";
-import { SIDEBAR_DEFAULT, sidebarKeys, type LayoutMode } from "./lib/layoutRules";
+import { SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, sidebarKeys, type LayoutMode } from "./lib/layoutRules";
 
 export type Target = { kind: "session"; key: string } | { kind: "pty"; id: number } | { kind: "chat"; id: number };
 export type Leaf = { type: "leaf"; id: string; target: Target | null };
@@ -181,7 +181,7 @@ function readSidebarOpen(mode: LayoutMode) {
     return true;
   }
 }
-const readSidebarWidth = (mode: LayoutMode) => Math.round(Math.min(420, Math.max(220, readNum(sidebarKeys(mode).width, SIDEBAR_DEFAULT[mode]))));
+const readSidebarWidth = (mode: LayoutMode) => Math.round(Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, readNum(sidebarKeys(mode).width, SIDEBAR_DEFAULT[mode]))));
 
 function readNum(k: string, d: number) {
   try {
@@ -1010,7 +1010,7 @@ export const useStore = create<State>((set, get) => ({
   },
   homeProject: null,
   setSidebarWidth(w) {
-    const v = Math.round(Math.min(420, Math.max(220, w)));
+    const v = Math.round(Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, w)));
     try {
       localStorage.setItem(sidebarKeys(layoutMode()).width, String(v));
     } catch {}

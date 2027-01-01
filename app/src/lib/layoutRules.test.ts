@@ -9,6 +9,7 @@ import {
   PANEL_MIN_H,
   panelAxis,
   readStack,
+  sidebarDrag,
   sidebarKeys,
   splitDir,
   STACK_DEFAULT,
@@ -123,4 +124,13 @@ test("the Context panel goes below a chat in a stacked pane and beside it otherw
   assert.equal(panelAxis("wide", "context", 1440, 800, 400), "x");
   assert.equal(panelAxis("stacked", "context", 1080, 400, 400), "x");
   assert.equal(STACK_DEFAULT.context, 0.48);
+});
+
+test("the sidebar's edge: resizes, folds when pulled well in, and needs a little more to come back", () => {
+  assert.deepEqual(sidebarDrag(300.4, true), { open: true, width: 300 });
+  assert.deepEqual(sidebarDrag(900, true), { open: true, width: 420 });
+  assert.deepEqual(sidebarDrag(190, true), { open: true, width: 220 });
+  assert.equal(sidebarDrag(165, true).open, false);
+  assert.equal(sidebarDrag(185, false).open, false);
+  assert.deepEqual(sidebarDrag(205, false), { open: true, width: 220 });
 });
