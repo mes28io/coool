@@ -335,5 +335,5 @@ test("Revana's one generate tool is named after what it makes", () => {
   assert.deepEqual(row({ model: "brand-new-1", prompt: "A cat" }), ["Revana · Generate", "brand-new-1 · A cat"]);
   // Only the prompt is known (an old transcript line): no guess.
   assert.deepEqual(row({}), ["Revana · Generate", "A cat"]);
-  assert.equal(row({ shots: [{ model: "soul-2", prompt: "a" }, { model: "nano-banana-3", prompt: "b" }] }, "generate_video_batch")[0], "Revana · Generate 2 pictures");
+  assert.equal(row({ shots: [{ model: "soul-2", prompt: "a" }, { model: "nano-banana-3", prompt: "b", count: 3 }] }, "generate_video_batch")[0], "Revana · Generate 4 pictures");
 });

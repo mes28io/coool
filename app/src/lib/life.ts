@@ -53,8 +53,13 @@ const act = () => void (acted = true);
 
 const SAVE_MS = 300;
 const FILL_MS = 1200;
+/** What is there by then is put back; the rest follows as it comes, until LIST_MS. */
+const EARLY_MS = 4000;
 let restoring = false;
 let saving = false;
+
+/** The answer, or a failure at `until`. */
+const within = <T>(until: number, p: Promise<T>): Promise<T> => Promise.race([p, new Promise<T>((_, no) => setTimeout(() => no(new Error("no answer in time")), Math.max(0, until - Date.now())))]);
 
 /** Loads an older chat into the store, as opening it from History does; resolves also when it is gone. */
 async function fromHistory(key: string): Promise<void> {
@@ -63,13 +68,13 @@ async function fromHistory(key: string): Promise<void> {
   const there = () => useStore.getState().allSessions.some((s) => sessionKey(s) === key);
   while (!there() && Date.now() < until) {
     try {
-      await api().historyOpen(key.slice(0, i) as Provider, key.slice(i + 1));
+      await within(until, api().historyOpen(key.slice(0, i) as Provider, key.slice(i + 1)));
       for (let n = 0; n < 40 && !there(); n++) await new Promise((ok) => setTimeout(ok, 50));
       return;
-    } catch {
-      // History's index may still be building; once it is ready, the chat is really gone.
-      const ready = await api().historyQuery({ limit: 1 }).then((p) => p.status.ready, () => false);
-      if (ready) return;
+    } catch (e) {
+      // Gone only when History says so with its index complete, and the list (which may have a newer chat) is whole.
+      const ready = await within(until, api().historyQuery({ limit: 1 })).then((p) => p.status.ready, () => false);
+      if (ready && /isn't there any more/.test(String(e)) && !useStore.getState().loading) return;
       await new Promise((ok) => setTimeout(ok, 1500));
     }
   }
@@ -100,8 +105,9 @@ function restoreWhenReady() {
     if (done) return true;
     const s = useStore.getState();
     if (!s.ready) return false;
-    const known = new Set(s.allSessions.map(sessionKey).filter((k) => !early?.has(k)));
-    const live = { run: runNow(), chats: new Set(Object.keys(s.chatInfos).map(Number)), ptys: new Set(Object.keys(s.ptys).map(Number)) };
+    const fresh = (kind: string) => (id: string | number) => !early?.has(`${kind} ${id}`);
+    const known = new Set(s.allSessions.map(sessionKey).filter(fresh("session")));
+    const live = { run: runNow(), chats: new Set(Object.keys(s.chatInfos).map(Number).filter(fresh("chat"))), ptys: new Set(Object.keys(s.ptys).map(Number).filter(fresh("pty"))) };
     const raw = localStorage.getItem(TABS_KEY);
     const k = restoreTabs(raw, known, live);
     if (!listAt) {
@@ -119,7 +125,7 @@ function restoreWhenReady() {
     const again = !!early;
     done = whole;
     // Nothing is saved until the list is whole: what is still missing would be forgotten.
-    if (!whole) early = new Set((k?.tabs ?? []).flatMap((t) => leaves(t.root).flatMap((l) => (l.target?.kind === "session" ? [l.target.key] : []))));
+    if (!whole) early = new Set((k?.tabs ?? []).flatMap((t) => leaves(t.root).flatMap((l) => (l.target ? [`${l.target.kind} ${l.target.kind === "session" ? l.target.key : l.target.id}`] : []))));
     window.removeEventListener("pointerdown", act, true);
     window.removeEventListener("keydown", act, true);
     if (k) {
@@ -139,7 +145,7 @@ function restoreWhenReady() {
   setTimeout(() => {
     late = true;
     if (go()) off();
-  }, LIST_MS);
+  }, EARLY_MS);
 }
 
 /** The open tabs, kept as they change (at once: coool may quit right after; then every SAVE_MS while they keep changing). */

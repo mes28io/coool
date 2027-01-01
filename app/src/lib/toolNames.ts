@@ -583,7 +583,7 @@ function revanaRow(tool: string, i: Record<string, unknown>, known: boolean): { 
   // (Without a model it is Revana's own default, a video.)
   const kinds = new Set(models.map((m) => (m ? mediaOf(m) : known ? "video" : null)));
   const kind = kinds.size === 1 ? [...kinds][0] : null;
-  const n = calls.length > 1 ? calls.length : Number(i.count) || 1;
+  const n = calls.reduce((sum, c) => sum + (Number((c as Record<string, unknown>).count) || 1), 0);
   const many = { picture: "pictures", music: "music", voice: "voices", video: "videos" };
   const what = kind ? `Generate ${n > 1 ? `${n} ${many[kind]}` : kind}` : "Generate";
   return { what, detail: clip([models.length === 1 ? models[0] : "", str((calls[0] as Record<string, unknown>).prompt)].filter(Boolean).join(" · ")) };
