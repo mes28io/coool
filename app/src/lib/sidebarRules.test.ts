@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appendRows, badgeHue, badgeInitials, hiddenFromRecent, historyNeeded, isScratchPath, mergeRecent, recentCut, reuseRows, shortAge, shortPath, stampOrder, workingFor, workingOrder, type Stamp } from "./sidebarRules.ts";
+import { appendRows, badgeHue, badgeInitials, hiddenFromRecent, historyNeeded, isScratchPath, mergeRecent, recentCut, reuseRows, shortAge, shortPath, stampOrder, stillActive, turnBegan, workingFor, workingOrder, type Stamp } from "./sidebarRules.ts";
 
 const NOW = 1_800_000_000_000;
 const MIN = 60_000;
@@ -153,4 +153,22 @@ test("mergeRecent: History rows in temporary or gone folders are left out; store
   // The same session open in the store stays, wherever its folder is.
   assert.deepEqual(mergeRecent([{ key: "claude:tmp", at: NOW, s: "T" }], hist, new Set(["claude:tmp"])).map((e) => e.key), ["claude:tmp", "claude:gone", "claude:ok"].filter((k) => k !== "claude:gone"));
   assert.ok(hiddenFromRecent({ cwd: "/w", missing: true }) && !hiddenFromRecent({ cwd: "/w", missing: false }));
+});
+
+test("stillActive: an answered open chat stays with the live ones while recent or unread", () => {
+  const now = 100 * 3_600_000;
+  assert.equal(stillActive("idle", false, now - 60_000, now), true);
+  assert.equal(stillActive("idle", false, now - 31 * 60_000, now), false);
+  assert.equal(stillActive("idle", true, now - 5 * 3_600_000, now), true);
+  assert.equal(stillActive("ended", true, now, now), false);
+  assert.equal(stillActive("busy", false, now, now), false);
+});
+
+test("turnBegan: a coool chat's own turn; never an old turn's start while only background work runs", () => {
+  assert.equal(turnBegan({ turnStart: 5 }, false, 1), 5);
+  assert.equal(turnBegan({ turnStart: null }, true, 1), null);
+  assert.equal(turnBegan({ turnStart: null }, false, 1), null);
+  assert.equal(turnBegan(undefined, true, 1), null);
+  assert.equal(turnBegan(null, false, 7), 7);
+  assert.equal(turnBegan(null, false, undefined), null);
 });

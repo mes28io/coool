@@ -8,6 +8,7 @@ import { copyText, onContext } from "../lib/contextMenu";
 import { useClock } from "../lib/clock";
 import { jobMenu } from "../lib/menus/panels";
 import { fmtClock, fmtElapsed } from "../lib/format";
+import { plainLine } from "../lib/plainLine";
 import { MOODS, toolMood } from "../lib/activityMood";
 import { useFold } from "../lib/cardFold";
 import { modelLabel } from "../lib/models";
@@ -15,7 +16,6 @@ import { useStableOrder } from "../lib/stable";
 import { ThinkingDots, ThinkingWord } from "./ThinkingWord";
 import { IArrowUpRight, ICheck, IChevron, toolIcon } from "./icons";
 import { CellMark } from "./CellMark";
-import { MoodGlyph } from "./MoodGlyph";
 import { FillBar, Handoff } from "./AgentFill";
 import { cx, ease, ExtraMark, ProviderMark, spring, StatusDot, TokenCount } from "./primitives";
 import { reducedMotion } from "./StepRail";
@@ -263,7 +263,7 @@ export function Strip({ card }: { card: AgentCardData; fresh?: { current: boolea
         <span className="shrink-0 font-medium text-fg">{card.durationMs !== null ? `Finished in ${fmtElapsed(card.durationMs)}` : "Finished"}</span>
         {card.result && (
           <span className="min-w-0 flex-1 truncate text-small text-dim" title={card.result}>
-            {card.result}
+            {plainLine(card.result)}
           </span>
         )}
       </div>
@@ -487,15 +487,11 @@ function ShellCard({ shell, onStop }: { shell: Shell; onStop?: (pid: number) => 
         className="flex cursor-default items-start gap-2 px-3 py-2"
         title={meta}
       >
-        {cli === "opencode" || cli === "antigravity" ? (
-          <ExtraMark cli={cli} size={13} className="mt-[2.5px]" />
-        ) : cli ? (
-          <ProviderMark provider={cli} size={13} className="mt-[2.5px]" />
-        ) : (
-          <MoodGlyph mood="run" size={13} className="mt-[2.5px] text-dim" />
-        )}
+        {/* A shell is a job too: its creature runs; one that only polls waits. */}
+        <CellMark kid={`shell:${shell.pid}:${shell.started}`} size={26} mood={shell.idle_loop ? "waiting" : "working"} doing={lane ? "delegate" : "run"} className="mr-0.5 mt-[4px]" />
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1.5">
+            {cli === "opencode" || cli === "antigravity" ? <ExtraMark cli={cli} size={13} /> : cli ? <ProviderMark provider={cli} size={13} /> : null}
             <span className={cx("min-w-0 truncate leading-[18px] text-fg", described ? "text-base font-medium" : "font-mono text-mono-small")} title={lane ? `${lane.title}${shell.label ? ` · ${shell.label}` : ""}` : shell.label ? `${shell.label}${shell.description ? ` · ${shell.description}` : ""}` : (shell.description ?? shell.command)} data-shell-label={shell.label ? "" : undefined} data-shell-lane={shell.lane?.cli}>
               {title ?? shell.command}
             </span>

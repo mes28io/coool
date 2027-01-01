@@ -5,7 +5,8 @@
 // activity in creature/. Three things keep that from looking like a
 // loop: the eyes travel further than the body, so it seems to turn; blinking has its own clock; every creature has its
 // own pace. Each moving part is a whole element moved by transform or opacity (cellMark.css), so WebKit hands it to
-// the compositor. A creature that isn't working is still; reduced motion keeps the faces and drops the movement.
+// the compositor. Between jobs it only breathes and blinks; asleep, failed or `still` it doesn't move; reduced motion
+// keeps the faces and drops the movement.
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { Mood } from "../lib/activityMood";
 import { bodyPath, END_MS, eyesOf, GRID, hasLegs, justEnded, kidOf, markOf, paceOf, strengthOf } from "../lib/cellMark";
@@ -41,6 +42,7 @@ export const CellMark = memo(function CellMark({ project, kid, size = 24, mood =
   const own = { size, legs, eyes };
   const turn = useTurn(kid, mood);
   const now = still ? null : turn;
+  const rests = !still && !now && (mood === "done" || mood === "waiting" || mood === "new");
   return (
     <span
       aria-hidden
@@ -48,7 +50,7 @@ export const CellMark = memo(function CellMark({ project, kid, size = 24, mood =
       data-kid={kid}
       data-mood={mood}
       data-do={live ? doing : undefined}
-      className={cx("cm relative inline-flex shrink-0", live && "cm-live", now && `cm-${now}`, className)}
+      className={cx("cm relative inline-flex shrink-0", live && "cm-live", rests && "cm-idle", now && `cm-${now}`, className)}
       style={{ width: size, height: size, ["--mark-h" as string]: hue, ["--mark-l" as string]: shade * 0.065, ["--cm-k" as string]: move, ["--cm-s" as string]: squash, ["--cm-sx" as string]: legs ? 0 : squash, ["--cm-waist" as string]: legs ? "77%" : "95%", ["--cm-sink" as string]: legs ? 1 : 0, ["--cm-t" as string]: pace, ["--cm-b" as string]: `${blink}s`, ["--cm-eye-y" as string]: `${((eyes[0][1] + 0.25) / (GRID + 0.5)) * 100}%` }}
     >
       <span className="cm-act absolute inset-0">

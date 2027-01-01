@@ -251,7 +251,9 @@ function useTabInfo(tab: Tab) {
           ? "starting"
           : "ended";
   const project = r.session ? projectOf(r.session) : chatBits.cwd || r.startingChat?.cwd || r.starting?.cwd || "";
-  return { title, status, needs, project, panes: panes.length, session: r.session, doing: doingOf(r.session, !!att?.background, status === "starting") };
+  // Its agent has answered and the chat is open: awake, like in its header.
+  const awake = !!att && att.status === "idle";
+  return { title, status, needs, awake, project, panes: panes.length, session: r.session, doing: doingOf(r.session, !!att?.background, status === "starting") };
 }
 
 /** A tab folded behind "+N": its badge, status and title; a click brings it back (the oldest quiet tab folds instead). */
@@ -315,11 +317,11 @@ const TabChip = memo(function TabChip({ tab, active, index, mode, width }: { tab
 const TITLE_FADE = "[mask-image:linear-gradient(to_right,#000_calc(100%-24px),transparent_calc(100%-18px))]";
 const TITLE_FADE_HOVER = "group-hover:[mask-image:linear-gradient(to_right,#000_calc(100%-24px),transparent_calc(100%-18px))]";
 
-const tabMood = (status: string, needs: boolean): MarkMood => (needs || status === "needs" ? "needs" : status === "busy" || status === "starting" ? "working" : status === "idle" ? "new" : "asleep");
+const tabMood = (status: string, needs: boolean, awake: boolean): MarkMood => (needs || status === "needs" ? "needs" : status === "busy" || status === "starting" ? "working" : status === "idle" ? "new" : awake ? "waiting" : "asleep");
 
 function TabChipBody({ tab, active, index, mode }: { tab: Tab; active: boolean; index: number; mode: TabMode }) {
   const closeTab = useStore((s) => s.closeTab);
-  const { title, status, needs, project, panes, session, doing } = useTabInfo(tab);
+  const { title, status, needs, project, panes, session, doing, awake } = useTabInfo(tab);
   const tip = `${title}${index < 9 ? `  (⌘${index + 1})` : ""}`;
   const close = (
     <button
@@ -345,7 +347,7 @@ function TabChipBody({ tab, active, index, mode }: { tab: Tab; active: boolean; 
         data-tab-session={session ? sessionKey(session) : undefined}
         className={cx("group relative flex h-[34px] w-full items-center justify-center rounded-[9px] transition-colors duration-150", "text-dim hover:bg-hover hover:text-fg")}
       >
-        <CellMark project={project || "?"} size={20} mood={tabMood(status, !!needs)} doing={doing} />
+        <CellMark project={project || "?"} size={20} mood={tabMood(status, !!needs, awake)} doing={doing} />
         {close}
       </div>
     );
@@ -360,7 +362,7 @@ function TabChipBody({ tab, active, index, mode }: { tab: Tab; active: boolean; 
         active ? "text-fg" : "text-dim hover:bg-hover hover:text-fg",
       )}
     >
-      <CellMark project={project || "?"} size={17} mood={tabMood(status, !!needs)} doing={doing} className="mr-0.5" />
+      <CellMark project={project || "?"} size={17} mood={tabMood(status, !!needs, awake)} doing={doing} className="mr-0.5" />
       {panes > 1 && <span className="relative shrink-0 rounded-[4px] bg-hover px-1 text-small text-dim tnum">{panes}</span>}
       {/* The close button floats over the title's end (hover, or the active tab), so a quiet tab gives its whole width to the title. */}
       <span className={cx("relative min-w-0 flex-1 truncate font-medium", active ? TITLE_FADE : TITLE_FADE_HOVER)}>{title}</span>

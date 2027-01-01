@@ -296,8 +296,11 @@ impl Hub {
         // the terminal owns them now, so the row stays one continuous session.
         let handed: Vec<&String> = self.links.iter().filter(|(mi, _)| self.get(**mi).is_some_and(|m| m.is_running())).map(|(_, id)| id).collect();
         // Chats know their provider session id exactly; link those first.
-        for (ci, c) in self.chats.iter().enumerate() {
-            let Some(c) = c else { continue };
+        // A chat reopened after it ended shares its session with the ended one, which is kept for a while: the
+        // running one owns it, else the newest (the old one would show the session as ended while it works).
+        let mut by_claim: Vec<(usize, &Chat)> = self.chats.iter().enumerate().filter_map(|(i, c)| Some((i, c.as_ref()?))).collect();
+        by_claim.sort_by_key(|(i, c)| claim_rank(*i, c.is_running()));
+        for (ci, c) in by_claim {
             let Some(sid) = c.session_id() else { continue };
             if !c.is_running() && handed.contains(&&sid) {
                 continue;
@@ -1224,9 +1227,21 @@ fn same_dir(a: &str, b: &str) -> bool {
     matches!((Path::new(a).canonicalize(), Path::new(b).canonicalize()), (Ok(x), Ok(y)) if x == y)
 }
 
+/// Which chat gets a session first when several have it: a running one, then the newest.
+fn claim_rank(id: usize, running: bool) -> (bool, std::cmp::Reverse<usize>) {
+    (!running, std::cmp::Reverse(id))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reopened_chat_claims_its_session_before_the_ended_one() {
+        let mut v = vec![(0, false), (1, true), (2, false)];
+        v.sort_by_key(|&(id, running)| claim_rank(id, running));
+        assert_eq!(v, [(1, true), (2, false), (0, false)]);
+    }
     use crate::loader::tests::{claude_transcript, codex_transcript, tmpdir};
     use std::fs;
     use std::io::Write;

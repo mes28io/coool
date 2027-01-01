@@ -40,6 +40,18 @@
   to { transform: scaleY(1); }
 }
 
+/* Between jobs: a slow breath, a blink. Two moving parts, so a list stays cheap. */
+.cm-idle .cm-body {
+  animation: cm-breathe calc(3.6s * var(--cm-t, 1)) ease-in-out var(--cm-b, 0s) infinite;
+}
+.cm-idle .cm-eyes {
+  animation: cm-blink calc(6.4s * var(--cm-t, 1)) linear var(--cm-b, 0s) infinite;
+}
+@keyframes cm-breathe {
+  0%, 100% { transform: none; }
+  50% { transform: scale(calc(1 + 0.025 * var(--cm-sx, 1)), calc(1 - 0.05 * var(--cm-s, 1))); }
+}
+
 .cm-bit {
   border-radius: 38%;
   background: var(--mark);

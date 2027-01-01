@@ -139,6 +139,23 @@ export function shortAge(ms: number, now: number): string {
   return `${Math.floor(d / 365)}y`;
 }
 
+/** How long a chat whose agent has answered stays under "Active" once its answer was read. */
+export const ACTIVE_MS = 30 * 60_000;
+
+/** An open chat between turns that belongs with the live ones, not under "Earlier": its answer is unread, or it is recent. */
+export function stillActive(status: string, unseen: boolean, last: number, now: number): boolean {
+  return status === "idle" && (unseen || now - last < ACTIVE_MS);
+}
+
+/**
+ * When the running turn began, or null when none runs. A coool chat knows its own turns; a transcript's start is only
+ * a stand-in for one it doesn't, and between turns (only background work runs) it is an old turn's.
+ */
+export function turnBegan(own: { turnStart: number | null } | null | undefined, background: boolean, transcript: number | null | undefined): number | null {
+  if (own) return own.turnStart;
+  return background ? null : (transcript ?? null);
+}
+
 /** How long a turn has run: "18s", "4m", "1h 5m". */
 export function workingFor(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));

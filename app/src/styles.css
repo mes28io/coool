@@ -755,9 +755,9 @@ html.page-hidden *::after {
 }
 /* A creature out of sight holds still altogether: it has many parts, and a paused animation costs as much as a
    running one. It starts its act again when it comes back into view. */
-.cm-live[data-anim-off] *,
-.cm-live[data-anim-off] *::before,
-.cm-live[data-anim-off] *::after {
+:is(.cm-live, .cm-idle)[data-anim-off] *,
+:is(.cm-live, .cm-idle)[data-anim-off] *::before,
+:is(.cm-live, .cm-idle)[data-anim-off] *::after {
   animation: none !important;
 }
 
