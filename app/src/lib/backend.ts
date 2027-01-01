@@ -8,7 +8,7 @@ import type { MotionHints } from "./motion";
 import type { SettingsBackend } from "./settingsTypes";
 import { countIpc } from "./perfCount";
 import type { UpdateStatus, UpdateWelcome } from "./updateView";
-import type { LifeStatus } from "./lifeRules";
+import type { CutChat, LifeStatus } from "./lifeRules";
 import type { AttachAdded, AttachPreview, Attachment } from "./attachRules";
 import type { MediaKind } from "./mediaRules";
 
@@ -168,6 +168,8 @@ export interface Backend extends SettingsBackend, FoldersBackend, HistoryBackend
   updateWelcome(): Promise<UpdateWelcome | null>;
   /** How the last run ended, the notice to show once, a safe start (app/src-tauri/src/life.rs). Null: no record. */
   lifeStatus(): Promise<LifeStatus | null>;
+  /** Chats the last quit cut off in the middle of a turn (answered once per launch, a few seconds after it). */
+  chatsCut(): Promise<CutChat[]>;
   /** "Copy details": the record of the last unexpected close (redacted, local only). */
   lifeDetails(): Promise<string>;
   lifeDismiss(): Promise<void>;
@@ -982,6 +984,7 @@ async function tauriBackend(): Promise<Backend> {
     updateLaunchSkip: () => soft<boolean>("update_launch_skip").catch(() => false),
     updateWelcome: () => soft<UpdateWelcome | null>("update_welcome").catch(() => null),
     lifeStatus: () => soft<LifeStatus | null>("life_status").catch(() => null),
+    chatsCut: () => soft<CutChat[]>("chats_cut").catch(() => []),
     lifeDetails: () => soft<string>("life_details").catch(() => ""),
     lifeDismiss: () => soft<void>("life_dismiss").catch(() => {}),
     lifeStartNormally: () => soft<void>("life_start_normally"),

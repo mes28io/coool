@@ -723,6 +723,8 @@ pub(crate) struct Shared {
     model: String,
     permission_mode: String,
     running: bool,
+    /// The person (or coool for them) told it to stop, its turn or all of it, and nothing was sent since.
+    told_to_stop: bool,
     stderr_tail: VecDeque<String>,
     /// `COOOL_CHAT_TRACE=<file>`: protocol trace in the fixture format.
     trace: Option<std::fs::File>,
@@ -818,7 +820,10 @@ impl Shared {
                 self.permission_mode = permission_mode.clone();
             }
             ChatEventKind::Exited { .. } => self.running = false,
-            ChatEventKind::Restarted => self.running = true,
+            ChatEventKind::Restarted => {
+                self.running = true;
+                self.told_to_stop = false;
+            }
             _ => {}
         }
         self.limit.observe(&e.kind, e.seq, e.ts);
@@ -954,6 +959,7 @@ impl Shared {
             open_failed: false,
             limit: limit::LimitTrack::default(),
             judge: None,
+            told_to_stop: false,
             unattended: false,
             recorder: None,
             seeded: info.seeded,
@@ -1718,6 +1724,7 @@ impl Chat {
                     sh.recorder = recorder.take();
                 }
                 sh.running = true;
+                sh.told_to_stop = false;
                 sh.open_failed = false;
                 sh.stderr_tail.clear();
                 for x in sh.external.drain(..) {
@@ -1748,6 +1755,7 @@ impl Chat {
             open_failed: false,
             limit: limit::LimitTrack::default(),
             judge: None,
+            told_to_stop: false,
             unattended: false,
             recorder: None,
             seeded: 0,
@@ -2004,6 +2012,7 @@ impl Chat {
 
     /// A prompt with attachments (images and files; see [`crate::attach`]). Text may be empty when there are some.
     pub fn send_with(&mut self, text: &str, atts: &[crate::attach::Attachment]) -> Result<()> {
+        lock(&self.shared).told_to_stop = false;
         if text.trim().is_empty() && atts.is_empty() {
             bail!("empty message");
         }
@@ -2030,6 +2039,7 @@ impl Chat {
     /// A note with attachments: both CLIs take a whole message mid-turn, so the images go in with the note (Claude:
     /// a user line of content blocks; Codex: `turn/steer` with `localImage` inputs) and files as their marker lines.
     pub fn steer_with(&mut self, text: &str, now: bool, atts: &[crate::attach::Attachment]) -> Result<String> {
+        lock(&self.shared).told_to_stop = false;
         if text.trim().is_empty() && atts.is_empty() {
             bail!("empty note");
         }
@@ -2056,6 +2066,7 @@ impl Chat {
 
     /// Stop the current turn; the chat stays usable.
     pub fn interrupt(&mut self) -> Result<()> {
+        lock(&self.shared).told_to_stop = true;
         if let Some(r) = self.host_call(host::Call::Interrupt) {
             return r.map(|_| ());
         }
@@ -2249,6 +2260,7 @@ impl Chat {
     /// End the process: close its input and ask it to terminate; the hub
     /// escalates to SIGKILL if it is still around after a grace period.
     pub fn stop(&mut self) {
+        lock(&self.shared).told_to_stop = true;
         if let Some(r) = self.host_call(host::Call::Stop) {
             let _ = r;
             return;
@@ -2261,6 +2273,11 @@ impl Chat {
         }
         self.kill_requested.get_or_insert_with(Instant::now);
         self.signal(libc::SIGTERM);
+    }
+
+    /// Told to stop (its turn or all of it), with nothing sent since.
+    pub fn told_to_stop(&self) -> bool {
+        lock(&self.shared).told_to_stop
     }
 
     /// Events with `seq` greater than `seq` (pass 0 for everything still kept),

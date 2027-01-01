@@ -3,6 +3,7 @@
 // Pure: no store, no backend.
 
 import type { Node, Tab } from "../store";
+import type { Provider } from "./types";
 
 /** `life_status`'s notice: shown once, until dismissed. */
 export interface LifeNotice {
@@ -29,6 +30,18 @@ export interface LifeStatus {
   /** A self-test's run. */
   test?: boolean;
 }
+
+/** A chat the last quit cut off in the middle of a turn. */
+export interface CutChat {
+  provider: Provider;
+  session: string;
+  permission_mode: string;
+}
+
+/** What coool writes in such a chat to go on. */
+export const CARRY_ON = "coool restarted and this chat was stopped in the middle of its work. Please carry on from where you were. Anything that ran in the background was stopped too; if everything was already done, just say so.";
+
+export const carriedText = (n: number): string => (n === 1 ? "The restart stopped a working chat. It is carrying on." : `The restart stopped ${n} working chats. They are carrying on.`);
 
 /** The calm notice's one line. `chats`: how many chats are alive again (not ended); "Your chats are back." only when there are some. */
 export function noticeText(n: LifeNotice, chats = 0): string {

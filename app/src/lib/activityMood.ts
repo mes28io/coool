@@ -16,7 +16,7 @@ export const MOODS: Record<Mood, { orb: MoodOrb; words: string[] }> = {
   run: { orb: "working", words: ["Running", "Executing", "Building", "Crunching", "Brewing"] },
   delegate: { orb: "weaving", words: ["Orchestrating", "Delegating", "Coordinating", "Weaving"] },
   start: { orb: "connecting", words: ["Starting", "Connecting", "Warming up"] },
-  compact: { orb: "breathing", words: ["Compacting", "Tidying", "Distilling"] },
+  compact: { orb: "breathing", words: ["Summarizing"] },
   other: { orb: "working", words: ["Working", "Tinkering", "Wrangling"] },
 };
 

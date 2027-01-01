@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { allBack, keepTabs, lastCloseLine, mergeTabs, keptSessions, noticeText, reasonText, restoreTabs, safeText } from "./lifeRules.ts";
+import { allBack, carriedText, keepTabs, lastCloseLine, mergeTabs, keptSessions, noticeText, reasonText, restoreTabs, safeText } from "./lifeRules.ts";
 import type { Leaf, Tab } from "../store.ts";
 
 test("the notice says what happened, calmly", () => {
@@ -106,4 +106,9 @@ test("The kept tabs' sessions, each once", () => {
   const tabs: Tab[] = [{ id: "t1", focus: "a", root: leaf("a", { kind: "session", key: "claude:1" }) }, { id: "t2", focus: "b", root: leaf("b", { kind: "chat", id: 4 }) }];
   assert.deepEqual(keptSessions(JSON.stringify(keepTabs(tabs, "t1", 5, "r"))), ["claude:1"]);
   assert.deepEqual([keptSessions(null), keptSessions("{"), keptSessions("null")], [[], [], []]);
+});
+
+test("Chats that carry on after a restart are said in one plain line", () => {
+  assert.equal(carriedText(1), "The restart stopped a working chat. It is carrying on.");
+  assert.equal(carriedText(3), "The restart stopped 3 working chats. They are carrying on.");
 });

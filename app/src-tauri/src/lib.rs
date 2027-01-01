@@ -2736,6 +2736,7 @@ pub fn run() {
         .manage(Arc::new(update::Updater::new(core.selftest.is_some())))
         .invoke_handler(tauri::generate_handler![
             life::life_status,
+            chathost::cut::chats_cut,
             life::life_details,
             life::life_dismiss,
             life::life_start_normally,

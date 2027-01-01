@@ -56,6 +56,15 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some(coool_app_lib::CHAT_HOST_FLAG) {
         let dir = std::env::args().nth(2).expect("usage: coool --coool-chat-host <dir>");
         let version = std::env::args().nth(3);
+        // Started by launchd: the app's environment comes over a private socket.
+        let sock = std::env::args().nth(4);
+        if let Some(Err(e)) = sock.map(|s| {
+            // SAFETY: nothing above started a thread.
+            unsafe { coool_core::chat::host::job::take_env(std::path::Path::new(&s)) }
+        }) {
+            eprintln!("coool chat host: not started: {e:#}");
+            std::process::exit(1);
+        }
         std::process::exit(coool_app_lib::chat_host(std::path::Path::new(&dir), version.as_deref()));
     }
     if std::env::args().nth(1).as_deref() == Some("--coool-device-serve") {

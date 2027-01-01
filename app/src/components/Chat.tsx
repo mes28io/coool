@@ -422,6 +422,8 @@ export function ChatTimeline({
   const awaiting = !!chat.pendingPermission || !!chat.pendingQuestion;
   // The one live indicator row of the running turn: what the agent is doing right now.
   const now = useMemo(() => {
+    // Minutes without a word: said plainly, or it looks stuck (and stopping it only starts it over).
+    if (chat.compacting) return { mood: "compact" as const, detail: COMPACTING, at: null, agents: 0, mainActive: true };
     let tool: Extract<ChatItem, { kind: "tool" }> | null = null;
     let agent: Extract<ChatItem, { kind: "tool" }> | null = null;
     let agents = 0;
@@ -438,7 +440,7 @@ export function ChatTimeline({
     if (agent) return { mood: "delegate" as const, detail: stripToolName(agent.name, agent.summary || ""), at: agent.ts, agents, mainActive: false };
     return { mood: chat.permissionMode === "plan" ? ("plan" as const) : ("think" as const), detail: "", at: null, agents: 0, mainActive: true };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chat.items, chat.cwd, chat.permissionMode, liveText, liveThink]);
+  }, [chat.items, chat.cwd, chat.permissionMode, chat.compacting, liveText, liveThink]);
   const showRow = working && !awaiting;
   // CHAT_SPEC "Restart": the agent's last reply asks for a restart of the CLI: one button does it and says "continue".
   const offer = useMemo(() => restartOffer(chat.items), [chat.items]);
@@ -1918,6 +1920,9 @@ function Welcome({ chat, onSuggest }: { chat: Chat; onSuggest: (t: string) => vo
  * the last two turns rendered like the timeline (quieter), the rest behind a
  * disclosure, then a "Resumed here" rule where the live chat begins.
  */
+/** The CLI shortens a long conversation before it can go on. */
+const COMPACTING = "a long chat, 2 to 3 min";
+
 function Earlier({ rows }: { rows: Activity[] }) {
   const [all, setAll] = useState(false);
   // Turn starts (prompts); show from the second-to-last one unless expanded.

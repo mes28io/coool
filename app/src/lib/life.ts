@@ -7,7 +7,8 @@ import { api } from "./backend";
 import { leaves, useStore } from "../store";
 import { sessionKey, type Provider } from "./types";
 import { startPanels } from "./panelKeep";
-import { allBack, keptSessions, keepTabs, mergeTabs, restoreTabs, TABS_KEY, type LifeStatus } from "./lifeRules";
+import { chatCall, resumeSession } from "./actions";
+import { allBack, CARRY_ON, carriedText, keptSessions, keepTabs, mergeTabs, restoreTabs, TABS_KEY, type LifeStatus } from "./lifeRules";
 
 const BEAT_MS = 3000;
 /** The tabs that can come back do by now, whatever the session list still reads. */
@@ -78,6 +79,24 @@ async function fromHistory(key: string): Promise<void> {
       await new Promise((ok) => setTimeout(ok, 1500));
     }
   }
+}
+
+/** Chats the restart cut off in the middle of a turn go on by themselves, where they are. */
+async function carryOn() {
+  const went = await Promise.all(
+    (await api().chatsCut()).map(async (c) => {
+      const key = `${c.provider}:${c.session}`;
+      await fromHistory(key);
+      const st = useStore.getState();
+      const s = st.allSessions.find((x) => sessionKey(x) === key);
+      // Gone, or the person wrote in it meanwhile.
+      if (!s || (s.chat != null && st.chatInfos[s.chat]?.running)) return false;
+      const id = await resumeSession(s, undefined, { permissionMode: c.permission_mode || null, quiet: true });
+      return id !== undefined && (await chatCall(id, () => api().chatSend(id, CARRY_ON)));
+    }),
+  );
+  const n = went.filter(Boolean).length;
+  if (n) useStore.getState().toast(carriedText(n));
 }
 
 /** Puts the kept tabs back once the sessions are known, then keeps them from then on. */
@@ -191,7 +210,10 @@ export function watchLife(): () => void {
       // What was open comes back after any close, unless this is a safe start (a self-test starts empty).
       if (status?.safe) return;
       if (status?.test && !status.notice) startSaving();
-      else comeBack();
+      else {
+        comeBack();
+        void carryOn();
+      }
     });
   const beat = () => {
     if (document.visibilityState === "visible") void api().lifeBeat();

@@ -23,6 +23,8 @@ pub struct Hosts {
     failed_at: Mutex<Option<std::time::Instant>>,
     /// The person was told once that a chat runs inside coool because the host couldn't start.
     told: std::sync::atomic::AtomicBool,
+    /// Chats in the middle of a turn when they were taken in at launch.
+    working: Mutex<Vec<cut::Cut>>,
     /// At launch: every host was asked for its chats.
     all_in: std::sync::atomic::AtomicBool,
 }
@@ -102,6 +104,7 @@ fn take_in(app: &AppHandle, core: &Core, dir: &std::path::Path) {
         }
         core.hosts.clients.lock().unwrap().push(c);
     }
+    *core.hosts.working.lock().unwrap() = cut::now_working(core);
     link_helpers(core, &app.state::<Arc<crate::device::Devices>>(), &taken);
     // The host of this version watches the app and reopens it after an unclean end (life.rs).
     if let (Some(c), Some(l)) = (&current, crate::life::get()) {
@@ -235,7 +238,180 @@ pub fn set_keep(core: &Core, on: bool) {
 /// Hosted chats' Stops and the wait for exits run with the hub let go.
 pub fn stop_for_quit(core: &Core) {
     use coool_core::hub::Hub;
+    cut::note(core);
     if core.keep_chats.load(Ordering::Relaxed) { Hub::kill_local_in(&core.hub) } else { Hub::kill_all_in(&core.hub) }
+}
+
+/// Chats a quit cut off in the middle of a turn after all (their host ended with the app, or couldn't be started):
+/// what was working is noted as coool quits, and the next launch carries on with what isn't running any more.
+pub mod cut {
+    use super::*;
+    use coool_core::chat::{ChatInfo, ChatState};
+    use serde::{Deserialize, Serialize};
+    use std::time::Duration;
+
+    /// Reopened later than this, a chat waits for the person instead.
+    const FRESH: Duration = Duration::from_secs(10 * 60);
+    /// macOS ends what it ends about a second after the app; a chat still running then goes on by itself.
+    const SETTLED: Duration = Duration::from_secs(3);
+    const ALL_IN: Duration = Duration::from_secs(20);
+
+    #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+    pub struct Cut {
+        pub provider: coool_core::model::Provider,
+        pub session: String,
+        pub permission_mode: String,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct Note {
+        at_ms: u64,
+        chats: Vec<Cut>,
+    }
+
+    fn now_ms() -> u64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    }
+
+    /// The chats in the middle of a turn. Not helpers: their lead starts them again if it still needs them.
+    fn working(chats: &[ChatInfo], helper: impl Fn(usize) -> bool) -> Vec<Cut> {
+        let mut out: Vec<Cut> = Vec::new();
+        for c in chats.iter().filter(|c| c.running && c.state != ChatState::Idle && !helper(c.id)) {
+            if let Some(s) = c.session_id.as_ref().filter(|s| !out.iter().any(|o| o.provider == c.provider && o.session == **s)) {
+                out.push(Cut { provider: c.provider, session: s.clone(), permission_mode: c.permission_mode.clone() });
+            }
+        }
+        out
+    }
+
+    fn add(to: &mut Vec<Cut>, more: Vec<Cut>) {
+        for c in more {
+            if !to.iter().any(|t| t.provider == c.provider && t.session == c.session) {
+                to.push(c);
+            }
+        }
+    }
+
+    /// Of a note, what to carry on with now.
+    fn left(note: &[u8], now: u64, running: &[ChatInfo]) -> Vec<Cut> {
+        let Ok(n) = serde_json::from_slice::<Note>(note) else { return Vec::new() };
+        if now.saturating_sub(n.at_ms) > FRESH.as_millis() as u64 {
+            return Vec::new();
+        }
+        n.chats.into_iter().filter(|c| !alive(c, running)).collect()
+    }
+
+    fn alive(c: &Cut, chats: &[ChatInfo]) -> bool {
+        chats.iter().any(|r| r.running && r.provider == c.provider && r.session_id.as_deref() == Some(&c.session))
+    }
+
+    pub(super) fn now_working(core: &Core) -> Vec<Cut> {
+        let infos: Vec<ChatInfo> = {
+            let hub = core.hub.lock().unwrap_or_else(|e| e.into_inner());
+            // One that was just told to stop stays stopped.
+            hub.chats().into_iter().filter(|i| hub.chat(i.id).is_some_and(|c| !c.told_to_stop())).collect()
+        };
+        working(&infos, |id| core.ladder.helper_row(id).is_some())
+    }
+
+    /// The app's chats nothing is carried on in: running ones, and ones told to stop (however far that is).
+    fn not_to_touch(core: &Core) -> Vec<ChatInfo> {
+        let hub = core.hub.lock().unwrap_or_else(|e| e.into_inner());
+        hub.chats()
+            .into_iter()
+            .map(|mut i| {
+                i.running |= hub.chat(i.id).is_some_and(|c| c.told_to_stop());
+                i
+            })
+            .collect()
+    }
+
+    /// Before a quit stops anything (the first call only: a later one would see chats already stopping).
+    pub(super) fn note(core: &Core) {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let Some(dir) = core.hosts.dir.lock().unwrap().clone() else { return };
+            let file = dir.join("cut.json");
+            // What an earlier quit noted and nobody carried on with yet (coool was open for a moment only).
+            let old = std::fs::read(&file).unwrap_or_default();
+            let _ = std::fs::remove_file(&file);
+            // With the setting off the person chose that a quit stops chats.
+            if !core.keep_chats.load(Ordering::Relaxed) {
+                return;
+            }
+            let infos = not_to_touch(core);
+            let mut chats = now_working(core);
+            add(&mut chats, left(&old, now_ms(), &infos));
+            if !chats.is_empty() && std::fs::create_dir_all(&dir).is_ok() {
+                use std::io::Write;
+                use std::os::unix::fs::OpenOptionsExt;
+                let body = serde_json::to_vec(&Note { at_ms: now_ms(), chats }).unwrap_or_default();
+                let _ = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file).and_then(|mut f| f.write_all(&body));
+            }
+        });
+    }
+
+    /// Chats to carry on with after this launch; answered once.
+    #[tauri::command(async)]
+    pub fn chats_cut(core: tauri::State<'_, Arc<Core>>) -> Vec<Cut> {
+        let Some(dir) = core.hosts.dir.lock().unwrap().clone() else { return Vec::new() };
+        let asked = now_ms();
+        let t = std::time::Instant::now();
+        while !all_in(&core) && t.elapsed() < ALL_IN {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::thread::sleep(SETTLED);
+        // A host that is there but wasn't reached may still run them: nothing is started twice. The note stays.
+        let reached = host_pids(&core);
+        if !all_in(&core) || host::hosts(&dir).iter().any(|h| !reached.contains(&h.pid)) {
+            return Vec::new();
+        }
+        // What the hosts themselves say runs (the app's copy of a chat can be wrong after a slow answer).
+        let clients: Vec<_> = core.hosts.clients.lock().unwrap().iter().filter(|c| c.is_alive()).cloned().collect();
+        let mut going = Vec::new();
+        for c in clients {
+            match c.list() {
+                Ok(l) => going.extend(l.into_iter().map(|e| e.info)),
+                Err(_) if !c.is_alive() => {}
+                Err(_) => return Vec::new(),
+            }
+        }
+        let file = dir.join("cut.json");
+        let note = std::fs::read(&file).unwrap_or_default();
+        // Taken: of two that ask, one gets it.
+        let note = if std::fs::remove_file(&file).is_ok() { note } else { Vec::new() };
+        let was = std::mem::take(&mut *core.hosts.working.lock().unwrap());
+        going.extend(not_to_touch(&core));
+        let infos = going;
+        // And those taken in alive whose host ended right after.
+        let mut chats = left(&note, asked, &infos);
+        add(&mut chats, was.into_iter().filter(|c| !alive(c, &infos)).collect());
+        chats
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn chat(id: usize, session: &str, state: &str, running: bool) -> ChatInfo {
+            serde_json::from_value(serde_json::json!({"id": id, "provider": "claude", "cwd": "/", "session_id": session, "model": "m", "permission_mode": "plan", "state": state, "running": running})).unwrap()
+        }
+
+        #[test]
+        fn only_what_was_working_and_ended_is_carried_on() {
+            let before = [chat(0, "a", "working", true), chat(1, "b", "idle", true), chat(2, "c", "waiting_permission", true), chat(3, "d", "working", false), chat(4, "h", "working", true), chat(5, "a", "working", true)];
+            let chats = working(&before, |id| id == 4);
+            assert_eq!(chats.iter().map(|c| c.session.as_str()).collect::<Vec<_>>(), ["a", "c"]);
+            assert_eq!(chats[0].permission_mode, "plan");
+            let note = serde_json::to_vec(&Note { at_ms: 1_000_000, chats }).unwrap();
+            let on = |now, infos: &[ChatInfo]| left(&note, now, infos).into_iter().map(|c| c.session).collect::<Vec<_>>();
+            assert_eq!(on(1_005_000, &[]), ["a", "c"]);
+            // Kept alive by its host: it goes on by itself. One taken in and ended since is cut off.
+            assert_eq!(on(1_005_000, &[chat(7, "a", "working", true), chat(8, "c", "idle", false)]), ["c"]);
+            assert!(on(1_000_000 + 11 * 60_000, &[]).is_empty(), "too long ago");
+            assert!(left(b"half a fi", 0, &[]).is_empty());
+        }
+    }
 }
 
 /// (what a quit would stop, what keeps running).

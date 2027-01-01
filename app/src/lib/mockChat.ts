@@ -405,6 +405,17 @@ export class MockChat {
     if (!this.running) throw new Error("this chat has exited");
     if (atts?.length) return void this.turn(text, atts);
     if (/^\/limit\b/.test(text.trim())) return this.hitLimit(text.includes("unknown") ? "unknown" : "ask");
+    // `/tidy`: a turn that starts with the CLI shortening the conversation, for 6 s.
+    if (/^\/tidy\b/.test(text.trim())) {
+      this.setState("working");
+      this.emit({ type: "compacting", active: true });
+      setTimeout(() => {
+        this.emit({ type: "compacting", active: false });
+        this.setState("idle");
+        void this.turn("Go on");
+      }, 6000);
+      return;
+    }
     if (this.limit && (this.limit.phase === "ask" || this.limit.phase === "armed") && text !== CONTINUE_TEXT) this.limit = { ...this.limit, phase: "superseded" };
     const slash = /^\/(\S+)\s*(.*)$/s.exec(text.trim());
     if (slash) return this.slash(slash[1], slash[2]);

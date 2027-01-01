@@ -6,6 +6,8 @@
 //! back). The app keeps a mirror of each hosted chat's events, numbered as the host numbers them, and sends its calls
 //! to the host.
 //!
+//! launchd runs it ([`job`]), so macOS doesn't end it with the app.
+//!
 //! Files, in a private folder (0700): `host-<name>.sock` (0600), `host-<name>.token` (0600, written before the
 //! socket is bound), `host-<name>.json` (pid, version, protocol, socket). `<name>` is the host's pid.
 //!
@@ -852,20 +854,43 @@ pub fn run(dir: &Path, version: &str) -> i32 {
             return 1;
         }
     };
-    eprintln!("coool chat host {version} (protocol {PROTOCOL}) serving {}", srv.socket.display());
+    log_the_end();
+    eprintln!("{} coool chat host {version} (protocol {PROTOCOL}) serving {}", super::now_ms(), srv.socket.display());
     while !srv.is_done() {
         thread::sleep(Duration::from_millis(250));
     }
-    eprintln!("coool chat host: no chats and no app; exiting");
+    eprintln!("{} coool chat host {name}: no chats and no app; exiting", super::now_ms());
     0
 }
 
-/// Starts a host for `dir` from coool's executable `exe`, detached (its own session, so it outlives the app and a
-/// crash of it), and returns its file once it is serving.
+/// Starts a host for `dir` from coool's executable `exe` and returns its file once it is serving.
 /// `version`: the coool version the host reports (the app's own, so the app knows it as its own).
+///
+/// launchd runs it ([`job`]): macOS ends whatever an app started itself about a second after the app quits, a process
+/// in a session of its own too, and the chats with it. Only when launchd doesn't take it is it a child of the app
+/// (detached), which outlives a crash or a quick relaunch at best.
 pub fn spawn_host(exe: &Path, dir: &Path, version: &str) -> Result<HostFile> {
     ensure_dir(dir)?;
-    let log = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(dir.join("host.log"))?;
+    #[cfg(target_os = "macos")]
+    match job::start(exe, dir, version) {
+        Ok(pid) => return wait_for_host(dir, pid),
+        Err(e) => log_line(dir, &format!("launchd didn't start a host ({e:#}); starting it from the app")),
+    }
+    spawn_child(exe, dir, version)
+}
+
+fn open_log(dir: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(dir.join("host.log"))
+}
+
+fn log_line(dir: &Path, text: &str) {
+    if let Ok(mut f) = open_log(dir) {
+        let _ = writeln!(f, "{} coool chat host: {text}", super::now_ms());
+    }
+}
+
+fn spawn_child(exe: &Path, dir: &Path, version: &str) -> Result<HostFile> {
+    let log = open_log(dir)?;
     let mut cmd = Command::new(exe);
     cmd.arg(FLAG).arg(dir).arg(version).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
     // SAFETY: setsid is async-signal-safe and only detaches the child from our session and process group.
@@ -881,6 +906,10 @@ pub fn spawn_host(exe: &Path, dir: &Path, version: &str) -> Result<HostFile> {
     thread::spawn(move || {
         let _ = child.wait();
     });
+    wait_for_host(dir, pid)
+}
+
+fn wait_for_host(dir: &Path, pid: u32) -> Result<HostFile> {
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         if let Some(h) = hosts(dir).into_iter().find(|h| h.pid == pid) {
@@ -892,6 +921,222 @@ pub fn spawn_host(exe: &Path, dir: &Path, version: &str) -> Result<HostFile> {
         thread::sleep(Duration::from_millis(25));
     }
     bail!("the chat host didn't start (see {})", dir.join("host.log").display())
+}
+
+/// The host as a launchd job of this login session: loaded from a file that is deleted at once, run once (`LaunchOnlyOnce`:
+/// never started again, gone from launchd when the host ends). Nothing is installed in LaunchAgents.
+///
+/// launchd starts it with a bare environment. The app's own (PATH, and whatever keys the person's shell sets) is
+/// handed over on a private socket, never written to a file or shown in the arguments.
+#[cfg(target_os = "macos")]
+pub mod job {
+    use super::*;
+
+    const LABEL: &str = "sh.coool.app.chat-host.";
+    /// The whole handover: launchd starting the host, and its environment.
+    const TAKEN: Duration = Duration::from_secs(20);
+
+    fn launchctl(args: &[&str]) -> Result<()> {
+        // (It says at most a line or two: its pipe never fills.)
+        let mut c = Command::new("/bin/launchctl").args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().context("run launchctl")?;
+        let t = Instant::now();
+        let st = loop {
+            if let Some(st) = c.try_wait()? {
+                break st;
+            }
+            if t.elapsed() > Duration::from_secs(10) {
+                let _ = c.kill();
+                let _ = c.wait();
+                bail!("launchctl {} didn't answer", args[0]);
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        if !st.success() {
+            let mut e = String::new();
+            let _ = c.stderr.take().map(|mut s| s.read_to_string(&mut e));
+            bail!("launchctl {}: {}", args[0], e.trim());
+        }
+        Ok(())
+    }
+
+    fn target(label: &str) -> String {
+        // SAFETY: getuid has no preconditions.
+        format!("gui/{}/{label}", unsafe { libc::getuid() })
+    }
+
+    fn xml(s: &str) -> String {
+        s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    }
+
+    /// The job's property list.
+    pub(super) fn plist(label: &str, args: &[&str], log: &str, files: Option<u64>) -> String {
+        let args: String = args.iter().map(|a| format!("<string>{}</string>", xml(a))).collect();
+        let files = files.map(|n| format!("<key>SoftResourceLimits</key><dict><key>NumberOfFiles</key><integer>{n}</integer></dict>")).unwrap_or_default();
+        let log = xml(log);
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\
+             <key>Label</key><string>{label}</string><key>ProgramArguments</key><array>{args}</array>\
+             <key>RunAtLoad</key><true/><key>LaunchOnlyOnce</key><true/><key>AbandonProcessGroup</key><true/><key>ProcessType</key><string>Interactive</string>\
+             <key>AssociatedBundleIdentifiers</key><string>sh.coool.app</string>{files}\
+             <key>StandardOutPath</key><string>{log}</string><key>StandardErrorPath</key><string>{log}</string></dict></plist>\n"
+        )
+    }
+
+    pub(super) fn pack(env: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>) -> Vec<u8> {
+        use std::os::unix::ffi::OsStrExt;
+        let mut b = Vec::new();
+        for (k, v) in env {
+            // launchd's own words about the app's job, not the host's.
+            if matches!(k.as_bytes(), b"XPC_SERVICE_NAME" | b"XPC_FLAGS") {
+                continue;
+            }
+            b.extend_from_slice(k.as_bytes());
+            b.push(b'=');
+            b.extend_from_slice(v.as_bytes());
+            b.push(0);
+        }
+        // The end, so a handover cut short is told from a whole one.
+        b.push(0);
+        b
+    }
+
+    pub(super) fn unpack(b: &[u8]) -> Option<Vec<(std::ffi::OsString, std::ffi::OsString)>> {
+        use std::os::unix::ffi::OsStrExt;
+        let os = |b: &[u8]| std::ffi::OsStr::from_bytes(b).to_os_string();
+        let b = b.strip_suffix(&[0])?;
+        if b.is_empty() {
+            return Some(Vec::new());
+        }
+        b.strip_suffix(&[0])?
+            .split(|c| *c == 0)
+            .map(|e| {
+                let i = e.iter().position(|c| *c == b'=').filter(|i| *i > 0)?;
+                Some((os(&e[..i]), os(&e[i + 1..])))
+            })
+            .collect()
+    }
+
+    /// Starts the host as a job; its pid.
+    pub fn start(exe: &Path, dir: &Path, version: &str) -> Result<u32> {
+        let name = random_hex(6);
+        let label = format!("{LABEL}{name}");
+        let mut sock = dir.join(format!("start-{name}.sock"));
+        if sock.as_os_str().len() > 100 {
+            sock = std::env::temp_dir().join(format!("coool-start-{name}.sock"));
+        }
+        let file = dir.join(format!("start-{name}.plist"));
+        let r = start_with(exe, dir, version, &label, &sock, &file);
+        let _ = std::fs::remove_file(&sock);
+        let _ = std::fs::remove_file(&file);
+        if r.is_err() {
+            // Never two hosts: this one is out before the app starts another way.
+            let _ = launchctl(&["bootout", &target(&label)]);
+        }
+        r
+    }
+
+    fn start_with(exe: &Path, dir: &Path, version: &str, label: &str, sock: &Path, file: &Path) -> Result<u32> {
+        let listener = UnixListener::bind(sock).with_context(|| format!("bind {}", sock.display()))?;
+        std::fs::set_permissions(sock, std::fs::Permissions::from_mode(0o600))?;
+        listener.set_nonblocking(true)?;
+        let text = |p: &Path| p.to_str().map(str::to_string).context("a path that isn't text");
+        let (exe, d, s, log) = (text(exe)?, text(dir)?, text(sock)?, text(&dir.join("host.log"))?);
+        // The log is made here, so it is private (launchd would make it readable).
+        drop(open_log(dir)?);
+        let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        // SAFETY: a valid out-pointer.
+        let files = (unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } == 0 && lim.rlim_cur < 1 << 31).then_some(lim.rlim_cur);
+        let body = plist(label, &[&exe, FLAG, &d, version, &s], &log, files);
+        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(file)?.write_all(body.as_bytes())?;
+        launchctl(&["bootstrap", target("").trim_end_matches('/'), &text(file)?])?;
+        let deadline = Instant::now() + TAKEN;
+        loop {
+            match listener.accept() {
+                Ok((c, _)) if peer_is_me(&c) => return hand_over(c, Path::new(&exe)),
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => return Err(e.into()),
+            }
+            if Instant::now() >= deadline {
+                bail!("it didn't come up in {} s", TAKEN.as_secs());
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Who is on the other end, as the kernel says: its pid and its executable.
+    fn peer(c: &UnixStream) -> Option<(u32, PathBuf)> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::ffi::OsStrExt;
+        let (mut pid, mut len) = (0 as libc::pid_t, size_of::<libc::pid_t>() as libc::socklen_t);
+        // SAFETY: a valid socket fd and out-pointers of the sizes given.
+        let r = unsafe { libc::getsockopt(c.as_raw_fd(), libc::SOL_LOCAL, libc::LOCAL_PEERPID, (&raw mut pid).cast(), &mut len) };
+        let mut b = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: a buffer of the size given.
+        let n = unsafe { libc::proc_pidpath(pid, b.as_mut_ptr().cast(), b.len() as u32) };
+        (r == 0 && pid > 0 && n > 0).then(|| (pid as u32, PathBuf::from(std::ffi::OsStr::from_bytes(&b[..n as usize]))))
+    }
+
+    /// The app's end: the host (really `exe`, asked of the kernel) gets the environment. Its pid.
+    pub(super) fn hand_over(c: UnixStream, exe: &Path) -> Result<u32> {
+        c.set_nonblocking(false)?;
+        c.set_read_timeout(Some(Duration::from_secs(5)))?;
+        c.set_write_timeout(Some(Duration::from_secs(5)))?;
+        // Its first byte: it is up (and the kernel knows who it is).
+        (&c).read_exact(&mut [0]).context("the host said nothing")?;
+        let (pid, is) = peer(&c).context("who took the handover isn't known")?;
+        if is.canonicalize().context("the host's executable")? != exe.canonicalize().context("coool's executable")? {
+            bail!("{} took the handover instead of coool", is.display());
+        }
+        (&c).write_all(&pack(std::env::vars_os())).context("hand over the environment")?;
+        Ok(pid)
+    }
+
+    /// The host's end of the handover.
+    pub(super) fn receive(c: UnixStream) -> Result<Vec<(std::ffi::OsString, std::ffi::OsString)>> {
+        if !peer_is_me(&c) {
+            bail!("not this user's coool");
+        }
+        c.set_read_timeout(Some(Duration::from_secs(5)))?;
+        (&c).write_all(b"!")?;
+        let mut b = Vec::new();
+        (&c).read_to_end(&mut b)?;
+        unpack(&b).context("the environment came only in part")
+    }
+
+    /// Takes over the app's environment.
+    ///
+    /// # Safety
+    /// Only while this process has one thread (`main`, before anything else).
+    pub unsafe fn take_env(sock: &Path) -> Result<()> {
+        let env = receive(UnixStream::connect(sock).with_context(|| format!("connect {}", sock.display()))?)?;
+        for (k, _) in std::env::vars_os() {
+            // SAFETY: the caller's promise.
+            unsafe { std::env::remove_var(k) };
+        }
+        for (k, v) in env {
+            // SAFETY: as above.
+            unsafe { std::env::set_var(k, v) };
+        }
+        Ok(())
+    }
+}
+
+/// The host's log says when something ended it from outside (then it ends as it would have).
+fn log_the_end() {
+    extern "C" fn ended(sig: libc::c_int) {
+        let t = b"coool chat host: ended from outside by a signal; its chats end with it\n";
+        // SAFETY: write, signal and raise are async-signal-safe.
+        unsafe {
+            libc::write(2, t.as_ptr().cast(), t.len());
+            libc::signal(sig, libc::SIG_DFL);
+            libc::raise(sig);
+        }
+    }
+    for s in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+        // SAFETY: the handler only makes async-signal-safe calls.
+        unsafe { libc::signal(s, ended as extern "C" fn(libc::c_int) as libc::sighandler_t) };
+    }
 }
 
 // ---------------------------------------------------------------- the app's side
@@ -1217,6 +1462,40 @@ mod tests {
 
     const COUNT: &str = "i=1; while [ $i -le 200 ]; do echo line$i; i=$((i+1)); done; sleep 30";
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_jobs_file_is_a_valid_property_list() {
+        let d = dir("plist");
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("j.plist");
+        std::fs::write(&f, job::plist("sh.coool.app.chat-host.ab", &["/A & B/<coool>", FLAG], "/x/host.log", Some(256))).unwrap();
+        let o = std::process::Command::new("/usr/bin/plutil").args(["-extract", "ProgramArguments.0", "raw", "-o", "-"]).arg(&f).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "/A & B/<coool>", "{}", String::from_utf8_lossy(&o.stderr));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_environment_is_handed_over_whole_or_not_at_all() {
+        let os = |s: &str| std::ffi::OsString::from(s);
+        let env = vec![(os("PATH"), os("/a:/b")), (os("EMPTY"), os("")), (os("EQ"), os("a=b\nc"))];
+        let with_xpc = env.iter().cloned().chain([(os("XPC_SERVICE_NAME"), os("application.sh.coool.app"))]);
+        let b = job::pack(with_xpc);
+        assert_eq!(job::unpack(&b).unwrap(), env);
+        for n in 0..b.len() {
+            assert!(job::unpack(&b[..n]).is_none_or(|e| e.len() < env.len() && n == 1), "cut at {n}");
+        }
+        let (a, h) = UnixStream::pair().unwrap();
+        let t = thread::spawn(move || job::receive(h).unwrap());
+        assert_eq!(job::hand_over(a, &std::env::current_exe().unwrap()).unwrap(), std::process::id());
+        let got = t.join().unwrap();
+        let (a, h) = UnixStream::pair().unwrap();
+        let t = thread::spawn(move || job::receive(h));
+        assert!(job::hand_over(a, Path::new("/bin/ls")).is_err(), "another program gets nothing");
+        assert!(t.join().unwrap().is_err());
+        assert!(got.iter().any(|(k, v)| k == "PATH" && Some(v) == std::env::var_os("PATH").as_ref()));
+    }
+
     #[test]
     fn files_are_private_and_found() {
         let (d, s) = host("files", COUNT, timing());
@@ -1415,8 +1694,8 @@ mod tests {
         a.call(&e.key, &Call::Send { text: "from a".into(), attachments: vec![] }).unwrap();
         b.call(&e.key, &Call::Send { text: "from b".into(), attachments: vec![] }).unwrap();
         wait_until("both see both", || lines(&ma).len() >= 2 && lines(&mb).len() >= 2);
-        thread::sleep(Duration::from_millis(100));
-        assert_eq!(seqs(&ma), seqs(&mb), "the same events, the same numbers");
+        // (Each app has its own connection: on a busy Mac one is a moment behind.)
+        wait_until("the same events, the same numbers", || seqs(&ma) == seqs(&mb));
         // coool's own request (the device gate's): asked by a, answered by b, the answer goes to a.
         let (rid, rx) = a.ask(&e.key, "iphone_tap", "Tap", json!({}), vec![]).unwrap();
         wait_until("b sees the request", || lock(&mb).events.iter().any(|x| matches!(&x.kind, ChatEventKind::PermissionRequest { request_id, .. } if *request_id == rid)));

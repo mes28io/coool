@@ -2,7 +2,7 @@
 // coool after a crash), `?life=hang` (after it stopped responding), `?life=reopened`, `?life=safe` (a safe start after
 // two unexpected closes). Without it: a clean launch, with an older unexpected close for Settings > About.
 
-import type { LifeStatus } from "./lifeRules";
+import type { CutChat, LifeStatus } from "./lifeRules";
 
 const knob = () => (typeof location !== "undefined" ? (/[?&]life=(\w+)/.exec(location.search)?.[1] ?? "") : "");
 
@@ -32,6 +32,14 @@ export function mockLife() {
   return {
     async lifeStatus(): Promise<LifeStatus | null> {
       return status;
+    },
+    /** `?cut=<session key>`: that chat was cut off by the restart. */
+    async chatsCut(): Promise<CutChat[]> {
+      const k = typeof location !== "undefined" ? new URLSearchParams(location.search).get("cut") : null;
+      const i = k?.indexOf(":") ?? -1;
+      if (!k || i < 0) return [];
+      await new Promise((ok) => setTimeout(ok, 1500));
+      return [{ provider: k.slice(0, i) as CutChat["provider"], session: k.slice(i + 1), permission_mode: "default" }];
     },
     async lifeDetails() {
       return DETAILS;

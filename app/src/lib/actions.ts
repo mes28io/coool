@@ -78,30 +78,45 @@ export async function newChat(a: { provider: Provider; cwd: string; prompt?: str
   }
 }
 
+/** Sessions being reopened: a second ask gets the same chat, never another CLI on the same conversation. */
+const reopening = new Map<string, Promise<number>>();
+const liveChat = (s: Session) => Object.values(useChats.getState().chats).find((c) => c.running && c.provider === s.provider && c.sessionId === s.id)?.id;
+
 /** Resume an ended (or external, stopped) session as a chat; terminal as fallback or on request. */
-export async function resumeSession(s: Session, leaf?: string, opts?: { terminal?: boolean; permissionMode?: string | null }): Promise<number | undefined> {
+export async function resumeSession(s: Session, leaf?: string, opts?: { terminal?: boolean; permissionMode?: string | null; /** Started where it is shown already, if anywhere: nothing opens or comes to the front. */ quiet?: boolean }): Promise<number | undefined> {
   const st = useStore.getState();
   try {
     if (!opts?.terminal) {
       try {
+        const key = sessionKey(s);
+        if (opts?.quiet && (reopening.has(key) || liveChat(s) !== undefined)) return undefined;
+        const going = reopening.get(key) ?? liveChat(s);
+        if (going !== undefined) {
+          const id = await going;
+          place({ kind: "chat", id }, leaf);
+          return id;
+        }
         // The session's own Ladder choice (the composer chip) applies from this start on; else the default.
         const own = chatLadderOf({ id: -1, provider: s.provider, sessionId: s.id });
         const ladder = ladderOptions(s.provider, s.model || null, seenModelsNow(), own);
         const context = contextOptions();
-        const id = await api().startChat({ provider: s.provider, cwd: s.cwd, resume: s.id, model: s.model || null, permission_mode: opts?.permissionMode ?? null, ladder, context });
+        const start = api().startChat({ provider: s.provider, cwd: s.cwd, resume: s.id, model: s.model || null, permission_mode: opts?.permissionMode ?? null, ladder, context });
+        reopening.set(key, start);
+        const id = await start.finally(() => reopening.delete(key));
         noteLaunched(id, ladder);
         noteContextLaunched(id, !!context);
         useChats.getState().ensure({ id, provider: s.provider, cwd: s.cwd, session_id: s.id, model: s.model || null, state: "idle", running: true });
         // A reopened OpenCode chat's earlier turns come first in its own events (coool's record): no Earlier of its own.
         if (!reopensFromOwnRecord(s.provider)) useChats.getState().setEarlier(id, s.activity);
-        st.setMode({ kind: "session", key: sessionKey(s) }, "activity");
+        if (!opts?.quiet) st.setMode({ kind: "session", key: sessionKey(s) }, "activity");
         // Its Code / Design mode: resumed from the screen, what is on screen stays; from elsewhere, what it was left in.
         const now = useStore.getState();
         st.setChatAppMode(id, modeOwner(now).key === sessionKey(s) ? now.appMode : keyMode(now.chatModes, sessionKey(s)));
-        place({ kind: "chat", id }, leaf);
+        if (!opts?.quiet) place({ kind: "chat", id }, leaf);
         return id;
       } catch (e) {
         if (!isNotAvailable(e)) throw e;
+        if (opts?.quiet) return undefined;
         toast("Chat sessions aren't available in this build yet, so this resumed in the terminal.");
       }
     }
