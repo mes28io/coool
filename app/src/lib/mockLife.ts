@@ -27,6 +27,8 @@ export function mockLife() {
   if (k === "hang") status = { notice: { kind: "relaunched", hang: true, when_ms: ago(2) }, safe: null, last: { when_ms: ago(2), reason: "coool 0.9.0 stopped responding: the app's main thread stuck for 10 s", version: "0.9.0" } };
   if (k === "reopened") status = { notice: { kind: "reopened", hang: false, when_ms: ago(30) }, safe: null, last: { when_ms: ago(30), reason: null, version: "0.9.0" } };
   if (k === "safe") status = { notice: { kind: "relaunched", hang: false, when_ms: ago(1) }, safe: "two_unclean", last: { when_ms: ago(1), reason: null, version: "0.9.0" } };
+  // A reload of the demo is a reload of the page: the same run (`?run=…`: another one).
+  status.run = (typeof location !== "undefined" && /[?&]run=(\w+)/.exec(location.search)?.[1]) || "demo";
   return {
     async lifeStatus(): Promise<LifeStatus | null> {
       return status;

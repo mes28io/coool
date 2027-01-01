@@ -21,11 +21,15 @@ use tauri::{AppHandle, Manager};
 const HANG_AFTER: Duration = Duration::from_secs(10);
 /// The page silent this long (with its window in front, the main thread fine): it is reloaded.
 const PAGE_RELOAD_AFTER: Duration = Duration::from_secs(25);
+/// A reload not answered this long: the page's web process is ended.
+const RELOAD_ANSWER: Duration = Duration::from_secs(20);
 /// The main thread stuck this long: the watchdog ends the app so the chat host reopens it, when that is safe.
 const END_AFTER: Duration = Duration::from_secs(90);
 /// A quit whose main thread is stuck this long ends the process (what the person would force-quit anyway).
 const QUIT_END_AFTER: Duration = Duration::from_secs(30);
 const TICK: Duration = Duration::from_secs(2);
+/// On an overloaded Mac everything answers late: reloading or ending then only adds work, so both wait this much longer.
+const PATIENCE: u64 = 3;
 
 static LIFE: OnceLock<Arc<Life>> = OnceLock::new();
 
@@ -75,6 +79,8 @@ pub struct Status {
     pub notice: Option<Notice>,
     pub safe: Option<SafeWhy>,
     pub last: Option<LastClose>,
+    /// This run of the app; the same after a page reload (the page's chat and terminal numbers still hold).
+    pub run: String,
 }
 
 /// Settings > About's "Last unexpected close".
@@ -288,7 +294,7 @@ impl Life {
         if !self.shown.swap(true, Ordering::SeqCst) {
             self.dir.crumb(self.pid, "window-shown", "");
         }
-        Status { notice: self.notice.lock().unwrap_or_else(|e| e.into_inner()).clone(), safe: *self.safe.lock().unwrap_or_else(|e| e.into_inner()), last: self.last_close() }
+        Status { notice: self.notice.lock().unwrap_or_else(|e| e.into_inner()).clone(), safe: *self.safe.lock().unwrap_or_else(|e| e.into_inner()), last: self.last_close(), run: format!("{}-{}", self.pid, self.started_ms) }
     }
 
     /// The newest unclean end on record: this launch's predecessor, else the newest from history.
@@ -593,7 +599,7 @@ fn watchdog(app: AppHandle, core: Arc<Core>, life: Arc<Life>) {
                 hang_from = life.main_beat.load(Ordering::Relaxed);
                 hang = record_main_hang(&life, main_age / 1000);
             }
-            if main_age >= END_AFTER.as_millis() as u64 && may_end(&life, &core) {
+            if main_age >= patient(END_AFTER, crate::motion::strain()) && may_end(&life, &core) {
                 if let Some(p) = &hang {
                     life.dir.append_record(p, &format!("\nEnded by coool's watchdog after {} s so the chat host could reopen it.\n", main_age / 1000));
                 }
@@ -632,11 +638,12 @@ fn watchdog(app: AppHandle, core: Arc<Core>, life: Arc<Life>) {
             let _ = life.dir.write_record(lc::RecordKind::Page, lc::now_ms(), life.pid, &text);
             life.dir.crumb(life.pid, "page-hang", &format!("{} s", page_age / 1000));
         }
-        if page_age >= PAGE_RELOAD_AFTER.as_millis() as u64 && reloaded_at.is_none() {
+        let strain = crate::motion::strain();
+        if page_age >= patient(PAGE_RELOAD_AFTER, strain) && reloaded_at.is_none() {
             reloaded_at = Some(now);
             reload_page(&app, &life, "page-reload", "the page stopped answering");
         } else if let Some(r) = reloaded_at
-            && now.saturating_sub(r) >= 20_000
+            && now.saturating_sub(r) >= patient(RELOAD_ANSWER, strain)
             && !killed_page
         {
             // A reload a stuck page never answered: end its web process (the termination handler reloads it).
@@ -645,6 +652,12 @@ fn watchdog(app: AppHandle, core: Arc<Core>, life: Arc<Life>) {
             kill_web_process(&app);
         }
     }
+}
+
+/// A limit in milliseconds, longer while the Mac is overloaded.
+fn patient(limit: Duration, s: crate::motion::Strain) -> u64 {
+    let ms = limit.as_millis() as u64;
+    if s.per_core >= crate::motion::OVERLOAD || s.memory_critical { ms * PATIENCE } else { ms }
 }
 
 /// How long the main thread was silent: the last good ping before, the first good ping after (seconds, rounded).
@@ -798,6 +811,14 @@ mod tests {
         for s in [libc::SIGKILL, libc::SIGSEGV, libc::SIGABRT, libc::SIGBUS, libc::SIGUSR2] {
             assert!(!signal_is_clean_quit(s));
         }
+    }
+
+    #[test]
+    fn an_overloaded_mac_gets_more_time() {
+        let s = |per_core, memory_critical| crate::motion::Strain { per_core, memory_critical };
+        assert_eq!(patient(PAGE_RELOAD_AFTER, s(1.5, false)), 25_000);
+        assert_eq!(patient(PAGE_RELOAD_AFTER, s(12.0, false)), 75_000);
+        assert_eq!(patient(END_AFTER, s(0.5, true)), 270_000);
     }
 
     #[test]

@@ -12,6 +12,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { newChat, resumeSession } from "../lib/actions";
 import { addFiles, listenDrops, readyAttachments, useAttach } from "../lib/attach";
 import { api } from "../lib/backend";
+import { draftOf, setDraft } from "../lib/drafts";
 import { openHistoryRow, type HistoryRow } from "../lib/history";
 import { fitTextarea } from "../lib/fitTextarea";
 import { chatPanelKey } from "../lib/browserAgent";
@@ -244,7 +245,9 @@ export function NewSession({ initialCwd, initialProvider, initialPrompt, close }
   const [terminalOn, setTerminal] = useState(false);
   // A provider without a terminal UI (PROVIDER_CAPS) always starts a chat.
   const terminal = terminalOn && caps.terminal;
-  const [prompt, setPrompt] = useState(initialPrompt ?? "");
+  const [prompt, setPrompt] = useState(() => initialPrompt ?? draftOf(SHEET_DRAFT));
+  // Kept while the sheet is open, so a stuck or reloaded window doesn't lose it (lib/keep.ts); closing it lets go.
+  useEffect(() => setDraft(SHEET_DRAFT, prompt), [prompt]);
   const [busy, setBusy] = useState(false);
   // Compare models (APP_SPEC "New session"): the checked models, or null when one model is picked as usual.
   const [compare, setCompare] = useState<ModelPick[] | null>(null);
@@ -252,7 +255,13 @@ export function NewSession({ initialCwd, initialProvider, initialPrompt, close }
   const ta = useRef<HTMLTextAreaElement>(null);
   const voiceId = useVoiceField(ta, { inline: true });
   useEffect(() => void listenDrops().catch(() => {}), []);
-  useEffect(() => () => useAttach.getState().clear(SHEET_DRAFT), []);
+  useEffect(
+    () => () => {
+      useAttach.getState().clear(SHEET_DRAFT);
+      setDraft(SHEET_DRAFT, "");
+    },
+    [],
+  );
   useLayoutEffect(() => {
     if (ta.current) fitTextarea(ta.current, 160, 48);
   }, [prompt]);

@@ -13,6 +13,7 @@ import { restartLadder } from "./restartRules";
 import { contextOptions, noteContextLaunched } from "./agentContext";
 import { estimateSize } from "./termlite";
 import { setDraft } from "./drafts";
+import { onItsWay } from "./keep";
 import { startMode } from "./startModes";
 import { reopensFromOwnRecord } from "./providers";
 import type { Provider, RememberOption, ResetOutcome, Session } from "./types";
@@ -60,7 +61,10 @@ export async function newChat(a: { provider: Provider; cwd: string; prompt?: str
     // `background` (the sheet's ⇧⌘↵, a compare set): listed in the sidebar, not opened.
     if (!a.background) place({ kind: "chat", id }, a.leaf);
     a.started?.(id);
-    if (a.prompt?.trim() || a.attachments?.length) await api().chatSend(id, a.prompt?.trim() ?? "", a.attachments);
+    if (a.prompt?.trim() || a.attachments?.length) {
+      const there = onItsWay(id, a.prompt?.trim() ?? "", a.attachments);
+      await api().chatSend(id, a.prompt?.trim() ?? "", a.attachments).finally(there);
+    }
     return true;
   } catch (e) {
     if (!isNotAvailable(e)) throw e;

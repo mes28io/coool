@@ -18,6 +18,7 @@ import { startPresence } from "./lib/presence";
 import { startLaneLog } from "./lib/laneLog";
 import { onMotion, reducedMotion, setMotionHints } from "./lib/motion";
 import { useChats } from "./lib/chat";
+import { startKeeping } from "./lib/keep";
 import { rememberModels, seenModelsNow } from "./lib/prefs";
 import { setLadderStatus } from "./lib/ladder";
 import { installContextMenus } from "./lib/contextMenu";
@@ -64,7 +65,8 @@ void initBackend().then((b) => {
 
 // Wait for the bundled fonts so xterm measures Geist Mono, not a fallback.
 Promise.all([
-  initBackend(),
+  // What was typed and not sent is back in its boxes before they show (lib/keep.ts).
+  initBackend().then(() => (/[?&]menubar=/.test(location.search) ? undefined : startKeeping())),
   document.fonts.load('14px "Geist Mono"').catch(() => {}),
   document.fonts.load('13px "Pally"').catch(() => {}),
   document.fonts.load('13px "Geist"').catch(() => {}),

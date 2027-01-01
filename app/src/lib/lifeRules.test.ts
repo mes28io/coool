@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { keepTabs, lastCloseLine, noticeText, reasonText, restoreTabs, safeText } from "./lifeRules.ts";
+import { allBack, keepTabs, lastCloseLine, mergeTabs, noticeText, reasonText, restoreTabs, safeText } from "./lifeRules.ts";
 import type { Leaf, Tab } from "../store.ts";
 
 test("the notice says what happened, calmly", () => {
@@ -46,4 +46,38 @@ test("only sessions are kept for a relaunch, and only those still known come bac
   assert.equal(restoreTabs(JSON.stringify(k), new Set()), null);
   assert.equal(restoreTabs("not json", new Set(["claude:1"])), null);
   assert.equal(restoreTabs(null, new Set()), null);
+});
+
+test("a reloaded page gets its chats and terminals back too; another run only its sessions", () => {
+  const tabs: Tab[] = [
+    { id: "t1", focus: "a", root: { type: "split", id: "s", dir: "row", ratio: 0.5, a: leaf("a", { kind: "chat", id: 4 }), b: leaf("b", { kind: "pty", id: 3 }) } },
+    { id: "t2", focus: "c", root: leaf("c", { kind: "session", key: "claude:1" }) },
+    { id: "t3", focus: "d", root: leaf("d", { kind: "pty", id: 8 }) },
+  ];
+  const raw = JSON.stringify(keepTabs(tabs, "t1", 5, "run1"));
+  const live = (run: string) => ({ run, chats: new Set([4]), ptys: new Set([3]) });
+  const same = restoreTabs(raw, new Set(["claude:1"]), live("run1"));
+  assert.deepEqual([same?.tabs.map((t) => t.id), same?.active], [["t1", "t2"], "t1"], "the terminal that ended is gone");
+  assert.deepEqual(same?.tabs[0].root, tabs[0].root);
+  const other = restoreTabs(raw, new Set(["claude:1"]), live("run2"));
+  assert.deepEqual(other?.tabs.map((t) => t.id), ["t2"]);
+});
+
+test("the tabs wait for the session list, and join what was opened meanwhile", () => {
+  const tabs: Tab[] = [
+    { id: "t1", focus: "a", root: leaf("a", { kind: "session", key: "claude:1" }) },
+    { id: "t2", focus: "b", root: leaf("b", { kind: "session", key: "claude:2" }) },
+  ];
+  const raw = JSON.stringify(keepTabs(tabs, "t2", 5, "r"));
+  const live = { run: "r", chats: new Set<number>(), ptys: new Set<number>() };
+  const back = (known: string[]) => restoreTabs(raw, new Set(known), live);
+  assert.ok(!allBack(raw, back([]), live), "the list is still empty");
+  assert.ok(!allBack(raw, back(["claude:1"]), live));
+  assert.ok(allBack(raw, back(["claude:1", "claude:2"]), live));
+  assert.ok(allBack(null, null, live));
+  const k = back(["claude:1", "claude:2"])!;
+  assert.deepEqual(mergeTabs(k, { tabs: [], active: null }), { tabs, active: "t2" });
+  const mine: Tab = { id: "n1", focus: "c", root: leaf("c", { kind: "session", key: "claude:2" }) };
+  const m = mergeTabs(k, { tabs: [mine], active: "n1" });
+  assert.deepEqual([m.tabs.map((t) => t.id), m.active], [["t1", "n1"], "n1"], "not opened twice, and the front one stays");
 });

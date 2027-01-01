@@ -1,8 +1,11 @@
 // What's typed in each chat's composer and not sent yet, by chat id (a terminal session's composer: `pty:<id>`). The composer unmounts when the person switches
-// project or chat, so its text lives here and is there again when they come back (until the app quits). Also how a
-// prompt that never reached an agent is handed to a new chat ("New chat in this folder").
+// project or chat, so its text lives here and is there again when they come back (lib/keep.ts keeps it past a reload,
+// an unexpected end or a quit). Also how a prompt that never reached an agent is handed to a new chat ("New chat in this folder").
 
 const drafts = new Map<number | string, string>();
+
+/** Every box with something typed in it. */
+export const allDrafts = () => [...drafts];
 
 const watchers = new Set<(chat: number | string, text: string) => void>();
 

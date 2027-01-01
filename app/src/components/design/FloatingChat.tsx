@@ -8,6 +8,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { chatCall } from "../../lib/actions";
 import { draftOf, restoreDraft } from "../../lib/drafts";
+import { onItsWay } from "../../lib/keep";
 import { useDraftSync } from "../../lib/useDraftSync";
 import { addFiles, htmlDrop, pickFiles, readyAttachments, useAttach, useDrafts, type Draft } from "../../lib/attach";
 import { api } from "../../lib/backend";
@@ -185,6 +186,7 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
     const kept = useAttach.getState().drafts[chatId] ?? [];
     const snap = t.startsWith("/") ? null : snapNode;
     setSending(true);
+    const there = onItsWay(chatId, t, atts);
     setText("");
     setSkip({ selection: false, pins: false });
     setSnapOff(null);
@@ -207,6 +209,7 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
       const run = chat.running && chat.state !== "idle" ? steer(chat, out, now, list) : chatCall(chat.id, () => api().chatSend(chat.id, out, list));
       if (!(await run)) restore();
     } finally {
+      there();
       setSending(false);
     }
   };

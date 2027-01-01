@@ -29,6 +29,7 @@ function autoReasons(): { label: string; on: boolean; now: string }[] {
     { label: "Mac running hot", on: hot, now: `thermal state ${h.thermal}` },
     { label: "Battery below 20%", on: low, now: h.on_battery == null ? "no battery" : h.on_battery ? `on battery, ${h.battery_pct ?? "?"}%` : `plugged in${h.battery_pct != null ? `, ${h.battery_pct}%` : ""}` },
     { label: "Intel, 8 GB or less, or 4 performance cores or fewer", on: weak, now: hw || "unknown" },
+    { label: "Mac overloaded (much more to do than it can, or out of memory)", on: !!h.overloaded, now: h.overloaded ? "yes, until it calms down" : "no" },
     { label: "Busy at launch (CPU 70% or more over coool’s first 20 s)", on: !!h.busy_at_launch, now: h.busy_at_launch ? "yes, until coool restarts" : "no" },
   ];
 }

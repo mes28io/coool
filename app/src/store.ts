@@ -101,7 +101,8 @@ export interface Toast {
 }
 
 const MAX_PANES = 4;
-let uid = 0;
+// Not from 0: tabs put back after a reload (lib/life.ts) keep the ids an earlier page gave them.
+let uid = Date.now() % 1_000_000_000;
 const nid = (p: string) => `${p}${++uid}`;
 
 export const targetId = (t: Target) => (t.kind === "session" ? `s:${t.key}` : t.kind === "pty" ? `p:${t.id}` : `c:${t.id}`);

@@ -1,7 +1,7 @@
 // Review notes on diff lines, by chat (APP_SPEC "Changes" > Review notes; CHAT_SPEC "Composer" > Review notes). The
 // person writes them on lines of the Changes panel's diffs (or a pending edit's diff in the timeline); they show inline
 // there and as chips in that chat's composer, and go with the next message sent from it (lib/reviewRules.ts builds the
-// text). Kept in memory, like lib/drafts.ts: they survive tab, chat and project switches, not a restart.
+// text). Like lib/drafts.ts they survive tab, chat and project switches, and lib/keep.ts keeps them past a reload or a quit.
 //
 // Keyed by the chat's id, or for an ended session with no coool chat behind it `ended:<provider>:<session id>` (the
 // key the ended-chat composer in SessionView uses for its draft too).

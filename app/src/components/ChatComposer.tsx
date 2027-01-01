@@ -19,6 +19,7 @@ import { IArrowUp, IBolt, ICaret, ICheck, IList, IPencil, IShield, ITerminal } f
 import { EffortBars, EffortMenu } from "./EffortMenu";
 import { InfoPanel, type InfoTab } from "./InfoPanel";
 import { useInfoRequest } from "../lib/infoRequest";
+import { keepInPlace, onItsWay } from "../lib/keep";
 import { flushLocal, steer } from "../lib/steer";
 import { draftOf, offerDraft, onFillDraft, restoreDraft, setDraft } from "../lib/drafts";
 import { useDraftSync } from "../lib/useDraftSync";
@@ -285,21 +286,27 @@ export function ChatComposer({ chat, compact, focused, reopen }: { chat: Chat; c
       // Everything stays in the box until the chat is open and has taken the message.
       const files = useAttach.getState().drafts[chat.id] ?? [];
       setOpening(true);
+      keepInPlace(key);
       void reopen
         .open(picked)
         .then(async (id) => {
           if (id === undefined) return;
           // `/restart` on an ended chat is only this: open it again, and say what follows it.
           const first = restart ? (restart.message ?? "") : out;
+          const there = first || atts.length ? onItsWay(id, t, atts) : null;
           noteSent(voiceId, t);
           setText("");
           setDraft(key, "");
           useAttach.getState().clear(chat.id);
           if (!first && !atts.length) return;
-          if (await chatCall(id, () => api().chatSend(id, first, atts))) return sentOk();
+          if (await chatCall(id, () => api().chatSend(id, first, atts))) {
+            there?.();
+            return sentOk();
+          }
           // Not sent: it waits in the box of the chat that is open now.
           offerDraft(id, t);
           for (const d of files) useAttach.getState().put(id, d);
+          there?.();
         })
         .finally(() => setOpening(false));
       return;
@@ -309,15 +316,19 @@ export function ChatComposer({ chat, compact, focused, reopen }: { chat: Chat; c
       if (working && (chat.pendingPermission || chat.pendingQuestion)) return;
       hist.current = { i: null, draft: "" };
       noteSent(voiceId, t);
+      const there = onItsWay(chat.id, t, atts);
       setText("");
       const kept = useAttach.getState().drafts[chat.id] ?? [];
       useAttach.getState().clear(chat.id);
       const sent = working ? steer(chat, out, now, atts) : chatCall(chat.id, () => api().chatSend(chat.id, out, atts));
       void sent.then((ok) => {
-        if (ok) return sentOk();
-        // Not sent: the text (if nothing else was typed meanwhile) and the attachments come back to the composer.
-        restoreDraft(chat.id, t);
-        for (const d of kept) useAttach.getState().put(chat.id, d);
+        if (ok) sentOk();
+        else {
+          // Not sent: the text (if nothing else was typed meanwhile) and the attachments come back to the composer.
+          restoreDraft(chat.id, t);
+          for (const d of kept) useAttach.getState().put(chat.id, d);
+        }
+        there();
       });
       return;
     }
@@ -326,13 +337,23 @@ export function ChatComposer({ chat, compact, focused, reopen }: { chat: Chat; c
     if (working && !t.startsWith("/")) {
       if (chat.pendingPermission || chat.pendingQuestion) return;
       noteSent(voiceId, t);
+      const there = onItsWay(chat.id, t);
       setText("");
-      void steer(chat, out, now).then((ok) => (ok ? sentOk() : restoreDraft(chat.id, t)));
+      void steer(chat, out, now).then((ok) => {
+        if (ok) sentOk();
+        else restoreDraft(chat.id, t);
+        there();
+      });
       return;
     }
     noteSent(voiceId, t);
+    const there = onItsWay(chat.id, t);
     setText("");
-    void chatCall(chat.id, () => api().chatSend(chat.id, out)).then((ok) => (ok ? sentOk() : restoreDraft(chat.id, t)));
+    void chatCall(chat.id, () => api().chatSend(chat.id, out)).then((ok) => {
+      if (ok) sentOk();
+      else restoreDraft(chat.id, t);
+      there();
+    });
   };
   sendRef.current = () => send();
   // ⌘↵ in a review note's field sends from here: what is typed, and every note.

@@ -6,9 +6,11 @@ import { create } from "zustand";
 import { api } from "./backend";
 import { useStore } from "../store";
 import { sessionKey } from "./types";
-import { keepTabs, restoreTabs, TABS_KEY, type LifeStatus } from "./lifeRules";
+import { allBack, keepTabs, mergeTabs, restoreTabs, TABS_KEY, type LifeStatus } from "./lifeRules";
 
 const BEAT_MS = 3000;
+/** The tabs that can come back do by now, whatever the session list still reads. */
+const LIST_MS = 20_000;
 
 interface LifeState {
   status: LifeStatus | null;
@@ -34,6 +36,8 @@ export const useLife = create<LifeState>((set, get) => ({
   },
 }));
 
+const runNow = () => useLife.getState().status?.run ?? null;
+
 let restoring = false;
 let saving = false;
 
@@ -41,12 +45,23 @@ let saving = false;
 function restoreWhenReady() {
   if (restoring) return;
   restoring = true;
+  let done = false;
+  let late = false;
   const go = () => {
+    if (done) return true;
     const s = useStore.getState();
     if (!s.ready) return false;
     const known = new Set(s.allSessions.map(sessionKey));
-    const k = restoreTabs(localStorage.getItem(TABS_KEY), known);
-    if (k && s.tabs.length === 0) useStore.setState({ tabs: k.tabs, activeTab: k.active });
+    const live = { run: runNow(), chats: new Set(Object.keys(s.chatInfos).map(Number)), ptys: new Set(Object.keys(s.ptys).map(Number)) };
+    const raw = localStorage.getItem(TABS_KEY);
+    const k = restoreTabs(raw, known, live);
+    // The list is empty at first and fills in: wait for what was open, until the list is whole.
+    if (s.loading && !late && !allBack(raw, k, live)) return false;
+    done = true;
+    if (k) {
+      const m = mergeTabs(k, { tabs: s.tabs, active: s.activeTab });
+      useStore.setState({ tabs: m.tabs, activeTab: m.active });
+    }
     startSaving();
     return true;
   };
@@ -54,9 +69,13 @@ function restoreWhenReady() {
   const off = useStore.subscribe(() => {
     if (go()) off();
   });
+  setTimeout(() => {
+    late = true;
+    if (go()) off();
+  }, LIST_MS);
 }
 
-/** The open tabs, kept (sessions only) a moment after they change. */
+/** The open tabs, kept a moment after they change. */
 function startSaving() {
   if (saving) return;
   saving = true;
@@ -70,7 +89,7 @@ function startSaving() {
     if (t) clearTimeout(t);
     t = setTimeout(() => {
       try {
-        localStorage.setItem(TABS_KEY, JSON.stringify(keepTabs(last, lastActive, Date.now())));
+        localStorage.setItem(TABS_KEY, JSON.stringify(keepTabs(last, lastActive, Date.now(), runNow())));
       } catch {}
     }, 1000);
   });

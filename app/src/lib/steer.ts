@@ -14,6 +14,7 @@
 import { useStore } from "../store";
 import { chatCall } from "./actions";
 import { api, isNotAvailable } from "./backend";
+import { onItsWay, putBack } from "./keep";
 import { type Chat, useChats } from "./chat";
 import type { Attachment } from "./attachRules";
 import { PROVIDER_CAPS } from "./providers";
@@ -78,7 +79,7 @@ export async function steer(chat: Chat, text: string, now: boolean, atts: Attach
   }
   st.noteAdd(chat.id, { id, text: t, state: "interrupted", toolId: toolNow(chat), ts: Date.now(), local: true, ...extra });
   await chatCall(chat.id, () => api().chatInterrupt(chat.id));
-  whenIdle(chat.id, () => void chatCall(chat.id, () => api().chatSend(chat.id, t, atts)));
+  whenIdle(chat.id, () => sendHeld(chat.id, t, atts));
   return true;
 }
 
@@ -118,13 +119,22 @@ export async function noteNow(chat: Chat, noteId: string) {
   await steer(chat, note.text, true, note.attachments);
 }
 
+/** Sends what was held; if it can't be sent it goes to the chat's box. */
+function sendHeld(chat: number, text: string, atts: Attachment[]) {
+  const there = onItsWay(chat, text, atts);
+  void chatCall(chat, () => api().chatSend(chat, text, atts)).then((ok) => {
+    if (!ok) putBack(String(chat), { text, atts });
+    there();
+  });
+}
+
 /** Notes the turn ended without using: send them now as the next prompt, or discard. */
 export function sendUnused(chat: Chat) {
   const un = chat.notes.filter((x) => x.state === "unused");
   if (!un.length) return;
   for (const x of un) useChats.getState().noteDrop(chat.id, x.id);
   const m = joined(un);
-  void chatCall(chat.id, () => api().chatSend(chat.id, m.text, m.atts));
+  sendHeld(chat.id, m.text, m.atts);
 }
 export function discardUnused(chat: Chat) {
   for (const x of chat.notes) if (x.state === "unused") useChats.getState().noteDrop(chat.id, x.id);
@@ -136,5 +146,5 @@ export function flushLocal(chat: Chat) {
   if (!held.length) return;
   for (const x of held) useChats.getState().noteDrop(chat.id, x.id);
   const m = joined(held);
-  void chatCall(chat.id, () => api().chatSend(chat.id, m.text, m.atts));
+  sendHeld(chat.id, m.text, m.atts);
 }

@@ -9,6 +9,9 @@
 //! launch (whole-system CPU at 70% or more averaged over the first 20 s; decided
 //! once and kept for the session).
 //!
+//! And one that comes and goes: a Mac with far more to do than it can (see [`strained`]),
+//! so coool is light exactly when everything is slow.
+//!
 //! Polling, not notification observers: the values change rarely, the reads
 //! are a few cheap calls, and it needs no run-loop or block plumbing.
 
@@ -36,6 +39,17 @@ pub const BUSY_SHARE: f64 = 0.70;
 /// Samples (intervals) needed before a busy verdict, so one spike can't decide.
 const MIN_INTERVALS: u32 = 3;
 
+/// Processes wanting to run per CPU core (the last minute's load average) from which the Mac is overloaded. A full
+/// build sits at 1 to 2; here every window on the Mac stutters.
+pub const OVERLOAD: f64 = 4.0;
+/// It counts as over only below this.
+pub const OVERLOAD_OVER: f64 = 2.0;
+/// Polls in a row that must agree: 30 s to start, a minute to end.
+const OVERLOAD_POLLS: u32 = 2;
+const OVERLOAD_OVER_POLLS: u32 = 4;
+
+/// The Mac is overloaded now (kept by [`spawn_watch`]).
+static OVERLOADED: AtomicBool = AtomicBool::new(false);
 /// Set once, for the session, when the Mac was busy at launch.
 static BUSY_AT_LAUNCH: AtomicBool = AtomicBool::new(false);
 
@@ -68,6 +82,8 @@ pub struct Hints {
     pub perf_cores: Option<u32>,
     /// The Mac was busy in the first seconds after launch (sticky for the session).
     pub busy_at_launch: bool,
+    /// The Mac has far more to do than it can, now.
+    pub overloaded: bool,
 }
 
 /// Everything the Auto decision looks at.
@@ -81,10 +97,12 @@ pub struct Inputs {
     pub memory_gb: Option<u32>,
     pub perf_cores: Option<u32>,
     pub busy_at_launch: bool,
+    /// The Mac has far more to do than it can, now.
+    pub overloaded: bool,
 }
 
 /// The Auto decision from the device state: reduce, and the first reason that holds.
-/// Order: Low Power Mode, heat, low battery, weak hardware, busy at launch.
+/// Order: Low Power Mode, heat, low battery, weak hardware, overloaded now, busy at launch.
 pub fn decide(i: &Inputs) -> (bool, Option<String>) {
     let reason = if i.low_power {
         "Low Power Mode".to_string()
@@ -98,6 +116,8 @@ pub fn decide(i: &Inputs) -> (bool, Option<String>) {
         format!("{gb} GB memory")
     } else if i.perf_cores.is_some_and(|c| c <= WEAK_PERF_CORES) {
         "few CPU cores".to_string()
+    } else if i.overloaded {
+        "Mac overloaded".to_string()
     } else if i.busy_at_launch {
         "Mac busy at launch".to_string()
     } else {
@@ -110,6 +130,33 @@ pub fn decide(i: &Inputs) -> (bool, Option<String>) {
 /// summed over `intervals` sample gaps.
 pub fn busy_verdict(busy_ticks: u64, total_ticks: u64, intervals: u32) -> bool {
     intervals >= MIN_INTERVALS && total_ticks > 0 && busy_ticks as f64 / total_ticks as f64 >= BUSY_SHARE
+}
+
+/// How strained the Mac is: processes wanting to run per core, and whether its memory is critically short.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Strain {
+    pub per_core: f64,
+    pub memory_critical: bool,
+}
+
+/// The strain now (cheap: two kernel reads).
+pub fn strain() -> Strain {
+    let mut avg = [0f64; 3];
+    // SAFETY: getloadavg writes at most 3 doubles into the array.
+    let n = unsafe { libc::getloadavg(avg.as_mut_ptr(), 3) };
+    let cores = std::thread::available_parallelism().map_or(1, |c| c.get()) as f64;
+    Strain { per_core: if n > 0 { avg[0] / cores } else { 0.0 }, memory_critical: sys::memory_critical() }
+}
+
+/// Overloaded or not, after one more reading: `was`, and how many readings in a row said otherwise (`against`).
+pub fn strained(was: bool, against: &mut u32, s: Strain) -> bool {
+    let (other, need) = if was { (s.per_core < OVERLOAD_OVER && !s.memory_critical, OVERLOAD_OVER_POLLS) } else { (s.per_core >= OVERLOAD || s.memory_critical, OVERLOAD_POLLS) };
+    *against = if other { *against + 1 } else { 0 };
+    if *against >= need {
+        *against = 0;
+        return !was;
+    }
+    was
 }
 
 struct Hardware {
@@ -131,6 +178,7 @@ pub fn read() -> Hints {
     let (on_battery, battery_pct) = sys::battery();
     let hw = hardware();
     let busy_at_launch = BUSY_AT_LAUNCH.load(Ordering::Relaxed);
+    let overloaded = OVERLOADED.load(Ordering::Relaxed);
     let (reduce, reason) = decide(&Inputs {
         low_power,
         thermal,
@@ -140,8 +188,9 @@ pub fn read() -> Hints {
         memory_gb: hw.memory_gb,
         perf_cores: hw.perf_cores,
         busy_at_launch,
+        overloaded,
     });
-    Hints { low_power, thermal, on_battery, battery_pct, reduce, reason, intel: hw.intel, memory_gb: hw.memory_gb, perf_cores: hw.perf_cores, busy_at_launch }
+    Hints { low_power, thermal, on_battery, battery_pct, reduce, reason, intel: hw.intel, memory_gb: hw.memory_gb, perf_cores: hw.perf_cores, busy_at_launch, overloaded }
 }
 
 /// The thermal state and the internal battery (on battery, percent) right now; also read by the lid hold (lid/).
@@ -186,8 +235,15 @@ pub fn spawn_watch(app: AppHandle) {
     std::thread::spawn(move || {
         sample_launch_load(&app);
         let mut last = read();
+        let mut against = 0;
         loop {
             std::thread::sleep(POLL);
+            let was = OVERLOADED.load(Ordering::Relaxed);
+            let is = strained(was, &mut against, strain());
+            if is != was {
+                OVERLOADED.store(is, Ordering::Relaxed);
+                crate::life::crumb(if is { "mac-overloaded" } else { "mac-calm" }, "");
+            }
             let now = read();
             if now != last {
                 let _ = app.emit("motion-hints", &now);
@@ -227,6 +283,11 @@ mod sys {
             (0, 8) => Some(u64::from_ne_bytes(buf)),
             _ => None,
         }
+    }
+
+    /// macOS says memory is critically short (`kern.memorystatus_vm_pressure_level` 4).
+    pub fn memory_critical() -> bool {
+        sysctl_u64("kern.memorystatus_vm_pressure_level") == Some(4)
     }
 
     /// (Intel, memory bytes, performance cores).
@@ -331,6 +392,9 @@ mod sys {
     pub fn cpu_ticks() -> Option<CpuTicks> {
         None
     }
+    pub fn memory_critical() -> bool {
+        false
+    }
     pub fn process_info() -> (bool, Thermal) {
         (false, Thermal::Nominal)
     }
@@ -344,7 +408,7 @@ mod tests {
     use super::*;
 
     fn base() -> Inputs {
-        Inputs { low_power: false, thermal: Thermal::Nominal, on_battery: None, battery_pct: None, intel: false, memory_gb: Some(24), perf_cores: Some(8), busy_at_launch: false }
+        Inputs { low_power: false, thermal: Thermal::Nominal, on_battery: None, battery_pct: None, intel: false, memory_gb: Some(24), perf_cores: Some(8), busy_at_launch: false, overloaded: false }
     }
     fn d(i: Inputs) -> (bool, Option<String>) {
         decide(&i)
@@ -389,6 +453,24 @@ mod tests {
     }
 
     #[test]
+    fn overload_reduces_only_while_it_lasts() {
+        assert_eq!(d(Inputs { overloaded: true, busy_at_launch: true, ..base() }), yes("Mac overloaded"));
+        let at = |per_core: f64| Strain { per_core, memory_critical: false };
+        let run = |from: bool, readings: &[Strain]| {
+            let mut n = 0;
+            readings.iter().fold(from, |was, s| strained(was, &mut n, *s))
+        };
+        assert!(!run(false, &[at(1.8); 20]), "a full build is normal work");
+        assert!(!run(false, &[at(9.0)]), "one reading decides nothing");
+        assert!(!run(false, &[at(9.0), at(1.0), at(9.0)]), "nor two apart");
+        assert!(run(false, &[at(9.0), at(12.0)]));
+        assert!(run(false, &[Strain { per_core: 0.5, memory_critical: true }; 2]), "memory alone is enough");
+        assert!(run(true, &[at(3.0); 20]), "still busy: stays");
+        assert!(run(true, &[at(1.0), at(1.0), at(1.0)]), "a minute of calm is needed");
+        assert!(!run(true, &[at(1.0); 4]));
+    }
+
+    #[test]
     fn busy_verdict_needs_share_and_samples() {
         assert!(busy_verdict(70, 100, 5));
         assert!(!busy_verdict(69, 100, 5));
@@ -408,6 +490,7 @@ mod tests {
             memory_gb: h.memory_gb,
             perf_cores: h.perf_cores,
             busy_at_launch: h.busy_at_launch,
+            overloaded: h.overloaded,
         };
         assert_eq!((h.reduce, h.reason), decide(&i));
     }

@@ -24,6 +24,8 @@ export interface LifeStatus {
   notice: LifeNotice | null;
   safe: SafeWhy | null;
   last: LastClose | null;
+  /** This run of the app: the same after only the page was reloaded (chat and terminal numbers still hold). */
+  run?: string | null;
 }
 
 /** The calm notice's one line. `chats`: how many chats are alive again (not ended); "Your chats are back." only when there are some. */
@@ -82,6 +84,9 @@ export interface KeptTabs {
   tabs: Tab[];
   active: string | null;
   saved_ms: number;
+  /** Everything that was open, for the same run of the app. */
+  run?: string | null;
+  all?: { tabs: Tab[]; active: string | null };
 }
 
 /** What is kept of a pane: a session (stable across launches). A live terminal or a chat not yet tied to its
@@ -96,13 +101,45 @@ function hasSession(n: Node): boolean {
 }
 
 /** The tabs as kept: sessions only; a tab with no session left is dropped. */
-export function keepTabs(tabs: Tab[], active: string | null, now: number): KeptTabs {
+export function keepTabs(tabs: Tab[], active: string | null, now: number, run: string | null = null): KeptTabs {
   const kept = tabs.map((t) => ({ ...t, root: keepNode(t.root) })).filter((t) => hasSession(t.root));
-  return { tabs: kept, active: kept.some((t) => t.id === active) ? active : (kept[0]?.id ?? null), saved_ms: now };
+  return { tabs: kept, active: kept.some((t) => t.id === active) ? active : (kept[0]?.id ?? null), saved_ms: now, ...(run ? { run, all: { tabs, active } } : {}) };
 }
 
-/** The tabs to put back: the kept ones whose sessions still exist, or null. `known`: the session keys the backend has. */
-export function restoreTabs(raw: string | null, known: Set<string>): KeptTabs | null {
+/** Whether everything that was kept is there again (the session list fills in over the first seconds of a launch). */
+export function allBack(raw: string | null, back: KeptTabs | null, live: LiveNow): boolean {
+  try {
+    const k: KeptTabs | null = JSON.parse(raw ?? "null");
+    if (!k) return true;
+    const want = k.run && k.run === live.run && k.all ? k.all.tabs : k.tabs;
+    return JSON.stringify(want ?? []) === JSON.stringify(back?.tabs ?? []);
+  } catch {
+    return true;
+  }
+}
+
+/** The tabs that come back, then those opened meanwhile (which one is in front stays as it is then). */
+export function mergeTabs(back: KeptTabs, now: { tabs: Tab[]; active: string | null }): { tabs: Tab[]; active: string | null } {
+  if (!now.tabs.length) return { tabs: back.tabs, active: back.active };
+  const shown = (n: Node): string[] => (n.type === "leaf" ? (n.target ? [JSON.stringify(n.target)] : []) : [...shown(n.a), ...shown(n.b)]);
+  const open = new Set(now.tabs.flatMap((t) => shown(t.root)));
+  return { tabs: [...back.tabs.filter((t) => !shown(t.root).some((x) => open.has(x))), ...now.tabs], active: now.active };
+}
+
+/** What the backend has now: its run, its chats and its terminals. */
+export interface LiveNow {
+  run: string | null;
+  chats: Set<number>;
+  ptys: Set<number>;
+}
+
+const filled = (n: Node): boolean => (n.type === "leaf" ? !!n.target : filled(n.a) || filled(n.b));
+
+/**
+ * The tabs to put back: the kept ones whose sessions still exist, or null. `known`: the session keys the backend has.
+ * When only the page was reloaded (`live.run` is the run that kept them), chats and terminals come back too.
+ */
+export function restoreTabs(raw: string | null, known: Set<string>, live?: LiveNow): KeptTabs | null {
   if (!raw) return null;
   let k: KeptTabs;
   try {
@@ -111,6 +148,13 @@ export function restoreTabs(raw: string | null, known: Set<string>): KeptTabs | 
     return null;
   }
   if (!k || !Array.isArray(k.tabs)) return null;
+  if (live?.run && k.run === live.run && Array.isArray(k.all?.tabs)) {
+    const here = (t: NonNullable<Extract<Node, { type: "leaf" }>["target"]>) => (t.kind === "session" ? known.has(t.key) : t.kind === "chat" ? live.chats.has(t.id) : live.ptys.has(t.id));
+    const only = (n: Node): Node => (n.type === "leaf" ? (n.target && !here(n.target) ? { ...n, target: null } : n) : { ...n, a: only(n.a), b: only(n.b) });
+    const tabs = k.all.tabs.map((t) => ({ ...t, root: only(t.root) })).filter((t) => filled(t.root));
+    const active = k.all.active;
+    return tabs.length ? { tabs, active: tabs.some((t) => t.id === active) ? active : tabs[0].id, saved_ms: k.saved_ms } : null;
+  }
   const prune = (n: Node): Node => (n.type === "leaf" ? (n.target?.kind === "session" && !known.has(n.target.key) ? { ...n, target: null } : n) : { ...n, a: prune(n.a), b: prune(n.b) });
   const tabs = k.tabs.map((t) => ({ ...t, root: prune(t.root) })).filter((t) => hasSession(t.root));
   if (!tabs.length) return null;

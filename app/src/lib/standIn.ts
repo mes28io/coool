@@ -9,3 +9,9 @@ export function standInId(provider: string, session: string): number {
   if (id === undefined) ids.set(k, (id = -1000 - ids.size));
   return id;
 }
+
+/** The box an ended session's stand-in number belongs to (`ended:<provider>:<session>`). */
+export function standInKey(id: number): string | null {
+  for (const [k, v] of ids) if (v === id) return `ended:${k}`;
+  return null;
+}
