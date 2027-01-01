@@ -5,9 +5,9 @@
 import { create } from "zustand";
 import { api } from "./backend";
 import { leaves, useStore } from "../store";
-import { sessionKey } from "./types";
+import { sessionKey, type Provider } from "./types";
 import { startPanels } from "./panelKeep";
-import { allBack, keepTabs, mergeTabs, restoreTabs, TABS_KEY, type LifeStatus } from "./lifeRules";
+import { allBack, keptSessions, keepTabs, mergeTabs, restoreTabs, TABS_KEY, type LifeStatus } from "./lifeRules";
 
 const BEAT_MS = 3000;
 /** The tabs that can come back do by now, whatever the session list still reads. */
@@ -52,8 +52,28 @@ let acted = false;
 const act = () => void (acted = true);
 
 const SAVE_MS = 300;
+const FILL_MS = 1200;
 let restoring = false;
 let saving = false;
+
+/** Loads an older chat into the store, as opening it from History does; resolves also when it is gone. */
+async function fromHistory(key: string): Promise<void> {
+  const i = key.indexOf(":");
+  const until = Date.now() + LIST_MS;
+  const there = () => useStore.getState().allSessions.some((s) => sessionKey(s) === key);
+  while (!there() && Date.now() < until) {
+    try {
+      await api().historyOpen(key.slice(0, i) as Provider, key.slice(i + 1));
+      for (let n = 0; n < 40 && !there(); n++) await new Promise((ok) => setTimeout(ok, 50));
+      return;
+    } catch {
+      // History's index may still be building; once it is ready, the chat is really gone.
+      const ready = await api().historyQuery({ limit: 1 }).then((p) => p.status.ready, () => false);
+      if (ready) return;
+      await new Promise((ok) => setTimeout(ok, 1500));
+    }
+  }
+}
 
 /** Puts the kept tabs back once the sessions are known, then keeps them from then on. */
 function restoreWhenReady() {
@@ -63,7 +83,20 @@ function restoreWhenReady() {
   let late = false;
   // Put back before the list was whole: a tab closed since stays closed, the rest still comes.
   let early: Set<string> | null = null;
-  const go = () => {
+  // Chats older than the store's day are not in the list by themselves: they are loaded from History first.
+  // Not before the list had a moment to fill by itself (it goes on reading transcripts long after).
+  let asked = false;
+  let asking = 0;
+  let listAt = 0;
+  let off = () => {};
+  const ask = (key: string) => {
+    asking++;
+    void fromHistory(key).finally(() => {
+      asking--;
+      if (go()) off();
+    });
+  };
+  const go = (): boolean => {
     if (done) return true;
     const s = useStore.getState();
     if (!s.ready) return false;
@@ -71,8 +104,17 @@ function restoreWhenReady() {
     const live = { run: runNow(), chats: new Set(Object.keys(s.chatInfos).map(Number)), ptys: new Set(Object.keys(s.ptys).map(Number)) };
     const raw = localStorage.getItem(TABS_KEY);
     const k = restoreTabs(raw, known, live);
-    // The list is empty at first and fills in: wait for what was open, until the list is whole.
-    const whole = !s.loading || (!early && allBack(raw, k, live));
+    if (!listAt) {
+      listAt = Date.now();
+      setTimeout(() => go() && off(), FILL_MS);
+    }
+    if (!asked && (!s.loading || Date.now() - listAt >= FILL_MS)) {
+      asked = true;
+      const have = new Set(s.allSessions.map(sessionKey));
+      for (const key of keptSessions(raw)) if (!have.has(key)) ask(key);
+    }
+    // The list is empty at first and fills in: wait for what was open, until each chat is there or known to be gone.
+    const whole = (asked && !asking) || (!early && allBack(raw, k, live));
     if (!whole && (!late || early)) return false;
     const again = !!early;
     done = whole;
@@ -91,7 +133,7 @@ function restoreWhenReady() {
     return whole;
   };
   if (go()) return;
-  const off = useStore.subscribe(() => {
+  off = useStore.subscribe(() => {
     if (go()) off();
   });
   setTimeout(() => {

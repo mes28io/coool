@@ -17,11 +17,12 @@ import { openHistoryRow, type HistoryRow } from "../lib/history";
 import { attention, sameAttention, useChatDigest, useUnseen, type Attention, type ChatDigest } from "../lib/live";
 import { historyMenu } from "../lib/menus/misc";
 import { countRender } from "../lib/perfCount";
-import { appendRows, hiddenFromRecent, historyNeeded, mergeRecent, RECENT_PAGE, recentCut, reuseRows, shortAge, shortPath, stampOrder, stillActive, turnBegan, workingFor, type Entry, type Stamp } from "../lib/sidebarRules";
+import { appendRows, hiddenFromRecent, historyNeeded, mergeRecent, RECENT_PAGE, recentCut, reuseRows, shortAge, shortPath, stampOrder, groupFor, turnBegan, workingFor, type Entry, type Group, type Stamp } from "../lib/sidebarRules";
 import { useMoveKeys, useStableOrder } from "../lib/stable";
 import type { ChatInfo, Provider, PtyInfo, Session } from "../lib/types";
 import { sessionKey } from "../lib/types";
-import { isUnseen, seenAt, useStore } from "../store";
+import { isUnseen, leaves, seenAt, useStore } from "../store";
+import { jobsOnly } from "../lib/agentState";
 import { limitStatusWord } from "../lib/limitRules";
 import { IBack, ICheck, IChevron } from "./icons";
 import {
@@ -200,7 +201,6 @@ function useHistoryTail(known: Set<string>, want: number, open: boolean) {
 
 // ---------- the view ----------
 
-type Group = "needs" | "working" | "active" | "rest";
 const GROUPS: Group[] = ["needs", "working", "active", "rest"];
 const GROUP_NAME: Record<Group, string> = { needs: "Needs you", working: "Working", active: "Active", rest: "Earlier" };
 
@@ -249,23 +249,33 @@ export function RecentView({ open, onKeyDown }: { open: boolean; onKeyDown: (e: 
   const settledWant = settledOpen && settledShown > tri.settled.length ? loadedUnknown + (settledShown - tri.settled.length) : 0;
   const nextWant = Math.max(mainWant, settledWant);
   useEffect(() => setWant(nextWant), [nextWant]);
-  const lines: Line[] = useMemo(
-    () => [...side.startingChats.map((c) => ({ kind: "chat" as const, key: `chat:${c.id}`, c })), ...side.starting.map((p) => ({ kind: "pty" as const, key: `pty:${p.id}`, p })), ...entries.filter((e, i) => i < cut || (e.from === "store" && (!!side.att.get(e.s)?.needs || side.att.get(e.s)?.status === "busy"))).map((e) => ({ kind: "entry" as const, key: e.key, e }))],
-    [side.startingChats, side.starting, side.att, entries, cut],
+  // The chats open in a tab, by session.
+  const openSig = useStore((s) =>
+    s.tabs
+      .flatMap((t) => leaves(t.root).map((l) => (l.target?.kind === "session" ? l.target.key : l.target?.kind === "chat" ? s.chatOwner[l.target.id] : l.target?.kind === "pty" ? s.ptyOwner[l.target.id] : null) ?? ""))
+      .sort()
+      .join("\n"),
   );
-  // Each chat once, in four groups: what needs you, what works, what has just answered, then the rest. Order inside a
+  const openKeys = useMemo(() => new Set(openSig.split("\n").filter(Boolean)), [openSig]);
+  const lines: Line[] = useMemo(
+    () => [...side.startingChats.map((c) => ({ kind: "chat" as const, key: `chat:${c.id}`, c })), ...side.starting.map((p) => ({ kind: "pty" as const, key: `pty:${p.id}`, p })), ...entries.filter((e, i) => i < cut || openKeys.has(e.key) || (e.from === "store" && (!!side.att.get(e.s)?.needs || side.att.get(e.s)?.status === "busy"))).map((e) => ({ kind: "entry" as const, key: e.key, e }))],
+    [side.startingChats, side.starting, side.att, entries, cut, openKeys],
+  );
+  // Each chat once, in four groups: what needs you, what works, what is open or has just answered, then the rest. Order inside a
   // group is Recent's.
   const seen = useStore((s) => s.seen);
-  const activeKeys = useClock((now) =>
-    lines.flatMap((l) => (l.kind === "entry" && l.e.from === "store" && stillActive(side.att.get(l.e.s)?.status ?? "ended", isUnseen(seen, l.key, seenAt(l.e.s)), l.e.s.last_event ?? l.e.s.updated, now) ? [l.key] : [])).join("\n"),
-  );
-  const active = useMemo(() => new Set(activeKeys.split("\n")), [activeKeys]);
-  const groupOf = (l: Line): Group => {
+  const groupAt = (l: Line, now: number): Group => {
     if (l.kind === "chat") return l.c.state === "idle" ? "active" : "working";
     if (l.kind === "pty") return "working";
-    const a = l.e.from === "store" ? side.att.get(l.e.s) : undefined;
-    return a?.needs ? "needs" : a?.status === "busy" ? "working" : active.has(l.key) ? "active" : "rest";
+    if (l.e.from === "history") return openKeys.has(l.key) ? "active" : "rest";
+    const s = l.e.s;
+    const a = side.att.get(s)!;
+    return groupFor({ needs: !!a.needs, status: a.status, jobsOnly: jobsOnly(s, a), open: openKeys.has(l.key), unseen: isUnseen(seen, l.key, seenAt(s)), last: s.last_event ?? s.updated }, now);
   };
+  // One letter a row, so the list renders again only when a chat changes its group.
+  const groupSig = useClock((now) => lines.map((l) => GROUPS.indexOf(groupAt(l, now))).join(""));
+  const groups = new Map(lines.map((l, i) => [l.key, GROUPS[Number(groupSig[i])]]));
+  const groupOf = (l: Line): Group => groups.get(l.key) ?? "rest";
   // Rows hold still under the pointer (useStableOrder); the new order lands when it leaves.
   const grouped = GROUPS.flatMap((g) => lines.filter((l) => groupOf(l) === g));
   const shown = useStableOrder(grouped, (l) => l.key, hover);
@@ -306,7 +316,7 @@ export function RecentView({ open, onKeyDown }: { open: boolean; onKeyDown: (e: 
       const lanes = lanesOf(laneRows, s);
       const liveKids = kids.some((k) => side.att.get(k)?.status !== "ended") || lanes.some((l) => l.state === "running");
       const kOpen = kidsOpen[key] ?? (liveKids || kids.some((k) => sessionKey(k) === selected) || lanes.some((l) => laneKey(l.id) === selected));
-      items.push({ key, el: <RecentSessionRow s={s} att={side.att.get(s)!} selected={selected === key} auto={showAutomation && s.origin === "automation"} nest={kids.length || lanes.length ? (kOpen ? "open" : "closed") : undefined} /> });
+      items.push({ key, el: <RecentSessionRow s={s} att={side.att.get(s)!} selected={selected === key} auto={showAutomation && s.origin === "automation"} active={groupOf(l) === "active"} nest={kids.length || lanes.length ? (kOpen ? "open" : "closed") : undefined} /> });
       if (kOpen && kids.length) items.push(...childItems(key, projectOf(s) || s.cwd, kids, selected, digest, !!allJobs[key], (all) => setAllJobs((m) => ({ ...m, [key]: all }))));
       if (kOpen && lanes.length) items.push(...laneItems(projectOf(s) || s.cwd, lanes, selected));
     }
@@ -641,11 +651,11 @@ function RecentRow({
 type RowQuick = { kind: "settle" | "back"; run: () => void };
 
 /** `place`: where the row is listed (Recent, or a folded line); `until`: a snoozed row's wake time (null: when it needs you). */
-type SessionRowProps = { s: Session; att: Attention; selected: boolean; auto?: boolean; nest?: "open" | "closed"; place?: Place; until?: number | null };
+type SessionRowProps = { s: Session; att: Attention; selected: boolean; auto?: boolean; nest?: "open" | "closed"; place?: Place; until?: number | null; active?: boolean };
 const sameRow = (a: SessionRowProps, b: SessionRowProps) =>
-  a.s === b.s && a.selected === b.selected && a.auto === b.auto && a.nest === b.nest && a.place === b.place && a.until === b.until && sameAttention(a.att, b.att);
+  a.s === b.s && a.selected === b.selected && a.auto === b.auto && a.nest === b.nest && a.place === b.place && a.until === b.until && a.active === b.active && sameAttention(a.att, b.att);
 
-const RecentSessionRow = memo(function RecentSessionRow({ s, att, selected, auto, nest, place = "recent", until }: SessionRowProps) {
+const RecentSessionRow = memo(function RecentSessionRow({ s, att, selected, auto, nest, place = "recent", until, active }: SessionRowProps) {
   countRender("Sidebar.RecentRow");
   const open = useStore((st) => st.open);
   const setKidsOpen = useStore((st) => st.setKidsOpen);
@@ -655,14 +665,16 @@ const RecentSessionRow = memo(function RecentSessionRow({ s, att, selected, auto
   const unseen = useUnseen(s);
   // CHAT_SPEC "Usage limits": a chat waiting for its plan's limit to reset reads as waiting, "resumes 21:19" where the age goes.
   const resumes = useClock((now) => (s.chat == null ? null : limitStatusWord(useStore.getState().chatInfos[s.chat]?.limit, now)));
-  const status = resumes && !att.needs ? "ended" : att.needs ? "needs" : att.status === "idle" && !unseen ? "ended" : att.status;
+  // Only a shell still runs: the row says so, but the agent is done.
+  const answered = jobsOnly(s, att);
+  const status = resumes && !att.needs ? "ended" : att.needs ? "needs" : (att.status === "idle" || answered) && !unseen ? "ended" : answered ? "idle" : att.status;
   const edit = useTitleEdit(s);
   // What it does now, in words; how long this turn has run stands where the age does.
   const busy = status === "busy";
   const cur = busy && !att.background && s.current && !isThinking(s.current) ? stepParts(s.current) : null;
-  const line = att.needs ?? (busy ? (att.background ?? (cur ? [cur.name, cur.detail && shortDetail(cur.detail)].filter(Boolean).join(" ") : "Thinking")) : null);
+  const line = att.needs ?? (busy ? (att.background ?? (cur ? [cur.name, cur.detail && shortDetail(cur.detail)].filter(Boolean).join(" ") : "Thinking")) : answered ? att.background : null);
   const turnStart = useChats((st) => turnBegan(s.chat != null ? st.chats[s.chat] : null, !!att.background, s.tokens?.turn_start));
-  const awake = useClock((now) => !resumes && stillActive(att.status, unseen, s.last_event ?? s.updated, now));
+  const awake = !resumes && !!active;
   const ran = useClock((now) => (busy && turnStart !== null ? workingFor(now - turnStart) : null));
   const tip = [att.needs ?? att.background, resumes && `Usage limit reached; ${resumes}`, titleWas(s)].filter(Boolean).join(" · ") || null;
   return (

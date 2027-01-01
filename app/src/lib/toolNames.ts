@@ -565,6 +565,30 @@ function designRow(t: ToolCallLike, tool: string, i: Record<string, unknown>): T
 /** "Bash · pnpm build" -> "pnpm build". */
 const stripName = (name: string, summary: string) => (summary.startsWith(name + " · ") ? summary.slice(name.length + 3) : summary === name ? "" : summary);
 
+/** What a Revana model makes, by its id (its one `generate_video` tool makes pictures, music and voices too); null: not known. */
+export function mediaOf(model: string): "picture" | "music" | "voice" | "video" | null {
+  const m = model.toLowerCase();
+  if (/image|imagen|banana|seedream|flux|midjourney|ideogram|recraft|^soul/.test(m)) return "picture";
+  if (/suno|music/.test(m)) return "music";
+  if (/elevenlabs|audio|speech|voice|tts/.test(m)) return "voice";
+  if (/video|seedance|kling|veo|minimax|hailuo|wan|pixverse|sora|runway|luma|magi|ltx|hunyuan|grok/.test(m)) return "video";
+  return null;
+}
+
+/** "Generate picture", "muse-image-2.0 · the prompt": what a Revana call makes, not its tool's name. */
+function revanaRow(tool: string, i: Record<string, unknown>, known: boolean): { what: string; detail: string } {
+  const list = Object.values(i).find((v): v is Record<string, unknown>[] => Array.isArray(v) && v.length > 0 && v.every((x) => x && typeof x === "object" && ("prompt" in x || "model" in x)));
+  const calls = tool === "generate_video_batch" && list ? list.map((c) => ({ ...i, ...c })) : [i];
+  const models = [...new Set(calls.map((c) => str((c as Record<string, unknown>).model)))];
+  // (Without a model it is Revana's own default, a video.)
+  const kinds = new Set(models.map((m) => (m ? mediaOf(m) : known ? "video" : null)));
+  const kind = kinds.size === 1 ? [...kinds][0] : null;
+  const n = calls.length > 1 ? calls.length : Number(i.count) || 1;
+  const many = { picture: "pictures", music: "music", voice: "voices", video: "videos" };
+  const what = kind ? `Generate ${n > 1 ? `${n} ${many[kind]}` : kind}` : "Generate";
+  return { what, detail: clip([models.length === 1 ? models[0] : "", str((calls[0] as Record<string, unknown>).prompt)].filter(Boolean).join(" · ")) };
+}
+
 /** A tool call -> its row. */
 export function toolRow(t: ToolCallLike): ToolRow {
   const mcp = parseMcp(t.name);
@@ -593,6 +617,11 @@ export function toolRow(t: ToolCallLike): ToolRow {
   // Ladder's `wait` (the lead's own step names the helpers: components/Chat.tsx LadderWait).
   if (/^coool[-_]ladder$/i.test(server) && tool === "wait") return { family: "mcp", label: t.running ? "Waiting for helpers" : "Waited for helpers", detail: "", group: "Ladder", raw: t.name, soft: true };
   const srv = serverLabel(server);
+  if (/revana/i.test(server) && /^generate_video(_batch)?$/.test(tool)) {
+    const known = Object.keys(i).length > 0;
+    const r = revanaRow(tool, i, known);
+    return { family: "mcp", label: `${srv} · ${r.what}`, detail: known ? r.detail : stripName(t.name, t.summary ?? ""), group: srv, raw: t.name };
+  }
   const detail = Object.keys(i).length ? genericArg(i) : stripName(t.name, t.summary ?? "");
   return { family: "mcp", label: tool ? `${srv} · ${words(tool)}` : srv, detail, group: srv, raw: t.name };
 }

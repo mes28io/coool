@@ -145,6 +145,16 @@ export function mergeTabs(back: KeptTabs, now: { tabs: Tab[]; active: string | n
   return { tabs: [...tabs, ...now.tabs], active: now.active };
 }
 
+/** The sessions the kept tabs show. */
+export function keptSessions(raw: string | null): string[] {
+  let k: Partial<KeptTabs> & { all?: { tabs?: Tab[] } } | null = null;
+  try {
+    k = raw ? JSON.parse(raw) : null;
+  } catch {}
+  const tabs = [k?.tabs, k?.all?.tabs].flatMap((t) => (Array.isArray(t) ? t : []));
+  return [...new Set(tabs.flatMap((t) => leavesOf(t.root).flatMap((l) => (l.target?.kind === "session" ? [l.target.key] : []))))];
+}
+
 /** What the backend has now: its run, its chats and its terminals. */
 export interface LiveNow {
   run: string | null;

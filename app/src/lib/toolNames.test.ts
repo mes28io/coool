@@ -319,3 +319,21 @@ test("design tools read as design steps", () => {
   assert.equal(groupOf("mcp__coool-device__design_context"), "Design");
   assert.equal(readableToolNames("select:mcp__coool-device__design_read"), "Design read");
 });
+
+test("Revana's one generate tool is named after what it makes", () => {
+  const row = (input: unknown, tool = "generate_video") => {
+    const r = toolRow({ name: `mcp__claude_ai_Revana__${tool}`, input, summary: `mcp__claude_ai_Revana__${tool} · A cat` });
+    return [r.label, r.detail];
+  };
+  assert.deepEqual(row({ model: "muse-image-2.0", prompt: "A cat" }), ["Revana · Generate picture", "muse-image-2.0 · A cat"]);
+  assert.equal(row({ model: "soul-2", prompt: "A cat", count: 3 })[0], "Revana · Generate 3 pictures");
+  assert.equal(row({ model: "minimax-h3-image", prompt: "x" })[0], "Revana · Generate picture");
+  assert.equal(row({ model: "minimax-h3", prompt: "x" })[0], "Revana · Generate video");
+  assert.equal(row({ model: "suno-v6", prompt: "x" })[0], "Revana · Generate music");
+  assert.equal(row({ model: "elevenlabs-v3", prompt: "x" })[0], "Revana · Generate voice");
+  assert.deepEqual(row({ prompt: "A cat" }), ["Revana · Generate video", "A cat"]);
+  assert.deepEqual(row({ model: "brand-new-1", prompt: "A cat" }), ["Revana · Generate", "brand-new-1 · A cat"]);
+  // Only the prompt is known (an old transcript line): no guess.
+  assert.deepEqual(row({}), ["Revana · Generate", "A cat"]);
+  assert.equal(row({ shots: [{ model: "soul-2", prompt: "a" }, { model: "nano-banana-3", prompt: "b" }] }, "generate_video_batch")[0], "Revana · Generate 2 pictures");
+});

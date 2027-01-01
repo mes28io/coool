@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appendRows, badgeHue, badgeInitials, hiddenFromRecent, historyNeeded, isScratchPath, mergeRecent, recentCut, reuseRows, shortAge, shortPath, stampOrder, stillActive, turnBegan, workingFor, workingOrder, type Stamp } from "./sidebarRules.ts";
+import { appendRows, badgeHue, badgeInitials, hiddenFromRecent, historyNeeded, isScratchPath, mergeRecent, recentCut, reuseRows, shortAge, shortPath, stampOrder, groupFor, turnBegan, workingFor, workingOrder, type Stamp } from "./sidebarRules.ts";
 
 const NOW = 1_800_000_000_000;
 const MIN = 60_000;
@@ -155,13 +155,23 @@ test("mergeRecent: History rows in temporary or gone folders are left out; store
   assert.ok(hiddenFromRecent({ cwd: "/w", missing: true }) && !hiddenFromRecent({ cwd: "/w", missing: false }));
 });
 
-test("stillActive: an answered open chat stays with the live ones while recent or unread", () => {
+test("groupFor: working is the agent's own work, active is open or just answered, the rest is earlier", () => {
   const now = 100 * 3_600_000;
-  assert.equal(stillActive("idle", false, now - 60_000, now), true);
-  assert.equal(stillActive("idle", false, now - 31 * 60_000, now), false);
-  assert.equal(stillActive("idle", true, now - 5 * 3_600_000, now), true);
-  assert.equal(stillActive("ended", true, now, now), false);
-  assert.equal(stillActive("busy", false, now, now), false);
+  const g = (c: Partial<Parameters<typeof groupFor>[0]>) => groupFor({ needs: false, status: "idle", jobsOnly: false, open: false, unseen: false, last: now - 5 * 3_600_000, ...c }, now);
+  assert.equal(g({ needs: true, status: "busy" }), "needs");
+  assert.equal(g({ status: "busy" }), "working");
+  assert.equal(g({ status: "starting", open: true }), "working");
+  // A dev server left running: the agent has answered.
+  assert.equal(g({ status: "busy", jobsOnly: true, open: true }), "active");
+  assert.equal(g({ status: "busy", jobsOnly: true }), "rest");
+  // Open in a tab: however long ago, and after a restart ended it.
+  assert.equal(g({ open: true }), "active");
+  assert.equal(g({ open: true, status: "ended" }), "active");
+  // Not open: recent or unread.
+  assert.equal(g({ last: now - 60_000 }), "active");
+  assert.equal(g({ unseen: true }), "active");
+  assert.equal(g({}), "rest");
+  assert.equal(g({ status: "ended", unseen: true, last: now }), "rest");
 });
 
 test("turnBegan: a coool chat's own turn; never an old turn's start while only background work runs", () => {

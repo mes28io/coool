@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { allBack, keepTabs, lastCloseLine, mergeTabs, noticeText, reasonText, restoreTabs, safeText } from "./lifeRules.ts";
+import { allBack, keepTabs, lastCloseLine, mergeTabs, keptSessions, noticeText, reasonText, restoreTabs, safeText } from "./lifeRules.ts";
 import type { Leaf, Tab } from "../store.ts";
 
 test("the notice says what happened, calmly", () => {
@@ -100,4 +100,10 @@ test("A tab half put back gets its other half beside it, under an id of its own"
   const open: Tab[] = [{ id: "t1", focus: "a", root: leaf("a", { kind: "session", key: "x" }) }];
   const m = mergeTabs({ tabs: [{ id: "t1", focus: "a", root: split }], active: "t1", saved_ms: 1 }, { tabs: open, active: "t1" });
   assert.deepEqual([m.tabs.length, new Set(m.tabs.map((t) => t.id)).size, m.active], [2, 2, "t1"]);
+});
+
+test("The kept tabs' sessions, each once", () => {
+  const tabs: Tab[] = [{ id: "t1", focus: "a", root: leaf("a", { kind: "session", key: "claude:1" }) }, { id: "t2", focus: "b", root: leaf("b", { kind: "chat", id: 4 }) }];
+  assert.deepEqual(keptSessions(JSON.stringify(keepTabs(tabs, "t1", 5, "r"))), ["claude:1"]);
+  assert.deepEqual([keptSessions(null), keptSessions("{"), keptSessions("null")], [[], [], []]);
 });

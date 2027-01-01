@@ -142,9 +142,18 @@ export function shortAge(ms: number, now: number): string {
 /** How long a chat whose agent has answered stays under "Active" once its answer was read. */
 export const ACTIVE_MS = 30 * 60_000;
 
-/** An open chat between turns that belongs with the live ones, not under "Earlier": its answer is unread, or it is recent. */
-export function stillActive(status: string, unseen: boolean, last: number, now: number): boolean {
-  return status === "idle" && (unseen || now - last < ACTIVE_MS);
+export type Group = "needs" | "working" | "active" | "rest";
+
+/**
+ * Where a chat stands in Recent. Working: its agent, or a helper of its own, runs now. Active: it is open in a tab
+ * (ended by a restart or not), or its agent has answered and that is unread or recent. A shell left running (a dev
+ * server) is no work of the agent's: `jobsOnly` chats count as answered. Earlier: the rest.
+ */
+export function groupFor(c: { needs: boolean; status: string; jobsOnly: boolean; open: boolean; unseen: boolean; last: number }, now: number): Group {
+  if (c.needs) return "needs";
+  if ((c.status === "busy" && !c.jobsOnly) || c.status === "starting") return "working";
+  if (c.open) return "active";
+  return c.status !== "ended" && (c.unseen || now - c.last < ACTIVE_MS) ? "active" : "rest";
 }
 
 /**

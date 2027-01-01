@@ -58,6 +58,9 @@ export function backgroundLabel(s: Session, status: Status, agents = 0): string 
   return parts.length ? `${parts.join(", ")} running` : null;
 }
 
+/** An idle session with nothing but shells or background tasks running: its agent has answered. */
+export const jobsOnly = (s: Session, a: { background: string | null; agents: unknown[] }) => !!a.background && a.agents.length === 0 && !s.live_children;
+
 /** Mission control's row: "4 agents working", "1 agent, 2 jobs working", or null when none works. */
 export function crewLabel(agents: number, jobs: number): string | null {
   return agents ? `${plural(agents, "agent", "agents")}${jobs > 0 ? `, ${plural(jobs, "job", "jobs")}` : ""} working` : null;
