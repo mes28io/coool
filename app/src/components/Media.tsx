@@ -444,6 +444,11 @@ const itemsOf = (paths: string[], caption: string | undefined): MediaItem[] =>
     return kind ? [{ id: `file:${p}`, name: baseName(p), kind, source: "shown" as const, path: p, ts: 0, caption }] : [];
   });
 
+/** A file's own size, smaller (same shape) where the chat is narrower than it. */
+export const boxStyle = (b: { w: number; h: number }): React.CSSProperties => ({ width: b.w, maxWidth: "100%", height: "auto", aspectRatio: `${b.w} / ${b.h}` });
+/** Square tiles side by side, `cols` at most: fewer where the chat is narrower, the rest on the next lines. */
+export const tileGrid = (cols: number, size: number, gap: number): React.CSSProperties => ({ gap, width: cols * size + (cols - 1) * gap, maxWidth: "100%", gridTemplateColumns: `repeat(auto-fill, ${size}px)` });
+
 /** One shown file, at its own shape: a picture, a video with its player, a sound's player, a PDF's first page. */
 function Single({ item, onOpen, maxW = 520, maxH = 360 }: { item: MediaItem; onOpen: () => void; maxW?: number; maxH?: number }) {
   const [ref, near] = useNear<HTMLDivElement>();
@@ -473,7 +478,7 @@ function Single({ item, onOpen, maxW = 520, maxH = 360 }: { item: MediaItem; onO
     return <div ref={ref} onContextMenu={cm} className="w-[min(460px,100%)]" data-media-shown={item.name} data-media-kind="audio">{src ? <AudioPlayer src={src} name={item.name} sub={g?.size ? fmtSize(g.size) : undefined} /> : <Placeholder w={460} h={58} />}</div>;
   if (item.kind === "video")
     return (
-      <div ref={ref} onContextMenu={cm} className="overflow-hidden rounded-[14px] border border-hairline bg-black" style={box ? { width: box.w, height: box.h } : { width: Math.min(maxW, 480), height: 270 }} data-media-shown={item.name} data-media-kind="video">
+      <div ref={ref} onContextMenu={cm} className="overflow-hidden rounded-[14px] border border-hairline bg-black" style={boxStyle(box ?? { w: Math.min(maxW, 480), h: Math.round((Math.min(maxW, 480) * 9) / 16) })} data-media-shown={item.name} data-media-kind="video">
         {src ? (
           <video
             src={src}
@@ -490,14 +495,14 @@ function Single({ item, onOpen, maxW = 520, maxH = 360 }: { item: MediaItem; onO
     );
   const shown = item.kind === "image" ? src : thumb;
   return (
-    <button ref={ref as unknown as React.Ref<HTMLButtonElement>} type="button" onClick={onOpen} onContextMenu={cm} title={item.name} data-media-shown={item.name} data-media-kind={item.kind} className="relative block w-fit self-start overflow-hidden rounded-[14px] border border-hairline bg-raised transition-[border-color] duration-150 hover:border-line">
+    <button ref={ref as unknown as React.Ref<HTMLButtonElement>} type="button" onClick={onOpen} onContextMenu={cm} title={item.name} data-media-shown={item.name} data-media-kind={item.kind} className="relative block w-fit max-w-full self-start overflow-hidden rounded-[14px] border border-hairline bg-raised transition-[border-color] duration-150 hover:border-line">
       {shown ? (
         <motion.img
           src={shown}
           alt={item.name}
           onLoad={(e) => fit(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)}
           className="block object-cover"
-          style={box ? { width: box.w, height: box.h } : { maxWidth: maxW, maxHeight: maxH }}
+          style={box ? boxStyle(box) : { maxWidth: `min(${maxW}px, 100%)`, maxHeight: maxH }}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           transition={{ duration: 0.2 }}
@@ -585,7 +590,7 @@ export const ShownMedia = memo(function ShownMedia({ input, ok, output }: { inpu
     <figure className="flex flex-col gap-2" data-media-show={items.length}>
       {visual.length === 1 && <Single item={visual[0]} onOpen={() => open(items, items.indexOf(visual[0]))} />}
       {visual.length > 1 && (
-        <div className="grid w-fit gap-1.5" style={{ gridTemplateColumns: `repeat(${cols}, ${cols === 2 ? 200 : 152}px)` }}>
+        <div className="grid" style={tileGrid(cols, cols === 2 ? 200 : 152, 6)}>
           {visual.map((x) => (
             <Tile key={x.id} item={x} size={cols === 2 ? 200 : 152} onOpen={() => open(items, items.indexOf(x))} />
           ))}
@@ -632,7 +637,7 @@ export function AttachedMedia({ a }: { a: Attachment }) {
   const open = useOpenMedia();
   if (!item) return null;
   return (
-    <div className="flex flex-col items-end gap-1" data-attached-media={a.name}>
+    <div className="flex max-w-full flex-col items-end gap-1" data-attached-media={a.name}>
       <Single item={item} onOpen={() => open([item], 0)} maxW={420} maxH={300} />
       {!!a.frames?.length && (
         <span className="pr-1 text-micro text-faint" data-attached-frames={a.frames.length}>

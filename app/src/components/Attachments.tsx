@@ -14,7 +14,7 @@ import type { Provider } from "../lib/types";
 import { IBack, IClose, ICopy, IFile, IFit, IForward, IFolderOpen, IImage, IPlus, IZoomIn, IZoomOut } from "./icons";
 import { useFullscreen } from "../lib/fullscreen";
 import { Chip, cx, ease } from "./primitives";
-import { AttachedMedia } from "./Media";
+import { AttachedMedia, boxStyle, tileGrid } from "./Media";
 import { mediaKind } from "../lib/mediaRules";
 import { onContext } from "../lib/contextMenu";
 import { attachMenu } from "../lib/menus/misc";
@@ -328,7 +328,7 @@ export const MessageAttachments = memo(function MessageAttachments({ atts, scope
     <div className="flex max-w-[86%] flex-col items-end gap-1.5" data-message-attachments={atts.length}>
       {g.single && <SingleImage img={views[0]} onOpen={() => open(0)} />}
       {!g.single && g.tiles > 0 && (
-        <div className="grid gap-1" style={{ gridTemplateColumns: `repeat(${g.cols}, 104px)` }} data-attach-grid={g.cols}>
+        <div className="grid justify-end" style={tileGrid(g.cols, 104, 4)} data-attach-grid={g.cols}>
           {views.slice(0, g.tiles).map((v, i) => (
             <ImageTile key={v.id} img={v} size={104} onOpen={() => open(i)} more={i === g.tiles - 1 && g.more ? g.more : undefined} />
           ))}
@@ -359,7 +359,7 @@ function SingleImage({ img, onOpen }: { img: ViewImage; onOpen: () => void }) {
       </div>
     );
   return (
-    <button type="button" onClick={onOpen} onContextMenu={onContext(() => attachMenu({ name: img.name, path: img.path, open: onOpen, reveal }))} title={img.name} data-attach-image={img.name} className="block overflow-hidden rounded-[14px] border border-hairline bg-raised transition-[border-color] duration-150 hover:border-line">
+    <button type="button" onClick={onOpen} onContextMenu={onContext(() => attachMenu({ name: img.name, path: img.path, open: onOpen, reveal }))} title={img.name} data-attach-image={img.name} className="block max-w-full overflow-hidden rounded-[14px] border border-hairline bg-raised transition-[border-color] duration-150 hover:border-line">
       <motion.img
         src={src}
         alt={img.name}
@@ -369,8 +369,8 @@ function SingleImage({ img, onOpen }: { img: ViewImage; onOpen: () => void }) {
           const s = Math.min(1, 340 / w, 260 / h);
           setBox({ w: Math.round(w * s), h: Math.round(h * s) });
         }}
-        className="block max-w-full object-cover"
-        style={box ? { width: box.w, height: box.h } : { maxWidth: 340, maxHeight: 260 }}
+        className="block object-cover"
+        style={box ? boxStyle(box) : { maxWidth: "min(340px, 100%)", maxHeight: 260 }}
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         transition={{ duration: 0.2 }}
