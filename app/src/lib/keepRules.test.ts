@@ -30,7 +30,7 @@ test("the same run: where it was; another run: under the session, or in the shee
   assert.equal(placeFor({ key: SHEET_KEY }, false), SHEET_KEY);
   assert.equal(placeFor({ key: "3" }, false), SHEET_KEY);
   assert.equal(placeFor({ key: "pty:3" }, false), SHEET_KEY);
-  assert.equal(placeFor({ key: "new-session:prompted" }, true), SHEET_KEY);
+  assert.equal(placeFor({ key: "-4243" }, true), SHEET_KEY);
 });
 
 test("a chat is found by its session, else by its number in the same run", () => {
@@ -47,12 +47,14 @@ test("a message arrived when the chat shows it since", () => {
   const left = (x: ReturnType<typeof s>[], items: { kind: string }[], notes: { kind: string }[] = []) => notArrived(x, items, notes).map((y) => y.text);
   assert.deepEqual(left([s("fix the bug ")], [p("[Code mode]\n\nfix the bug\n\n<view3d/>", 51_000)]), []);
   assert.deepEqual(left([s("fix the bug")], [], [{ kind: "note", text: "fix the bug", ts: 50_500 } as never]), []);
-  assert.deepEqual(left([s("fix")], [p("please fix this", 49_500)]), ["fix"], "only part of another message");
+  assert.deepEqual(left([s("fix")], [p("please fix this", 50_500)]), ["fix"], "only part of another message");
   assert.deepEqual(left([s("go")], [p("go", 20_000)]), ["go"], "the same words, sent earlier");
   assert.deepEqual(left([s("go"), s("go", 52_000)], [p("go", 52_500)]), ["go"], "one prompt answers for one message");
   assert.deepEqual(left([s("go")], [{ ...p("go", 51_000), kind: "text" }]), ["go"], "the agent repeating it");
   assert.deepEqual(left([s("", 50_000, ["a.png"])], [p("", 51_000, ["a.png"])]), []);
   assert.equal(left([s("", 50_000, ["a.png"])], [p("", 51_000, ["b.png"])]).length, 1, "another file");
+  assert.deepEqual(left([s("review", 50_000, ["b.png"])], [p("review", 50_500, ["a.png"])]), ["review"], "the same words with another file");
+  assert.deepEqual(left([s("review", 50_000, ["a.png", "a.png"])], [p("review", 50_500, ["a.png"])]), ["review"]);
 });
 
 test("text comes back before what was typed since, never twice", () => {

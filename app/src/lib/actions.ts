@@ -36,7 +36,7 @@ function place(target: { kind: "chat"; id: number } | { kind: "pty"; id: number 
 /** `fresh`: a chat of its own (the New session sheet), in Code mode unless it was asked for in an empty Design mode; else it carries the
  *  chat on screen on (/clear, a fork, a handoff) and keeps its Code / Design mode. */
 /** `fork`: a native fork of session `from` (through the turn whose fork point is `at`), CHAT_SPEC "Carrying a chat on". */
-export async function newChat(a: { provider: Provider; cwd: string; prompt?: string; draft?: string; leaf?: string; model?: string | null; permissionMode?: string | null; ladder?: ChatLadder; context?: boolean; attachments?: Attachment[]; account?: string | null; fork?: { from: string; at: string | null }; started?: (id: number) => void; background?: boolean; fresh?: boolean }): Promise<boolean> {
+export async function newChat(a: { provider: Provider; cwd: string; prompt?: string; draft?: string; leaf?: string; model?: string | null; permissionMode?: string | null; ladder?: ChatLadder; context?: boolean; attachments?: Attachment[]; account?: string | null; fork?: { from: string; at: string | null }; started?: (id: number) => void; background?: boolean; fresh?: boolean; from?: number }): Promise<boolean> {
   const st0 = useStore.getState();
   const design = st0.appMode === "design" && (!a.fresh || designChat(st0) === null);
   try {
@@ -62,7 +62,7 @@ export async function newChat(a: { provider: Provider; cwd: string; prompt?: str
     if (!a.background) place({ kind: "chat", id }, a.leaf);
     a.started?.(id);
     if (a.prompt?.trim() || a.attachments?.length) {
-      const there = onItsWay(id, a.prompt?.trim() ?? "", a.attachments);
+      const there = onItsWay(id, a.prompt?.trim() ?? "", a.attachments, { from: a.from });
       await api().chatSend(id, a.prompt?.trim() ?? "", a.attachments).finally(there);
     }
     return true;

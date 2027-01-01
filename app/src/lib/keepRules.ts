@@ -11,8 +11,9 @@ export const KEEP_MAX = 1_500_000;
 export const KEEP_DAYS = 14;
 /** The New session sheet's box (its number for attachments too: NewSession.tsx `SHEET_DRAFT`). */
 export const SHEET_KEY = "-4242";
+export const PROMPTED_KEY = "-4243";
 
-/** One message box. `key`: a chat's id, `pty:<id>`, `ended:<provider>:<session>`, or the New session sheet's own (`SHEET_KEY`; `new-session:…` when it was opened with a prompt). */
+/** One message box. `key`: a chat's id, `pty:<id>`, `ended:<provider>:<session>`, or the New session sheet's own (`SHEET_KEY`, or `PROMPTED_KEY` when it was opened with a prompt). */
 export interface KeptBox {
   key: string;
   /** The chat's session (`provider:id`), which outlives the chat's number. */
@@ -87,7 +88,7 @@ export function packKept(k: Kept, max = KEEP_MAX): string {
  * a session goes to the New session sheet, never to whichever chat has its number now.
  */
 export function placeFor(x: { key: string; session?: string }, sameRun: boolean): string {
-  if (x.key.startsWith("new-session")) return SHEET_KEY;
+  if (x.key === PROMPTED_KEY) return SHEET_KEY;
   if (sameRun || x.key.startsWith("ended:")) return x.key;
   return x.session ? `ended:${x.session}` : SHEET_KEY;
 }
@@ -120,10 +121,11 @@ export function notArrived<S extends Pick<KeptSend, "text" | "atts" | "at">>(sen
     .filter((s) => {
       const t = s.text.trim();
       const hit = said.find((x) => {
-        if (used.has(x) || (x.ts ?? 0) < s.at - 2000) return false;
-        if (t) return within(x.text ?? "", t);
+        // Times may be whole seconds.
+        if (used.has(x) || (x.ts ?? 0) < Math.floor(s.at / 1000) * 1000) return false;
         const names = (x.attachments ?? []).map((a) => a.name);
-        return names.length > 0 && s.atts.every((a) => names.includes(a.name));
+        const files = s.atts.every((a) => names.splice(names.indexOf(a.name) >>> 0, 1).length > 0);
+        return files && (t ? within(x.text ?? "", t) : s.atts.length > 0);
       });
       if (hit) used.add(hit);
       return !hit;

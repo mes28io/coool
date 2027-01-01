@@ -186,7 +186,7 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
     const kept = useAttach.getState().drafts[chatId] ?? [];
     const snap = t.startsWith("/") ? null : snapNode;
     setSending(true);
-    const there = onItsWay(chatId, t, atts);
+    const there = onItsWay(chatId, t, atts, { clear: true });
     setText("");
     setSkip({ selection: false, pins: false });
     setSnapOff(null);

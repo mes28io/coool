@@ -625,6 +625,10 @@ fn watchdog(app: AppHandle, core: Arc<Core>, life: Arc<Life>) {
         let since = life.page_beat.load(Ordering::Relaxed).max(life.focused_at.load(Ordering::Relaxed));
         let page_age = now.saturating_sub(since);
         if page_age < HANG_AFTER.as_millis() as u64 {
+            // Coming back to the window starts the count again; only a beat of the reloaded page ends the wait for it.
+            if !life.page_seen.load(Ordering::Relaxed) {
+                continue;
+            }
             if page_hang {
                 life.dir.crumb(life.pid, "page-recovered", "");
             }

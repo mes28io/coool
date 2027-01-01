@@ -1540,13 +1540,13 @@ mod tests {
 
     #[test]
     fn draining_refuses_new_chats_and_ends_with_the_last() {
-        let (d, s) = host("drain", "read x; echo line-bye", timing());
+        let (d, s) = host("drain", "while read x; do case \"$x\" in *over-and-out*) echo line-bye; exit;; esac; done", timing());
         let c = client(&s);
         let e = c.start(&req()).unwrap();
         c.drain().unwrap();
         assert!(c.start(&req()).is_err(), "no new chats while draining");
         assert!(!s.is_done(), "its chat still runs");
-        c.call(&e.key, &Call::Send { text: "end".into(), attachments: vec![] }).unwrap();
+        c.call(&e.key, &Call::Send { text: "over-and-out".into(), attachments: vec![] }).unwrap();
         wait_until("the host exits after its last chat", || s.is_done());
         assert!(hosts(&d).is_empty(), "its files are gone");
         let _ = std::fs::remove_dir_all(&d);

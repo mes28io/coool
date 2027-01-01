@@ -35,13 +35,17 @@ const toolNow = (chat: Chat): string | null => {
 
 /** Run `f` once the chat's turn has ended. */
 function whenIdle(id: number, f: () => void) {
-  const off = useChats.subscribe((s) => {
-    const c = s.chats[id];
-    if (!c || c.state === "idle" || !c.running) {
-      off();
-      setTimeout(f, 50);
-    }
-  });
+  let done = false;
+  const look = () => {
+    const c = useChats.getState().chats[id];
+    if (done || (c && c.state !== "idle" && c.running)) return;
+    done = true;
+    off();
+    setTimeout(f, 50);
+  };
+  const off = useChats.subscribe(look);
+  // It may have ended already.
+  look();
 }
 
 /**

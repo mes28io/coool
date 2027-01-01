@@ -294,7 +294,7 @@ export function ChatComposer({ chat, compact, focused, reopen }: { chat: Chat; c
           if (id === undefined) return;
           // `/restart` on an ended chat is only this: open it again, and say what follows it.
           const first = restart ? (restart.message ?? "") : out;
-          const there = first || atts.length ? onItsWay(id, t, atts) : null;
+          const there = first || atts.length ? onItsWay(id, restart ? first : t, atts) : null;
           noteSent(voiceId, t);
           setText("");
           setDraft(key, "");
@@ -317,7 +317,7 @@ export function ChatComposer({ chat, compact, focused, reopen }: { chat: Chat; c
       if (working && (chat.pendingPermission || chat.pendingQuestion)) return;
       hist.current = { i: null, draft: "" };
       noteSent(voiceId, t);
-      const there = onItsWay(chat.id, t, atts);
+      const there = onItsWay(chat.id, t, atts, { clear: true });
       setText("");
       const kept = useAttach.getState().drafts[chat.id] ?? [];
       useAttach.getState().clear(chat.id);
@@ -338,7 +338,7 @@ export function ChatComposer({ chat, compact, focused, reopen }: { chat: Chat; c
     if (working && !t.startsWith("/")) {
       if (chat.pendingPermission || chat.pendingQuestion) return;
       noteSent(voiceId, t);
-      const there = onItsWay(chat.id, t);
+      const there = onItsWay(chat.id, t, [], { clear: true });
       setText("");
       void steer(chat, out, now).then((ok) => {
         if (ok) sentOk();
@@ -348,7 +348,7 @@ export function ChatComposer({ chat, compact, focused, reopen }: { chat: Chat; c
       return;
     }
     noteSent(voiceId, t);
-    const there = onItsWay(chat.id, t);
+    const there = onItsWay(chat.id, t, [], { clear: true });
     setText("");
     void chatCall(chat.id, () => api().chatSend(chat.id, out)).then((ok) => {
       if (ok) sentOk();

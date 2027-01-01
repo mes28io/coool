@@ -1779,6 +1779,7 @@ impl Chat {
         });
 
         let (eof_tx, eof_rx) = mpsc::channel::<()>();
+        let (err_tx, err_rx) = mpsc::channel::<()>();
         {
             let shared = shared.clone();
             let writer = writer.clone();
@@ -1843,6 +1844,7 @@ impl Chat {
                         }
                     }
                 }
+                let _ = err_tx.send(());
             });
         }
         {
@@ -1856,6 +1858,10 @@ impl Chat {
                 }
                 // Something the CLI spawned may still hold stdout open; don't wait forever.
                 let _ = eof_rx.recv_timeout(Duration::from_secs(2));
+                // A crash's reason is its last words on stderr: read before they are shown.
+                if code != Some(0) {
+                    let _ = err_rx.recv_timeout(Duration::from_secs(1));
+                }
                 let mut sh = lock(&shared);
                 if sh.epoch != epoch {
                     return;

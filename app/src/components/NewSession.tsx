@@ -83,6 +83,8 @@ import { CompareMenu, CompareToggle, compareChipText } from "./CompareModels";
 
 /** The sheet's attachments, before a chat exists (lib/attach.ts keys drafts by chat id). */
 export const SHEET_DRAFT = -4242;
+/** The same for a sheet opened with a prompt of its own. */
+const PROMPTED_DRAFT = -4243;
 
 const label = "px-2 pb-1 pt-3 font-mono text-micro font-semibold uppercase tracking-[0.06em] text-faint first:pt-1";
 const NAME = PROVIDER_NAME;
@@ -248,22 +250,22 @@ export function NewSession({ initialCwd, initialProvider, initialPrompt, close }
   const terminal = terminalOn && caps.terminal;
   // Kept while the sheet is open, so a stuck or reloaded window doesn't lose it (lib/keep.ts); closing it lets go. One
   // opened with a prompt of its own leaves what waits for the sheet alone.
-  const [draftKey] = useState<number | string>(() => (initialPrompt === undefined ? SHEET_DRAFT : "new-session:prompted"));
-  const [prompt, setPrompt] = useState(() => initialPrompt ?? draftOf(SHEET_DRAFT));
+  const [sheet] = useState(initialPrompt === undefined ? SHEET_DRAFT : PROMPTED_DRAFT);
+  const [prompt, setPrompt] = useState(() => initialPrompt ?? draftOf(sheet));
   const [busy, setBusy] = useState(false);
   // Compare models (APP_SPEC "New session"): the checked models, or null when one model is picked as usual.
   const [compare, setCompare] = useState<ModelPick[] | null>(null);
   const comparing = !!compare && compare.length > 1;
   const ta = useRef<HTMLTextAreaElement>(null);
-  useDraftSync(draftKey, prompt, setPrompt, ta);
+  useDraftSync(sheet, prompt, setPrompt, ta);
   const voiceId = useVoiceField(ta, { inline: true });
   useEffect(() => void listenDrops().catch(() => {}), []);
   useEffect(
     () => () => {
-      useAttach.getState().clear(SHEET_DRAFT);
-      setDraft(draftKey, "");
+      useAttach.getState().clear(sheet);
+      setDraft(sheet, "");
     },
-    [draftKey],
+    [sheet],
   );
   useLayoutEffect(() => {
     if (ta.current) fitTextarea(ta.current, 160, 48);
@@ -354,7 +356,7 @@ export function NewSession({ initialCwd, initialProvider, initialPrompt, close }
       const problem = compareProblem({ picks: compare.length, repo: canWorktree, terminal });
       if (problem) return toast(problem, "error");
     }
-    const { atts, reading } = terminal ? { atts: [], reading: false } : readyAttachments(SHEET_DRAFT);
+    const { atts, reading } = terminal ? { atts: [], reading: false } : readyAttachments(sheet);
     if (reading) return toast("Wait for the attachments to be read");
     setBusy(true);
     const ids: number[] = [];
@@ -402,6 +404,7 @@ export function NewSession({ initialCwd, initialProvider, initialPrompt, close }
           provider,
           cwd,
           prompt: first,
+          from: sheet,
           model: model === undefined ? undefined : model,
           permissionMode: mode === undefined ? undefined : mode,
           account: showAccount && account !== undefined ? accountNow : undefined,
@@ -425,7 +428,7 @@ export function NewSession({ initialCwd, initialProvider, initialPrompt, close }
     const target = pty !== undefined ? ({ kind: "pty", id: pty } as const) : first !== undefined ? ({ kind: "chat", id: first } as const) : null;
     st.toast(ids.length > 1 ? `Started ${ids.length} chats in the background` : "Started in the background", "done", target ? { action: { label: "Open", run: () => useStore.getState().open(target) }, ms: 6000 } : undefined);
     setPrompt("");
-    useAttach.getState().clear(SHEET_DRAFT);
+    useAttach.getState().clear(sheet);
     setCompare(null);
     setBusy(false);
     requestAnimationFrame(() => ta.current?.focus());
@@ -758,12 +761,12 @@ export function NewSession({ initialCwd, initialProvider, initialPrompt, close }
       {/* the first prompt, with the composer's options */}
       <div className="shrink-0 px-3 pt-3">
         <div
-          data-chat-drop={SHEET_DRAFT}
+          data-chat-drop={sheet}
           className="composer-card relative rounded-[22px]"
         >
-          {!terminal && <DropVeil chat={SHEET_DRAFT} provider={provider} compact />}
+          {!terminal && <DropVeil chat={sheet} provider={provider} compact />}
           <VoiceStrip target={voiceId} compact />
-          {!terminal && <AttachTray chat={SHEET_DRAFT} />}
+          {!terminal && <AttachTray chat={sheet} />}
           <textarea
             ref={ta}
             data-ns-prompt
@@ -773,13 +776,13 @@ export function NewSession({ initialCwd, initialProvider, initialPrompt, close }
               const files = [...(e.clipboardData?.files ?? [])];
               if (!files.length || terminal) return;
               e.preventDefault();
-              void addFiles(SHEET_DRAFT, files);
+              void addFiles(sheet, files);
             }}
             placeholder={terminal ? "First prompt for the terminal (optional)" : `What should ${PROVIDER_SHORT[provider]} work on? (optional)`}
             className="selectable block max-h-[160px] min-h-[48px] w-full resize-none bg-transparent px-3.5 pb-1 pt-3 text-prose outline-none placeholder:text-faint"
           />
           <div className="flex flex-wrap items-center gap-1 px-2 pb-2" data-new-starts={terminal ? "" : starts}>
-            {!terminal && <AttachButton chat={SHEET_DRAFT} provider={provider} />}
+            {!terminal && <AttachButton chat={sheet} provider={provider} />}
             <div className="relative">
               <Chip className="cchip" active={pop === "model"} onClick={() => setPop(pop === "model" ? null : "model")} title={terminal ? "The terminal starts with the CLI's own model" : compare ? "Compare: one chat per checked model, each in its own worktree" : "Model for this chat"} disabled={terminal}>
                 {compare && !terminal ? (

@@ -28,12 +28,17 @@ let asideSends: KeptSend[] = [];
 /** Sessions whose box came back under `ended:…` and moves to their chat once one is open. */
 const waiting = new Set<string>();
 const sends = new Map<string, KeptSend>();
+/** The box a message on its way was written in and that still shows it (the New session sheet), by the message's id. */
+const stillShown = new Map<string, string>();
+/** Whose a box was when it came back, until its chat says so itself. */
+const owners = new Map<string, { session?: string; cwd?: string }>();
 let n = 0;
 
 const sessionOf = (c: Chat | undefined) => (c?.sessionId ? `${c.provider}:${c.sessionId}` : undefined);
 const whose = (key: string) => {
   const c = useChats.getState().chats[Number(key)];
-  return c ? { session: sessionOf(c), cwd: c.cwd } : {};
+  const was = owners.get(key);
+  return c ? { session: sessionOf(c) ?? was?.session, cwd: c.cwd } : { ...was };
 };
 
 /** The number attachments are kept under for a box: the chat's, or the stand-in of an ended session. */
@@ -49,19 +54,21 @@ const attsOf = (key: string): Attachment[] => {
 };
 
 const changed = new Map<string, { sig: string; at: number }>();
+const sigOf = (key: string) => JSON.stringify([draftOf(/^-?\d+$/.test(key) ? Number(key) : key), attsOf(key), useReview.getState().notes[key] ?? []]);
 
 function collect(): Kept {
   const now = Date.now();
   const keys = new Set<string>(allDrafts().map(([k]) => String(k)));
   for (const [id, l] of Object.entries(useAttach.getState().drafts)) if (l.length) keys.add(Number(id) < 0 ? (standInKey(Number(id)) ?? id) : id);
   for (const [k, l] of Object.entries(useReview.getState().notes)) if (l.length) keys.add(k);
+  for (const k of stillShown.values()) keys.delete(k);
   const boxes: KeptBox[] = [];
   for (const key of keys) {
     const text = draftOf(/^-?\d+$/.test(key) ? Number(key) : key);
     const atts = attsOf(key);
     const notes = useReview.getState().notes[key] ?? [];
     if (!text.trim() && !atts.length && !notes.length) continue;
-    const sig = JSON.stringify([text, atts, notes]);
+    const sig = sigOf(key);
     const had = changed.get(key);
     const at = had?.sig === sig ? had.at : now;
     changed.set(key, { sig, at });
@@ -102,18 +109,20 @@ const soon = () => {
 };
 
 /**
- * A message leaves its box: kept until the returned function says it arrived or is back in the box. The box is emptied
- * here and both are written at once, as the caller's handler ends (it clears the attachments), so a message is never
- * kept in both.
+ * A message leaves its box: kept until the returned function says it arrived or is back in the box. A composer
+ * (`clear`) has its box emptied here and both are written at once, as its handler ends (it clears the attachments), so a
+ * message is never kept in both; `from`: a box that goes on showing it meanwhile, not kept until then.
  */
-export function onItsWay(chat: number, text: string, atts: Attachment[] = []): () => void {
+export function onItsWay(chat: number, text: string, atts: Attachment[] = [], o: { clear?: boolean; from?: number | string } = {}): () => void {
   if (!on) return () => {};
   const id = `${Date.now()}:${++n}`;
   sends.set(id, { id, key: String(chat), ...whose(String(chat)), text, atts, at: Date.now() });
-  if (draftOf(chat).trim() === text.trim()) setDraft(chat, "");
+  if (o.clear) setDraft(chat, "");
+  if (o.from !== undefined) stillShown.set(id, String(o.from));
   queueMicrotask(save);
   return () => {
     sends.delete(id);
+    stillShown.delete(id);
     soon();
   };
 }
@@ -149,7 +158,11 @@ function claim(c: Chat) {
   if (session && c.running && waiting.delete(session)) {
     const from = `ended:${session}`;
     const box = { text: draftOf(from), atts: attsOf(from), notes: useReview.getState().notes[from] ?? [] };
+    const at = changed.get(from)?.at;
+    const fresh = sigOf(String(c.id)) === sigOf("none");
     putBack(String(c.id), box);
+    // Moved, not written now: its age goes along.
+    if (at && fresh) changed.set(String(c.id), { sig: sigOf(String(c.id)), at });
     setDraft(from, "");
     const id = attachId(from);
     if (id !== null) useAttach.getState().clear(id);
@@ -206,7 +219,13 @@ export async function startKeeping(): Promise<void> {
       since.set(to, Math.max(b.at, since.get(to) ?? 0));
       if (to.startsWith("ended:")) waiting.add(to.slice("ended:".length));
     }
-    asideSends = k.sends;
+    asideSends = [];
+    for (const s of k.sends) {
+      // Numbers of an earlier run mean nothing now: without a session it waits in the New session sheet.
+      if (same || s.session) asideSends.push(s);
+      else putBack(SHEET_KEY, s);
+    }
+    if (same) for (const x of [...k.boxes, ...k.sends]) if (x.session) owners.set(x.key, { session: x.session, cwd: x.cwd });
     // Their age counts on from when they were written.
     for (const b of collect().boxes) {
       const had = changed.get(b.key);
