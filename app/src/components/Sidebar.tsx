@@ -295,7 +295,7 @@ export function Sidebar({ shown: open }: { shown: boolean }) {
             projectsView
           )}
           </div>
-          <SidebarFoot />
+          <SidebarFoot shown={open} />
         </div>
         <ResizeHandle width={width} onDragging={setDragging} />
       </div>

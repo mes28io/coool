@@ -38,6 +38,14 @@ export function resetText(resetsMs: number | null, now: number): string | null {
   return `Resets ${d.toLocaleDateString("en-GB", { weekday: "short" })} ${d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false })}`;
 }
 
+/** The same where there is little room (the sidebar's foot): "Resets in 54m", "Resets 16:08", "Resets Tue". */
+export function resetShort(resetsMs: number | null, now: number): string | null {
+  const ms = resetsMs === null ? 0 : resetsMs - now;
+  if (resetsMs === null || ms < 3600_000) return resetText(resetsMs, now);
+  const d = new Date(resetsMs);
+  return ms < 24 * 3600_000 ? `Resets ${d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false })}` : `Resets ${d.toLocaleDateString("en-GB", { weekday: "short" })}`;
+}
+
 /** "54m", "1h 54m", "3d 5h": how long until `ms` from `now`. */
 export function untilText(ms: number, now: number): string {
   const m = Math.max(1, Math.ceil((ms - now) / 60_000));

@@ -109,6 +109,14 @@ export function railLabel(s: UpdateStatus | null): string {
   return "Updates";
 }
 
+/** The same in the open sidebar, where it stands as a line of its own: short enough for its narrowest. */
+export function railLine(s: UpdateStatus | null): string {
+  const label = railLabel(s);
+  if (label === "Update installed · restart to apply") return "Restart to update";
+  if (label === "coool update couldn't be verified") return "Update not verified";
+  return label;
+}
+
 export function percent(p: UpdateProgress | null): number | null {
   if (!p || p.phase !== "download" || !p.total) return null;
   return Math.max(0, Math.min(100, Math.round((p.done / p.total) * 100)));

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { FAILED_LINE, itemLine, launchView, railLabel, railUpdate, SKIP_AFTER_MS, stopLine, veilHolds, VEIL_MAX_MS, VEIL_SILENT_MS, welcomeLine, type LaunchUpdate, type UpdateItem, type UpdateStatus } from "./updateView.ts";
+import { FAILED_LINE, itemLine, launchView, railLabel, railLine, railUpdate, SKIP_AFTER_MS, stopLine, veilHolds, VEIL_MAX_MS, VEIL_SILENT_MS, welcomeLine, type LaunchUpdate, type UpdateItem, type UpdateStatus } from "./updateView.ts";
 
 const item = (id: UpdateItem["id"], o: Partial<UpdateItem> = {}): UpdateItem => ({
   id,
@@ -51,6 +51,8 @@ test("activity, done and attention", () => {
 test("labels and lines", () => {
   assert.equal(railLabel(status({ coool: { state: "downloading", progress: { phase: "download", done: 1, total: 4 } } })), "Updating coool · 25%");
   assert.equal(railLabel(status({ codex: { state: "waiting" } })), "Codex update waiting");
+  assert.equal(railLine(status({ codex: { state: "waiting" } })), "Codex update waiting");
+  assert.equal(railLine(status({ coool: { state: "staged", latest: "1.1.0" } })), "Restart to update");
   assert.equal(railLabel(status({ coool: { state: "failed", detail: "The update couldn't be verified: the release has no signature." } })), "coool update couldn't be verified");
   assert.equal(railUpdate(status({ coool: { state: "failed" } })), "attention");
   assert.equal(itemLine(item("codex", { current: "0.145.0", latest: "0.171.0", state: "waiting" })), "0.145.0 → 0.171.0 · waiting");

@@ -8,7 +8,7 @@ import { useStore } from "../store";
 import { IBell, IClock, IGauge, IGear, IHome, IMoon, ICompose, ISearch, ISun } from "./icons";
 import { cx, ease, ProviderMark } from "./primitives";
 import { useNeedsYou } from "./needs/useNeedsYou";
-import { resetText, toneColor, usageHighest, usageTone, useUsageProviders } from "./Usage";
+import { resetShort, resetText, toneColor, usageHighest, usageTone, useUsageProviders } from "./Usage";
 import { countRender } from "../lib/perfCount";
 import { useNotifyClicks } from "../lib/notifyRoute";
 import { sessionKey } from "../lib/types";
@@ -392,6 +392,30 @@ function Updater() {
   );
 }
 
+/** The same in the open sidebar: a line of its own over the foot, in words, so the foot keeps its room at any width. */
+function UpdaterLine() {
+  return (
+    <UpdateButton line>
+      {(p) => (
+        <div className="px-3 pt-2">
+          <button
+            type="button"
+            aria-label={p.label}
+            aria-pressed={p.active}
+            title={p.label}
+            onClick={p.onClick}
+            className="flex h-[34px] w-full items-center gap-2 rounded-[11px] bg-[color-mix(in_oklab,var(--status-running)_12%,transparent)] px-2.5 text-small font-medium text-running-text transition-colors duration-200 hover:bg-[color-mix(in_oklab,var(--status-running)_20%,transparent)]"
+          >
+            <span className="flex shrink-0">{p.icon}</span>
+            <span className="min-w-0 flex-1 truncate text-left tnum">{p.short}</span>
+            {p.dot && <span className="size-[7px] shrink-0 rounded-full bg-err" />}
+          </button>
+        </div>
+      )}
+    </UpdateButton>
+  );
+}
+
 /** The top of the open sidebar: where you can go. */
 export function SidebarPlaces() {
   return (
@@ -404,7 +428,8 @@ export function SidebarPlaces() {
 }
 
 /** The foot of the open sidebar: what is left of the tightest limit, in words, then the theme and Settings. */
-export function SidebarFoot() {
+/** `shown`: false while the sidebar is folded (it stays mounted): the rail has the updater then. */
+export function SidebarFoot({ shown }: { shown: boolean }) {
   const usage = useStore((s) => s.usage);
   const providers = useUsageProviders();
   const now = useNow();
@@ -415,21 +440,21 @@ export function SidebarFoot() {
   const reset = tight ? resetText(tight.w.resets_ms, now) : null;
   return (
     <InRow.Provider value={true}>
-      <div className="flex shrink-0 items-center gap-1 px-3 pb-3 pt-2" data-sidebar-foot>
+      {shown && <UpdaterLine />}
+      <div className="flex shrink-0 items-center px-3 pb-3 pt-2" data-sidebar-foot>
         <UsageButton />
-        <button type="button" onClick={() => openSettings("usage")} className="flex min-w-0 flex-1 flex-col rounded-[8px] px-1 text-left leading-tight" title={tight ? `${PROVIDER_NAME[tight.p]}, ${tight.w.label}: ${leftOf(tight.w)}% left. Every limit is in Usage` : "Usage"} data-sidebar-usage>
+        <button type="button" onClick={() => openSettings("usage")} className="flex min-w-0 flex-1 flex-col rounded-[8px] pl-1 text-left leading-tight" title={tight ? `${PROVIDER_NAME[tight.p]}, ${tight.w.label}: ${leftOf(tight.w)}% left${reset ? `. ${reset}` : ""}. Every limit is in Usage` : "Usage"} data-sidebar-usage>
           {tight ? (
             <>
               <span className="truncate text-small font-medium tnum" style={{ color: tone === "neutral" ? "var(--text)" : toneColor[tone] }}>
                 {leftOf(tight.w)}% left
               </span>
-              <span className="truncate text-micro text-faint">{reset ?? tight.w.label}</span>
+              <span className="truncate text-micro text-faint">{resetShort(tight.w.resets_ms, now) ?? tight.w.label}</span>
             </>
           ) : (
             <span className="text-small text-faint">Usage</span>
           )}
         </button>
-        <Updater />
         <ThemeAndSettings />
       </div>
     </InRow.Provider>

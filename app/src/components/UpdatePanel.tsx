@@ -2,11 +2,12 @@
 // it opens listing coool, Claude Code and Codex. The backend does the work (app/src-tauri/src/update/).
 
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { api } from "../lib/backend";
 import { registerOverlay } from "../lib/overlays";
 import { checkNow, useUpdates } from "../lib/update";
-import { itemLine, keepLine, percent, railLabel, railUpdate, stopLine, type UpdateItem } from "../lib/updateView";
+import { itemLine, keepLine, percent, railLabel, railLine, railUpdate, stopLine, type UpdateItem } from "../lib/updateView";
 import type { QuitCounts } from "../lib/backend";
 import { Command } from "./settings/ui";
 import { IAlert, IArrowDown, ICheck } from "./icons";
@@ -14,13 +15,14 @@ import { Button, cx, ease, ProviderMark } from "./primitives";
 
 /** The rail's update icon: a blue spinner while it works, a blue check once coool's update is installed, a blue arrow
  *  when something needs the person. */
-export function UpdateButton({ children }: { children: (p: { label: string; onClick: () => void; active: boolean; icon: ReactNode; dot: "bad" | null; tint: boolean }) => ReactNode }) {
+export function UpdateButton({ children, line }: { /** In the open sidebar: a line of its own, its panel above it. */ line?: boolean; children: (p: { label: string; short: string; onClick: () => void; active: boolean; icon: ReactNode; dot: "bad" | null; tint: boolean }) => ReactNode }) {
   const status = useUpdates((s) => s.status);
   const panel = useUpdates((s) => s.panel);
   const setPanel = useUpdates((s) => s.setPanel);
   const kind = railUpdate(status);
   const failed = status?.items.some((i) => i.state === "failed") ?? false;
   const show = kind !== "hidden" || panel;
+  const at = useRef<HTMLDivElement>(null);
   const icon =
     kind === "busy" ? (
       <svg aria-hidden width={18} height={18} viewBox="0 0 16 16" className="work-spin text-running" data-update-icon="busy">
@@ -41,22 +43,35 @@ export function UpdateButton({ children }: { children: (p: { label: string; onCl
       {show && (
         <motion.div
           key="update"
-          className="relative"
-          initial={{ opacity: 0, scale: 0.8 }}
-          animate={{ opacity: 1, scale: 1 }}
-          exit={{ opacity: 0, scale: 0.8 }}
+          ref={at}
+          className={line ? "overflow-hidden" : "relative"}
+          initial={line ? { opacity: 0, height: 0 } : { opacity: 0, scale: 0.8 }}
+          animate={line ? { opacity: 1, height: "auto" } : { opacity: 1, scale: 1 }}
+          exit={line ? { opacity: 0, height: 0 } : { opacity: 0, scale: 0.8 }}
           transition={{ duration: 0.2, ease }}
           data-update-button={kind}
         >
-          {children({ label: railLabel(status), onClick: () => setPanel(!panel), active: panel, icon, dot: failed ? "bad" : null, tint: kind === "done" || kind === "attention" })}
-          <AnimatePresence>{panel && <Panel key="panel" close={() => setPanel(false)} />}</AnimatePresence>
+          {children({ label: railLabel(status), short: railLine(status), onClick: () => setPanel(!panel), active: panel, icon, dot: failed ? "bad" : null, tint: kind === "done" || kind === "attention" })}
+          {line ? createPortal(<AnimatePresence>{panel && <Panel key="panel" above={at} close={() => setPanel(false)} />}</AnimatePresence>, document.body) : <AnimatePresence>{panel && <Panel key="panel" close={() => setPanel(false)} />}</AnimatePresence>}
         </motion.div>
       )}
     </AnimatePresence>
   );
 }
 
-function Panel({ close }: { close: () => void }) {
+/** `above`: what it opens over (the sidebar cuts off what leaves it, so there it lies on the window); else beside its button. */
+function Panel({ close, above }: { close: () => void; above?: React.RefObject<HTMLElement | null> }) {
+  const [place, setPlace] = useState<{ left: number; bottom: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!above) return;
+    const put = () => {
+      const r = above.current?.getBoundingClientRect();
+      if (r) setPlace({ left: r.left + 12, bottom: window.innerHeight - r.top + 6 });
+    };
+    put();
+    window.addEventListener("resize", put);
+    return () => window.removeEventListener("resize", put);
+  }, [above]);
   const ref = useRef<HTMLDivElement>(null);
   const status = useUpdates((s) => s.status);
   const [checking, setChecking] = useState(false);
@@ -87,12 +102,12 @@ function Panel({ close }: { close: () => void }) {
       ref={ref}
       role="dialog"
       aria-label="Updates"
-      className="absolute bottom-0 left-full z-50 ml-2 w-[360px] overflow-hidden rounded-[14px] border border-line bg-raised text-fg shadow-pop"
-      initial={{ opacity: 0, x: -6, scale: 0.98 }}
-      animate={{ opacity: 1, x: 0, scale: 1 }}
-      exit={{ opacity: 0, x: -4, scale: 0.99, transition: { duration: 0.12 } }}
+      className={cx("z-50 w-[360px] overflow-hidden rounded-[14px] border border-line bg-raised text-fg shadow-pop", above ? "fixed" : "absolute bottom-0 left-full ml-2")}
+      initial={{ opacity: 0, x: above ? 0 : -6, y: above ? 6 : 0, scale: 0.98 }}
+      animate={{ opacity: 1, x: 0, y: 0, scale: 1 }}
+      exit={{ opacity: 0, x: above ? 0 : -4, y: above ? 4 : 0, scale: 0.99, transition: { duration: 0.12 } }}
       transition={{ type: "spring", stiffness: 620, damping: 40 }}
-      style={{ transformOrigin: "left bottom" }}
+      style={{ transformOrigin: "left bottom", ...(above && (place ?? { visibility: "hidden" as const })) }}
       data-update-panel
     >
       <div className="flex items-center justify-between gap-3 px-4 pb-1.5 pt-3.5">
