@@ -80,4 +80,7 @@ test("the tabs wait for the session list, and join what was opened meanwhile", (
   const mine: Tab = { id: "n1", focus: "c", root: leaf("c", { kind: "session", key: "claude:2" }) };
   const m = mergeTabs(k, { tabs: [mine], active: "n1" });
   assert.deepEqual([m.tabs.map((t) => t.id), m.active], [["t1", "n1"], "n1"], "not opened twice, and the front one stays");
+  const split: Tab = { id: "t3", focus: "x", root: { type: "split", id: "s", dir: "row", ratio: 0.5, a: leaf("x", { kind: "chat", id: 7 }), b: leaf("y", { kind: "session", key: "claude:9" }) } };
+  const m2 = mergeTabs({ tabs: [split], active: "t3", saved_ms: 0 }, { tabs: [mine], active: "n1" }, (t) => (t.kind === "chat" && t.id === 7 ? "claude:2" : t.kind === "session" ? t.key : String(t.id)));
+  assert.deepEqual(m2.tabs[0], { id: "t3", focus: "y", root: leaf("y", { kind: "session", key: "claude:9" }) }, "only the pane that is open already goes");
 });

@@ -12,7 +12,7 @@ export const KEEP_DAYS = 14;
 /** The New session sheet's box (its number for attachments too: NewSession.tsx `SHEET_DRAFT`). */
 export const SHEET_KEY = "-4242";
 
-/** One message box. `key`: a chat's id, `pty:<id>`, `ended:<provider>:<session>`, or the New session sheet's own (`SHEET_KEY`). */
+/** One message box. `key`: a chat's id, `pty:<id>`, `ended:<provider>:<session>`, or the New session sheet's own (`SHEET_KEY`; `new-session:…` when it was opened with a prompt). */
 export interface KeptBox {
   key: string;
   /** The chat's session (`provider:id`), which outlives the chat's number. */
@@ -81,44 +81,59 @@ export function packKept(k: Kept, max = KEEP_MAX): string {
   return out;
 }
 
-const isChat = (key: string) => /^\d+$/.test(key);
-
 /**
- * Where a kept box goes when the page starts. The same run: where it was. A new run: a session's box waits under the
- * session (`ended:…`) until a chat of that session is open; a chat that never had a session waits for its number
- * (null: not known yet, keep it aside).
+ * Where a kept item goes when the page starts. The same run: where it was. A new run: a session's waits under the
+ * session (`ended:…`) until a chat of that session is open. Numbers are handed out anew in each run, so what never had
+ * a session goes to the New session sheet, never to whichever chat has its number now.
  */
-export function placeFor(x: { key: string; session?: string }, sameRun: boolean): string | null {
-  if (sameRun || x.key.startsWith("ended:") || x.key === SHEET_KEY) return x.key;
-  return x.session ? `ended:${x.session}` : null;
+export function placeFor(x: { key: string; session?: string }, sameRun: boolean): string {
+  if (x.key.startsWith("new-session")) return SHEET_KEY;
+  if (sameRun || x.key.startsWith("ended:")) return x.key;
+  return x.session ? `ended:${x.session}` : SHEET_KEY;
 }
 
-/** A live chat is the one a kept item set aside was written in (a chat kept running outside the app keeps its number). */
-export function isItsChat(x: { key: string; session?: string; cwd?: string }, c: { id: number; session: string | null; cwd: string }): boolean {
+/** A live chat is the one a message was sent in: by its session, else (the same run only) by its number. */
+export function isItsChat(x: { key: string; session?: string }, c: { id: number; session: string | null }, sameRun: boolean): boolean {
   if (x.session) return x.session === c.session;
-  return isChat(x.key) && x.key === String(c.id) && !!x.cwd && x.cwd === c.cwd;
+  return sameRun && x.key === String(c.id);
 }
 
 interface Said {
   kind: string;
   text?: string;
   ts?: number;
-  attachments?: unknown[];
+  attachments?: { name?: string }[];
 }
 
-/** Whether the chat shows the message: as a prompt of that time, or as a note for the turn. */
-export function arrived(s: Pick<KeptSend, "text" | "atts" | "at">, items: Said[], notes: Said[]): boolean {
-  // The chat's own clock can be a little behind.
-  const from = s.at - 10_000;
-  const t = s.text.trim();
-  const has = (x: Said) => (x.ts ?? 0) >= from && (t ? (x.text ?? "").includes(t) : !!x.attachments?.length);
-  return items.some((i) => i.kind === "prompt" && has(i)) || notes.some(has);
+/** Every line of `t`, together, somewhere in `whole` (coool writes its own lines before and after the person's). */
+const within = (whole: string, t: string) => `\n${whole.trim()}\n`.includes(`\n${t}\n`);
+
+/**
+ * The messages the chat doesn't show: neither as a prompt since then nor as a note for the turn. Each prompt answers
+ * for one message. In doubt a message counts as not arrived: it only comes back to the box.
+ */
+export function notArrived<S extends Pick<KeptSend, "text" | "atts" | "at">>(sends: S[], items: Said[], notes: Said[]): S[] {
+  const said = [...items.filter((i) => i.kind === "prompt"), ...notes];
+  const used = new Set<Said>();
+  return [...sends]
+    .sort((a, b) => a.at - b.at)
+    .filter((s) => {
+      const t = s.text.trim();
+      const hit = said.find((x) => {
+        if (used.has(x) || (x.ts ?? 0) < s.at - 2000) return false;
+        if (t) return within(x.text ?? "", t);
+        const names = (x.attachments ?? []).map((a) => a.name);
+        return names.length > 0 && s.atts.every((a) => names.includes(a.name));
+      });
+      if (hit) used.add(hit);
+      return !hit;
+    });
 }
 
 /** A message that comes back to a box goes before what was typed since, and never twice. */
 export function joinText(back: string, typed: string): string {
   const a = back.trim();
   const b = typed.trim();
-  if (!a || b.includes(a)) return typed;
+  if (!a || within(b, a)) return typed;
   return b ? `${a}\n\n${typed}` : back;
 }

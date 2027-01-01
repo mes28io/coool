@@ -15,6 +15,7 @@ import { api } from "../lib/backend";
 import { draftOf, setDraft } from "../lib/drafts";
 import { openHistoryRow, type HistoryRow } from "../lib/history";
 import { fitTextarea } from "../lib/fitTextarea";
+import { useDraftSync } from "../lib/useDraftSync";
 import { chatPanelKey } from "../lib/browserAgent";
 import { baseName, crumbs, freshName, guardedPlace, nameProblem, parentOf, recentProjects, searchFolders, sessionsIn, tilde, trimSlash, typeSelect, untilde, workingHere, type Candidate } from "../lib/folderRules";
 import {
@@ -245,22 +246,24 @@ export function NewSession({ initialCwd, initialProvider, initialPrompt, close }
   const [terminalOn, setTerminal] = useState(false);
   // A provider without a terminal UI (PROVIDER_CAPS) always starts a chat.
   const terminal = terminalOn && caps.terminal;
+  // Kept while the sheet is open, so a stuck or reloaded window doesn't lose it (lib/keep.ts); closing it lets go. One
+  // opened with a prompt of its own leaves what waits for the sheet alone.
+  const [draftKey] = useState<number | string>(() => (initialPrompt === undefined ? SHEET_DRAFT : "new-session:prompted"));
   const [prompt, setPrompt] = useState(() => initialPrompt ?? draftOf(SHEET_DRAFT));
-  // Kept while the sheet is open, so a stuck or reloaded window doesn't lose it (lib/keep.ts); closing it lets go.
-  useEffect(() => setDraft(SHEET_DRAFT, prompt), [prompt]);
   const [busy, setBusy] = useState(false);
   // Compare models (APP_SPEC "New session"): the checked models, or null when one model is picked as usual.
   const [compare, setCompare] = useState<ModelPick[] | null>(null);
   const comparing = !!compare && compare.length > 1;
   const ta = useRef<HTMLTextAreaElement>(null);
+  useDraftSync(draftKey, prompt, setPrompt, ta);
   const voiceId = useVoiceField(ta, { inline: true });
   useEffect(() => void listenDrops().catch(() => {}), []);
   useEffect(
     () => () => {
       useAttach.getState().clear(SHEET_DRAFT);
-      setDraft(SHEET_DRAFT, "");
+      setDraft(draftKey, "");
     },
-    [],
+    [draftKey],
   );
   useLayoutEffect(() => {
     if (ta.current) fitTextarea(ta.current, 160, 48);

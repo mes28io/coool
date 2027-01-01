@@ -79,7 +79,11 @@ export async function steer(chat: Chat, text: string, now: boolean, atts: Attach
   }
   st.noteAdd(chat.id, { id, text: t, state: "interrupted", toolId: toolNow(chat), ts: Date.now(), local: true, ...extra });
   await chatCall(chat.id, () => api().chatInterrupt(chat.id));
-  whenIdle(chat.id, () => sendHeld(chat.id, t, atts));
+  whenIdle(chat.id, () => {
+    sendHeld(chat.id, t, atts);
+    // On its way as a message now: no longer this page's to keep.
+    st.noteSet(chat.id, id, { local: false });
+  });
   return true;
 }
 

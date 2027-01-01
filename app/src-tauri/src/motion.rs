@@ -148,6 +148,11 @@ pub fn strain() -> Strain {
     Strain { per_core: if n > 0 { avg[0] / cores } else { 0.0 }, memory_critical: sys::memory_critical() }
 }
 
+/// Overloaded, as last settled by [`spawn_watch`] (it lasts until a minute of calm).
+pub fn overloaded() -> bool {
+    OVERLOADED.load(Ordering::Relaxed)
+}
+
 /// Overloaded or not, after one more reading: `was`, and how many readings in a row said otherwise (`against`).
 pub fn strained(was: bool, against: &mut u32, s: Strain) -> bool {
     let (other, need) = if was { (s.per_core < OVERLOAD_OVER && !s.memory_critical, OVERLOAD_OVER_POLLS) } else { (s.per_core >= OVERLOAD || s.memory_critical, OVERLOAD_POLLS) };

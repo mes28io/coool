@@ -266,7 +266,8 @@ export function ChatComposer({ chat, compact, focused, reopen }: { chat: Chat; c
     const restart = atts.length ? null : parseRestart(t);
     if (restart && !reopen) {
       hist.current = { i: null, draft: "" };
-      setText("");
+      // Its message stays in the box until the restart took it (lib/actions.ts `restartChat`).
+      if (!restart.message) setText("");
       askRestart(chat.id, restart.message);
       return;
     }

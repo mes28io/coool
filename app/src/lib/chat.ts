@@ -718,6 +718,9 @@ export const useChats = create<ChatStore>((set) => ({
       const later = cur ? liveTail(cur, seq) : [];
       let next = applyEvents({ ...emptyChat(id, info ?? (cur ? { provider: cur.provider, cwd: cur.cwd, session_id: cur.sessionId, model: cur.model, account: cur.account } : undefined)) }, events);
       if (later.length) next = applyEvents(next, later);
+      // Notes only this page holds (sent when the turn ends) aren't in the history.
+      const held = cur?.notes.filter((n) => n.local && !next.notes.some((x) => x.id === n.id)) ?? [];
+      if (held.length) next = { ...next, notes: [...next.notes, ...held] };
       return { chats: { ...s.chats, [id]: { ...next, replayed: true } } };
     });
     delete tails[id];

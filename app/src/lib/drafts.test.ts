@@ -18,13 +18,15 @@ test("watchers hear each change once, per chat", () => {
   setDraft(7, "");
 });
 
-test("a failed send puts the text back only into an empty draft", () => {
+test("a failed send puts the text back, before what was typed since", () => {
   setDraft(41, "");
   restoreDraft(41, "the message");
   assert.equal(draftOf(41), "the message");
   setDraft(41, "typed since");
   restoreDraft(41, "the message");
-  assert.equal(draftOf(41), "typed since");
+  assert.equal(draftOf(41), "the message\n\ntyped since");
+  restoreDraft(41, "the message");
+  assert.equal(draftOf(41), "the message\n\ntyped since", "once");
   setDraft(41, "   ");
   restoreDraft(41, "again");
   assert.equal(draftOf(41), "again");

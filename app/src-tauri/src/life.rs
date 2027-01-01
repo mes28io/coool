@@ -617,7 +617,8 @@ fn watchdog(app: AppHandle, core: Arc<Core>, life: Arc<Life>) {
         }
         // The page: only judged while its window is in front (a hidden page's timers are slowed down) and after
         // it has beaten once since it loaded.
-        if !life.focused.load(Ordering::Relaxed) || !life.page_seen.load(Ordering::Relaxed) {
+        // A reload that is still waited for counts: its page may never beat at all.
+        if !life.focused.load(Ordering::Relaxed) || (!life.page_seen.load(Ordering::Relaxed) && reloaded_at.is_none()) {
             page_hang = false;
             continue;
         }
@@ -657,7 +658,7 @@ fn watchdog(app: AppHandle, core: Arc<Core>, life: Arc<Life>) {
 /// A limit in milliseconds, longer while the Mac is overloaded.
 fn patient(limit: Duration, s: crate::motion::Strain) -> u64 {
     let ms = limit.as_millis() as u64;
-    if s.per_core >= crate::motion::OVERLOAD || s.memory_critical { ms * PATIENCE } else { ms }
+    if s.per_core >= crate::motion::OVERLOAD || s.memory_critical || crate::motion::overloaded() { ms * PATIENCE } else { ms }
 }
 
 /// How long the main thread was silent: the last good ping before, the first good ping after (seconds, rounded).

@@ -118,12 +118,29 @@ export function allBack(raw: string | null, back: KeptTabs | null, live: LiveNow
   }
 }
 
-/** The tabs that come back, then those opened meanwhile (which one is in front stays as it is then). */
-export function mergeTabs(back: KeptTabs, now: { tabs: Tab[]; active: string | null }): { tabs: Tab[]; active: string | null } {
+type Shown = NonNullable<Extract<Node, { type: "leaf" }>["target"]>;
+const leavesOf = (n: Node): Extract<Node, { type: "leaf" }>[] => (n.type === "leaf" ? [n] : [...leavesOf(n.a), ...leavesOf(n.b)]);
+
+/**
+ * The tabs that come back, then those opened meanwhile (which one is in front stays as it is then). A pane whose
+ * conversation is open already is left out of its tab, the others stay. `same`: what makes two panes the same one (a
+ * chat or a terminal and its session).
+ */
+export function mergeTabs(back: KeptTabs, now: { tabs: Tab[]; active: string | null }, same: (t: Shown) => string = (t) => JSON.stringify(t)): { tabs: Tab[]; active: string | null } {
   if (!now.tabs.length) return { tabs: back.tabs, active: back.active };
-  const shown = (n: Node): string[] => (n.type === "leaf" ? (n.target ? [JSON.stringify(n.target)] : []) : [...shown(n.a), ...shown(n.b)]);
-  const open = new Set(now.tabs.flatMap((t) => shown(t.root)));
-  return { tabs: [...back.tabs.filter((t) => !shown(t.root).some((x) => open.has(x))), ...now.tabs], active: now.active };
+  const open = new Set(now.tabs.flatMap((t) => leavesOf(t.root).flatMap((l) => (l.target ? [same(l.target)] : []))));
+  const rest = (n: Node): Node | null => {
+    if (n.type === "leaf") return n.target && open.has(same(n.target)) ? null : n;
+    const [a, b] = [rest(n.a), rest(n.b)];
+    return a && b ? { ...n, a, b } : (a ?? b);
+  };
+  const tabs = back.tabs.flatMap((t) => {
+    const root = rest(t.root);
+    if (!root || !filled(root)) return [];
+    const ls = leavesOf(root);
+    return [{ ...t, root, focus: ls.some((l) => l.id === t.focus) ? t.focus : ls[0].id }];
+  });
+  return { tabs: [...tabs, ...now.tabs], active: now.active };
 }
 
 /** What the backend has now: its run, its chats and its terminals. */

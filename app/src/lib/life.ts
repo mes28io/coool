@@ -59,7 +59,10 @@ function restoreWhenReady() {
     if (s.loading && !late && !allBack(raw, k, live)) return false;
     done = true;
     if (k) {
-      const m = mergeTabs(k, { tabs: s.tabs, active: s.activeTab });
+      const m = mergeTabs(k, { tabs: s.tabs, active: s.activeTab }, (t) => {
+        const owner = t.kind === "chat" ? s.chatOwner[t.id] : t.kind === "pty" ? s.ptyOwner[t.id] : t.key;
+        return owner ?? `${t.kind} ${t.kind === "session" ? t.key : t.id}`;
+      });
       useStore.setState({ tabs: m.tabs, activeTab: m.active });
     }
     startSaving();

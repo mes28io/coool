@@ -9,10 +9,10 @@ import { api, isNotAvailable } from "./backend";
 import { useChats, type PermissionAnswer } from "./chat";
 import { getChatDefaults, seenModelsNow } from "./prefs";
 import { chatLadderOf, ladderOptions, launchedLadderNow, noteLaunched, setChatLadder, type ChatLadder } from "./ladder";
-import { restartLadder } from "./restartRules";
+import { restartLadder, parseRestart } from "./restartRules";
 import { contextOptions, noteContextLaunched } from "./agentContext";
 import { estimateSize } from "./termlite";
-import { setDraft } from "./drafts";
+import { draftOf, setDraft } from "./drafts";
 import { onItsWay } from "./keep";
 import { startMode } from "./startModes";
 import { reopensFromOwnRecord } from "./providers";
@@ -143,12 +143,14 @@ export async function restartChat(id: number, message = ""): Promise<boolean> {
   const r = useRestarting.getState();
   if (r.on[id]) return false;
   r.set(id, true);
+  const taken = () => message.trim() && parseRestart(draftOf(id).trim())?.message?.trim() === message.trim() && setDraft(id, "");
   try {
     // Its Ladder as a new chat on the same provider and model would get it now (APP_SPEC "Ladder 3.1").
     const c = useChats.getState().chats[id];
     const launched = launchedLadderNow(id);
     const ladder = c ? restartLadder(launched, chatLadderOf({ id, provider: c.provider, sessionId: c.sessionId }), (own) => ladderOptions(c.provider, c.model ?? null, seenModelsNow(), own)) : null;
     await api().chatRestart(id, message.trim() || null, ladder);
+    taken();
     // What it now runs with, as far as the page can tell (the backend keeps a chat with Ladder off, off).
     if (ladder && launched) noteLaunched(id, ladder);
     return true;
@@ -164,7 +166,7 @@ export async function restartChat(id: number, message = ""): Promise<boolean> {
       const st = useStore.getState();
       const tab = st.tabs.find((t) => t.id === st.activeTab);
       const nid = await resumeSession(s, tab?.focus);
-      if (nid !== undefined && message.trim()) await chatCall(nid, () => api().chatSend(nid, message.trim()));
+      if (nid !== undefined && message.trim() && (await chatCall(nid, () => api().chatSend(nid, message.trim())))) taken();
       return nid !== undefined;
     }
     toast(String(e), "error");

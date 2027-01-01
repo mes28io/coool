@@ -7,7 +7,7 @@ import type { Attachment } from "./attachRules";
 import { useAttach } from "./attach";
 import { useChats, type Chat } from "./chat";
 import { allDrafts, draftOf, onDraftChange, setDraft } from "./drafts";
-import { arrived, isItsChat, joinText, KEEP_KEY, KEEP_MAX, type Kept, type KeptBox, type KeptSend, packKept, parseKept, placeFor, SHEET_KEY } from "./keepRules";
+import { isItsChat, joinText, KEEP_KEY, KEEP_MAX, type Kept, type KeptBox, type KeptSend, notArrived, packKept, parseKept, placeFor, SHEET_KEY } from "./keepRules";
 import { useReview } from "./reviewNotes";
 import { standInId, standInKey } from "./standIn";
 
@@ -17,11 +17,13 @@ const SAVE_MS = 250;
 const ECHO_MS = 4000;
 /** Chats that kept running outside the app are back well before this, also on a busy Mac. */
 const SETTLE_MS = 30_000;
+const GIVE_UP_MS = 120_000;
 
 let run: string | null = null;
 let on = false;
-/** Kept items whose chat isn't known (yet): written again with every save. */
-let asideBoxes: KeptBox[] = [];
+/** Whether what was read at the start is of this run. */
+let same = false;
+/** Messages from before the page started whose chat's history isn't back yet: written again with every save. */
 let asideSends: KeptSend[] = [];
 /** Sessions whose box came back under `ended:…` and moves to their chat once one is open. */
 const waiting = new Set<string>();
@@ -69,7 +71,9 @@ function collect(): Kept {
   const held: KeptSend[] = Object.values(useChats.getState().chats).flatMap((c) =>
     c.notes.filter((x) => x.local).map((x) => ({ id: `held:${c.id}:${x.id}`, key: String(c.id), session: sessionOf(c), cwd: c.cwd, text: x.text, atts: x.attachments ?? [], at: x.ts })),
   );
-  return { v: 1, run, boxes: [...asideBoxes, ...boxes], sends: [...asideSends, ...sends.values(), ...held] };
+  const shown = new Set(boxes.map((b) => b.key));
+  for (const key of changed.keys()) if (!shown.has(key)) changed.delete(key);
+  return { v: 1, run, boxes, sends: [...asideSends, ...sends.values(), ...held] };
 }
 
 let timer: ReturnType<typeof setTimeout> | null = null;
@@ -97,12 +101,17 @@ const soon = () => {
   timer ??= setTimeout(save, SAVE_MS);
 };
 
-/** A message leaves its box: kept until the returned function says it arrived or is back in the box. Call before clearing the box. */
+/**
+ * A message leaves its box: kept until the returned function says it arrived or is back in the box. The box is emptied
+ * here and both are written at once, as the caller's handler ends (it clears the attachments), so a message is never
+ * kept in both.
+ */
 export function onItsWay(chat: number, text: string, atts: Attachment[] = []): () => void {
   if (!on) return () => {};
   const id = `${Date.now()}:${++n}`;
   sends.set(id, { id, key: String(chat), ...whose(String(chat)), text, atts, at: Date.now() });
-  save();
+  if (draftOf(chat).trim() === text.trim()) setDraft(chat, "");
+  queueMicrotask(save);
   return () => {
     sends.delete(id);
     soon();
@@ -136,7 +145,7 @@ export function putBack(key: string, x: { text: string; atts: Attachment[]; note
 function claim(c: Chat) {
   if (c.id < 0) return;
   const session = sessionOf(c) ?? null;
-  const me = { id: c.id, session, cwd: c.cwd };
+  const me = { id: c.id, session };
   if (session && c.running && waiting.delete(session)) {
     const from = `ended:${session}`;
     const box = { text: draftOf(from), atts: attsOf(from), notes: useReview.getState().notes[from] ?? [] };
@@ -146,21 +155,17 @@ function claim(c: Chat) {
     if (id !== null) useAttach.getState().clear(id);
     useReview.setState((s) => ({ notes: { ...s.notes, [from]: [] } }));
   }
-  if (asideBoxes.some((b) => isItsChat(b, me))) {
-    const mine = asideBoxes.filter((b) => isItsChat(b, me));
-    asideBoxes = asideBoxes.filter((b) => !mine.includes(b));
-    for (const b of mine) putBack(String(c.id), b);
-  }
   // Messages that were on their way: once the chat's history is back, those it doesn't show return to the box.
-  if (c.replayed && asideSends.some((s) => isItsChat(s, me)) && !checking.has(c.id)) {
+  if (c.replayed && asideSends.some((s) => isItsChat(s, me, same)) && !checking.has(c.id)) {
     checking.add(c.id);
     setTimeout(() => {
       checking.delete(c.id);
       const cur = useChats.getState().chats[c.id];
       if (!cur) return;
-      const mine = asideSends.filter((s) => isItsChat(s, me));
+      const mine = asideSends.filter((s) => isItsChat(s, me, same));
       asideSends = asideSends.filter((s) => !mine.includes(s));
-      for (const s of mine) if (!arrived(s, cur.items as Parameters<typeof arrived>[1], cur.notes.map((x) => ({ kind: "note", text: x.text, ts: x.ts, attachments: x.attachments })))) putBack(String(c.id), s);
+      // The last first: each goes before what is in the box.
+      for (const s of notArrived(mine, cur.items as Parameters<typeof notArrived>[1], cur.notes.filter((x) => !x.local).map((x) => ({ kind: "note", text: x.text, ts: x.ts, attachments: x.attachments }))).reverse()) putBack(String(c.id), s);
       soon();
     }, ECHO_MS);
   }
@@ -168,20 +173,20 @@ function claim(c: Chat) {
 }
 const checking = new Set<number>();
 
-/** Nothing stays out of sight: what found no chat by now waits where the person will see it. */
-function settle() {
+/**
+ * Nothing stays out of sight: a message whose chat isn't there by now waits under its session, and (`last`) one whose
+ * chat's history never came goes to that chat's box unchecked.
+ */
+function settle(last: boolean) {
   const live = Object.values(useChats.getState().chats);
-  const stray = (x: KeptBox | KeptSend) => !live.some((c) => isItsChat(x, { id: c.id, session: sessionOf(c) ?? null, cwd: c.cwd }));
-  const boxes = asideBoxes.filter(stray);
-  const late = asideSends.filter(stray);
-  asideBoxes = asideBoxes.filter((b) => !boxes.includes(b));
-  asideSends = asideSends.filter((s) => !late.includes(s));
-  for (const x of [...boxes, ...late]) {
-    // Its ended session's box, else the New session sheet's.
-    putBack(x.session ? `ended:${x.session}` : SHEET_KEY, x);
-    if (x.session) waiting.add(x.session);
+  for (const x of [...asideSends].reverse()) {
+    const c = live.find((c) => c.id >= 0 && isItsChat(x, { id: c.id, session: sessionOf(c) ?? null }, same));
+    if (c && (!last || checking.has(c.id))) continue;
+    asideSends = asideSends.filter((s) => s !== x);
+    putBack(c ? String(c.id) : x.session ? `ended:${x.session}` : SHEET_KEY, x);
+    if (!c && x.session) waiting.add(x.session);
   }
-  if (boxes.length || late.length) soon();
+  soon();
 }
 
 /**
@@ -193,23 +198,28 @@ export async function startKeeping(): Promise<void> {
   const go = (r: string | null) => {
     run = r;
     const k = parseKept(localStorage.getItem(KEEP_KEY), Date.now());
-    const same = !!run && k.run === run;
+    same = !!run && k.run === run;
+    const since = new Map<string, number>();
     for (const b of k.boxes) {
       const to = placeFor(b, same);
-      if (to === null) asideBoxes.push(b);
-      else {
-        putBack(to, b);
-        if (to !== b.key && b.session) waiting.add(b.session);
-      }
+      putBack(to, b);
+      since.set(to, Math.max(b.at, since.get(to) ?? 0));
+      if (to.startsWith("ended:")) waiting.add(to.slice("ended:".length));
     }
     asideSends = k.sends;
+    // Their age counts on from when they were written.
+    for (const b of collect().boxes) {
+      const had = changed.get(b.key);
+      const at = since.get(b.key);
+      if (had && at) had.at = at;
+    }
     on = true;
     onDraftChange(soon);
     useAttach.subscribe((s, p) => void (s.drafts !== p.drafts && soon()));
     useReview.subscribe((s, p) => void (s.notes !== p.notes && soon()));
     useChats.subscribe((s, p) => {
       if (s.chats === p.chats) return;
-      const open = waiting.size || asideBoxes.length || asideSends.length;
+      const open = waiting.size || asideSends.length;
       for (const c of Object.values(s.chats)) {
         const was = p.chats[c.id];
         if (was === c) continue;
@@ -218,7 +228,10 @@ export async function startKeeping(): Promise<void> {
       }
     });
     for (const c of Object.values(useChats.getState().chats)) claim(c);
-    setTimeout(settle, SETTLE_MS);
+    if (asideSends.length) {
+      setTimeout(() => settle(false), SETTLE_MS);
+      setTimeout(() => settle(true), GIVE_UP_MS);
+    }
     window.addEventListener("pagehide", save);
     document.addEventListener("visibilitychange", () => document.visibilityState === "hidden" && save());
   };

@@ -2,6 +2,8 @@
 // project or chat, so its text lives here and is there again when they come back (lib/keep.ts keeps it past a reload,
 // an unexpected end or a quit). Also how a prompt that never reached an agent is handed to a new chat ("New chat in this folder").
 
+import { joinText } from "./keepRules.ts";
+
 const drafts = new Map<number | string, string>();
 
 /** Every box with something typed in it. */
@@ -22,9 +24,9 @@ export function onDraftChange(f: (chat: number | string, text: string) => void):
   return () => watchers.delete(f);
 }
 
-/** Puts a message that failed to send back, but only into an empty draft: what the person typed since is never overwritten. */
+/** Puts a message that failed to send back, before what the person typed since. */
 export function restoreDraft(chat: number | string, text: string) {
-  if (!draftOf(chat).trim()) setDraft(chat, text);
+  setDraft(chat, joinText(text, draftOf(chat)));
 }
 
 export function draftOf(chat: number | string): string {
