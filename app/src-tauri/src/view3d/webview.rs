@@ -27,6 +27,8 @@ use tauri::webview::{PageLoadEvent, Url, WebviewBuilder};
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Webview};
 
 pub const PREFIX: &str = "view3d-";
+/// Goes up with every [`close_all`]: a page still being made then belongs to an app page that is gone.
+static ROUND: AtomicU32 = AtomicU32::new(0);
 static NEXT: AtomicU32 = AtomicU32::new(0);
 /// Messages kept between two reads (the panel reads several times a second while it shows).
 const QUEUE_MAX: usize = 200;
@@ -132,6 +134,7 @@ pub fn view3d_view_open(app: AppHandle, url: String, theme: String, bounds: Boun
     let base = engine_url(&url).ok_or("the 3D engine's page must be http on 127.0.0.1")?;
     let origin = base.origin().ascii_serialization();
     let url = embed_url(&base, &theme);
+    let round = ROUND.load(Ordering::SeqCst);
     let window = app.get_window("main").ok_or("no window")?;
     let id = format!("{PREFIX}{}", NEXT.fetch_add(1, Ordering::SeqCst) + 1);
     let builder = WebviewBuilder::new(&id, tauri::WebviewUrl::External(url))
@@ -147,6 +150,10 @@ pub fn view3d_view_open(app: AppHandle, url: String, theme: String, bounds: Boun
             }
         });
     let w = window.add_child(builder, LogicalPosition::new(bounds.x, bounds.y), LogicalSize::new(bounds.w.max(1.0), bounds.h.max(1.0))).map_err(|e| e.to_string())?;
+    if ROUND.load(Ordering::SeqCst) != round {
+        let _ = w.close();
+        return Err("the window was loaded again".into());
+    }
     if !bounds.visible {
         let _ = w.hide();
     }
@@ -179,6 +186,7 @@ pub fn view3d_view_navigate(app: AppHandle, id: String, url: String, theme: Stri
 
 /// Closes every 3D page (the app's own page is being loaded again and places new ones).
 pub fn close_all(app: &AppHandle) {
+    ROUND.fetch_add(1, Ordering::SeqCst);
     let pages: Vec<Webview> = app.webviews().into_iter().filter(|(id, _)| id.starts_with(PREFIX)).map(|(_, w)| w).collect();
     if !pages.is_empty() {
         std::thread::spawn(move || pages.iter().for_each(|w| drop(w.close())));

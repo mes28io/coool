@@ -13,7 +13,7 @@ import {
 } from "../../lib/design/panelRules";
 import type { Camera, Clip } from "../../lib/design/panelRules";
 import { assetsFor, renderNodePng } from "../../lib/design/render";
-import { camStoreKey, findDoc, getUi, loadDoc, sendOps, setUi, useCams } from "../../lib/design/store";
+import { camStoreKey, findDoc, getUi, loadDoc, sendOps, setUi, useCams, userMoved } from "../../lib/design/store";
 import type { DocEntry, Tool } from "../../lib/design/store";
 import { PRESETS } from "../../lib/design/types";
 import type { DNode, Doc, Op } from "../../lib/design/types";
@@ -30,8 +30,7 @@ const anims = new Map<string, number>();
 /** The glide each panel is on (a stopped or finished glide drops its entry). */
 const glides = new Map<string, number>();
 let glideSeq = 0;
-/** Cameras the person moved (the others follow the content until they do). */
-export const userMoved = new Set<string>();
+export { userMoved };
 /** Where agents are sketching, by camera (set by DesignMode): what follows the content follows this too. */
 export const sketchedAt = new Map<string, Box[]>();
 

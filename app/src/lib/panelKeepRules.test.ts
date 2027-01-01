@@ -12,7 +12,7 @@ const round = (s: PanelState, run = "a", next = "b", crashed = false, used = {})
 test("a chat's panel and its browser come back at the page they had got to", () => {
   const s = state({
     rightPanel: { "claude:1": "browser", "claude:2": "closed", "chat:4": "changes" },
-    browser: { "claude:1": { tabs: [web(1, "https://a.dev/", { url: "https://a.dev/deep", title: "Deep" }), web(2, "http://localhost:3000"), { id: 3, page: { kind: "start" } }], active: 2, current: 1 } },
+    browser: { "claude:1": { tabs: [web(1, "https://a.dev/", { url: "https://a.dev/deep", title: "Deep", agent: 7 }), web(2, "http://localhost:3000"), { id: 3, page: { kind: "start" } }], active: 2, current: 1 } },
     device: { "claude:1": { udid: "U" } },
     design: { "claude:1": { rel: "design/x.json", page: "p2" } },
     cams: { "claude:1|design/x.json#p2": { x: 1, y: 2, zoom: 0.5 }, "chat:4|d#p": { x: 0, y: 0, zoom: 1 } },
@@ -22,6 +22,7 @@ test("a chat's panel and its browser come back at the page they had got to", () 
   assert.deepEqual(k.rightPanel, { "claude:1": "browser", "claude:2": "closed" }, "a chat's number means nothing in the next run");
   const b = k.browser["claude:1"];
   assert.deepEqual([b.tabs.map((t) => (t.page.kind === "web" ? t.page.url : "start")), b.active, b.current, b.tabs[0].title], [["https://a.dev/deep", "http://localhost:3000", "start"], 2, undefined, "Deep"]);
+  assert.equal(b.tabs[0].agent, 0, "an agent's, of no open request");
   assert.deepEqual([k.device, k.design, k.contextWidth], [s.device, s.design, 420]);
   assert.deepEqual(Object.keys(k.cams), ["claude:1|design/x.json#p2"]);
   const same = round(s, "a", "a");

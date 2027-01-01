@@ -11,7 +11,7 @@ import { copyText, onContext } from "../lib/contextMenu";
 import { browserPageMenu, browserTabMenu } from "../lib/menus/panels";
 import { useAgentBrowsing } from "../lib/browserAgent";
 import { browserTarget, usePresenceOf } from "../lib/presence";
-import { addressUrl, closeNative, hide, nativeId, onOverlays, overlayCovers, place, previewArtifact, tabKey, useBrowserState, type RecentPage } from "../lib/browser";
+import { addressUrl, closeNative, hide, hasNative, nativeId, onOverlays, overlayCovers, place, previewArtifact, tabKey, useBrowserState, type RecentPage } from "../lib/browser";
 import { useStore, type BrowserPage, type BrowserTab, type BrowserTabs } from "../store";
 import { artifactIcon } from "./ArtifactCard";
 import { IBack, IClose, IExternal, IForward, IGlobe, IPlus, IRefresh } from "./icons";
@@ -392,6 +392,8 @@ function NativeHost({ tabKey: viewKey, page, active, loading }: { tabKey: string
     let raf = 0;
     let until = 0;
     const measure = () => {
+      // Design mode, Settings or a sheet lies over it: a page that isn't loaded yet waits until it can be seen.
+      if (covered && !hasNative(viewKey)) return;
       const r = el.getBoundingClientRect();
       const clip = panel?.getBoundingClientRect();
       // Fully inside its panel: not while the panel slides open or closed (the page shows once it has settled).

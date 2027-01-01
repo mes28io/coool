@@ -84,3 +84,13 @@ test("the tabs wait for the session list, and join what was opened meanwhile", (
   const m2 = mergeTabs({ tabs: [split], active: "t3", saved_ms: 0 }, { tabs: [mine], active: "n1" }, (t) => (t.kind === "chat" && t.id === 7 ? "claude:2" : t.kind === "session" ? t.key : String(t.id)));
   assert.deepEqual(m2.tabs[0], { id: "t3", focus: "y", root: leaf("y", { kind: "session", key: "claude:9" }) }, "only the pane that is open already goes");
 });
+
+test("Home in front comes back as Home", () => {
+  const tabs: Tab[] = [{ id: "t1", focus: "a", root: leaf("a", { kind: "session", key: "claude:1" }) }];
+  const raw = JSON.stringify(keepTabs(tabs, null, 5, "r"));
+  const live = (run: string) => ({ run, chats: new Set<number>(), ptys: new Set<number>() });
+  for (const run of ["r", "other"]) {
+    const k = restoreTabs(raw, new Set(["claude:1"]), live(run));
+    assert.deepEqual([k?.tabs.length, k?.active], [1, null]);
+  }
+});

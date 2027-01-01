@@ -748,7 +748,7 @@ fn kill_web_process(_: &AppHandle) {}
 
 /// A webview's web content process ended (WebKit's `webViewWebContentProcessDidTerminate`): recorded for the main
 /// page, and every page is reloaded (what Tauri does when nobody handles it).
-pub fn web_process_ended<R: tauri::Runtime>(w: &tauri::Webview<R>) {
+pub fn web_process_ended(w: &tauri::Webview) {
     if w.label() == "main"
         && let Some(l) = LIFE.get()
     {

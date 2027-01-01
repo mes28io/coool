@@ -105,7 +105,7 @@ function hasSession(n: Node): boolean {
 /** The tabs as kept: sessions only; a tab with no session left is dropped. */
 export function keepTabs(tabs: Tab[], active: string | null, now: number, run: string | null = null): KeptTabs {
   const kept = tabs.map((t) => ({ ...t, root: keepNode(t.root) })).filter((t) => hasSession(t.root));
-  return { tabs: kept, active: kept.some((t) => t.id === active) ? active : (kept[0]?.id ?? null), saved_ms: now, ...(run ? { run, all: { tabs, active } } : {}) };
+  return { tabs: kept, active: active === null || kept.some((t) => t.id === active) ? active : (kept[0]?.id ?? null), saved_ms: now, ...(run ? { run, all: { tabs, active } } : {}) };
 }
 
 /** Whether everything that was kept is there again (the session list fills in over the first seconds of a launch). */
@@ -172,10 +172,10 @@ export function restoreTabs(raw: string | null, known: Set<string>, live?: LiveN
     const only = (n: Node): Node => (n.type === "leaf" ? (n.target && !here(n.target) ? { ...n, target: null } : n) : { ...n, a: only(n.a), b: only(n.b) });
     const tabs = k.all.tabs.map((t) => ({ ...t, root: only(t.root) })).filter((t) => filled(t.root));
     const active = k.all.active;
-    return tabs.length ? { tabs, active: tabs.some((t) => t.id === active) ? active : tabs[0].id, saved_ms: k.saved_ms } : null;
+    return tabs.length ? { tabs, active: active === null || tabs.some((t) => t.id === active) ? active : tabs[0].id, saved_ms: k.saved_ms } : null;
   }
   const prune = (n: Node): Node => (n.type === "leaf" ? (n.target?.kind === "session" && !known.has(n.target.key) ? { ...n, target: null } : n) : { ...n, a: prune(n.a), b: prune(n.b) });
   const tabs = k.tabs.map((t) => ({ ...t, root: prune(t.root) })).filter((t) => hasSession(t.root));
   if (!tabs.length) return null;
-  return { tabs, active: tabs.some((t) => t.id === k.active) ? k.active : tabs[0].id, saved_ms: k.saved_ms };
+  return { tabs, active: k.active === null || tabs.some((t) => t.id === k.active) ? k.active : tabs[0].id, saved_ms: k.saved_ms };
 }

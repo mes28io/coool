@@ -46,6 +46,8 @@ export interface PanelUi {
 
 /** Each panel's camera by `panelKey|rel#page`: its own store, so panning and zooming re-render only what shows the zoom. */
 export const useCams = create<{ cams: Record<string, Camera> }>(() => ({ cams: {} }));
+/** Cameras the person moved (the others follow the content until they do). */
+export const userMoved = new Set<string>();
 export const camStoreKey = (panelKey: string, rel: string, page: string) => `${panelKey}|${rel}#${page}`;
 
 export const DEFAULT_UI: PanelUi = { rel: null, page: null, selection: [], tool: "move", preset: "iphone", pins: [], layersOpen: null, inspectorOpen: null, collapsed: [] };

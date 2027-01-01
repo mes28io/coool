@@ -33,6 +33,7 @@ export const useLife = create<LifeState>((set, get) => ({
     const st = get().status;
     set({ status: st ? { ...st, safe: null } : st });
     // What the safe start held back on the page: the last tabs.
+    acted = false;
     comeBack();
   },
 }));
@@ -46,6 +47,10 @@ function comeBack() {
   restoreWhenReady();
 }
 
+/** Someone already at work on Home isn't pulled away: the tabs come back beside it. */
+let acted = false;
+const act = () => void (acted = true);
+
 let restoring = false;
 let saving = false;
 
@@ -55,11 +60,6 @@ function restoreWhenReady() {
   restoring = true;
   let done = false;
   let late = false;
-  // Someone already at work on Home isn't pulled away: the tabs come back beside it.
-  let acted = false;
-  const act = () => void (acted = true);
-  window.addEventListener("pointerdown", act, true);
-  window.addEventListener("keydown", act, true);
   const go = () => {
     if (done) return true;
     const s = useStore.getState();
@@ -100,17 +100,23 @@ function startSaving() {
   let t: ReturnType<typeof setTimeout> | null = null;
   let last = useStore.getState().tabs;
   let lastActive = useStore.getState().activeTab;
+  const write = () => {
+    if (t) clearTimeout(t);
+    t = null;
+    try {
+      localStorage.setItem(TABS_KEY, JSON.stringify(keepTabs(last, lastActive, Date.now(), runNow())));
+    } catch {}
+  };
   useStore.subscribe((s) => {
     if (s.tabs === last && s.activeTab === lastActive) return;
     last = s.tabs;
     lastActive = s.activeTab;
     if (t) clearTimeout(t);
-    t = setTimeout(() => {
-      try {
-        localStorage.setItem(TABS_KEY, JSON.stringify(keepTabs(last, lastActive, Date.now(), runNow())));
-      } catch {}
-    }, 1000);
+    t = setTimeout(write, 300);
   });
+  window.addEventListener("pagehide", () => t && write());
+  // What came back and what was opened meanwhile, together.
+  if (last.length) write();
 }
 
 let started = false;
@@ -119,6 +125,8 @@ let started = false;
 export function watchLife(): () => void {
   if (started) return () => {};
   started = true;
+  window.addEventListener("pointerdown", act, true);
+  window.addEventListener("keydown", act, true);
   void api()
     .lifeStatus()
     .then((status) => {

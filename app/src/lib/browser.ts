@@ -242,6 +242,8 @@ export function closeNative(key: string) {
   if (nat.id) void api().browserClose(nat.id).catch(() => {});
 }
 
+/** Whether the tab has a page of its own, or one on its way. */
+export const hasNative = (key: string) => natives.has(key);
 export const nativeId = (key: string) => natives.get(key)?.id ?? null;
 
 /**

@@ -97,6 +97,8 @@ impl Live {
 #[derive(Default)]
 pub struct Browsers {
     next: AtomicU32,
+    /// Goes up with every [`close_all`]: a page still being made then belongs to an app page that is gone.
+    round: AtomicU32,
     /// Taken around showing, hiding and parking a page, so an agent's park never moves a page the person just opened.
     /// Never taken on the main thread (the calls inside wait for it).
     placing: Mutex<()>,
@@ -224,6 +226,7 @@ pub struct Bounds {
 pub fn browser_open(app: AppHandle, url: String, bounds: Bounds) -> Result<String, String> {
     let st = app.state::<std::sync::Arc<crate::Core>>();
     let b = &st.browsers;
+    let round = b.round.load(Ordering::SeqCst);
     let origin = b.app_origin();
     let url = loadable(&url, origin.as_deref()).ok_or("only http and https pages open here")?;
     let window = app.get_window("main").ok_or("no window")?;
@@ -284,6 +287,11 @@ pub fn browser_open(app: AppHandle, url: String, bounds: Bounds) -> Result<Strin
         b.alive.lock().unwrap().remove(&id);
         e.to_string()
     })?;
+    if b.round.load(Ordering::SeqCst) != round {
+        b.alive.lock().unwrap().remove(&id);
+        let _ = w.close();
+        return Err("the window was loaded again".into());
+    }
     // Before any pop-up exists (see native::install_close_hook).
     #[cfg(target_os = "macos")]
     {
@@ -492,6 +500,7 @@ pub fn browser_close(app: AppHandle, id: String) -> Result<(), String> {
 /// closing them doesn't hold the caller, which is on the main thread.
 pub fn close_all(app: &AppHandle) {
     let st = app.state::<std::sync::Arc<crate::Core>>();
+    st.browsers.round.fetch_add(1, Ordering::SeqCst);
     let ids: Vec<String> = st.browsers.alive.lock().unwrap_or_else(|e| e.into_inner()).drain().map(|(id, _)| id).collect();
     st.browsers.placed.lock().unwrap_or_else(|e| e.into_inner()).clear();
     if ids.is_empty() {
