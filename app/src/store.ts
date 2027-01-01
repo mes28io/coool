@@ -300,16 +300,16 @@ interface State {
   /** A subagent to scroll to and open in its session's activity view (stamped; stale after a few seconds). */
   agentFocus: { id: string; at: number } | null;
   focusAgent(id: string): void;
-  /** The right side panel per session (key: session key, or `chat:<id>`): one at a time, set by the person or by the Agents panel's first auto-open; this run only. Absent = never opened. */
+  /** The right side panel per session (key: session key, or `chat:<id>`): one at a time, set by the person or by the Agents panel's first auto-open; kept (lib/panelKeep.ts). Absent = never opened. */
   rightPanel: Record<string, RightPanelKind | "closed">;
   setRightPanel(key: string, v: RightPanelKind | "closed"): void;
-  /** Width of the right panel (min 300, max 440); this run only. */
+  /** Width of the right panel (min 300, max 440); kept. */
   agentsWidth: number;
   setAgentsWidth(w: number): void;
   /** The Context panel's width (it has an editor, so it is wider than Jobs / Models). */
   contextWidth: number;
   setContextWidth(w: number): void;
-  /** Per session (same keys as `rightPanel`): the browser panel's tabs; this run only. Absent = no browser open. */
+  /** Per session (same keys as `rightPanel`): the browser panel's tabs; kept (lib/panelKeep.ts). Absent = no browser open. */
   browser: Record<string, BrowserTabs>;
   /**
    * Opens a page in that session's browser panel (and shows the panel, replacing Jobs / Models): a web page goes to
@@ -328,12 +328,12 @@ interface State {
   closeBrowser(key: string): void;
   /** Shows the remembered tabs again (fresh webviews), or a start view when there are none. */
   restoreBrowser(key: string): void;
-  /** Per session: the tabs the browser had when it was last closed (URLs, titles, the active one; the header's globe restores them); this run only. */
+  /** Per session: the tabs the browser had when it was last closed (URLs, titles, the active one; the header's globe restores them); kept too. */
   lastBrowser: Record<string, BrowserTabs>;
   /** Width of the browser panel (wider than the others; persisted). The pane may clamp it. */
   browserWidth: number;
   setBrowserWidth(w: number): void;
-  /** Per session (same keys as `rightPanel`): the simulator its iPhone panel shows; this run only. */
+  /** Per session (same keys as `rightPanel`): the simulator its iPhone panel shows; kept too. */
   device: Record<string, { udid: string }>;
   setDevice(key: string, udid: string): void;
   /** Width of the iPhone panel (persisted). The pane may clamp it. */
@@ -1085,4 +1085,26 @@ export function resolveTarget(t: Target | null, st: Pick<State, "allSessions" | 
   if (t.kind === "pty") return { ...NONE, pty: t.id, starting: st.ptys[t.id] ?? null };
   if (t.kind === "chat") return { ...NONE, chat: t.id, startingChat: st.chatInfos[t.id] ?? null };
   return NONE;
+}
+
+/** Panels kept from before (lib/panelKeep.ts): under what is open already, their tabs with numbers of this page. */
+export function revivePanels(k: Pick<State, "rightPanel" | "browser" | "lastBrowser" | "device"> & { agentsWidth?: number; contextWidth?: number }) {
+  const fresh = (all: Record<string, BrowserTabs>) =>
+    Object.fromEntries(
+      Object.entries(all).map(([key, b]) => {
+        const ids = new Map(b.tabs.map((t) => [t.id, ++browserTabIds]));
+        const tabs = b.tabs.map((t) => ({ ...t, id: ids.get(t.id)!, page: t.page.kind === "web" ? { ...t.page, n: ++browserOpens } : t.page }));
+        return [key, { tabs, active: ids.get(b.active) ?? tabs[0].id }];
+      }),
+    );
+  const browser = fresh(k.browser);
+  const lastBrowser = fresh(k.lastBrowser);
+  useStore.setState((s) => ({
+    rightPanel: { ...k.rightPanel, ...s.rightPanel },
+    browser: { ...browser, ...s.browser },
+    lastBrowser: { ...lastBrowser, ...s.lastBrowser },
+    device: { ...k.device, ...s.device },
+  }));
+  if (k.agentsWidth) useStore.getState().setAgentsWidth(k.agentsWidth);
+  if (k.contextWidth) useStore.getState().setContextWidth(k.contextWidth);
 }

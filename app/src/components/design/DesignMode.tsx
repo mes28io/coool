@@ -116,9 +116,10 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cwd, active, entry?.rel]);
   useEffect(() => {
-    if (ui.rel || !files?.length) return;
+    // A file remembered from before a restart may be gone by now.
+    if (!files?.length || (ui.rel && (entry || files.some((f) => f.rel === ui.rel)))) return;
     setUi(panelKey, { rel: files[0].rel });
-  }, [files, ui.rel, panelKey]);
+  }, [files, ui.rel, panelKey, entry]);
   useEffect(() => {
     if (!ui.rel || entry) return;
     let live = true;

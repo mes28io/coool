@@ -6,6 +6,7 @@ import { create } from "zustand";
 import { api } from "./backend";
 import { useStore } from "../store";
 import { sessionKey } from "./types";
+import { startPanels } from "./panelKeep";
 import { allBack, keepTabs, mergeTabs, restoreTabs, TABS_KEY, type LifeStatus } from "./lifeRules";
 
 const BEAT_MS = 3000;
@@ -32,11 +33,18 @@ export const useLife = create<LifeState>((set, get) => ({
     const st = get().status;
     set({ status: st ? { ...st, safe: null } : st });
     // What the safe start held back on the page: the last tabs.
-    restoreWhenReady();
+    comeBack();
   },
 }));
 
 const runNow = () => useLife.getState().status?.run ?? null;
+
+/** What was open before, on any start: the side panels first, so a tab that returns has its own beside it. */
+function comeBack() {
+  const st = useLife.getState().status;
+  startPanels(runNow(), !!st?.notice && st.notice.kind !== "page");
+  restoreWhenReady();
+}
 
 let restoring = false;
 let saving = false;
@@ -47,6 +55,11 @@ function restoreWhenReady() {
   restoring = true;
   let done = false;
   let late = false;
+  // Someone already at work on Home isn't pulled away: the tabs come back beside it.
+  let acted = false;
+  const act = () => void (acted = true);
+  window.addEventListener("pointerdown", act, true);
+  window.addEventListener("keydown", act, true);
   const go = () => {
     if (done) return true;
     const s = useStore.getState();
@@ -58,12 +71,14 @@ function restoreWhenReady() {
     // The list is empty at first and fills in: wait for what was open, until the list is whole.
     if (s.loading && !late && !allBack(raw, k, live)) return false;
     done = true;
+    window.removeEventListener("pointerdown", act, true);
+    window.removeEventListener("keydown", act, true);
     if (k) {
       const m = mergeTabs(k, { tabs: s.tabs, active: s.activeTab }, (t) => {
         const owner = t.kind === "chat" ? s.chatOwner[t.id] : t.kind === "pty" ? s.ptyOwner[t.id] : t.key;
         return owner ?? `${t.kind} ${t.kind === "session" ? t.key : t.id}`;
       });
-      useStore.setState({ tabs: m.tabs, activeTab: m.active });
+      useStore.setState({ tabs: m.tabs, activeTab: acted ? s.activeTab : m.active });
     }
     startSaving();
     return true;
@@ -108,9 +123,10 @@ export function watchLife(): () => void {
     .lifeStatus()
     .then((status) => {
       useLife.setState({ status });
-      // After an unexpected close (or a reload of a stuck page) the last tabs come back, unless this is a safe start.
-      if (status?.notice && !status.safe) restoreWhenReady();
-      else if (!status?.safe) startSaving();
+      // What was open comes back after any close, unless this is a safe start (a self-test starts empty).
+      if (status?.safe) return;
+      if (status?.test && !status.notice) startSaving();
+      else comeBack();
     });
   const beat = () => {
     if (document.visibilityState === "visible") void api().lifeBeat();

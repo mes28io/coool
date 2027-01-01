@@ -488,6 +488,26 @@ pub fn browser_close(app: AppHandle, id: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Closes every browser page (the app's own page is being loaded again and places new ones). Which ones is settled now;
+/// closing them doesn't hold the caller, which is on the main thread.
+pub fn close_all(app: &AppHandle) {
+    let st = app.state::<std::sync::Arc<crate::Core>>();
+    let ids: Vec<String> = st.browsers.alive.lock().unwrap_or_else(|e| e.into_inner()).drain().map(|(id, _)| id).collect();
+    st.browsers.placed.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    if ids.is_empty() {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        for id in ids {
+            close_popups(&app, &id);
+            if let Some(w) = app.get_webview(&id) {
+                let _ = w.close();
+            }
+        }
+    });
+}
+
 // ---------- pop-ups ----------
 
 /// What a page's request for a new window becomes.

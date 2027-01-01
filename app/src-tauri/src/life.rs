@@ -81,6 +81,8 @@ pub struct Status {
     pub last: Option<LastClose>,
     /// This run of the app; the same after a page reload (the page's chat and terminal numbers still hold).
     pub run: String,
+    /// A self-test's run: it starts with nothing open.
+    pub test: bool,
 }
 
 /// Settings > About's "Last unexpected close".
@@ -294,7 +296,7 @@ impl Life {
         if !self.shown.swap(true, Ordering::SeqCst) {
             self.dir.crumb(self.pid, "window-shown", "");
         }
-        Status { notice: self.notice.lock().unwrap_or_else(|e| e.into_inner()).clone(), safe: *self.safe.lock().unwrap_or_else(|e| e.into_inner()), last: self.last_close(), run: format!("{}-{}", self.pid, self.started_ms) }
+        Status { notice: self.notice.lock().unwrap_or_else(|e| e.into_inner()).clone(), safe: *self.safe.lock().unwrap_or_else(|e| e.into_inner()), last: self.last_close(), run: format!("{}-{}", self.pid, self.started_ms), test: self.selftest }
     }
 
     /// The newest unclean end on record: this launch's predecessor, else the newest from history.
@@ -707,10 +709,18 @@ fn reload_page(app: &AppHandle, life: &Arc<Life>, crumb: &str, why: &str) {
     *life.notice.lock().unwrap_or_else(|e| e.into_inner()) = Some(Notice { kind: "page", hang: true, when_ms: lc::now_ms() });
     let a = app.clone();
     let _ = app.run_on_main_thread(move || {
+        drop_pages(&a);
         if let Some(w) = a.get_webview("main") {
             let _ = w.reload();
         }
     });
+}
+
+/// The browser's and the 3D panel's pages lie over the main one, which places them: with that gone nobody would move or
+/// close them. The new page opens the ones it shows again.
+fn drop_pages(app: &AppHandle) {
+    crate::browser::close_all(app);
+    crate::view3d::webview::close_all(app);
 }
 
 #[cfg(target_os = "macos")]
@@ -747,6 +757,7 @@ pub fn web_process_ended<R: tauri::Runtime>(w: &tauri::Webview<R>) {
         l.dir.crumb(l.pid, "page-ended", "web content process terminated; reloading");
         l.page_seen.store(false, Ordering::Relaxed);
         *l.notice.lock().unwrap_or_else(|e| e.into_inner()) = Some(Notice { kind: "page", hang: false, when_ms: lc::now_ms() });
+        drop_pages(w.app_handle());
     }
     let _ = w.reload();
 }

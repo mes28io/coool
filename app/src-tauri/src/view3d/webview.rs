@@ -177,6 +177,14 @@ pub fn view3d_view_navigate(app: AppHandle, id: String, url: String, theme: Stri
     w.navigate(embed_url(&base, &theme)).map_err(|e| e.to_string())
 }
 
+/// Closes every 3D page (the app's own page is being loaded again and places new ones).
+pub fn close_all(app: &AppHandle) {
+    let pages: Vec<Webview> = app.webviews().into_iter().filter(|(id, _)| id.starts_with(PREFIX)).map(|(_, w)| w).collect();
+    if !pages.is_empty() {
+        std::thread::spawn(move || pages.iter().for_each(|w| drop(w.close())));
+    }
+}
+
 #[tauri::command(async)]
 pub fn view3d_view_close(app: AppHandle, id: String) -> Result<(), String> {
     let w = view(&app, &id)?;

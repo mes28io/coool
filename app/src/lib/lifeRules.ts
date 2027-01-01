@@ -26,6 +26,8 @@ export interface LifeStatus {
   last: LastClose | null;
   /** This run of the app: the same after only the page was reloaded (chat and terminal numbers still hold). */
   run?: string | null;
+  /** A self-test's run. */
+  test?: boolean;
 }
 
 /** The calm notice's one line. `chats`: how many chats are alive again (not ended); "Your chats are back." only when there are some. */
