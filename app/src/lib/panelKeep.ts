@@ -46,17 +46,28 @@ function moveDesign(from: string, to: string) {
 
 /** Simulators that came back, to be each chat's own again once it runs: nothing boots by it. */
 let phones: Record<string, { udid: string }> = {};
-function bindPhones(owners: Record<number, string>) {
-  const mine = Object.entries(owners).filter(([, key]) => phones[key]);
-  if (!mine.length) return;
-  const want = mine.map(([chat, key]) => [Number(chat), key, phones[key].udid] as const);
-  for (const [, key] of mine) delete phones[key];
-  void api()
-    .simDevices()
-    .then((l) => {
-      for (const [chat, key, udid] of want) if (useStore.getState().device[key]?.udid === udid && l.devices.some((d) => d.udid === udid)) void api().simBind(chat, udid).catch(() => {});
-    })
-    .catch(() => {});
+let binding = false;
+const RETRY_MS = 5000;
+async function bindPhones(tries = 12) {
+  if (binding) return;
+  const want = () => Object.entries(useStore.getState().chatOwner).filter(([, key]) => phones[key]);
+  if (!want().length) return;
+  binding = true;
+  let failed = false;
+  try {
+    const { available, devices } = await api().simDevices();
+    for (const [chat, key] of want()) {
+      const { udid } = phones[key];
+      // Another one was picked since, or it is gone.
+      if (useStore.getState().device[key]?.udid === udid && available && devices.some((d) => d.udid === udid)) await api().simBind(Number(chat), udid);
+      delete phones[key];
+    }
+  } catch {
+    failed = true;
+  }
+  binding = false;
+  if (!failed) void bindPhones(tries);
+  else if (tries > 1) setTimeout(() => void bindPhones(tries - 1), RETRY_MS);
 }
 
 /** Once at startup, when it is known which run this is. */
@@ -68,7 +79,7 @@ export function startPanels(run: string | null, crashed: boolean) {
     raw = localStorage.getItem(PANELS_KEY);
   } catch {}
   const k = readPanels(raw, run, crashed);
-  const same = !!run && k?.run === run;
+  let moved = false;
   if (k) {
     used = k.used;
     // Chats that got their session since (the page was reloaded in between).
@@ -78,17 +89,20 @@ export function startPanels(run: string | null, crashed: boolean) {
     for (const key of Object.keys(k.cams)) userMoved.add(key);
     useCams.setState((s) => ({ cams: { ...k.cams, ...s.cams } }));
     for (const [from, to] of owners) moveDesign(from, to);
-    // The same run: the backend still knows them.
-    if (!same) phones = { ...k.device };
-    bindPhones(useStore.getState().chatOwner);
+    for (const [, to] of owners) used[to] = Date.now();
+    moved = owners.length > 0;
+    phones = { ...useStore.getState().device };
+    void bindPhones();
   }
   let before = k ? now() : NO_PANELS;
   let t: ReturnType<typeof setTimeout> | null = null;
+  let wrote = 0;
   const save = () => {
     if (t) clearTimeout(t);
     t = null;
     const s = now();
     const at = Date.now();
+    wrote = at;
     for (const f of ["rightPanel", "browser", "lastBrowser", "device"] as const) for (const key of Object.keys(s[f])) if (s[f][key] !== before[f][key]) used[key] = at;
     for (const key of Object.keys(s.design)) if (s.design[key].rel !== before.design[key]?.rel || s.design[key].page !== before.design[key]?.page) used[key] = at;
     for (const key of Object.keys(s.cams)) if (s.cams[key] !== before.cams[key]) used[key.slice(0, key.indexOf("|"))] = at;
@@ -99,14 +113,19 @@ export function startPanels(run: string | null, crashed: boolean) {
       localStorage.setItem(PANELS_KEY, JSON.stringify(kept));
     } catch {}
   };
-  const soon = () => void (t ??= setTimeout(save, SAVE_MS));
+  // At once (coool may quit right after), then every SAVE_MS while it keeps changing.
+  const soon = () => {
+    if (Date.now() - wrote >= SAVE_MS) save();
+    else t ??= setTimeout(save, SAVE_MS);
+  };
+  if (moved) soon();
   useStore.subscribe((s, p) => {
     if (s.chatOwner !== p.chatOwner) {
       for (const [c, key] of Object.entries(s.chatOwner)) if (p.chatOwner[Number(c)] !== key) moveDesign(`chat:${c}`, key);
-      bindPhones(s.chatOwner);
+      void bindPhones();
     }
     // Looked at counts as used.
-    if (s.activeTab !== p.activeTab) {
+    if (s.activeTab !== p.activeTab || s.tabs !== p.tabs) {
       const tab = s.tabs.find((t) => t.id === s.activeTab);
       for (const l of tab ? leaves(tab.root) : []) if (l.target?.kind === "session") used[l.target.key] = Date.now();
       soon();

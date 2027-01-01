@@ -140,7 +140,7 @@ export function mergeTabs(back: KeptTabs, now: { tabs: Tab[]; active: string | n
     const root = rest(t.root);
     if (!root || !filled(root)) return [];
     const ls = leavesOf(root);
-    return [{ ...t, root, focus: ls.some((l) => l.id === t.focus) ? t.focus : ls[0].id }];
+    return [{ ...t, id: now.tabs.some((n) => n.id === t.id) ? `${t.id}-back` : t.id, root, focus: ls.some((l) => l.id === t.focus) ? t.focus : ls[0].id }];
   });
   return { tabs: [...tabs, ...now.tabs], active: now.active };
 }

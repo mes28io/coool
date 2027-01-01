@@ -116,19 +116,26 @@ function DesignSpace({ target, active }: { target: Target; active: boolean }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cwd, active, entry?.rel]);
   useEffect(() => {
-    // A file remembered from before a restart may be gone by now.
-    if (!files?.length || (ui.rel && (entry || files.some((f) => f.rel === ui.rel)))) return;
+    if (ui.rel || !files?.length) return;
     setUi(panelKey, { rel: files[0].rel });
-  }, [files, ui.rel, panelKey, entry]);
+  }, [files, ui.rel, panelKey]);
   useEffect(() => {
     if (!ui.rel || entry) return;
     let live = true;
     setOpenErr(null);
-    loadDoc(cwd, ui.rel).catch((e) => live && setOpenErr(msg(e)));
+    const rel = ui.rel;
+    loadDoc(cwd, rel).catch(async (e) => {
+      // A file remembered from before a restart may be gone by now: the newest one instead, or the start.
+      const list = await api().designList(cwd).catch(() => null);
+      if (!live) return;
+      if (!list || list.some((f) => f.rel === rel)) return setOpenErr(msg(e));
+      setFiles(list);
+      setUi(panelKey, { rel: list[0]?.rel ?? null, page: null, selection: [] });
+    });
     return () => {
       live = false;
     };
-  }, [ui.rel, entry, cwd]);
+  }, [ui.rel, entry, cwd, panelKey]);
 
   // An agent here made or opened a design file: the project's first one opens by itself; another one than the one on
   // screen is offered, never swapped in under the person.

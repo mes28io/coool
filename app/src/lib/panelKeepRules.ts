@@ -40,7 +40,8 @@ function keepTabs(b: BrowserTabs): BrowserTabs | null {
     if (t.page?.kind === "start") return [{ id: t.id, page: { kind: "start" } }];
     if (t.page?.kind !== "web") return [];
     const url = [t.url, t.page.url].find((u) => typeof u === "string" && /^https?:\/\//i.test(u) && u.length <= URL_MAX);
-    return url ? [{ id: t.id, page: { kind: "web", url, n: 0 }, url, ...(t.title ? { title: String(t.title).slice(0, 300) } : {}), // An agent's, but of no open request: those are counted anew in each run.
+    return url ? [{ id: t.id, page: { kind: "web", url, n: 0 }, url, ...(t.title ? { title: String(t.title).slice(0, 300) } : {}),
+      // An agent's, but of no open request: those are counted anew in each run.
             ...(t.agent != null ? { agent: 0 } : {}) }] : [];
   });
   if (!tabs.length) return null;
@@ -78,7 +79,7 @@ const num = (v: unknown): v is number => typeof v === "number" && Number.isFinit
  * What comes back. Another run of the app: chats known only by their number (`chat:<id>`) are left out, numbers are
  * handed out anew. `crashed`: coool ended unexpectedly, so the 3D panel, which starts Blender, waits to be opened.
  */
-export function readPanels(raw: string | null, run: string | null, crashed: boolean): (PanelState & { used: Record<string, number>; run: string | null }) | null {
+export function readPanels(raw: string | null, run: string | null, crashed: boolean): (PanelState & { used: Record<string, number> }) | null {
   let k: Record<string, unknown>;
   try {
     k = rec(JSON.parse(raw ?? "null"));
@@ -102,7 +103,6 @@ export function readPanels(raw: string | null, run: string | null, crashed: bool
   };
   const browser = mine(k.browser, tabs);
   const out = {
-    run: typeof k.run === "string" ? k.run : null,
     used: mine(k.used, (x) => (num(x) ? x : null)),
     browser,
     lastBrowser: mine(k.lastBrowser, tabs),

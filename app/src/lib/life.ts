@@ -4,7 +4,7 @@
 
 import { create } from "zustand";
 import { api } from "./backend";
-import { useStore } from "../store";
+import { leaves, useStore } from "../store";
 import { sessionKey } from "./types";
 import { startPanels } from "./panelKeep";
 import { allBack, keepTabs, mergeTabs, restoreTabs, TABS_KEY, type LifeStatus } from "./lifeRules";
@@ -51,6 +51,7 @@ function comeBack() {
 let acted = false;
 const act = () => void (acted = true);
 
+const SAVE_MS = 300;
 let restoring = false;
 let saving = false;
 
@@ -60,17 +61,23 @@ function restoreWhenReady() {
   restoring = true;
   let done = false;
   let late = false;
+  // Put back before the list was whole: a tab closed since stays closed, the rest still comes.
+  let early: Set<string> | null = null;
   const go = () => {
     if (done) return true;
     const s = useStore.getState();
     if (!s.ready) return false;
-    const known = new Set(s.allSessions.map(sessionKey));
+    const known = new Set(s.allSessions.map(sessionKey).filter((k) => !early?.has(k)));
     const live = { run: runNow(), chats: new Set(Object.keys(s.chatInfos).map(Number)), ptys: new Set(Object.keys(s.ptys).map(Number)) };
     const raw = localStorage.getItem(TABS_KEY);
     const k = restoreTabs(raw, known, live);
     // The list is empty at first and fills in: wait for what was open, until the list is whole.
-    if (s.loading && !late && !allBack(raw, k, live)) return false;
-    done = true;
+    const whole = !s.loading || (!early && allBack(raw, k, live));
+    if (!whole && (!late || early)) return false;
+    const again = !!early;
+    done = whole;
+    // Nothing is saved until the list is whole: what is still missing would be forgotten.
+    if (!whole) early = new Set((k?.tabs ?? []).flatMap((t) => leaves(t.root).flatMap((l) => (l.target?.kind === "session" ? [l.target.key] : []))));
     window.removeEventListener("pointerdown", act, true);
     window.removeEventListener("keydown", act, true);
     if (k) {
@@ -78,10 +85,10 @@ function restoreWhenReady() {
         const owner = t.kind === "chat" ? s.chatOwner[t.id] : t.kind === "pty" ? s.ptyOwner[t.id] : t.key;
         return owner ?? `${t.kind} ${t.kind === "session" ? t.key : t.id}`;
       });
-      useStore.setState({ tabs: m.tabs, activeTab: acted ? s.activeTab : m.active });
+      useStore.setState({ tabs: m.tabs, activeTab: acted || again ? s.activeTab : m.active });
     }
-    startSaving();
-    return true;
+    if (whole) startSaving();
+    return whole;
   };
   if (go()) return;
   const off = useStore.subscribe(() => {
@@ -93,16 +100,18 @@ function restoreWhenReady() {
   }, LIST_MS);
 }
 
-/** The open tabs, kept a moment after they change. */
+/** The open tabs, kept as they change (at once: coool may quit right after; then every SAVE_MS while they keep changing). */
 function startSaving() {
   if (saving) return;
   saving = true;
   let t: ReturnType<typeof setTimeout> | null = null;
   let last = useStore.getState().tabs;
   let lastActive = useStore.getState().activeTab;
+  let at = 0;
   const write = () => {
     if (t) clearTimeout(t);
     t = null;
+    at = Date.now();
     try {
       localStorage.setItem(TABS_KEY, JSON.stringify(keepTabs(last, lastActive, Date.now(), runNow())));
     } catch {}
@@ -111,8 +120,8 @@ function startSaving() {
     if (s.tabs === last && s.activeTab === lastActive) return;
     last = s.tabs;
     lastActive = s.activeTab;
-    if (t) clearTimeout(t);
-    t = setTimeout(write, 300);
+    if (Date.now() - at >= SAVE_MS) write();
+    else t ??= setTimeout(write, SAVE_MS);
   });
   window.addEventListener("pagehide", () => t && write());
   // What came back and what was opened meanwhile, together.

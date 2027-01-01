@@ -94,3 +94,10 @@ test("Home in front comes back as Home", () => {
     assert.deepEqual([k?.tabs.length, k?.active], [1, null]);
   }
 });
+
+test("A tab half put back gets its other half beside it, under an id of its own", () => {
+  const split = { type: "split", id: "s", dir: "row", ratio: 0.5, a: leaf("a", { kind: "session", key: "x" }), b: leaf("b", { kind: "session", key: "y" }) } as unknown as Tab["root"];
+  const open: Tab[] = [{ id: "t1", focus: "a", root: leaf("a", { kind: "session", key: "x" }) }];
+  const m = mergeTabs({ tabs: [{ id: "t1", focus: "a", root: split }], active: "t1", saved_ms: 1 }, { tabs: open, active: "t1" });
+  assert.deepEqual([m.tabs.length, new Set(m.tabs.map((t) => t.id)).size, m.active], [2, 2, "t1"]);
+});

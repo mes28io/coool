@@ -392,8 +392,6 @@ function NativeHost({ tabKey: viewKey, page, active, loading }: { tabKey: string
     let raf = 0;
     let until = 0;
     const measure = () => {
-      // Design mode, Settings or a sheet lies over it: a page that isn't loaded yet waits until it can be seen.
-      if (covered && !hasNative(viewKey)) return;
       const r = el.getBoundingClientRect();
       const clip = panel?.getBoundingClientRect();
       // Fully inside its panel: not while the panel slides open or closed (the page shows once it has settled).
@@ -402,6 +400,8 @@ function NativeHost({ tabKey: viewKey, page, active, loading }: { tabKey: string
       // The panel already switched kind (this one is fading out).
       const shown = panel?.dataset.rightPanel === "browser";
       const visible = active && shown && !covered && document.visibilityState === "visible" && inside && !overlayCovers(r);
+      // A page that isn't loaded yet waits until it can be seen (Design mode, Settings or a sheet lies over it).
+      if (!visible && !hasNative(viewKey)) return;
       place(viewKey, page, { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height), visible });
     };
     const tick = () => {
