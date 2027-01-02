@@ -11,7 +11,7 @@
 //! (`.zst`) rollouts are not read.
 
 use crate::model::Provider;
-use crate::util::{local_offset_secs, parse_rfc3339};
+use crate::util::{local_offset_secs, parse_rfc3339, parse_rfc3339_ms};
 use anyhow::{Context, Result, bail};
 use memchr::{memchr, memmem};
 use serde::{Deserialize, Serialize};
@@ -42,6 +42,16 @@ const THREADS: u64 = 4;
 const PARALLEL_FROM: u64 = 8 << 20;
 /// Lines longer than this have their base64 cut out before parsing.
 const ELIDE_FROM: usize = 16 << 10;
+/// [`words`]: one message at most, the older ones shortened, and all of those together.
+const SAID: usize = 12_000;
+const SHORT: usize = 300;
+const SHORTS: usize = 24_000;
+/// Who said it and when, as it is shown.
+const AROUND: usize = 60;
+/// How many of them are tried: Codex encrypts its own now.
+const SUMMARIES: usize = 3;
+/// A CLI's own summary of a conversation (Claude Code's are about 30,000).
+const SUMMARY: usize = 48_000;
 /// Bytes before the indexed end, compared to tell an append from a rewrite.
 const SEAM: u64 = 64;
 
@@ -90,7 +100,7 @@ pub fn find(provider: Provider, path: &Path, words: &str, who: Option<Who>, limi
     let scan = |part: &[Rec]| -> Result<(VecDeque<Line>, bool)> {
         let mut hits = VecDeque::new();
         let mut dropped = false;
-        for_lines(provider, path, part, |rec, at, entries| {
+        for_lines(provider, path, part, &[], |rec, at, entries| {
             for (k, (w, text)) in entries.into_iter().enumerate() {
                 if who.is_some_and(|x| x != w) {
                     continue;
@@ -148,7 +158,7 @@ pub fn read(provider: Provider, path: &Path, from: usize, count: usize) -> Resul
     let mut lines = Vec::new();
     let mut more = false;
     let mut room = ANSWER;
-    for_lines(provider, path, idx.span(from, to), |rec, at, entries| {
+    for_lines(provider, path, idx.span(from, to), &[], |rec, at, entries| {
         for (k, (who, text)) in entries.into_iter().enumerate() {
             let n = rec.first as usize + k;
             if n < from || n >= to {
@@ -176,7 +186,7 @@ pub fn tail(provider: Provider, path: &Path, count: usize) -> Result<Found> {
     let mut lines: VecDeque<Line> = VecDeque::new();
     let mut more = false;
     let mut used = 0;
-    for_lines(provider, path, idx.span(from, total + 1), |rec, at, entries| {
+    for_lines(provider, path, idx.span(from, total + 1), &[], |rec, at, entries| {
         for (k, (who, text)) in entries.into_iter().enumerate() {
             let n = rec.first as usize + k;
             if n < from || n > total {
@@ -200,7 +210,7 @@ pub fn tail(provider: Provider, path: &Path, count: usize) -> Result<Found> {
 pub fn entry(provider: Provider, path: &Path, n: usize, offset: usize) -> Result<(Line, bool)> {
     let idx = index(provider, path)?;
     let mut out = None;
-    for_lines(provider, path, idx.span(n, n.saturating_add(1)), |rec, at, entries| {
+    for_lines(provider, path, idx.span(n, n.saturating_add(1)), &[], |rec, at, entries| {
         let Some((who, text)) = n.checked_sub(rec.first as usize).and_then(|k| entries.into_iter().nth(k)) else { return true };
         let chars = text.chars().count();
         let part: String = text.chars().skip(offset).take(ENTRY).collect();
@@ -208,6 +218,122 @@ pub fn entry(provider: Provider, path: &Path, n: usize, offset: usize) -> Result
         false
     })?;
     out.with_context(|| format!("There is no entry {n}: this conversation has {} entries, numbered from 1.", idx.total()))
+}
+
+/// What another model gets to go on with a conversation: its words as they were said, as far back as `room` characters
+/// go, and what there is about everything older.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Words {
+    /// What the CLI itself wrote when it last summarized the conversation; it covers everything before then.
+    pub summary: Option<Summary>,
+    /// The person's messages between that and `said`, shortened.
+    pub short: Vec<Line>,
+    /// What the person and the agent said, to the end.
+    pub said: Vec<Line>,
+    /// Something said is in none of these.
+    pub more: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Summary {
+    pub at: String,
+    pub text: String,
+}
+
+/// `since_move`: only from the message that last brought the chat here from another model (all of it when none did).
+/// `gone`: times (ms, from..to) a rewind took out of the conversation; the transcript still has them. `room` counts bytes
+/// and what each message costs to show, so the whole stays bounded in any language.
+pub fn words(provider: Provider, path: &Path, since_move: bool, gone: &[(i64, i64)], room: usize) -> Result<Words> {
+    let idx = index(provider, path)?;
+    let start = if since_move { idx.recs.iter().rposition(|r| r.mask & MOVED != 0).unwrap_or(0) } else { 0 };
+    let recs = &idx.recs[start..];
+    let from = if start == 0 { 0 } else { recs[0].off };
+    let spoken: Vec<Rec> = recs.iter().filter(|r| r.mask & (bit(Who::Person) | bit(Who::Agent)) != 0).copied().collect();
+    let (said, all) = newest(provider, path, &idx, &spoken, &[Who::Person, Who::Agent], gone, SAID, room)?;
+    let mut out = Words { said, ..Words::default() };
+    let mut covered = None;
+    // For a model that was here before only when it's needed: it also sums up what that one knows.
+    for &off in idx.summaries.iter().rev().take(if since_move && all { 0 } else { SUMMARIES }).take_while(|&&o| o >= from) {
+        if let Some(s) = summary(provider, path, off, gone)? {
+            (out.summary, covered) = (Some(s), Some(off));
+            break;
+        }
+    }
+    if !all {
+        let first = out.said.first().map_or(usize::MAX, |l| l.n);
+        let between: Vec<Rec> = spoken.iter().filter(|r| covered.is_none_or(|c| r.off > c) && (r.first as usize) < first).copied().collect();
+        let asked: Vec<Rec> = between.iter().filter(|r| r.mask & bit(Who::Person) != 0).copied().collect();
+        (out.short, _) = newest(provider, path, &idx, &asked, &[Who::Person], gone, SHORT, SHORTS)?;
+        out.short.retain(|l| l.n < first);
+        out.more = !between.is_empty();
+    }
+    Ok(out)
+}
+
+/// The last entries of `who` in `recs` that fit `room`, in order, each cut to `max`; whether that was all of them.
+#[allow(clippy::too_many_arguments)]
+fn newest(provider: Provider, path: &Path, idx: &Index, recs: &[Rec], who: &[Who], gone: &[(i64, i64)], max: usize, mut room: usize) -> Result<(Vec<Line>, bool)> {
+    let mut out = Vec::new();
+    // From the end in steps: the file is read forwards, and most of it isn't needed. What an earlier file holds
+    // (Codex) in one: every reader that starts there builds all of it anew.
+    let (head, own) = recs.split_at(recs.partition_point(|r| r.off < idx.head_len));
+    for part in own.rchunks(100).chain((!head.is_empty()).then_some(head)) {
+        let mut lines = VecDeque::new();
+        let (mut used, mut full) = (0, false);
+        for_lines(provider, path, part, gone, |rec, at, entries| {
+            for (k, (w, text)) in entries.into_iter().enumerate().filter(|(_, (w, _))| who.contains(w)) {
+                let l = cut(rec.first as usize + k, at.clone(), w, &text, max);
+                used += cost(&l);
+                lines.push_back(l);
+                while used > room {
+                    let Some(old) = lines.pop_front() else { break };
+                    used -= cost(&old);
+                    full = true;
+                }
+            }
+            true
+        })?;
+        room -= used;
+        out.extend(lines.into_iter().rev());
+        if full {
+            out.reverse();
+            return Ok((out, false));
+        }
+    }
+    out.reverse();
+    Ok((out, true))
+}
+
+/// What a message takes of the room, as it is shown.
+fn cost(l: &Line) -> usize {
+    l.text.len() + 2 * l.text.matches('\n').count() + AROUND
+}
+
+/// The summary in the line at `off`, without what the CLI tells its own model around it.
+fn summary(provider: Provider, path: &Path, off: u64, gone: &[(i64, i64)]) -> Result<Option<Summary>> {
+    let mut line = Vec::new();
+    BufReader::new(open_at(provider, path, off)?).read_until(b'\n', &mut line)?;
+    let Ok(v) = serde_json::from_slice::<Value>(&line) else { return Ok(None) };
+    let text = match provider {
+        Provider::Claude if v["isCompactSummary"] == true => result_text(&v["message"]["content"]),
+        Provider::Codex if v["type"] == "compacted" => v["payload"]["message"].as_str().unwrap_or("").to_string(),
+        _ => return Ok(None),
+    };
+    let mut t = text.as_str();
+    if t.starts_with("This session is being continued") {
+        t = t.split_once("\nSummary:\n").map_or(t, |(_, r)| r);
+        // "… read the full transcript at" and "Continue the conversation …" are for the model it was written for.
+        for end in ["\nIf you need specific details from before compaction", "\nContinue the conversation from where it left off"] {
+            t = t.rfind(end).map_or(t, |i| &t[..i]);
+        }
+    }
+    let t = t.trim();
+    let at = v["timestamp"].as_str().unwrap_or("");
+    if taken_back(at, gone) {
+        return Ok(None);
+    }
+    let at = local_minute(at);
+    Ok((!t.is_empty()).then(|| Summary { at, text: cut(0, String::new(), Who::Agent, t, SUMMARY).text }))
 }
 
 // ---------------------------------------------------------------- the index
@@ -220,7 +346,7 @@ struct Rec {
     /// The number of its first entry.
     first: u32,
     count: u32,
-    /// Which kinds of entry it holds ([`bit`]).
+    /// Which kinds of entry it holds ([`bit`]), and [`MOVED`].
     mask: u8,
 }
 
@@ -236,6 +362,8 @@ struct Index {
     /// The bytes just before `end`.
     seam: Vec<u8>,
     recs: Vec<Rec>,
+    /// Where the lines are in which the CLI summarized the conversation.
+    summaries: Vec<u64>,
 }
 
 impl Index {
@@ -300,17 +428,17 @@ fn index(provider: Provider, path: &Path) -> Result<Arc<Index>> {
         return Ok(i.clone());
     }
     let grown = old.filter(|i| i.ident == id && file_len > i.file_len && seam(provider, path, i.end).is_ok_and(|s| s == i.seam));
-    let (head_len, from, mut recs) = match &grown {
-        Some(i) => (i.head_len, i.end, i.recs.clone()),
+    let (head_len, from, mut recs, mut summaries) = match &grown {
+        Some(i) => (i.head_len, i.end, i.recs.clone(), i.summaries.clone()),
         None => {
             let head = (provider == Provider::Codex).then(|| crate::rollout::head(path)).flatten();
-            (head.map_or(0, |h| h.bytes.len() as u64), 0, Vec::new())
+            (head.map_or(0, |h| h.bytes.len() as u64), 0, Vec::new(), Vec::new())
         }
     };
     let to = if provider == Provider::Codex { crate::rollout::len(path) } else { file_len };
-    let end = build(provider, path, from, to, head_len, &mut recs)?;
+    let end = build(provider, path, from, to, head_len, &mut recs, &mut summaries)?;
     let seam = seam(provider, path, end)?;
-    let made = Arc::new(Index { file_len, mtime, ident: id, head_len, end, seam, recs });
+    let made = Arc::new(Index { file_len, mtime, ident: id, head_len, end, seam, recs, summaries });
     keep(path, made.clone());
     Ok(made)
 }
@@ -323,24 +451,32 @@ fn keep(path: &Path, index: Arc<Index>) {
     c.truncate(CACHED);
 }
 
-/// Appends the lines with entries between `from` (a line start) and `to` to `recs`; returns where the last whole
+/// A part's lines with entries, its summaries' places and where it stopped.
+type Scanned = (Vec<Rec>, Vec<u64>, u64);
+
+/// Appends the lines with entries between `from` (a line start) and `to` to `recs`, and the summaries' places; returns where the last whole
 /// line ends (a half-written one is left for next time).
-fn build(provider: Provider, path: &Path, from: u64, to: u64, head_len: u64, recs: &mut Vec<Rec>) -> Result<u64> {
+fn build(provider: Provider, path: &Path, from: u64, to: u64, head_len: u64, recs: &mut Vec<Rec>, summaries: &mut Vec<u64>) -> Result<u64> {
     let span = to.saturating_sub(from);
     let parts = if span < PARALLEL_FROM { 1 } else { THREADS };
     // Only the first part may start inside the head: rollout builds the head anew for every reader that does.
     let mut cuts = vec![from];
     cuts.extend((1..parts).map(|k| from + span / parts * k).filter(|&c| c > head_len));
     cuts.push(to);
-    let scan = |start: u64, stop: u64| -> std::io::Result<(Vec<Rec>, u64)> {
+    let scan = |start: u64, stop: u64| -> std::io::Result<Scanned> {
         // A part that starts mid-line leaves that line to the part before.
         let mut pos = if start == from { start } else { start - 1 };
         let mut r = BufReader::with_capacity(1 << 20, open_at(provider, path, pos)?);
         let mut line = Vec::new();
         if start != from {
             pos += r.read_until(b'\n', &mut line)? as u64;
+            // The file's last line, half written: the part it starts in says where it starts.
+            if line.last() != Some(&b'\n') {
+                return Ok((Vec::new(), Vec::new(), from));
+            }
         }
         let mut found = Vec::new();
+        let mut summed = Vec::new();
         while pos < stop {
             line.clear();
             let n = r.read_until(b'\n', &mut line)?;
@@ -349,14 +485,22 @@ fn build(provider: Provider, path: &Path, from: u64, to: u64, head_len: u64, rec
             }
             let entries = parse(provider, &line).map(|(_, e)| e).unwrap_or_default();
             if !entries.is_empty() {
-                let mask = entries.iter().fold(0, |m, (w, _)| m | bit(*w));
+                let mut mask = entries.iter().fold(0, |m, (w, _)| m | bit(*w));
+                if mask & bit(Who::Person) != 0 && moved_here(&line) {
+                    mask |= MOVED;
+                }
                 found.push(Rec { off: pos, first: 0, count: entries.len() as u32, mask });
+            } else if is_summary(provider, &line) {
+                summed.push(pos);
+            } else if moved_here(&line) && may_hold(provider, &line) && memmem::find(&line, b"\"role\":\"user\"").is_some() {
+                // Only attachments were sent: no words, but the chat came here with it.
+                found.push(Rec { off: pos, first: 0, count: 0, mask: MOVED });
             }
             pos += n as u64;
         }
-        Ok((found, pos))
+        Ok((found, summed, pos))
     };
-    let done: Vec<std::io::Result<(Vec<Rec>, u64)>> = if cuts.len() == 2 {
+    let done: Vec<std::io::Result<Scanned>> = if cuts.len() == 2 {
         vec![scan(from, to)]
     } else {
         std::thread::scope(|s| {
@@ -367,7 +511,8 @@ fn build(provider: Provider, path: &Path, from: u64, to: u64, head_len: u64, rec
     let mut end = from;
     let mut next = recs.last().map_or(1, |r| r.first + r.count);
     for part in done {
-        let (found, stopped) = part?;
+        let (found, summed, stopped) = part?;
+        summaries.extend(summed);
         // A part inside one very long line holds nothing and stops short.
         end = end.max(stopped);
         for mut r in found {
@@ -400,8 +545,12 @@ fn split(recs: &[Rec], head_len: u64) -> Vec<&[Rec]> {
     out
 }
 
-/// Reads the lines of `recs` in order and hands each one's time and entries to `f`, until it says stop.
-fn for_lines(provider: Provider, path: &Path, recs: &[Rec], mut f: impl FnMut(&Rec, String, Vec<(Who, String)>) -> bool) -> Result<()> {
+fn taken_back(ts: &str, gone: &[(i64, i64)]) -> bool {
+    !gone.is_empty() && parse_rfc3339_ms(ts).is_some_and(|t| gone.iter().any(|(from, to)| (*from..*to).contains(&(t as i64))))
+}
+
+/// Reads the lines of `recs` in order (not those `gone`) and hands each one's time and entries to `f`, until it says stop.
+fn for_lines(provider: Provider, path: &Path, recs: &[Rec], gone: &[(i64, i64)], mut f: impl FnMut(&Rec, String, Vec<(Who, String)>) -> bool) -> Result<()> {
     let Some(first) = recs.first() else { return Ok(()) };
     let mut pos = first.off;
     let mut r = BufReader::with_capacity(1 << 20, open_at(provider, path, pos)?);
@@ -420,7 +569,10 @@ fn for_lines(provider: Provider, path: &Path, recs: &[Rec], mut f: impl FnMut(&R
         pos += r.read_until(b'\n', &mut line)? as u64;
         // A file rewritten since it was indexed can give something else here; that is left out.
         let Some((at, entries)) = parse(provider, &line) else { continue };
-        if !f(rec, at, entries) {
+        if taken_back(&at, gone) {
+            continue;
+        }
+        if !f(rec, local_minute(&at), entries) {
             break;
         }
     }
@@ -431,6 +583,21 @@ fn for_lines(provider: Provider, path: &Path, recs: &[Rec], mut f: impl FnMut(&R
 
 fn bit(w: Who) -> u8 {
     1 << w as u8
+}
+
+/// A person's message that brought the chat here from another model ([`crate::tags`]).
+const MOVED: u8 = 1 << 7;
+
+fn moved_here(line: &[u8]) -> bool {
+    memmem::find(line, b"<coool-carried to=\\\"").is_some_and(|i| memmem::find(&line[i..line.len().min(i + 200)], b"Added by coool, not typed by the person.").is_some())
+}
+
+/// Told from its bytes: the same words inside a message have their quotes escaped.
+fn is_summary(provider: Provider, line: &[u8]) -> bool {
+    match provider {
+        Provider::Claude => memmem::find(line, b"\"isCompactSummary\":true").is_some(),
+        _ => memmem::find(&line[..line.len().min(300)], b"\"type\":\"compacted\"").is_some(),
+    }
 }
 
 /// Whether a line can hold entries at all, told from its bytes.
@@ -473,7 +640,7 @@ fn elide(line: &[u8]) -> Cow<'_, [u8]> {
     out
 }
 
-/// A line's local time and entries; None for a line with none.
+/// A line's time, as it says it, and entries; None for a line with none.
 fn parse(provider: Provider, line: &[u8]) -> Option<(String, Vec<(Who, String)>)> {
     if !may_hold(provider, line) {
         return None;
@@ -485,7 +652,7 @@ fn parse(provider: Provider, line: &[u8]) -> Option<(String, Vec<(Who, String)>)
         _ => codex_entries(&v, &mut out),
     }
     out.retain(|(_, t)| !t.trim().is_empty());
-    (!out.is_empty()).then(|| (local_minute(v["timestamp"].as_str().unwrap_or("")), out))
+    (!out.is_empty()).then(|| (v["timestamp"].as_str().unwrap_or("").to_string(), out))
 }
 
 fn claude_entries(v: &Value, out: &mut Vec<(Who, String)>) {
@@ -628,9 +795,13 @@ fn snippet(text: &str, chars: usize, hit: usize) -> String {
 }
 
 fn clipped(n: usize, at: String, who: Who, text: &str) -> Line {
+    cut(n, at, who, text, CLIP)
+}
+
+fn cut(n: usize, at: String, who: Who, text: &str, max: usize) -> Line {
     let chars = text.chars().count();
-    let mut s: String = text.chars().take(CLIP).collect();
-    if chars > CLIP {
+    let mut s: String = text.chars().take(max).collect();
+    if chars > max {
         s.push('…');
     }
     Line { n, at, who, text: s, chars }

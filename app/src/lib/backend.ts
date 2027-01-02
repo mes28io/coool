@@ -932,6 +932,7 @@ async function tauriBackend(): Promise<Backend> {
     threadList: () => soft("thread_list"),
     threadAdd: (from, to) => soft("thread_add", { from, to }),
     threadNotes: (cwd) => soft("thread_notes", { cwd }),
+    threadWords: (key, sinceMove) => soft("thread_words", { key, sinceMove }),
     historyFolder: (cwd) => soft("history_folder", { cwd }),
     historyMakeFolder: (cwd) => soft("history_make_folder", { cwd }),
     simErase: (udid) => soft("sim_erase", { udid }),

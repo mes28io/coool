@@ -269,6 +269,9 @@ export function mockHistory(home: string, open: (r: HistoryRow, activity: Activi
     async threadNotes() {
       return "- [Buttons](buttons.md): round, one colour";
     },
+    async threadWords() {
+      throw new Error("The demo has no transcripts");
+    },
     async historyFolder(cwd) {
       const name = cwd.split("/").pop() ?? "";
       const exists = !GONE.has(name);

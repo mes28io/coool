@@ -2910,6 +2910,7 @@ pub fn run() {
             moved::thread_list,
             moved::thread_add,
             moved::thread_notes,
+            moved::thread_words,
             history::history_folder,
             history::history_make_folder,
             sim_erase,

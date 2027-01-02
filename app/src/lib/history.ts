@@ -6,6 +6,7 @@
 // `historyQuery` is the one query: the History page, the palette's "in your history" rows and the New session
 // sheet's recent sessions per folder (`recentInFolder`) all ask it.
 
+import type { Words } from "./handoff";
 import { currentKey } from "./threads";
 import type { Activity, ActivityKind, Provider } from "./types";
 import { api } from "./backend";
@@ -152,6 +153,8 @@ export interface HistoryBackend {
   threadAdd(from: string, to: string): Promise<string[][]>;
   /** Claude Code's saved notes for a project (the index), for a chat moving to GPT. */
   threadNotes(cwd: string): Promise<string | null>;
+  /** What was said in session `key`, for the model that takes its chat over (`sinceMove`: since it last came there). */
+  threadWords(key: string, sinceMove: boolean): Promise<Words>;
   /** The part of a long session's history before what its timeline holds. */
   historyEarlier(a: { provider: Provider; sessionId: string; keep: number; before?: number | null; first?: { ts: string; kind: ActivityKind; text: string } | null; limit: number }): Promise<HistoryEarlier>;
   historyFolder(cwd: string): Promise<HistoryFolder>;

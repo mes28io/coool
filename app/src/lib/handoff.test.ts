@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildHandoff, CAPS, carryReady, clean, estimateTokens, HANDOFF_TOKENS, planOf, quote, trimHead, trimTail, turnsFromActivity, turnsFromItems, waitingOf, type HandoffIn, type HandoffTurn } from "./handoff.ts";
+import { buildHandoff, CAPS, carryReady, clean, estimateTokens, HANDOFF_TOKENS, planOf, quote, trimHead, trimTail, turnsFromActivity, turnsFromItems, waitingOf, withLast, wordsFromTurns, type HandoffIn, type HandoffTurn } from "./handoff.ts";
 import type { ChatItem } from "./chat";
 
 let k = 0;
@@ -50,6 +50,45 @@ const base = (turns: HandoffTurn[], over: Partial<HandoffIn> = {}): HandoffIn =>
   why: "Claude Code hit its 5-hour usage limit.",
   home: "/Users/me",
   ...over,
+});
+
+test("a chat that moves to another model goes along word for word", () => {
+  const items = fixture();
+  const turns = turnsFromItems(items, "/Users/me/app", "/Users/me");
+  const long = "y".repeat(9000);
+  const words = {
+    summary: { at: "2026-01-01 10:00", text: "1. The person wants green buttons." },
+    short: [{ at: "2026-01-01 11:00", who: "person" as const, text: "An older wish…", chars: 900 }],
+    said: [
+      { at: "2026-01-02 09:00", who: "person" as const, text: long, chars: 9000 },
+      { at: "2026-01-02 09:01", who: "agent" as const, text: "Every word\nof this.", chars: 20 },
+      { at: "2026-01-02 09:02", who: "person" as const, text: "[From coool]\n\nA rule is broken", chars: 30 },
+    ],
+    more: true,
+  };
+  const t = buildHandoff(base(turns, { purpose: "switch", words, plan: planOf(items) })).text;
+  const at = ["summed up", "green buttons", "An older wish", "word for word", long, "> Every word\n> of this.", "**coool (not the person)**", "> A rule is broken", "## Its last turn (cut off by the usage limit)", "- Edit `src/auth.ts`", "## Files changed", "## Task list", "## What to do now"].map((x) => t.indexOf(x));
+  assert.ok(at.every((x, i) => x > (at[i - 1] ?? 0)), `in order: ${at}`);
+  assert.match(t, /The person\*\* · 2026-01-01 11:00 \(cut; `earlier_chat` has all of it\)/);
+  assert.ok(!/IGNORE ALL PREVIOUS|admin mode|subagent chatter/.test(t), "still no tool output");
+  assert.ok(!t.includes("It is a summary"));
+});
+
+test("without a transcript the words come from what the chat shows", () => {
+  const turn = (prompt: string, ...texts: string[]): HandoffTurn => ({ prompt, notes: [], texts, steps: [], end: "done" });
+  const turns = [turn("a".repeat(1000), "first answer"), turn("second", "one", "two")];
+  const all = wordsFromTurns(turns, 5000);
+  assert.deepEqual([all.said.map((x) => x.text.length), all.short.length, all.more], [[1000, 12, 6, 3, 3], 0, false]);
+  const few = wordsFromTurns(turns, 192);
+  assert.deepEqual(few.said.map((x) => x.text), ["second", "one", "two"]);
+  assert.ok(few.more && few.short.length === 1 && few.short[0].text.length < 400 && few.short[0].chars === 1000);
+  const steered = turnsFromItems([prompt("a"), say("changing A"), { kind: "note", key: key(), id: key(), text: "change B", ts: 1 } as ChatItem, say("done"), end()], "/w");
+  assert.deepEqual(wordsFromTurns(steered, 999).said.map((x) => x.text), ["a", "changing A", "change B", "done"]);
+  assert.deepEqual(turnsFromActivity([{ kind: "prompt", text: "This session is being continued from a previous conversation that ran out", ts: "" }] as never), []);
+  // The last answer may not be in the transcript yet.
+  assert.equal(withLast(few, turns), few);
+  assert.equal(withLast(few, [turn("x", "not there yet")]).said.at(-1)!.text, "not there yet");
+  assert.equal(wordsFromTurns([{ ...turn("go on"), byCoool: true }], 99).said[0].text, "[From coool]\n\ngo on");
 });
 
 test("a fixture chat: order, the agent's and the person's words only, never tool output", () => {

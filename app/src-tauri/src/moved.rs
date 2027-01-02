@@ -23,6 +23,11 @@ const NOTE_CHARS: usize = 24_000;
 /// Characters of the notes' index that go along when a chat moves to GPT.
 const INDEX_CHARS: usize = 8_000;
 
+/// Bytes of the conversation itself that go along, word for word (about 30,000 tokens); less for a model that was
+/// there before, whose own conversation may already be long.
+const WORDS_CHARS: usize = 120_000;
+const MEANWHILE_CHARS: usize = 60_000;
+
 struct App {
     core: Weak<Core>,
     history: Arc<HistoryState>,
@@ -113,6 +118,18 @@ pub fn thread_notes(cwd: String) -> Option<String> {
     (!t.is_empty()).then(|| clip(t, INDEX_CHARS))
 }
 
+/// What the model that takes a chat over starts with, from session `key`'s transcript ([`talk::words`]). `since_move`:
+/// for one that was there before, only what was said since the chat left it.
+#[tauri::command(async)]
+pub fn thread_words(key: String, since_move: bool) -> Result<talk::Words, String> {
+    let app = APP.get().ok_or("coool is still starting")?;
+    let core = app.core.upgrade().ok_or("coool is closing")?;
+    let p = parse_key(&key).and_then(|(p, id)| part(app, &core, p, id)).ok_or("That conversation isn't on disk.")?;
+    // Turns a rewind took back: the agent forgot them, its transcript still has them.
+    let gone: Vec<_> = core.changes.rewound(&key).iter().filter(|r| !r.files_only).map(|r| (r.from as i64, r.to as i64)).collect();
+    talk::words(p.provider, &p.path, since_move, &gone, if since_move { MEANWHILE_CHARS } else { WORDS_CHARS }).map_err(|e| e.to_string())
+}
+
 fn clip(t: &str, max: usize) -> String {
     match t.char_indices().nth(max) {
         Some((i, _)) => format!("{}\n… (cut here)", &t[..i]),
@@ -167,6 +184,12 @@ struct Part {
     path: PathBuf,
 }
 
+fn part(app: &App, core: &Core, provider: Provider, id: &str) -> Option<Part> {
+    // Not with the hub held: the index is held by a low-priority thread across its steps.
+    let known = core.hub.lock().unwrap().transcript_path(provider, id, None);
+    known.or_else(|| app.history.path_of(provider, id)).map(|path| Part { provider, path })
+}
+
 /// The sessions of `chat`, each once, in the order they were last used: its own is the last.
 fn parts(chat: usize) -> Result<Vec<Part>, String> {
     let app = APP.get().ok_or("coool is still starting")?;
@@ -183,11 +206,7 @@ fn parts(chat: usize) -> Result<Vec<Part>, String> {
     }
     let mut out = Vec::new();
     for (p, id) in keys.iter().filter_map(|k| parse_key(k)) {
-        // Not with the hub held: the index is held by a low-priority thread across its steps.
-        let known = core.hub.lock().unwrap().transcript_path(p, id, None);
-        if let Some(path) = known.or_else(|| app.history.path_of(p, id)) {
-            out.push(Part { provider: p, path });
-        }
+        out.extend(part(app, &core, p, id));
     }
     if out.is_empty() { Err("This chat's earlier conversation isn't on disk any more.".into()) } else { Ok(out) }
 }

@@ -14,7 +14,7 @@ import { noteLink } from "./chatLinks";
 import { nameWhenKnown } from "./compare";
 import { carriedTitle } from "./flowRules";
 import { displayTitle } from "./format";
-import { buildHandoff, carryReady, filesFromTurns, otherProvider, planOf, PROVIDER_NAME, turnsFromActivity, turnsFromItems, waitingOf, type HandoffFile, type HandoffIn } from "./handoff";
+import { buildHandoff, carryReady, filesFromTurns, otherProvider, planOf, PROVIDER_NAME, turnsFromActivity, turnsFromItems, waitingOf, withLast, wordsFromTurns, type HandoffFile, type HandoffIn, type HandoffTurn, type Words } from "./handoff";
 import { ladderStatusNow } from "./ladder";
 import { PROVIDER_CAPS, planUsage } from "./providers";
 import { withSetupNote } from "./projectFileRules";
@@ -109,6 +109,7 @@ export async function handoffOf(src: CarrySource, purpose: HandoffIn["purpose"],
   const files = opts.upTo && opts.upTo !== lastTurn(src) ? filesFromTurns(turns) : (ch.files ?? (turns.some((t) => t.steps.length) ? filesFromTurns(turns) : null));
   const h = buildHandoff({
     purpose,
+    words: purpose === "switch" || purpose === "back" ? await wordsOf(src, purpose === "back", turns, items.length > 0) : null,
     from: { provider: src.provider, model: src.model, title: src.title, cwd: src.cwd, branch: ch.branch },
     newCwd: opts.newCwd ?? null,
     turns,
@@ -119,6 +120,15 @@ export async function handoffOf(src: CarrySource, purpose: HandoffIn["purpose"],
     home,
   });
   return { ...h, git: ch.git };
+}
+
+/** What was said, for the model that takes the chat over: from the transcript, which has all of it with the summary the
+ *  CLI wrote of what is old; from what the chat shows when that can't be read. */
+async function wordsOf(src: CarrySource, back: boolean, turns: HandoffTurn[], live: boolean): Promise<Words> {
+  const key = keyOf(src);
+  const read = key ? await api().threadWords(key, back).catch(() => null) : null;
+  // Only a live chat can be ahead of its transcript.
+  return read ? (live ? withLast(read, turns) : read) : wordsFromTurns(turns, back ? 60_000 : 120_000);
 }
 
 const lastTurn = (src: CarrySource): TurnItem | undefined => {
