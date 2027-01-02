@@ -26,7 +26,7 @@ const CARRIED_SAYS: &str = "Added by coool, not typed by the person.";
 fn carried(t: &str) -> Option<(usize, &str)> {
     let at = t.rfind(CARRIED)?;
     let (to, rest) = t[at + CARRIED.len()..].split_once("\">")?;
-    let ours = ["claude", "codex"].contains(&to) && rest.starts_with(char::is_whitespace) && rest.trim_start().starts_with(CARRIED_SAYS);
+    let ours = crate::model::Provider::parse(to).is_some() && rest.starts_with(char::is_whitespace) && rest.trim_start().starts_with(CARRIED_SAYS);
     let before = &t[..at];
     (ours && (before.ends_with("\n\n") || before.ends_with(' '))).then(|| (before.trim_end_matches([' ', '\n']).len(), to))
 }

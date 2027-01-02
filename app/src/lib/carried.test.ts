@@ -13,6 +13,7 @@ test("what was carried over is not the person's", () => {
   assert.equal(stripTitleTag(m.replace(/\s+/g, " ")), "Go on");
   assert.equal(stripPreamble(withCarried("", "claude", "x")!), "", "attachments only");
   assert.equal(withCarried("/compact", "codex", "x"), null);
+  for (const to of ["opencode", "antigravity"] as const) assert.equal(splitCarried(withCarried("a", to, "x")!).to, to);
   for (const typed of ['why <coool-carried to="codex"> here', 'a\n\n<coool-carried to="x">\nAdded by coool, not typed by the person.']) assert.deepEqual(splitCarried(typed), { text: typed, to: null });
 });
 
@@ -52,9 +53,13 @@ test("one chat is listed once and finds its way back", () => {
 });
 
 test("the other model never gets more freedom than the one before", () => {
-  assert.deepEqual(["default", "acceptEdits", "plan", "bypassPermissions", null].map((m) => modeOn("codex", m)), ["untrusted", "on-request", "read-only", "never", "untrusted"]);
-  assert.deepEqual(["untrusted", "on-request", "never", "read-only", null].map((m) => modeOn("claude", m)), ["default", "default", "default", "plan", "default"]);
+  assert.deepEqual(["default", "acceptEdits", "plan", "bypassPermissions", null].map((m) => modeOn("claude", "codex", m)), ["untrusted", "on-request", "read-only", "never", "untrusted"]);
+  assert.deepEqual(["untrusted", "on-request", "never", "read-only", null].map((m) => modeOn("codex", "claude", m)), ["default", "default", "default", "plan", "default"]);
   // Back where it came from: what the person had chosen there, unless it was changed meanwhile.
   const left = { was: "acceptEdits", became: "on-request" };
-  assert.deepEqual([modeOn("claude", "on-request", false, left), modeOn("claude", "untrusted", false, left), modeOn("claude", "on-request", true, left)], ["acceptEdits", "default", "plan"]);
+  assert.deepEqual([modeOn("codex", "claude", "on-request", false, left), modeOn("codex", "claude", "untrusted", false, left), modeOn("codex", "claude", "on-request", true, left)], ["acceptEdits", "default", "plan"]);
+  // OpenCode and Gemini never ask: they may edit only where the chat already could without asking.
+  assert.deepEqual(["default", "acceptEdits", "plan", "bypassPermissions", null].map((m) => modeOn("claude", "opencode", m)), ["plan", "build", "plan", "build", "plan"]);
+  assert.deepEqual([modeOn("codex", "antigravity", "on-request"), modeOn("codex", "antigravity", "on-request", true), modeOn("codex", "antigravity", "untrusted")], ["default", "plan", "plan"]);
+  assert.deepEqual([modeOn("opencode", "claude", "build"), modeOn("opencode", "codex", "build"), modeOn("opencode", "codex", "plan"), modeOn("antigravity", "opencode", "default")], ["default", "untrusted", "read-only", "build"]);
 });

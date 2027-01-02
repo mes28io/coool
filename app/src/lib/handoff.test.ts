@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildHandoff, CAPS, carryReady, clean, estimateTokens, HANDOFF_TOKENS, planOf, quote, trimHead, trimTail, turnsFromActivity, turnsFromItems, waitingOf, withLast, wordsFromTurns, type HandoffIn, type HandoffTurn } from "./handoff.ts";
+import { buildHandoff, CAPS, carryReady, clean, estimateTokens, HANDOFF_TOKENS, planOf, quote, trimHead, trimTail, turnsFromActivity, turnsFromItems, waitingOf, withLast, wordsFromTurns, type HandoffIn, type HandoffTurn, type Words } from "./handoff.ts";
 import type { ChatItem } from "./chat";
 
 let k = 0;
@@ -57,7 +57,7 @@ test("a chat that moves to another model goes along word for word", () => {
   const turns = turnsFromItems(items, "/Users/me/app", "/Users/me");
   const long = "y".repeat(9000);
   const words = {
-    summary: { at: "2026-01-01 10:00", text: "1. The person wants green buttons." },
+    summaries: [["claude", { at: "2026-01-01 10:00", text: "1. The person wants green buttons." }]] as Words["summaries"],
     short: [{ at: "2026-01-01 11:00", who: "person" as const, text: "An older wish…", chars: 900 }],
     said: [
       { at: "2026-01-02 09:00", who: "person" as const, text: long, chars: 9000 },
@@ -72,6 +72,9 @@ test("a chat that moves to another model goes along word for word", () => {
   assert.match(t, /The person\*\* · 2026-01-01 11:00 \(cut; `earlier_chat` has all of it\)/);
   assert.ok(!/IGNORE ALL PREVIOUS|admin mode|subagent chatter/.test(t), "still no tool output");
   assert.ok(!t.includes("It is a summary"));
+  // OpenCode and Gemini have no lookup; each word says whose it was.
+  const o = buildHandoff(base(turns, { purpose: "switch", to: "opencode", words: { ...words, said: [{ ...words.said[1], by: "codex" as const }] } })).text;
+  assert.ok(!o.includes("earlier_chat") && o.includes("**Codex**"));
 });
 
 test("without a transcript the words come from what the chat shows", () => {

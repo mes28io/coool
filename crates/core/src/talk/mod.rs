@@ -1,4 +1,4 @@
-//! Looking things up in a chat's earlier conversation: when a chat moves between Claude Code and Codex, the new
+//! Looking things up in a chat's earlier conversation: when a chat moves from one model's CLI to another's, the new
 //! model asks for what it needs instead of being handed everything. A read-only reader over the CLI's own
 //! transcript (main thread only; no thinking).
 //!
@@ -8,7 +8,8 @@
 //! images is cut out of a line before it is parsed.
 //!
 //! Codex is read through [`crate::rollout`], so a reverted or forked thread shows its whole history. Compressed
-//! (`.zst`) rollouts are not read.
+//! (`.zst`) rollouts are not read. OpenCode and Gemini chats are read from coool's own record of them
+//! ([`crate::chat::acp_store`]), never from those CLIs' stores.
 
 use crate::model::Provider;
 use crate::util::{local_offset_secs, parse_rfc3339, parse_rfc3339_ms};
@@ -78,6 +79,9 @@ pub struct Line {
     pub text: String,
     /// The entry's full length in characters.
     pub chars: usize,
+    /// Epoch milliseconds (0: unknown); for putting the parts of one chat in order.
+    #[serde(skip)]
+    pub ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -112,7 +116,7 @@ pub fn find(provider: Provider, path: &Path, words: &str, who: Option<Who>, limi
                 }
                 let hit = if words.is_empty() { 0 } else { folded[..first].chars().count() };
                 let chars = text.chars().count();
-                hits.push_back(Line { n: rec.first as usize + k, at: at.clone(), who: w, text: snippet(&text, chars, hit), chars });
+                hits.push_back(Line { n: rec.first as usize + k, at: at.clone(), who: w, text: snippet(&text, chars, hit), chars, ms: rec.ms });
                 if hits.len() > limit {
                     hits.pop_front();
                     dropped = true;
@@ -214,7 +218,7 @@ pub fn entry(provider: Provider, path: &Path, n: usize, offset: usize) -> Result
         let Some((who, text)) = n.checked_sub(rec.first as usize).and_then(|k| entries.into_iter().nth(k)) else { return true };
         let chars = text.chars().count();
         let part: String = text.chars().skip(offset).take(ENTRY).collect();
-        out = Some((Line { n, at, who, text: part, chars }, offset.saturating_add(ENTRY) < chars));
+        out = Some((Line { n, at, who, text: part, chars, ms: rec.ms }, offset.saturating_add(ENTRY) < chars));
         false
     })?;
     out.with_context(|| format!("There is no entry {n}: this conversation has {} entries, numbered from 1.", idx.total()))
@@ -238,23 +242,22 @@ pub struct Words {
 pub struct Summary {
     pub at: String,
     pub text: String,
+    #[serde(skip)]
+    pub ms: u64,
 }
 
-/// `since_move`: only from the message that last brought the chat here from another model (all of it when none did).
+/// `after`: only what came later than this time (ms; 0: all of it).
 /// `gone`: times (ms, from..to) a rewind took out of the conversation; the transcript still has them. `room` counts bytes
 /// and what each message costs to show, so the whole stays bounded in any language.
-pub fn words(provider: Provider, path: &Path, since_move: bool, gone: &[(i64, i64)], room: usize) -> Result<Words> {
+pub fn words(provider: Provider, path: &Path, after: u64, gone: &[(i64, i64)], room: usize) -> Result<Words> {
     let idx = index(provider, path)?;
-    let start = if since_move { idx.recs.iter().rposition(|r| r.mask & MOVED != 0).unwrap_or(0) } else { 0 };
-    let recs = &idx.recs[start..];
-    let from = if start == 0 { 0 } else { recs[0].off };
-    let spoken: Vec<Rec> = recs.iter().filter(|r| r.mask & (bit(Who::Person) | bit(Who::Agent)) != 0).copied().collect();
-    let (said, all) = newest(provider, path, &idx, &spoken, &[Who::Person, Who::Agent], gone, SAID, room)?;
+    let spoken: Vec<Rec> = idx.recs.iter().filter(|r| r.mask & (bit(Who::Person) | bit(Who::Agent)) != 0).copied().collect();
+    let (said, all) = newest(provider, path, &idx, &spoken, &[Who::Person, Who::Agent], after, gone, SAID, room)?;
     let mut out = Words { said, ..Words::default() };
     let mut covered = None;
     // For a model that was here before only when it's needed: it also sums up what that one knows.
-    for &off in idx.summaries.iter().rev().take(if since_move && all { 0 } else { SUMMARIES }).take_while(|&&o| o >= from) {
-        if let Some(s) = summary(provider, path, off, gone)? {
+    for &off in idx.summaries.iter().rev().take(if after > 0 && all { 0 } else { SUMMARIES }) {
+        if let Some(s) = summary(provider, path, off, gone)?.filter(|s| s.ms > after) {
             (out.summary, covered) = (Some(s), Some(off));
             break;
         }
@@ -263,7 +266,7 @@ pub fn words(provider: Provider, path: &Path, since_move: bool, gone: &[(i64, i6
         let first = out.said.first().map_or(usize::MAX, |l| l.n);
         let between: Vec<Rec> = spoken.iter().filter(|r| covered.is_none_or(|c| r.off > c) && (r.first as usize) < first).copied().collect();
         let asked: Vec<Rec> = between.iter().filter(|r| r.mask & bit(Who::Person) != 0).copied().collect();
-        (out.short, _) = newest(provider, path, &idx, &asked, &[Who::Person], gone, SHORT, SHORTS)?;
+        (out.short, _) = newest(provider, path, &idx, &asked, &[Who::Person], after, gone, SHORT, SHORTS)?;
         out.short.retain(|l| l.n < first);
         out.more = !between.is_empty();
     }
@@ -272,7 +275,7 @@ pub fn words(provider: Provider, path: &Path, since_move: bool, gone: &[(i64, i6
 
 /// The last entries of `who` in `recs` that fit `room`, in order, each cut to `max`; whether that was all of them.
 #[allow(clippy::too_many_arguments)]
-fn newest(provider: Provider, path: &Path, idx: &Index, recs: &[Rec], who: &[Who], gone: &[(i64, i64)], max: usize, mut room: usize) -> Result<(Vec<Line>, bool)> {
+fn newest(provider: Provider, path: &Path, idx: &Index, recs: &[Rec], who: &[Who], after: u64, gone: &[(i64, i64)], max: usize, mut room: usize) -> Result<(Vec<Line>, bool)> {
     let mut out = Vec::new();
     // From the end in steps: the file is read forwards, and most of it isn't needed. What an earlier file holds
     // (Codex) in one: every reader that starts there builds all of it anew.
@@ -280,9 +283,14 @@ fn newest(provider: Provider, path: &Path, idx: &Index, recs: &[Rec], who: &[Who
     for part in own.rchunks(100).chain((!head.is_empty()).then_some(head)) {
         let mut lines = VecDeque::new();
         let (mut used, mut full) = (0, false);
+        let mut reached = false;
         for_lines(provider, path, part, gone, |rec, at, entries| {
             for (k, (w, text)) in entries.into_iter().enumerate().filter(|(_, (w, _))| who.contains(w)) {
-                let l = cut(rec.first as usize + k, at.clone(), w, &text, max);
+                let l = Line { ms: rec.ms, ..cut(rec.first as usize + k, at.clone(), w, &text, max) };
+                if after > 0 && l.ms <= after {
+                    reached = true;
+                    continue;
+                }
                 used += cost(&l);
                 lines.push_back(l);
                 while used > room {
@@ -298,6 +306,9 @@ fn newest(provider: Provider, path: &Path, idx: &Index, recs: &[Rec], who: &[Who
         if full {
             out.reverse();
             return Ok((out, false));
+        }
+        if reached {
+            break;
         }
     }
     out.reverse();
@@ -332,8 +343,9 @@ fn summary(provider: Provider, path: &Path, off: u64, gone: &[(i64, i64)]) -> Re
     if taken_back(at, gone) {
         return Ok(None);
     }
+    let ms = parse_rfc3339_ms(at).unwrap_or(0);
     let at = local_minute(at);
-    Ok((!t.is_empty()).then(|| Summary { at, text: cut(0, String::new(), Who::Agent, t, SUMMARY).text }))
+    Ok((!t.is_empty()).then(|| Summary { at, text: cut(0, String::new(), Who::Agent, t, SUMMARY).text, ms }))
 }
 
 // ---------------------------------------------------------------- the index
@@ -346,8 +358,10 @@ struct Rec {
     /// The number of its first entry.
     first: u32,
     count: u32,
-    /// Which kinds of entry it holds ([`bit`]), and [`MOVED`].
+    /// Which kinds of entry it holds ([`bit`]).
     mask: u8,
+    /// Its time (ms; 0: unknown).
+    ms: u64,
 }
 
 #[derive(Debug, Default)]
@@ -410,9 +424,6 @@ fn seam(provider: Provider, path: &Path, end: u64) -> std::io::Result<Vec<u8>> {
 
 /// `path`'s index: the remembered one while the file is unchanged, extended when it only grew, else built anew.
 fn index(provider: Provider, path: &Path) -> Result<Arc<Index>> {
-    if !matches!(provider, Provider::Claude | Provider::Codex) {
-        bail!("Only Claude Code and Codex conversations can be looked up (this one is {provider:?}).");
-    }
     if path.extension().is_some_and(|e| e == "zst") {
         bail!("This conversation's file is compressed; coool can't read it.");
     }
@@ -483,18 +494,12 @@ fn build(provider: Provider, path: &Path, from: u64, to: u64, head_len: u64, rec
             if line.last() != Some(&b'\n') {
                 break;
             }
-            let entries = parse(provider, &line).map(|(_, e)| e).unwrap_or_default();
+            let (at, entries) = parse(provider, &line).unwrap_or_default();
             if !entries.is_empty() {
-                let mut mask = entries.iter().fold(0, |m, (w, _)| m | bit(*w));
-                if mask & bit(Who::Person) != 0 && moved_here(&line) {
-                    mask |= MOVED;
-                }
-                found.push(Rec { off: pos, first: 0, count: entries.len() as u32, mask });
+                let mask = entries.iter().fold(0, |m, (w, _)| m | bit(*w));
+                found.push(Rec { off: pos, first: 0, count: entries.len() as u32, mask, ms: parse_rfc3339_ms(&at).unwrap_or(0) });
             } else if is_summary(provider, &line) {
                 summed.push(pos);
-            } else if moved_here(&line) && may_hold(provider, &line) && memmem::find(&line, b"\"role\":\"user\"").is_some() {
-                // Only attachments were sent: no words, but the chat came here with it.
-                found.push(Rec { off: pos, first: 0, count: 0, mask: MOVED });
             }
             pos += n as u64;
         }
@@ -585,18 +590,12 @@ fn bit(w: Who) -> u8 {
     1 << w as u8
 }
 
-/// A person's message that brought the chat here from another model ([`crate::tags`]).
-const MOVED: u8 = 1 << 7;
-
-fn moved_here(line: &[u8]) -> bool {
-    memmem::find(line, b"<coool-carried to=\\\"").is_some_and(|i| memmem::find(&line[i..line.len().min(i + 200)], b"Added by coool, not typed by the person.").is_some())
-}
-
 /// Told from its bytes: the same words inside a message have their quotes escaped.
 fn is_summary(provider: Provider, line: &[u8]) -> bool {
     match provider {
         Provider::Claude => memmem::find(line, b"\"isCompactSummary\":true").is_some(),
-        _ => memmem::find(&line[..line.len().min(300)], b"\"type\":\"compacted\"").is_some(),
+        Provider::Codex => memmem::find(&line[..line.len().min(300)], b"\"type\":\"compacted\"").is_some(),
+        _ => false,
     }
 }
 
@@ -609,7 +608,8 @@ fn may_hold(provider: Provider, line: &[u8]) -> bool {
             memmem::find(&line[..line.len().min(300)], b"\"type\":\"api-request").is_none()
                 && (has("\"type\":\"user\"") || has("\"type\":\"assistant\"") || has("\"type\":\"queued_command\""))
         }
-        _ => has("\"response_item\""),
+        Provider::Codex => has("\"response_item\""),
+        _ => true,
     }
 }
 
@@ -649,10 +649,11 @@ fn parse(provider: Provider, line: &[u8]) -> Option<(String, Vec<(Who, String)>)
     let mut out = Vec::new();
     match provider {
         Provider::Claude => claude_entries(&v, &mut out),
-        _ => codex_entries(&v, &mut out),
+        Provider::Codex => codex_entries(&v, &mut out),
+        _ => record_entries(&v, &mut out),
     }
     out.retain(|(_, t)| !t.trim().is_empty());
-    (!out.is_empty()).then(|| (v["timestamp"].as_str().unwrap_or("").to_string(), out))
+    (!out.is_empty()).then(|| (v["timestamp"].as_str().map(str::to_string).or_else(|| v["ts"].as_u64().map(rfc3339)).unwrap_or_default(), out))
 }
 
 fn claude_entries(v: &Value, out: &mut Vec<(Who, String)>) {
@@ -680,6 +681,18 @@ fn claude_entries(v: &Value, out: &mut Vec<(Who, String)>) {
                 }
             }
         }
+        _ => {}
+    }
+}
+
+/// A line of coool's own record of an OpenCode or Gemini chat (a [`crate::chat::ChatEvent`]).
+fn record_entries(v: &Value, out: &mut Vec<(Who, String)>) {
+    let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
+    match v["type"].as_str() {
+        Some("user_message") if v["steer"] != true => out.push((Who::Person, crate::tags::message(&text("text")).to_string())),
+        Some("assistant_message") if v["parent_tool_id"].is_null() => out.push((Who::Agent, text("text"))),
+        Some("tool_start") if v["parent_tool_id"].is_null() => out.push((Who::Step, step(&text("name"), &v["input"]))),
+        Some("tool_end") => out.push((Who::Result, text("output"))),
         _ => {}
     }
 }
@@ -804,12 +817,26 @@ fn cut(n: usize, at: String, who: Who, text: &str, max: usize) -> Line {
     if chars > max {
         s.push('…');
     }
-    Line { n, at, who, text: s, chars }
+    Line { n, at, who, text: s, chars, ms: 0 }
+}
+
+/// When the last thing was said or done in a conversation (ms; 0: nothing, or unknown).
+pub fn last_time(provider: Provider, path: &Path) -> Result<u64> {
+    Ok(index(provider, path)?.recs.last().map_or(0, |r| r.ms))
 }
 
 fn local_minute(ts: &str) -> String {
     let Some(secs) = parse_rfc3339(ts) else { return String::new() };
-    let t = secs + local_offset_secs(secs);
+    minute(secs + local_offset_secs(secs))
+}
+
+/// Milliseconds as the CLIs write them in their transcripts.
+fn rfc3339(ms: u64) -> String {
+    let t = (ms / 1000) as i64;
+    format!("{}:{:02}.{:03}Z", minute(t).replacen(' ', "T", 1), t % 60, ms % 1000)
+}
+
+fn minute(t: i64) -> String {
     let (days, rest) = (t.div_euclid(86400), t.rem_euclid(86400));
     // Civil date from days since 1970-01-01 (the inverse of days-from-civil).
     let z = days + 719468;

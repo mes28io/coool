@@ -217,7 +217,7 @@ fn anchor(full: &[Activity], guess: usize, first: Option<&FirstEntry>) -> usize 
 pub fn history_earlier(core: State<'_, Arc<Core>>, history: State<'_, Arc<HistoryState>>, provider: Provider, session_id: String, keep: usize, before: Option<usize>, first: Option<FirstEntry>, limit: usize) -> Result<Earlier, String> {
     // Not with the hub held: the index is held by a low-priority thread across its steps.
     let known = core.hub.lock().unwrap().transcript_path(provider, &session_id, None);
-    let path = known.or_else(|| history.index.lock().unwrap().path_of(provider, &session_id)).ok_or("no transcript for that session")?;
+    let path = known.or_else(|| record_of(provider, &session_id)).or_else(|| history.index.lock().unwrap().path_of(provider, &session_id)).ok_or("no transcript for that session")?;
     let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
     let stamp = (meta.len(), meta.modified().unwrap_or(std::time::UNIX_EPOCH));
     let cached = history.earlier.lock().unwrap().as_ref().filter(|(p, l, m, _)| *p == path && (*l, *m) == stamp).map(|c| c.3.clone());
@@ -242,6 +242,11 @@ pub struct Folder {
     exists: bool,
     /// Existing folders of the same name other sessions ran in: where a moved project may be now.
     moved_to: Vec<String>,
+}
+
+/// coool's own record of an OpenCode or Gemini chat.
+pub fn record_of(provider: Provider, id: &str) -> Option<PathBuf> {
+    matches!(provider, Provider::OpenCode | Provider::Antigravity).then(|| coool_core::chat::acp_store::log_path(coool_core::chat::acp_store::root()?, provider, id)).flatten()
 }
 
 /// Whether a session's folder is still there, and where it may have moved.

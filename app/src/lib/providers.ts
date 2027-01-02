@@ -77,6 +77,11 @@ export function chatProviders(env: Environment | null | undefined): Provider[] {
   return PROVIDERS.filter((p) => on.includes(p));
 }
 
+/** The providers a chat on `p` can move to (CHAT_SPEC "Moving a chat between models"): every other one chats are on for. */
+export function moveTargets(p: Provider, env: Environment | null | undefined): Provider[] {
+  return chatProviders(env).filter((x) => x !== p);
+}
+
 /** The CLI's path from the environment; null for a provider without one in it (the new ones) or one not installed. */
 export function cliPath(env: Pick<Environment, "claude" | "codex"> | null | undefined, p: Provider): string | null {
   return env && isLegacyProvider(p) ? env[p] : null;

@@ -1,4 +1,4 @@
-// A chat that moved between Claude and GPT (CHAT_SPEC "Moving a chat between Claude and GPT") is several sessions, one
+// A chat that moved between models (CHAT_SPEC "Moving a chat between models") is several sessions, one
 // per CLI, in the order the person used them (app/src-tauri/src/moved.rs): `[claude:a, codex:b, claude:a]`. Pure, so
 // node can test it.
 
@@ -7,8 +7,8 @@ import type { Activity, Provider } from "./types";
 
 export type Thread = readonly string[];
 
-/** The two families as the person knows them. */
-export const FAMILY: Partial<Record<Provider, string>> = { claude: "Claude", codex: "GPT" };
+/** The families as the person knows them. */
+export const FAMILY: Record<Provider, string> = { claude: "Claude", codex: "GPT", opencode: "OpenCode", antigravity: "Gemini" };
 
 export const threadOf = (list: readonly Thread[], key: string | null): Thread | null => (key ? (list.find((t) => t.includes(key)) ?? null) : null);
 
@@ -22,8 +22,9 @@ export function leftBehind(list: readonly Thread[]): Set<string> {
   return out;
 }
 
-/** The chat's session on `to`, when it has been there before. */
-export const sessionOn = (t: Thread | null, to: Provider): string | null => t?.filter((k) => k.startsWith(`${to}:`)).at(-1) ?? null;
+/** The chat's session on `to`, when it has been there before and can go on in it. OpenCode and Gemini always start a new
+ *  one: reopened they keep the wall they began in, whatever mode is picked. */
+export const sessionOn = (t: Thread | null, to: Provider): string | null => to === "opencode" || to === "antigravity" ? null : t?.filter((k) => k.startsWith(`${to}:`)).at(-1) ?? null;
 
 const handsOver = (r: Activity) => r.kind === "prompt" && carriedTo(r.full ?? r.text) !== null;
 
@@ -74,11 +75,16 @@ export interface LeftMode {
 
 /**
  * The mode the other CLI goes on in. To GPT: the nearest one (Claude's Bypass has no sandbox, Codex's "never ask" keeps
- * one). To Claude: Ask, since Codex's approval policy doesn't say whether it may edit at all, unless the chat left Claude
- * in Accept edits and its mode wasn't touched since (`left`). One set to read only stays so.
+ * one). To Claude: Ask, since the others' modes don't say whether it may edit without asking, unless the chat left Claude
+ * in Accept edits and its mode wasn't touched since (`left`). To OpenCode or Gemini, which never ask: Build (inside coool's
+ * walls) only where the chat could edit without asking already, else Plan. One set to read only stays so.
  */
-export function modeOn(to: Provider, mode: string | null, readOnly = false, left?: LeftMode | null): string {
-  if (to === "codex") return mode === "plan" ? "read-only" : mode === "acceptEdits" ? "on-request" : mode === "bypassPermissions" ? "never" : "untrusted";
-  if (readOnly || mode === "read-only") return "plan";
+export function modeOn(from: Provider, to: Provider, mode: string | null, readOnly = false, left?: LeftMode | null): string {
+  const walled = (p: Provider) => p === "opencode" || p === "antigravity";
+  const plan = readOnly || mode === "plan" || mode === "read-only";
+  const edits = !plan && (walled(from) ? mode === "build" || (from === "antigravity" && mode === "default") : from === "codex" ? mode === "on-request" || mode === "never" : mode === "acceptEdits" || mode === "bypassPermissions");
+  if (walled(to)) return !edits ? "plan" : to === "opencode" ? "build" : "default";
+  if (to === "codex") return plan ? "read-only" : from === "claude" && mode === "acceptEdits" ? "on-request" : from === "claude" && mode === "bypassPermissions" ? "never" : "untrusted";
+  if (plan) return "plan";
   return left && left.became === mode && (left.was === "acceptEdits" || left.was === "bypassPermissions") ? "acceptEdits" : "default";
 }

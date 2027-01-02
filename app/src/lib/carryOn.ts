@@ -15,12 +15,12 @@ import { nameWhenKnown } from "./compare";
 import { carriedTitle } from "./flowRules";
 import { displayTitle } from "./format";
 import { buildHandoff, carryReady, filesFromTurns, otherProvider, planOf, PROVIDER_NAME, turnsFromActivity, turnsFromItems, waitingOf, withLast, wordsFromTurns, type HandoffFile, type HandoffIn, type HandoffTurn, type Words } from "./handoff";
-import { ladderStatusNow } from "./ladder";
+import { ladderStatusNow, type LadderStatus } from "./ladder";
 import { PROVIDER_CAPS, planUsage } from "./providers";
 import { withSetupNote } from "./projectFileRules";
 import { useRewind } from "./rewind";
 import { dropRewound } from "./rewindRules";
-import { sessionKey, type Activity, type Provider, type Session } from "./types";
+import { sessionKey, type Activity, type PlanUsages, type Provider, type Session } from "./types";
 
 type TurnItem = Extract<ChatItem, { kind: "turn" }>;
 
@@ -77,6 +77,12 @@ export function continueTarget(provider: Provider, reserve?: number): { to: Prov
   return { to, ...r };
 }
 
+/** Whether a chat can go on with `to` now, its plan's last percent included (the person picked it). */
+export function moveReady(to: Provider, st: LadderStatus | null | undefined, usage: PlanUsages | null | undefined): { ok: boolean; why: string } {
+  const own = to === "opencode" ? st?.opencode_usage : to === "antigravity" ? st?.antigravity_usage : null;
+  return carryReady(to, st?.[to], own ? { windows: own } : planUsage(usage, to), Date.now(), 0);
+}
+
 /** The Changes panel's list for the chat (everything since it started), and whether its folder is a git repository. */
 async function changesOf(src: CarrySource): Promise<{ files: HandoffFile[] | null; git: boolean | null; branch: string | null }> {
   if (!src.sessionId || !src.cwd) return { files: null, git: null, branch: null };
@@ -95,7 +101,7 @@ async function changesOf(src: CarrySource): Promise<{ files: HandoffFile[] | nul
 }
 
 /** The handoff for `src`, up to and including `upTo` (a turn item of its chat) when given. */
-export async function handoffOf(src: CarrySource, purpose: HandoffIn["purpose"], opts: { upTo?: TurnItem; why?: string | null; newCwd?: string | null }) {
+export async function handoffOf(src: CarrySource, purpose: HandoffIn["purpose"], opts: { upTo?: TurnItem; why?: string | null; newCwd?: string | null; to?: Provider; /** The session it returns to. */ back?: string | null }) {
   const home = src.cwd.match(/^\/Users\/[^/]+/)?.[0] ?? null;
   const all = src.chat ? (opts.upTo ? src.chat.items.slice(0, src.chat.items.indexOf(opts.upTo) + 1) : src.chat.items) : [];
   // Turns a rewind took out of the conversation stay out of the handoff (the agent forgot them; their files went back).
@@ -109,7 +115,8 @@ export async function handoffOf(src: CarrySource, purpose: HandoffIn["purpose"],
   const files = opts.upTo && opts.upTo !== lastTurn(src) ? filesFromTurns(turns) : (ch.files ?? (turns.some((t) => t.steps.length) ? filesFromTurns(turns) : null));
   const h = buildHandoff({
     purpose,
-    words: purpose === "switch" || purpose === "back" ? await wordsOf(src, purpose === "back", turns, items.length > 0) : null,
+    words: purpose === "switch" || purpose === "back" ? await wordsOf(src, opts.back ?? null, turns, items.length > 0) : null,
+    to: opts.to,
     from: { provider: src.provider, model: src.model, title: src.title, cwd: src.cwd, branch: ch.branch },
     newCwd: opts.newCwd ?? null,
     turns,
@@ -124,7 +131,7 @@ export async function handoffOf(src: CarrySource, purpose: HandoffIn["purpose"],
 
 /** What was said, for the model that takes the chat over: from the transcript, which has all of it with the summary the
  *  CLI wrote of what is old; from what the chat shows when that can't be read. */
-async function wordsOf(src: CarrySource, back: boolean, turns: HandoffTurn[], live: boolean): Promise<Words> {
+async function wordsOf(src: CarrySource, back: string | null, turns: HandoffTurn[], live: boolean): Promise<Words> {
   const key = keyOf(src);
   const read = key ? await api().threadWords(key, back).catch(() => null) : null;
   // Only a live chat can be ahead of its transcript.

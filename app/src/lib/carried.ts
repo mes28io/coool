@@ -1,5 +1,4 @@
-// What coool tells a model that takes a chat over from the other provider's (CHAT_SPEC "Moving a chat between Claude and
-// GPT"): a block after the person's message. The agent reads it; the chat, titles and the phone never show it
+// What coool tells a model that takes a chat over from another provider's (CHAT_SPEC "Moving a chat between models"): a block after the person's message. The agent reads it; the chat, titles and the phone never show it
 // (crates/core/src/tags.rs looks for the same words). At the end, so a message cut short still starts with the
 // person's own words.
 
@@ -7,7 +6,7 @@ import type { Provider } from "./types";
 
 const SAYS = "Added by coool, not typed by the person.";
 const OPEN = '<coool-carried to="';
-const BLOCK = /^<coool-carried to="(claude|codex)">\s+Added by coool, not typed by the person\./;
+const BLOCK = /^<coool-carried to="(claude|codex|opencode|antigravity)">\s+Added by coool, not typed by the person\./;
 
 /** A message as the person wrote it, and the provider it handed the chat to (null: none). */
 export function splitCarried(t: string): { text: string; to: Provider | null } {

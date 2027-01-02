@@ -407,16 +407,19 @@ export function Popover({
     if (open && ref.current) return registerOverlay(ref.current);
   }, [open]);
   // In a chat pane it stays inside the pane: a narrow one has little room beside the button.
-  const [fit, setFit] = useState({ x: 0, max: undefined as number | undefined });
+  const [fit, setFit] = useState({ x: 0, max: undefined as number | undefined, tall: undefined as number | undefined });
   useLayoutEffect(() => {
     const box = ref.current?.parentElement?.getBoundingClientRect();
     const pane = ref.current?.closest("[data-chat-pane]")?.getBoundingClientRect();
-    if (!open || !box || !pane) return;
+    if (!open || !box) return;
+    // A long one scrolls inside itself, below the pane's header (without a pane: the window's).
+    const tall = Math.max(160, Math.round(side === "top" ? box.top - Math.max(0, pane?.top ?? 0) - 64 : Math.min(window.innerHeight, pane?.bottom ?? Infinity) - box.bottom - 16));
+    if (!pane) return setFit({ x: 0, max: undefined, tall });
     const max = pane.width - 16;
     const w = Math.min(ref.current?.offsetWidth ?? 0, max);
     const left = align === "start" ? box.left : box.right - w;
-    setFit({ x: Math.round(Math.max(pane.left + 8, Math.min(left, pane.right - 8 - w)) - left), max });
-  }, [open, align]);
+    setFit({ x: Math.round(Math.max(pane.left + 8, Math.min(left, pane.right - 8 - w)) - left), max, tall });
+  }, [open, align, side]);
   const y = side === "bottom" ? -6 : 6;
   return (
     <AnimatePresence>
@@ -427,9 +430,9 @@ export function Popover({
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: y / 2, scale: 0.985, transition: { duration: 0.12 } }}
           transition={{ type: "spring", stiffness: 620, damping: 40 }}
-          style={{ width, x: fit.x, maxWidth: fit.max, transformOrigin: `${side === "bottom" ? "top" : "bottom"} ${align === "start" ? "left" : "right"}` }}
+          style={{ width, x: fit.x, maxWidth: fit.max, maxHeight: fit.tall, transformOrigin: `${side === "bottom" ? "top" : "bottom"} ${align === "start" ? "left" : "right"}` }}
           className={cx(
-            "absolute z-40 overflow-hidden rounded-[14px] border border-line bg-raised shadow-pop",
+            "absolute z-40 overflow-y-auto overflow-x-hidden overscroll-contain rounded-[14px] border border-line bg-raised shadow-pop",
             side === "bottom" ? "top-full mt-1.5" : "bottom-full mb-1.5",
             align === "start" ? "left-0" : "right-0",
             className,

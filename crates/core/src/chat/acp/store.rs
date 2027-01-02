@@ -102,6 +102,11 @@ pub fn lookup(root: &Path, provider: Provider, id: &str) -> Option<Record> {
     (r.provider == provider && r.session_id == id).then_some(r)
 }
 
+/// The event log of `provider`'s chat `id`, when coool has one.
+pub fn log_path(root: &Path, provider: Provider, id: &str) -> Option<PathBuf> {
+    dir_of(root, provider, id).map(|d| d.join(LOG)).filter(|p| p.is_file())
+}
+
 /// The chat's logged events, oldest first (lines that don't read are skipped).
 pub fn read_log(root: &Path, provider: Provider, id: &str) -> Vec<ChatEvent> {
     let Some(d) = dir_of(root, provider, id) else { return Vec::new() };

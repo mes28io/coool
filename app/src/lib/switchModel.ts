@@ -1,4 +1,4 @@
-// Moving a chat to the other provider's models and back, in place (CHAT_SPEC "Moving a chat between Claude and GPT").
+// Moving a chat to another provider's models and back, in place (CHAT_SPEC "Moving a chat between models").
 // Picking a model only marks it: the chat moves with the person's next message, so a change of mind costs nothing. Each
 // CLI keeps its own conversation: a first move starts one, a move back continues the one it had. What happened
 // meanwhile goes along with the message (lib/carried.ts), and the agent can look up everything else itself (the
@@ -10,9 +10,10 @@ import { newChat, resumeSession } from "./actions";
 import { attachTo, useAttach } from "./attach";
 import { api } from "./backend";
 import { carryWithNext } from "./carried";
-import { handoffOf, continueTarget, type CarrySource } from "./carryOn";
+import { handoffOf, moveReady, type CarrySource } from "./carryOn";
 import { useChats } from "./chat";
 import { nameWhenKnown } from "./compare";
+import { ladderStatusNow } from "./ladder";
 import { FAMILY, modeOn, sessionOn, threadOf, type LeftMode } from "./threadRules";
 import { joinThread, leave, rowsOf, threadRows, useThreads } from "./threads";
 import type { ReopenPick } from "./reopen";
@@ -66,7 +67,7 @@ export function nextMode(src: Pick<CarrySource, "provider" | "sessionId" | "perm
   const from = src.sessionId ? `${src.provider}:${src.sessionId}` : null;
   const before = sessionOn(threadOf(useThreads.getState().list, from), to);
   const readOnly = !!src.chat && !!useStore.getState().chatInfos[src.chat.id]?.read_only;
-  return modeOn(to, src.permissionMode, readOnly, before ? leftModes.get(before) : null);
+  return modeOn(src.provider, to, src.permissionMode, readOnly, before ? leftModes.get(before) : null);
 }
 
 /** Waits until no chat runs on session `key` (its CLI was told to stop when the chat left it). */
@@ -83,10 +84,9 @@ const toast = (t: string) => useStore.getState().toast(t, "error");
 
 /** Moves the chat to `to`'s CLI, in the same pane; the id it goes on with, undefined when it stays (the reason was said). */
 export async function moveChat(src: CarrySource, to: Provider, pick: ReopenPick, leaf?: string): Promise<number | undefined> {
-  const was = FAMILY[src.provider] ?? "The agent";
-  const name = FAMILY[to] ?? to;
-  const can = continueTarget(src.provider, 0);
-  if (!can || can.to !== to) return undefined;
+  const was = FAMILY[src.provider];
+  const name = FAMILY[to];
+  const can = moveReady(to, ladderStatusNow(), useStore.getState().usage);
   if (src.busy) return void toast(`${was} is still working here. Stop it or let it finish, then send this to ${name}.`);
   const jobs = stillRunning(src);
   if (jobs) return void toast(`${was} still has ${jobs === 1 ? "a job" : `${jobs} jobs`} running here. Let ${jobs === 1 ? "it" : "them"} finish or stop ${jobs === 1 ? "it" : "them"} first.`);
@@ -100,8 +100,8 @@ export async function moveChat(src: CarrySource, to: Provider, pick: ReopenPick,
   // Its conversation may have been deleted meanwhile: then it starts anew, with everything.
   const back = before && (await rowsOf(before).then(() => true, () => false)) ? before : null;
   const said = from && (src.chat?.items.length || src.earlier.length);
-  const h = said ? await handoffOf(src, back ? "back" : "switch", {}) : null;
-  const notes = said && to === "codex" && !back ? await api().threadNotes(src.cwd).catch(() => null) : null;
+  const h = said ? await handoffOf(src, back ? "back" : "switch", { to, back }) : null;
+  const notes = said && to !== "claude" && !back ? await api().threadNotes(src.cwd).catch(() => null) : null;
   const rows: Activity[] = from ? await threadRows(from) : [];
   const mode = pick.permissionMode ?? nextMode(src, to);
   const model = pick.model || null;
@@ -128,7 +128,7 @@ export async function moveChat(src: CarrySource, to: Provider, pick: ReopenPick,
   }
   const chat = id;
   if (rows.length) useChats.getState().setEarlier(chat, rows);
-  if (h) carryWithNext(chat, to, notes ? `${h.text}\n## Claude Code's saved notes for this project\n\nBackground from earlier work, true when written; \`project_notes\` opens one.\n\n${notes}` : h.text);
+  if (h) carryWithNext(chat, to, notes ? `${h.text}\n## Claude Code's saved notes for this project\n\nBackground from earlier work, true when written${to === "codex" ? "; \`project_notes\` opens one" : ""}.\n\n${notes}` : h.text);
   // What was open beside the chat stays beside it.
   useStore.getState().handPanels(from ?? `chat:${src.chat?.id}`, back ?? `chat:${chat}`);
   onceOpen(

@@ -622,8 +622,7 @@ impl Hub {
             Provider::Claude => crate::loader::Kind::Claude,
             Provider::Codex => crate::loader::Kind::Codex,
             // coool's own record of the chat (a log History listed).
-            Provider::OpenCode => return Ok(crate::chat::acp_store::activity(&crate::chat::acp_store::read_log_at(path))),
-            p @ Provider::Antigravity => return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, Unsupported { provider: p, what: "transcripts" })),
+            Provider::OpenCode | Provider::Antigravity => return Ok(crate::chat::acp_store::activity(&crate::chat::acp_store::read_log_at(path))),
         };
         crate::loader::full_activity(path, kind)
     }

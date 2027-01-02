@@ -465,7 +465,7 @@ export function ChatTimeline({
     <div className="flex h-full flex-col">
     <div
       ref={scroller}
-      className="scroll min-h-0 flex-1"
+      className="scroll isolate min-h-0 flex-1" // its sticky bar stays under the box's menus
       data-chat-timeline={chat.id}
       onScroll={(e) => {
         const el = e.currentTarget;

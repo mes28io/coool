@@ -13,7 +13,7 @@ import { type Chat, useChats } from "../lib/chat";
 import { effortChip } from "../lib/effort";
 import { score } from "../lib/fuzzy";
 import { fmtTokens } from "../lib/format";
-import { modelLabel, tokTotal } from "../lib/models";
+import { modelLabel, newestModels, tokTotal } from "../lib/models";
 import type { Session, CommandKind, Provider } from "../lib/types";
 import { IArrowUp, IBolt, ICaret, ICheck, IList, IPencil, IShield, ITerminal } from "./icons";
 import { EffortBars, EffortMenu } from "./EffortMenu";
@@ -39,7 +39,7 @@ import { clearPick, useView3dPicks } from "../lib/view3d";
 import { EMPTY_PICK, withContext } from "../lib/view3dRules";
 import { useLadderStatus } from "../lib/ladder";
 import { useSeenModels } from "../lib/prefs";
-import { chatModels, planUsage } from "../lib/providers";
+import { chatModels, moveTargets } from "../lib/providers";
 import { standInChat, type Reopen, type ReopenPick } from "../lib/reopen";
 import { useStore } from "../store";
 import { withCodeHeader } from "../lib/design/chatContext";
@@ -53,8 +53,8 @@ import { PROVIDER_NAME, PROVIDER_SHORT } from "../lib/providers";
 import { PERMISSION_MODES } from "../lib/startModes";
 import { goTo, moveChat, nextMode, useGoingTo } from "../lib/switchModel";
 import { FAMILY } from "../lib/threadRules";
-import { sourceOfChat, sourceOfSession } from "../lib/carryOn";
-import { carryReady, otherProvider } from "../lib/handoff";
+import { moveReady, sourceOfChat, sourceOfSession } from "../lib/carryOn";
+import { standInId } from "../lib/standIn";
 
 type Native = "model" | "effort" | "clear" | "context" | "status" | "usage" | "mode" | "changes" | "restart";
 /** Handled here and never sent (CHAT_SPEC "Slash commands"). `only`: for one provider. */
@@ -142,14 +142,15 @@ interface BoxProps {
 }
 
 /**
- * The chat's message box. The model menu also lists the other provider's models (CHAT_SPEC "Moving a chat between Claude
- * and GPT"): picking one draws the box as that provider's, and the next message moves the chat there (lib/switchModel.ts).
+ * The chat's message box. The model menu also lists the other providers' models (CHAT_SPEC "Moving a chat between
+ * models"): picking one draws the box as that provider's, and the next message moves the chat there (lib/switchModel.ts).
  */
 export function ChatComposer({ chat, compact, focused, reopen, leaf }: BoxProps) {
   const key = reopen?.key ?? chat.id;
   const going = useGoingTo(key);
-  const other = otherProvider(chat.provider);
-  const there = going?.provider ?? other;
+  const env = useStore((s) => s.env);
+  const targets = useMemo(() => moveTargets(chat.provider, env), [chat.provider, env]);
+  const there = going?.provider;
   const from = useRef(chat);
   from.current = chat;
   // The box of the chat as it will be: one per chat, so what is attached stays with it.
@@ -160,17 +161,22 @@ export function ChatComposer({ chat, compact, focused, reopen, leaf }: BoxProps)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [there, key, !!going, going?.model, chat.cwd, chat.permissionMode, chat.sessionId]);
   const [model, setModel] = useState<string>();
-  if (!there || !standIn || chat.openFailed) return <Box chat={chat} compact={compact} focused={focused} reopen={reopen} />;
+  if (chat.openFailed) return <Box chat={chat} compact={compact} focused={focused} reopen={reopen} />;
+  // What is attached goes along from box to box: back to the chat's own first.
+  const pick = (provider: Provider, model: string) => {
+    if (standIn) goTo(key, null, standIn.id, chat.id);
+    goTo(key, { provider, model }, chat.id, standInId(provider, `move:${key}`));
+  };
   const source = () => {
     const c = from.current;
     if (c.id >= 0) return sourceOfChat(c.id);
     const s = useStore.getState().sessions.find((x) => x.provider === c.provider && x.id === c.sessionId);
     return s ? sourceOfSession(s) : null;
   };
-  if (going)
+  if (going && standIn)
     return (
       <Box
-        key="moving"
+        key={`moving:${going.provider}`}
         of={chat.id}
         chat={standIn}
         compact={compact}
@@ -185,24 +191,27 @@ export function ChatComposer({ chat, compact, focused, reopen, leaf }: BoxProps)
             return id;
           },
         }}
-        other={{
-          provider: chat.provider,
-          stay: true,
-          onPick: (m) => {
-            goTo(key, null, standIn.id, chat.id);
-            if (!m || m === chat.model) return;
-            if (reopen) setModel(m);
-            else void chatCall(chat.id, () => api().chatSetModel(chat.id, m));
+        others={[
+          {
+            provider: chat.provider,
+            stay: true,
+            onPick: (m) => {
+              goTo(key, null, standIn.id, chat.id);
+              if (!m || m === chat.model) return;
+              if (reopen) setModel(m);
+              else void chatCall(chat.id, () => api().chatSetModel(chat.id, m));
+            },
           },
-        }}
+          ...targets.filter((p) => p !== going.provider).map((provider) => ({ provider, onPick: (m: string) => pick(provider, m) })),
+        ]}
       />
     );
-  return <Box key="here" chat={chat} compact={compact} focused={focused} reopen={reopen} startModel={model} other={{ provider: there, onPick: (m) => goTo(key, { provider: there, model: m }, chat.id, standIn.id) }} />;
+  return <Box key="here" chat={chat} compact={compact} focused={focused} reopen={reopen} startModel={model} others={targets.map((provider) => ({ provider, onPick: (m: string) => pick(provider, m) }))} />;
 }
 
 const NO_TOKENS = { context: 0 } as Session["tokens"];
 
-/** The other provider's models in the menu. `stay`: they are this chat's own (a move was picked, not made yet). */
+/** Another provider's models in the menu. `stay`: they are this chat's own (a move was picked, not made yet). */
 interface OtherModels {
   provider: Provider;
   stay?: boolean;
@@ -210,7 +219,7 @@ interface OtherModels {
 }
 
 /** `of`: the chat a box stands for while it is drawn as another (its 3D picks and side panel are that one's). */
-function Box({ chat, compact, focused, reopen, other, startModel, of = chat.id }: Omit<BoxProps, "leaf"> & { other?: OtherModels; startModel?: string; of?: number }) {
+function Box({ chat, compact, focused, reopen, others, startModel, of = chat.id }: Omit<BoxProps, "leaf"> & { others?: OtherModels[]; startModel?: string; of?: number }) {
   const key = reopen?.key ?? chat.id;
   const [picked, setPicked] = useState<ReopenPick>(startModel ? { model: startModel } : {});
   const [opening, setOpening] = useState(false);
@@ -725,7 +734,7 @@ function Box({ chat, compact, focused, reopen, other, startModel, of = chat.id }
                 <ModelPicker
                   chat={chat}
                   current={model}
-                  other={other && { ...other, onPick: (m) => (setPop(null), other.onPick(m)) }}
+                  others={others?.map((o) => ({ ...o, onPick: (m) => (setPop(null), o.onPick(m)) }))}
                   onPick={(m) => {
                     setPop(null);
                     if (reopen) return setPicked((p) => ({ ...p, model: m }));
@@ -929,34 +938,61 @@ export function ModeGlyph({ id, chip }: { id: string | null; chip?: boolean }) {
   return <Icon size={15} aria-hidden className={cx("shrink-0", free ? "text-err-text" : !chip && "text-dim")} />;
 }
 
-function ModelPicker({ chat, current, onPick, other }: { chat: Chat; current: string | null; onPick: (m: string) => void; other?: OtherModels }) {
+function ModelPicker({ chat, current, onPick, others }: { chat: Chat; current: string | null; onPick: (m: string) => void; others?: OtherModels[] }) {
   const seen = useSeenModels()[chat.provider];
   const status = useLadderStatus();
   // A chat that isn't open yet: the models this CLI reported before.
   const listed = chat.modelOptions.length || chat.id >= 0 ? chat.modelOptions : chatModels(chat.provider, seen, status);
-  return <ModelMenu provider={chat.provider} listed={listed} used={chat.models} ready={chat.ready} current={current} onPick={onPick} title={other ? FAMILY[chat.provider] : undefined} after={other && <OtherGroup other={other} busy={chat.running && chat.state !== "idle"} />} />;
+  return <ModelMenu provider={chat.provider} listed={listed} used={chat.models} ready={chat.ready} current={current} onPick={onPick} title={others?.length ? FAMILY[chat.provider] : undefined} after={others?.map((o) => <OtherGroup key={o.provider} other={o} busy={chat.running && chat.state !== "idle"} />)} />;
 }
 
+/** Another provider: one row, its models under it once opened. */
 function OtherGroup({ other, busy }: { other: OtherModels; busy: boolean }) {
+  const [open, setOpen] = useState(false);
   const status = useLadderStatus();
   const seen = useSeenModels()[other.provider];
-  const usage = useStore((s) => planUsage(s.usage, other.provider));
+  const usage = useStore((s) => s.usage);
   const name = FAMILY[other.provider];
-  const can = other.stay ? { ok: true, why: "" } : carryReady(other.provider, status?.[other.provider as "claude" | "codex"], usage, Date.now(), 0);
-  const why = busy && !other.stay ? "Once this answer is done or stopped" : can.ok ? null : `${can.why[0].toUpperCase()}${can.why.slice(1)}`;
+  const can = other.stay ? { ok: true, why: "" } : moveReady(other.provider, status, usage);
+  const why = busy && !other.stay ? "once this answer is done" : can.ok ? null : can.why;
   const listed = chatModels(other.provider, seen, status);
   return (
-    <div data-other-models={other.provider} className="mt-1.5 border-t border-hairline pt-1">
-      <div className="flex items-baseline gap-2 px-3 pb-1.5 pt-2 text-small font-medium text-faint">
-        {name}
-        <span className="min-w-0 truncate font-normal">{why ?? (other.stay ? "Stay with it" : "Goes on here, with this whole chat")}</span>
-      </div>
-      {(listed.length ? listed : [{ id: "", label: `${name}’s default` }]).map((o) => (
-        <button key={o.id} type="button" disabled={!!why} data-other-model={o.id} title={why ?? o.id} onClick={() => other.onPick(o.id)} className="flex h-[40px] w-full items-center gap-2.5 rounded-[14px] px-3 text-left transition-colors duration-150 hover:bg-hover disabled:pointer-events-none disabled:opacity-45">
-          <span className="min-w-0 truncate text-base font-medium text-fg">{o.label}</span>
-        </button>
-      ))}
+    <div data-other-models={other.provider}>
+      <button type="button" disabled={!!why} aria-expanded={open} data-other-provider={other.provider} title={why ?? (other.stay ? "Stay with it" : "This chat goes on here, with everything in it")} onClick={() => setOpen(!open)} className={ITEM}>
+        <ProviderMark provider={other.provider} size={15} />
+        <span className="shrink-0 text-base font-medium text-fg">{name}</span>
+        <span className="min-w-0 flex-1 truncate text-right text-small text-faint">{why ?? ""}</span>
+        {!why && <ICaret size={12} className={cx("shrink-0 text-faint transition-transform duration-150", open && "rotate-180")} />}
+      </button>
+      {open && !why && (
+        <ModelRows list={listed.length ? listed : [{ id: "", label: `${name}’s default` }]} current={null} row={(o) => (
+          <button key={o.id} type="button" data-other-model={o.id} title={o.id} onClick={() => other.onPick(o.id)} className={cx(ITEM, "pl-[37px]")}>
+            <span className="min-w-0 truncate text-base text-fg">{o.label}</span>
+          </button>
+        )} />
+      )}
     </div>
+  );
+}
+
+const ITEM = "flex h-[36px] w-full items-center gap-2.5 rounded-[12px] px-3 text-left transition-colors duration-150 hover:bg-hover disabled:pointer-events-none disabled:opacity-45";
+
+/** The newest of each line of models; the older ones (and `more`) behind a row. */
+function ModelRows({ list, current, row, more }: { list: { id: string; label: string }[]; current: string | null; row: (m: { id: string; label: string }) => React.ReactNode; more?: React.ReactNode }) {
+  const [all, setAll] = useState(false);
+  const { shown, older } = newestModels(list, current);
+  return (
+    <>
+      {shown.map(row)}
+      {(older.length > 0 || more) && (
+        <button type="button" aria-expanded={all} data-older-models onClick={() => setAll(!all)} className={cx(ITEM, "text-small text-faint")}>
+          <span className="flex-1">{older.length ? "Older models" : "Another model"}</span>
+          <ICaret size={12} className={cx("shrink-0 transition-transform duration-150", all && "rotate-180")} />
+        </button>
+      )}
+      {all && older.map(row)}
+      {all && more}
+    </>
   );
 }
 
@@ -966,22 +1002,44 @@ export function ModelMenu({ provider, listed, used = {}, ready, current, onPick,
   const chat = { provider, ready, modelOptions: listed };
   const options = listed.length ? listed : current ? [{ id: current, label: modelLabel(current) }] : [];
   const total = Object.values(used).reduce((n, u) => n + tokTotal(u), 0);
+  const byId = (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (custom.trim()) onPick(custom.trim());
+      }}
+      className="mt-1.5"
+    >
+      <input
+        value={custom}
+        onChange={(e) => setCustom(e.target.value)}
+        placeholder="Other model id…"
+        spellCheck={false}
+        className="h-[38px] w-full rounded-[14px] bg-hover px-3 font-mono text-mono-small outline-none transition-colors duration-150 placeholder:font-sans placeholder:text-faint focus:bg-press"
+      />
+    </form>
+  );
   return (
     <div className="p-1.5">
       <div className="px-3 pb-1.5 pt-2 text-small font-medium text-faint">{title}</div>
       {before}
-      {options.map((o) => {
-        const u = used[o.id];
-        return (
-          <button key={o.id} type="button" data-model-option={o.id} title={o.id} onClick={() => onPick(o.id)} className={cx("flex h-[40px] w-full items-center gap-2.5 rounded-[14px] px-3 text-left transition-colors duration-150 hover:bg-hover", o.id === current && "bg-hover")}>
-            <span className="shrink-0 text-base font-medium text-fg">{o.label}</span>
-            {/* The id only where two share a name. */}
-            <span className="min-w-0 flex-1 truncate font-mono text-mono-small text-faint">{options.some((x) => x !== o && x.label === o.label) ? o.id : ""}</span>
-            {u && total > 0 && <span className="shrink-0 text-small text-faint tnum">{Math.round((tokTotal(u) / total) * 100)}% of this chat</span>}
-            {o.id === current && <ICheck size={15} className="shrink-0 text-fg" />}
-          </button>
-        );
-      })}
+      <ModelRows
+        list={options}
+        current={current}
+        more={chat.modelOptions.length ? byId : undefined}
+        row={(o) => {
+          const u = used[o.id];
+          return (
+            <button key={o.id} type="button" data-model-option={o.id} title={o.id} onClick={() => onPick(o.id)} className={cx(ITEM, o.id === current && "bg-hover")}>
+              <span className="shrink-0 text-base font-medium text-fg">{o.label}</span>
+              {/* The id only where two share a name. */}
+              <span className="min-w-0 flex-1 truncate font-mono text-mono-small text-faint">{options.some((x) => x !== o && x.label === o.label) ? o.id : ""}</span>
+              {u && total > 0 && <span className="shrink-0 text-small text-faint tnum">{Math.round((tokTotal(u) / total) * 100)}% of this chat</span>}
+              {o.id === current && <ICheck size={15} className="shrink-0 text-fg" />}
+            </button>
+          );
+        }}
+      />
       {!chat.modelOptions.length && (
         <div className="px-2.5 py-1.5 text-small leading-[17px] text-dim" data-model-list-unknown>
           {!chat.ready
@@ -989,22 +1047,8 @@ export function ModelMenu({ provider, listed, used = {}, ready, current, onPick,
             : `${PROVIDER_NAME[chat.provider]} didn’t list its models${current ? "" : " or say which one this chat uses"}. Type a model id below to switch.`}
         </div>
       )}
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (custom.trim()) onPick(custom.trim());
-        }}
-        className="mt-1.5"
-      >
-        <input
-          value={custom}
-          onChange={(e) => setCustom(e.target.value)}
-          placeholder="Other model id…"
-          spellCheck={false}
-          className="h-[38px] w-full rounded-[14px] bg-hover px-3 font-mono text-mono-small outline-none transition-colors duration-150 placeholder:font-sans placeholder:text-faint focus:bg-press"
-        />
-      </form>
-      {after}
+      {!chat.modelOptions.length && byId}
+      {after && <div className="mt-1.5 border-t border-hairline pt-1.5">{after}</div>}
     </div>
   );
 }

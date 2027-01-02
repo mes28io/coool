@@ -1893,7 +1893,7 @@ export function mockBackend(): Backend {
     async environment() {
       // `?env=nocodex` / `?env=noclaude` / `?env=none`: a CLI not installed (the onboarding's and the new-session sheet's lines).
       const e = /[?&]env=(\w+)/.exec(location.search)?.[1] ?? "";
-      return { home: HOME, claude: e === "noclaude" || e === "none" ? null : "/usr/local/bin/claude", codex: e === "nocodex" || e === "none" ? null : "/opt/homebrew/bin/codex", chat_providers: ["claude", "codex"] };
+      return { home: HOME, claude: e === "noclaude" || e === "none" ? null : "/usr/local/bin/claude", codex: e === "nocodex" || e === "none" ? null : "/opt/homebrew/bin/codex", chat_providers: /[?&]agents=all\b/.test(location.search) ? ["claude", "codex", "opencode"] : ["claude", "codex"] };
     },
     async quit() {
       ptys.forEach((p) => endPty(p.id));

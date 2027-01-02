@@ -297,7 +297,7 @@ A chat can go on somewhere else: on the other agent ("Continue in …"), or as a
 - **The link**: "Continued from <title> · Claude Code" (or "Forked from …", "· from a summary") at the top of the new chat and "Continued in …" / "Forked into …" at the top of the old one; a click opens the other (its live chat, else its session). Kept in the app's localStorage (`coool.chatLinks.v1`, by session key `provider:id`, the newest 400) like the sidebar's settle and snooze marks, so it survives restarts; a new chat is linked by its chat id until its CLI reports its session id (a chat closed before then keeps no link). The sidebar shows both as ordinary rows.
 - Untested here: no prompt was sent, so neither CLI's fork ran on this Mac (`--resume-session-at` in particular), nor did a handoff reach an agent; the flow was checked in the browser mock (`?limit=ask`, then "Continue in Codex").
 
-### Moving a chat between Claude and GPT
+### Moving a chat between models
 
 The model menu of a chat lists the other provider's models too (Claude Code ↔ Codex), in a group of their own, disabled with the reason when that CLI isn't installed, isn't signed in, has a plan window used up, or while an answer is being written. Picking one only marks it: the box is drawn as the other provider's ("Message GPT… (it gets this whole chat)") and **the next message moves the chat**, in the same pane; picking a model of the chat's own provider undoes it. Code: `app/src/lib/switchModel.ts` (the move), `threadRules.ts` and `threads.ts` (which sessions make a chat, its rows in order), `carried.ts` (the hidden block), `ChatComposer.tsx`; `app/src-tauri/src/moved.rs`, `crates/core/src/talk/`, `tags.rs`.
 

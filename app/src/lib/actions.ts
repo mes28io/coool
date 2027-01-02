@@ -109,8 +109,8 @@ export async function resumeSession(s: Session, leaf?: string, opts?: { terminal
         useChats.getState().ensure({ id, provider: s.provider, cwd: s.cwd, session_id: s.id, model: s.model || null, state: "idle", running: true });
         // A reopened OpenCode chat's earlier turns come first in its own events (coool's record): no Earlier of its own.
         if (!reopensFromOwnRecord(s.provider)) useChats.getState().setEarlier(id, opts?.rows ?? s.activity);
-        // A chat that moved between Claude and GPT shows all of it (lib/threads.ts).
-        if (!opts?.rows && inThread(key)) void threadRows(key).then((rows) => rows.length && useChats.getState().setEarlier(id, rows));
+        // A chat that moved between models shows all of it (lib/threads.ts).
+        if (!opts?.rows && inThread(key)) void threadRows(key, reopensFromOwnRecord(s.provider) ? [] : undefined).then((rows) => rows.length && useChats.getState().setEarlier(id, rows));
         if (!opts?.quiet) st.setMode({ kind: "session", key: sessionKey(s) }, "activity");
         // Its Code / Design mode: resumed from the screen, what is on screen stays; from elsewhere, what it was left in.
         const now = useStore.getState();

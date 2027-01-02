@@ -285,34 +285,63 @@ fn words_are_whole_and_the_summary_stands_for_what_is_older() {
         "c.jsonl",
         &[user(json!("oldest")), compacted("an older summary"), user(json!("before the summary")), compacted(SUMMED), user(json!(long)), say("an answer"), agent(json!([{"type":"tool_use","id":"a","name":"Bash","input":{"command":"ls"}}])), user(json!([{"type":"tool_result","tool_use_id":"a","content":"never this"}])), user(json!("newest")), say("done")],
     );
-    let w = words(Provider::Claude, &p, false, &[], 100_000).unwrap();
+    let w = words(Provider::Claude, &p, 0, &[], 100_000).unwrap();
     assert_eq!(w.said.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["oldest", "before the summary", &long, "an answer", "newest", "done"]);
     assert_eq!((w.short.len(), w.more), (0, false));
     assert_eq!(w.summary.unwrap().text, "1. Green buttons.", "the newest, without what its own model was told");
     // Too long for the room: shortened, and only what the summary doesn't cover.
-    let w = words(Provider::Claude, &p, false, &[], 3 * AROUND + 30).unwrap();
+    let w = words(Provider::Claude, &p, 0, &[], 3 * AROUND + 30).unwrap();
     assert_eq!(w.said.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["an answer", "newest", "done"]);
     assert_eq!(w.short.iter().map(|l| (l.text.chars().count(), l.chars)).collect::<Vec<_>>(), [(SHORT + 1, 900)]);
     assert!(w.more);
     // A summary written since is found in a file that only grew.
     append(&p, &format!("{}\n{}\n", compacted("newer"), user(json!("last"))));
-    let w = words(Provider::Claude, &p, false, &[], AROUND + 5).unwrap();
+    let w = words(Provider::Claude, &p, 0, &[], AROUND + 5).unwrap();
     assert_eq!((w.summary.unwrap().text.as_str(), w.said.len(), w.more), ("newer", 1, false));
 }
 
+fn at(ts: &str, mut v: Value) -> Value {
+    v["timestamp"] = json!(ts);
+    v
+}
+
 #[test]
-fn words_since_the_chat_came_here() {
-    let t = Tmp::new("moved");
-    let block = "\n\n<coool-carried to=\"codex\">\nAdded by coool, not typed by the person.\n\nwhat was\n</coool-carried>";
-    let sum = |m: &str| json!({"timestamp":TS,"type":"compacted","payload":{"message":m,"replacement_history":[]}});
-    let p = t.file("rollout-m.jsonl", &[message("user", &format!("one{block}")), message("assistant", "1"), sum("first stay"), message("user", &format!("two{block}")), message("assistant", "2"), message("user", "three"), sum("")]);
+fn words_since_a_time() {
+    let t = Tmp::new("since");
+    let sum = |ts: &str, m: &str| json!({"timestamp":ts,"type":"compacted","payload":{"message":m,"replacement_history":[]}});
+    let (early, late) = ("2026-03-01T09:00:00.000Z", "2026-03-01T11:00:00.000Z");
+    let p = t.file("rollout-m.jsonl", &[at(early, message("user", "one")), sum(early, "first stay"), message("user", "two"), at(late, message("user", "three")), at(late, message("assistant", "3")), sum(late, "")]);
     let said = |w: &Words| w.said.iter().map(|l| l.text.clone()).collect::<Vec<_>>();
-    let w = words(Provider::Codex, &p, true, &[], 1000).unwrap();
-    assert_eq!(said(&w), ["two", "2", "three"], "without the block itself");
-    assert_eq!(w.summary, None, "the one from an earlier stay is known there");
-    let w = words(Provider::Codex, &p, false, &[], 1000).unwrap();
-    assert_eq!(said(&w), ["one", "1", "two", "2", "three"]);
+    let w = words(Provider::Codex, &p, parse_rfc3339_ms(TS).unwrap(), &[], 1000).unwrap();
+    assert_eq!((said(&w).join(" ").as_str(), w.more), ("three 3", false));
+    assert_eq!(w.summary, None);
+    let w = words(Provider::Codex, &p, 0, &[], 1000).unwrap();
+    assert_eq!(said(&w), ["one", "two", "three", "3"]);
     assert_eq!(w.summary.unwrap().text, "first stay", "an encrypted one can't be read");
+    assert_eq!(last_time(Provider::Codex, &p).unwrap(), parse_rfc3339_ms(late).unwrap());
+}
+
+/// The record coool keeps of an OpenCode or Gemini chat, written as its events are.
+#[test]
+fn cooools_own_record_reads_like_a_transcript() {
+    use crate::chat::{ChatEvent, ChatEventKind as K};
+    let t = Tmp::new("record");
+    let ms = parse_rfc3339_ms(TS).unwrap() + 7;
+    let kinds = vec![
+        K::UserMessage { id: "u1".into(), text: "[Code mode]\n\nfix it\n\n<coool-carried to=\"opencode\">\nAdded by coool, not typed by the person.\n\nwhat was\n</coool-carried>".into(), steer: false, note_id: None, attachments: vec![] },
+        K::ToolStart { id: "t".into(), name: "read".into(), summary: "read a".into(), input: json!({"path":"a"}), parent_tool_id: None },
+        K::ToolEnd { id: "t".into(), ok: true, output: "body".into(), artifact: None, pictures: None },
+        K::AssistantMessage { id: "m".into(), text: "fixed".into(), model: "glm".into(), parent_tool_id: None },
+    ];
+    let lines: Vec<Value> = kinds.into_iter().enumerate().map(|(i, kind)| serde_json::to_value(ChatEvent { seq: i as u64, ts: ms, kind }).unwrap()).collect();
+    let p = t.file("events.jsonl", &lines);
+    for who in [Provider::OpenCode, Provider::Antigravity] {
+        let f = read(who, &p, 1, 9).unwrap();
+        assert_eq!(texts(&f), ["fix it", r#"read {"path":"a"}"#, "body", "fixed"]);
+        assert_eq!((f.lines[0].at.clone(), f.lines[0].ms, last_time(who, &p).unwrap()), (local_minute(TS), 0, ms));
+        assert_eq!(words(who, &p, 0, &[], 1000).unwrap().said.iter().map(|l| (l.text.as_str(), l.ms)).collect::<Vec<_>>(), [("fix it", ms), ("fixed", ms)]);
+    }
+    assert_eq!(rfc3339(ms), "2026-03-01T10:00:00.007Z");
 }
 
 #[test]
@@ -320,31 +349,23 @@ fn words_keep_to_their_room_and_leave_out_what_was_taken_back() {
     let t = Tmp::new("room");
     let many: Vec<Value> = (0..1000).map(|i| user(json!(format!("{}", i % 10)))).collect();
     let p = t.file("many.jsonl", &many);
-    let w = words(Provider::Claude, &p, false, &[], 6100).unwrap();
+    let w = words(Provider::Claude, &p, 0, &[], 6100).unwrap();
     assert_eq!((w.said.len(), w.more), (100, true), "short messages cost what is shown round them");
     assert!(w.said.len() + w.short.len() < 1000);
     // No summary: a first message at the start of the file still shows up, shortened.
     let p = t.file("first.jsonl", &[user(json!("the first wish")), say("ok"), say("done")]);
-    let w = words(Provider::Claude, &p, false, &[], AROUND + 4).unwrap();
+    let w = words(Provider::Claude, &p, 0, &[], AROUND + 4).unwrap();
     assert_eq!((w.said.len(), w.short[0].text.as_str()), (1, "the first wish"));
-    let at = |ts: &str, mut v: Value| {
-        v["timestamp"] = json!(ts);
-        v
-    };
     let p = t.file("back.jsonl", &[user(json!("keep")), at("2026-03-01T11:00:00.500Z", user(json!("taken back"))), at("2026-03-01T11:00:01.000Z", compacted("sums up what was taken back")), at("2026-03-01T12:00:00.000Z", user(json!("instead")))]);
     let from = parse_rfc3339_ms("2026-03-01T11:00:00.500Z").unwrap() as i64;
-    let w = words(Provider::Claude, &p, false, &[(from, from + 1000)], 1000).unwrap();
+    let w = words(Provider::Claude, &p, 0, &[(from, from + 1000)], 1000).unwrap();
     assert_eq!(w.said.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["keep", "instead"]);
     assert_eq!(w.summary, None);
 }
 
 #[test]
-fn a_move_with_attachments_only_and_a_half_written_long_line() {
+fn a_half_written_long_line() {
     let t = Tmp::new("edge");
-    let block = "[Code mode]\n\n<coool-carried to=\"claude\">\nAdded by coool, not typed by the person.\n\nwhat was\n</coool-carried>";
-    let p = t.file("a.jsonl", &[user(json!("before")), say("old"), user(json!(block)), say("new")]);
-    let w = words(Provider::Claude, &p, true, &[], 1000).unwrap();
-    assert_eq!(w.said.iter().map(|l| (l.n, l.text.as_str())).collect::<Vec<_>>(), [(3, "new")]);
     // The last line spans several of the parts read side by side, and its end comes later.
     let p = t.file("h.jsonl", &[user(json!("one"))]);
     let long = user(json!("z".repeat(12 << 20))).to_string();
@@ -362,7 +383,7 @@ fn words_of_a_real_conversation() {
     let provider = if p.contains("/.codex/") { Provider::Codex } else { Provider::Claude };
     for _ in 0..2 {
         let t = std::time::Instant::now();
-        let w = words(provider, Path::new(&p), false, &[], 120_000).unwrap();
+        let w = words(provider, Path::new(&p), 0, &[], 120_000).unwrap();
         let size = |l: &[Line]| l.iter().map(|l| l.text.chars().count()).sum::<usize>();
         eprintln!("{:?}: summary {:?}, short {} ({}), said {} ({}), more {}", t.elapsed(), w.summary.map(|s| s.text.chars().count()), w.short.len(), size(&w.short), w.said.len(), size(&w.said), w.more);
     }

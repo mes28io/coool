@@ -46,8 +46,30 @@ export function modelLabel(id: string | null | undefined): string {
     const ver = m[2] ? (m[3] ? `${m[2]}.${m[3]}` : m[2]) : "";
     return `${fam}${ver ? " " + ver : ""}${one}`;
   }
+  if (/^opencode-go\//.test(id)) return id.slice(id.indexOf("/") + 1);
   if (/^(opus|sonnet|haiku|default)$/i.test(id)) return id[0].toUpperCase() + id.slice(1);
   return id;
+}
+
+/**
+ * A model list as the menu shows it at first: the newest of each line ("Opus 5.6", not "Opus 5.5" and older) and the one
+ * in use; the rest go behind "Older models". Everything when that would hide a single one.
+ */
+export function newestModels<T extends { id: string; label: string }>(list: readonly T[], current?: string | null): { shown: T[]; older: T[] } {
+  const line = (m: T) => m.label.toLowerCase().replace(/\d+(\.\d+)*/g, "").replace(/[^a-z\[\]]+/g, " ").trim() + (/\b1m\b|\[1m\]/i.test(m.label) ? " 1m" : "");
+  const version = (m: T) => (/\d+(\.\d+)*/.exec(m.label)?.[0] ?? "0").split(".").map(Number);
+  const newer = (a: number[], b: number[]) => {
+    for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0);
+    return false;
+  };
+  const top = new Map<string, T>();
+  for (const m of list) {
+    const had = top.get(line(m));
+    if (!had || newer(version(m), version(had))) top.set(line(m), m);
+  }
+  const keep = new Set<T>(top.values());
+  const shown = list.filter((m) => keep.has(m) || m.id === current);
+  return list.length - shown.length < 2 ? { shown: [...list], older: [] } : { shown, older: list.filter((m) => !shown.includes(m)) };
 }
 
 export function modelFamily(id: string | null | undefined): string {

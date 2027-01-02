@@ -488,7 +488,7 @@ const selfNeeds = (s: Session) => (s.status !== "ended" ? (s.waiting_for ? `Wait
  * listed session (then shown nested under that session, never on its own).
  */
 function visibleSessions(every: Session[], showAutomation: boolean, behind: ReadonlySet<string>): { sessions: Session[]; hidden: number } {
-  // A chat that moved between Claude and GPT is listed once, as the session it is in now (lib/threads.ts).
+  // A chat that moved between models is listed once, as the session it is in now (lib/threads.ts).
   const all = behind.size ? every.filter((s) => !behind.has(sessionKey(s))) : every;
   const top = all.filter((s) => !byAgent(s) || showAutomation || !!selfNeeds(s));
   const ids = new Set(top.filter((s) => !s.parent).map((s) => s.id));

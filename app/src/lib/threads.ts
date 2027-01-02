@@ -1,4 +1,4 @@
-// The chats that moved between Claude and GPT, as the backend keeps them (app/src-tauri/src/moved.rs), and the rows of
+// The chats that moved between models, as the backend keeps them (app/src-tauri/src/moved.rs), and the rows of
 // the sessions such a chat has left.
 
 import { useEffect, useMemo } from "react";
