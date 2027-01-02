@@ -908,7 +908,7 @@ fn terminal_launch_ok(provider: Provider) -> Res<()> {
 }
 
 /// A chat starts only on a provider whose chats are on ([`Provider::enabled`]: OpenCode unless `COOOL_ACP_CHATS=0`,
-/// Antigravity only in a debug build with `COOOL_AGY_CHATS=1`; APP_SPEC "Ladder 3.10", "3.11"), whatever the caller (the page, coool Remote, a direct command).
+/// Antigravity unless `COOOL_AGY_CHATS=0`; APP_SPEC "Ladder 3.10", "3.18"), whatever the caller (the page, coool Remote, a direct command).
 fn chat_launch_ok(provider: Provider) -> Res<()> {
     chat_launch_ok_when(provider, provider.enabled())
 }
@@ -1595,12 +1595,15 @@ fn context_map(core: State<'_, Arc<Core>>, provider: Provider, session_id: Strin
 fn environment(core: State<'_, Arc<Core>>) -> Environment {
     // OpenCode (when on) is listed once its CLI is installed and signed in to OpenCode Go, as the Ladder's status reads
     // them (`opencode --version`, `opencode auth list`, each in the status wall); the first read waits for them.
-    // Antigravity (only when its gate is on) the same way: `agy` installed and signed in.
+    // Antigravity the same way: `agy` installed, signed in for coool and new enough for chats.
     let chat_providers = Provider::enabled_all()
         .into_iter()
         .filter(|p| match p {
             Provider::OpenCode => opencode_ready(&core.ladder.status(true).opencode),
-            Provider::Antigravity => opencode_ready(&core.ladder.status(true).antigravity),
+            Provider::Antigravity => {
+                let agy = core.ladder.status(true).antigravity;
+                opencode_ready(&agy) && agy.version.as_deref().is_some_and(coool_core::model::agy_chats_ok)
+            },
             _ => true,
         })
         .collect();
@@ -3278,15 +3281,14 @@ mod tests {
         assert!(terminal_launch_ok(Provider::Claude).is_ok() && terminal_launch_ok(Provider::Codex).is_ok());
     }
 
-    /// APP_SPEC "Ladder 3.10": `start_chat` (the page, coool Remote, a direct call) refuses Antigravity before
-    /// anything runs; OpenCode starts unless `COOOL_ACP_CHATS=0`; the pickers list the same.
+    /// APP_SPEC "Ladder 3.10": `start_chat` (the page, coool Remote, a direct call) refuses a provider whose
+    /// chats are switched off before anything runs; the pickers list the same.
     #[test]
-    fn the_start_chat_command_starts_opencode_never_antigravity() {
-        // The switches given (`COOOL_ACP_CHATS`, `COOOL_AGY_CHATS`, a debug build), never the process environment:
-        // Antigravity only in a debug build with COOOL_AGY_CHATS=1 (APP_SPEC "Ladder 3.11").
-        for (acp, agy, debug) in [(None, None, true), (Some("0"), None, true), (None, Some("1"), true), (None, Some("1"), false), (Some("0"), Some("1"), true)] {
-            let ok = |p: Provider| chat_launch_ok_when(p, p.enabled_by(acp, agy, debug));
-            assert_eq!(ok(Provider::Antigravity).is_ok(), debug && agy == Some("1"), "{acp:?} {agy:?} {debug}");
+    fn the_start_chat_command_starts_only_providers_that_are_on() {
+        // The switches given (`COOOL_ACP_CHATS`, `COOOL_AGY_CHATS`), never the process environment.
+        for (acp, agy) in [(None, None), (Some("0"), None), (None, Some("0")), (Some("0"), Some("0"))] {
+            let ok = |p: Provider| chat_launch_ok_when(p, p.enabled_by(acp, agy));
+            assert_eq!(ok(Provider::Antigravity).is_ok(), agy != Some("0"), "{acp:?} {agy:?}");
             assert_eq!(ok(Provider::OpenCode).is_ok(), acp != Some("0"));
             assert!(ok(Provider::Claude).is_ok() && ok(Provider::Codex).is_ok());
         }

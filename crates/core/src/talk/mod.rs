@@ -315,8 +315,13 @@ fn newest(provider: Provider, path: &Path, idx: &Index, recs: &[Rec], who: &[Who
     Ok((out, true))
 }
 
+/// `l` as the person's older messages go along: shortened.
+pub fn short(l: Line) -> Line {
+    Line { chars: l.chars, ms: l.ms, ..cut(l.n, l.at, l.who, &l.text, SHORT) }
+}
+
 /// What a message takes of the room, as it is shown.
-fn cost(l: &Line) -> usize {
+pub fn cost(l: &Line) -> usize {
     l.text.len() + 2 * l.text.matches('\n').count() + AROUND
 }
 

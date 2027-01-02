@@ -239,11 +239,11 @@ fn a_large_file_is_the_same_read_in_parts() {
 }
 
 #[test]
-fn other_providers_and_missing_files_are_errors() {
+fn missing_files_are_errors() {
     let t = Tmp::new("errors");
-    let p = t.file("c.jsonl", &[user(json!("x"))]);
-    assert!(tail(Provider::OpenCode, &p, 1).unwrap_err().to_string().contains("Claude Code and Codex"));
-    assert!(tail(Provider::Claude, &t.0.join("gone.jsonl"), 1).is_err());
+    for p in [Provider::Claude, Provider::Codex, Provider::OpenCode, Provider::Antigravity] {
+        assert!(tail(p, &t.0.join("gone.jsonl"), 1).is_err(), "{p:?}");
+    }
 }
 
 /// `COOOL_TALK_FILE=<transcript> [COOOL_TALK_PROVIDER=codex] cargo test … talk::tests::timing -- --ignored --nocapture`

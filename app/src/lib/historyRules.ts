@@ -34,12 +34,11 @@ export function byAgent(s: { origin?: string | null; parent?: string | null }): 
 }
 
 /**
- * The History page's provider filter: Claude and Codex always, OpenCode while its chats are on (`chat_providers`,
- * which the `COOOL_ACP_CHATS=0` off switch empties of it; APP_SPEC "Ladder 3.12"). Antigravity never: History lists
- * none of its chats. "Both" reads "All" once there are more than two.
+ * The History page's provider filter: Claude and Codex always, OpenCode and Gemini while their chats are on
+ * (`chat_providers`; APP_SPEC "Ladder 3.12", "3.18"). "Both" reads "All" once there are more than two.
  */
 export function historyProviders(chatProviders: readonly Provider[]): { providers: Provider[]; all: string } {
-  const providers: Provider[] = ["claude", "codex", ...(chatProviders.includes("opencode") ? (["opencode"] as Provider[]) : [])];
+  const providers: Provider[] = ["claude", "codex", ...(["opencode", "antigravity"] as const).filter((p) => chatProviders.includes(p))];
   return { providers, all: providers.length > 2 ? "All" : "Both" };
 }
 

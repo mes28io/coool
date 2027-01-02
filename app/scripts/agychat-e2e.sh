@@ -8,7 +8,7 @@
 #
 #   COOOL_BIN=<debug build with the current frontend> sh app/scripts/agychat-e2e.sh
 #
-# Antigravity chats are off unless a debug build runs with COOOL_AGY_CHATS=1 (set here). One launch on a fresh HOME and
+# Antigravity chats are on unless COOOL_AGY_CHATS=0. One launch on a fresh HOME and
 # repository under $AGYCHAT_ROOT (default /private/tmp/coool-agychat-e2e). Run it in the sandbox Mac, never on the
 # person's own: it launches coool, and it stops if a real agy is installed in the account's home. No Google sign-in is
 # needed or used, and none may be copied there.
@@ -74,7 +74,6 @@ LOG="$ROOT/logs/agy-chat.log"
 STORE="$ROOT/acp-chats"
 env -i HOME="$H" USER="${USER:-demo}" LOGNAME="${LOGNAME:-demo}" TMPDIR="${TMPDIR:-/tmp/}" LANG=en_US.UTF-8 SHELL=/bin/zsh \
   PATH="$ROOT/bin:$RH/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
-  COOOL_AGY_CHATS=1 \
   COOOL_SELFTEST_ACP_STORE="$STORE" \
   COOOL_SELFTEST=agy-chat COOOL_SELFTEST_DIR="$W" COOOL_SELFTEST_SHOTS="$ROOT/shots" COOOL_SELFTEST_LOG="$LOG" \
   COOOL_SELFTEST_SIZE=1280x760 \

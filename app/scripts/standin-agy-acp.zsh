@@ -32,7 +32,7 @@ zmodload zsh/net/tcp zsh/files zsh/datetime zsh/zselect 2>/dev/null
 
 G=""
 case "$1" in
-  --version) print "1.5.29"; exit 0 ;;
+  --version) print "1.6.7"; exit 0 ;;
   usage) print '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.9,"reset_time":"2030-01-01T00:00:00Z"}]}]}}}'; exit 0 ;;
   models) print "gemini-standin-low\ngemini-standin-high"; exit 0 ;;
   acp) [[ $# -eq 3 && $2 == --gemini-dir && $3 == */.gemini ]] || { print -u2 "standin: agy acp takes only --gemini-dir <its state folder>/.gemini here"; exit 2 }; G=$3 ;;
@@ -223,7 +223,7 @@ handle() { # <line>
       if [[ $line == *'"terminal":true'* || $line == *'"readTextFile":true'* || $line == *'"writeTextFile":true'* ]]; then
         error $i -32602 "standin: the client must not offer fs or terminal"; return
       fi
-      result $i '{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"audio":true,"embeddedContext":true},"sessionCapabilities":{"resume":{},"close":{},"load":{},"list":{}},"mcpCapabilities":{"http":true},"_meta":{"antigravity":{"tier":true}}},"agentInfo":{"name":"Antigravity ACP Server (stand-in)","version":"1.5.29"},"authMethods":[{"id":"oauth-personal","name":"Continue with Google"}]}' ;;
+      result $i '{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"audio":true,"embeddedContext":true},"sessionCapabilities":{"resume":{},"close":{},"load":{},"list":{}},"mcpCapabilities":{"http":true},"_meta":{"antigravity":{"tier":true}}},"agentInfo":{"name":"Antigravity ACP Server (stand-in)","version":"1.6.7"},"authMethods":[{"id":"oauth-personal","name":"Continue with Google"}]}' ;;
     session/new)
       uuid; sid=$REPLY
       open_session $sid "$line"

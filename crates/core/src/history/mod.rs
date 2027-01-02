@@ -482,12 +482,9 @@ impl History {
         let codex: Vec<PathBuf> = out.iter().filter(|(_, p, _)| *p == Provider::Codex).map(|(p, _, _)| p.clone()).collect();
         let old = crate::rollout::superseded(&codex);
         out.retain(|(p, _, _)| !old.contains(p));
-        // OpenCode chats from coool's own records, while OpenCode chats are on (`COOOL_ACP_CHATS=0` lists none, as in
-        // the sidebar); Antigravity's never.
-        if let Some(root) = &self.opts.acp_root
-            && Provider::OpenCode.enabled()
-        {
-            out.extend(crate::chat::acp_store::logs(root, Provider::OpenCode).into_iter().map(|p| (p, Provider::OpenCode, false)));
+        // OpenCode and Gemini chats from coool's own records, while those chats are on (as in the sidebar).
+        for (root, p) in self.opts.acp_root.iter().flat_map(|r| [(r, Provider::OpenCode), (r, Provider::Antigravity)]).filter(|(_, p)| p.enabled()) {
+            out.extend(crate::chat::acp_store::logs(root, p).into_iter().map(|l| (l, p, false)));
         }
         out
     }
@@ -608,8 +605,8 @@ impl History {
         }
         let d = &mut self.docs[i];
         d.len = file_len;
-        // An OpenCode chat's folder and model come from coool's record beside its log.
-        if d.provider == Provider::OpenCode
+        // An OpenCode or Gemini chat's folder and model come from coool's record beside its log.
+        if matches!(d.provider, Provider::OpenCode | Provider::Antigravity)
             && let Some(r) = self.opts.acp_root.as_deref().and_then(|root| crate::chat::acp_store::lookup(root, d.provider, &d.meta.id))
         {
             d.meta.cwd = r.cwd;
@@ -665,9 +662,8 @@ impl History {
                 match d.provider {
                     Provider::Claude => parse::claude_line(l, &mut d.meta, &mut sink),
                     Provider::Codex => parse::codex_line(l, &mut d.meta, &mut sink),
-                    // coool's own record of an OpenCode chat (`walk` lists no Antigravity log).
-                    Provider::OpenCode => parse::acp_line(l, &mut d.meta, &mut sink),
-                    Provider::Antigravity => {}
+                    // coool's own record of the chat.
+                    Provider::OpenCode | Provider::Antigravity => parse::acp_line(l, &mut d.meta, &mut sink),
                 }
             }
             n += 1;
@@ -929,9 +925,8 @@ impl History {
                     }
                 }
             },
-            // Every OpenCode row is a chat coool ran (`walk` lists coool's own records only).
-            Provider::OpenCode => (Where::Coool, "coool".into()),
-            p @ Provider::Antigravity => (Where::App, p.name().into()),
+            // Every such row is a chat coool ran (`walk` lists coool's own records only).
+            Provider::OpenCode | Provider::Antigravity => (Where::Coool, "coool".into()),
         }
     }
 

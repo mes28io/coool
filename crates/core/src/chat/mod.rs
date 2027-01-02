@@ -318,6 +318,9 @@ pub enum ChatEventKind {
         models: Vec<ModelOption>,
         agents: Vec<String>,
         context_window: Option<u64>,
+        /// Codex: its sandbox lets it write nothing, whoever set that (coool, or the person's own Codex settings).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        read_only: bool,
     },
     /// CHAT_SPEC "Effort": what the chat runs at and what its model can run at. Sent when it is known and on every
     /// change; never for a CLI that doesn't say.
@@ -581,6 +584,9 @@ pub struct ChatInfo {
     pub session_id: Option<String>,
     pub model: String,
     pub permission_mode: String,
+    /// Codex: its sandbox lets it write nothing, as it last said (`Ready::read_only`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
     pub state: ChatState,
     pub running: bool,
     /// The Claude Platform key it runs on (see [`ChatOptions::account`]); None: the subscription.
@@ -722,6 +728,8 @@ pub(crate) struct Shared {
     session_id: Option<String>,
     model: String,
     permission_mode: String,
+    /// What the CLI last said of its sandbox (`Ready::read_only`).
+    read_only: bool,
     running: bool,
     /// The person (or coool for them) told it to stop, its turn or all of it, and nothing was sent since.
     told_to_stop: bool,
@@ -812,12 +820,13 @@ impl Shared {
                 self.state = *state;
             }
             ChatEventKind::OpenFailed { error, .. } => self.open_failed = !error.is_empty(),
-            ChatEventKind::Ready { session_id, model, permission_mode, .. } => {
+            ChatEventKind::Ready { session_id, model, permission_mode, read_only, .. } => {
                 if !session_id.is_empty() {
                     self.session_id = Some(session_id.clone());
                 }
                 self.model = model.clone();
                 self.permission_mode = permission_mode.clone();
+                self.read_only = *read_only;
             }
             ChatEventKind::Exited { .. } => self.running = false,
             ChatEventKind::Restarted => {
@@ -887,12 +896,13 @@ impl Shared {
                 *state = eff;
             }
             ChatEventKind::OpenFailed { error, .. } => self.open_failed = !error.is_empty(),
-            ChatEventKind::Ready { session_id, model, permission_mode, .. } => {
+            ChatEventKind::Ready { session_id, model, permission_mode, read_only, .. } => {
                 if !session_id.is_empty() {
                     self.session_id = Some(session_id.clone());
                 }
                 self.model = model.clone();
                 self.permission_mode = permission_mode.clone();
+                self.read_only = *read_only;
             }
             _ => {}
         }
@@ -953,6 +963,7 @@ impl Shared {
             session_id: info.session_id.clone(),
             model: info.model.clone(),
             permission_mode: info.permission_mode.clone(),
+            read_only: info.read_only,
             running: info.running,
             stderr_tail: VecDeque::new(),
             trace: None,
@@ -1749,6 +1760,7 @@ impl Chat {
             session_id: None,
             model: String::new(),
             permission_mode: start_mode,
+            read_only: false,
             running: true,
             stderr_tail: VecDeque::new(),
             trace: std::env::var_os("COOOL_CHAT_TRACE").and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok()),
@@ -2304,6 +2316,7 @@ impl Chat {
             session_id: sh.session_id.clone(),
             model: sh.model.clone(),
             permission_mode: sh.permission_mode.clone(),
+            read_only: sh.read_only,
             state: sh.state,
             running: sh.running,
             account: self.opts.as_ref().and_then(|o| o.account.clone()),
@@ -2381,10 +2394,10 @@ impl Chat {
         &self.args
     }
 
-    /// The person set this chat to read only (Codex's sandbox mode, chosen in coool).
+    /// This chat may only read: Codex's sandbox, chosen in coool or set in the person's Codex settings.
     pub fn read_only(&self) -> bool {
         let mode = self.sandbox.as_deref().or_else(|| self.opts.as_ref().and_then(|o| o.permission_mode.as_deref()));
-        self.provider == Provider::Codex && mode == Some("read-only")
+        self.provider == Provider::Codex && (mode == Some("read-only") || lock(&self.shared).read_only)
     }
 
     pub fn session_id(&self) -> Option<String> {
@@ -2808,7 +2821,7 @@ mod tests {
 
     /// A Shared around `backend`, with the judge on in `root` (or off).
     fn judged(backend: Box<dyn Backend>, root: &str, on: bool) -> Shared {
-        let mut sh = Shared::mirror(&ChatInfo { id: 1, provider: Provider::Claude, cwd: root.into(), session_id: None, model: String::new(), permission_mode: String::new(), state: ChatState::Working, running: true, account: None, limit: None, seeded: 0 });
+        let mut sh = Shared::mirror(&ChatInfo { id: 1, provider: Provider::Claude, cwd: root.into(), session_id: None, model: String::new(), permission_mode: String::new(), read_only: false, state: ChatState::Working, running: true, account: None, limit: None, seeded: 0 });
         sh.backend = backend;
         sh.judge = Some(JudgeCfg { on, root: root.into() });
         sh
@@ -2971,12 +2984,12 @@ mod tests {
     fn acp_chats_are_gated_and_never_launch_bare() {
         for p in [Provider::OpenCode, Provider::Antigravity] {
             let o = ladder_opts(p, "/tmp", false);
-            // OpenCode chats are on (APP_SPEC "Ladder 3.10") unless `COOOL_ACP_CHATS=0`; Antigravity's only in a debug
-            // build with `COOOL_AGY_CHATS=1` (APP_SPEC "Ladder 3.11"). The switches given, never read from the
+            // OpenCode chats are on (APP_SPEC "Ladder 3.10") unless `COOOL_ACP_CHATS=0`; Antigravity's (3.18) unless
+            // `COOOL_AGY_CHATS=0`. The switches given, never read from the
             // process environment here.
-            for (acp, agy, debug) in [(None, None, true), (Some("0"), None, true), (None, Some("1"), true), (None, Some("1"), false), (Some("0"), Some("1"), true)] {
-                let on = p.enabled_by(acp, agy, debug);
-                assert_eq!(on, if p == Provider::Antigravity { debug && agy == Some("1") } else { acp != Some("0") }, "{p:?} {acp:?} {agy:?} {debug}");
+            for (acp, agy) in [(None, None), (Some("0"), None), (None, Some("0")), (None, Some("1")), (Some("0"), Some("0"))] {
+                let on = p.enabled_by(acp, agy);
+                assert_eq!(on, if p == Provider::Antigravity { agy != Some("0") } else { acp != Some("0") }, "{p:?} {acp:?} {agy:?}");
                 if on {
                     assert_eq!(Chat::can_start_when(&o, on), Ok(()));
                 } else {

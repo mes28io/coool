@@ -644,6 +644,7 @@ impl Claude {
             models: self.models.clone(),
             agents: self.agents.clone(),
             context_window: self.context_window(),
+            read_only: false,
         };
         let first = self.last_ready.is_none();
         if self.last_ready.as_ref() != Some(&r) {

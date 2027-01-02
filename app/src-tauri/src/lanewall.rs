@@ -14,8 +14,8 @@
 //!   edits, `workspace-write` makes OpenCode ask coool's policy about each), its one port ([`acp_rules`]).
 //! - An Antigravity chat has one form of its own ([`agy_acp_args`], APP_SPEC "Ladder 3.11"): exactly `agy acp
 //!   --gemini-dir <its own state folder>`, stdin the caller's pipe, the Antigravity lane profile plus [`agy_acp_rules`]:
-//!   no program starts but agy itself, so its own shell, hooks and MCP servers start nothing; no listening (it talks
-//!   over stdio). Only where Antigravity chats are on.
+//!   no program starts but agy itself, so its own shell, hooks and MCP servers start nothing; only its own
+//!   engine listens, on this Mac. Only where Antigravity chats are on.
 //! - Every Antigravity run (a lane, a chat, a status call) runs on a state folder of its own (APP_SPEC "Ladder 3.15",
 //!   [`coool_core::agyhome`]): a lane's in its fresh temp folder, a chat's in coool's data folder; seeded with a copy of
 //!   coool's own Antigravity login (never the person's) and, after a run that ended normally, a refreshed token copied
@@ -66,7 +66,7 @@
 //! quotes and parentheses can't end its string and add a rule; a path that can't be written safely is refused.
 
 use crate::view3d::wall::{SANDBOX_EXEC, canonical, join, levels, lit, sb_str, sub};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 pub const FLAG: &str = coool_core::lanes::WALL_FLAG;
@@ -1003,7 +1003,7 @@ pub fn plan(args: &[String], home: &Path, tmp: &Path) -> Result<Plan, String> {
     if let Some(g) = guards.as_ref().filter(|_| agy_acp) {
         // An Antigravity chat (APP_SPEC "Ladder 3.11"): the Antigravity lane profile (its own state folder), no
         // secret-named file in the project read; a build chat's wall also keeps git's hooks folder and the folders
-        // above the protected paths; then no program but agy, and no listening.
+        // above the protected paths; then no program but agy.
         spec.secret_files = true;
         if write {
             if let Some(why) = &g.unknown {
@@ -1122,7 +1122,7 @@ pub fn program_writable(s: &Spec, program: &Path) -> Option<String> {
 }
 
 /// An Antigravity chat may connect to none of coool's chat ports (every chat's `run` server and OpenCode server,
-/// at any address) but, in build, its own `run` server's (`run_port`, at 127.0.0.1 / ::1); it listens on none.
+/// at any address) but, in build, its own `run` server's (`run_port`, at 127.0.0.1 / ::1); it listens on none of them.
 pub fn agy_port_rules(run_port: Option<u16>) -> String {
     let mut s = String::from("
 ;; An Antigravity chat: no chat's servers on coool's chat ports but its own run server's.
@@ -1142,7 +1142,7 @@ pub fn agy_port_rules(run_port: Option<u16>) -> String {
 ///   no `/bin/sh`, no `python3`, no `curl`, no other program of any kind. (`agy acp` takes no settings on its command
 ///   line and its permission rules can't be set over ACP, so this, not its configuration, is what keeps its shell
 ///   harmless.) A stand-in `agy` that is a `#!/bin/zsh` script may have zsh as its interpreter; nothing else can.
-/// - no listening and no incoming connections at all: it talks over stdio.
+/// - listening only for its own engine, never on coool's chat ports (it talks to coool over stdio).
 pub fn agy_acp_rules(program: &Path) -> Result<String, String> {
     let prog = lit(&program.to_string_lossy()).ok_or("coool lane wall: Antigravity's program path can't be written into the sandbox profile")?;
     let mut s = format!("\n;; An Antigravity chat: no program but agy itself, so its shell, hooks and MCP servers start nothing.\n(deny process-exec*)\n(allow process-exec* {prog})\n");
@@ -1151,7 +1151,12 @@ pub fn agy_acp_rules(program: &Path) -> Result<String, String> {
     if script {
         s.push_str(";; (A stand-in agy: a zsh script, zsh its interpreter only.)\n(allow process-exec-interpreter (literal \"/bin/zsh\"))\n");
     }
-    s.push_str(";; It talks over stdio: nothing listens.\n(deny network-bind)\n(deny network-inbound)\n");
+    // Its own engine is a server on two free ports of 127.0.0.1 (agy picks them), which asks for a key only agy has
+    // (from 1.6.7: [`agy_new_enough`]). `localhost` here is any local address (see [`acp_rules`]).
+    s.push_str(";; Its own engine listens on this Mac, on none of coool's chat ports.\n(deny network-bind)\n(allow network-bind (local ip \"localhost:*\"))\n(deny network-inbound)\n(allow network-inbound (local ip \"localhost:*\"))\n");
+    for p in coool_core::chat::walls::chat_ports() {
+        s.push_str(&format!("(deny network-bind (local ip \"*:{p}\"))\n"));
+    }
     Ok(s)
 }
 
@@ -1208,10 +1213,31 @@ pub fn acp_gate(enabled: bool) -> Result<(), String> {
     if enabled { Ok(()) } else { Err("coool lane wall: OpenCode chats are switched off (COOOL_ACP_CHATS=0)".into()) }
 }
 
-/// The Antigravity chat form is off where Antigravity chats are ([`coool_core::model::Provider::enabled`]: only a debug
-/// build with `COOOL_AGY_CHATS=1`), even for a direct caller.
+/// The Antigravity chat form is off where Antigravity chats are ([`coool_core::model::Provider::enabled`]: on unless
+/// `COOOL_AGY_CHATS=0`), even for a direct caller.
 pub fn agy_gate(enabled: bool) -> Result<(), String> {
-    if enabled { Ok(()) } else { Err("coool lane wall: Antigravity chats are off in this build (a debug build with COOOL_AGY_CHATS=1 turns them on)".into()) }
+    if enabled { Ok(()) } else { Err("coool lane wall: Antigravity chats are switched off (COOOL_AGY_CHATS=0)".into()) }
+}
+
+/// The installed agy, asked in its status wall: an older one's chat engine answers every program on this Mac, other
+/// chats' commands among them (APP_SPEC "Ladder 3.18"), so no chat runs on it.
+/// `program`: the one the chat is about to run; the status wall runs the first installed one, which must be the same.
+fn agy_new_enough(program: &OsStr) -> Result<(), String> {
+    let first = real_home().and_then(|h| resolve("agy", &h).ok()).map(|(_, p)| p);
+    if first.as_deref() != Some(Path::new(program)) {
+        return Err("coool lane wall: refusing a Gemini chat: this isn't the agy coool checked".into());
+    }
+    let said = status_command("agy", &["--version"]).and_then(|mut c| c.cmd.output().ok()).filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    agy_version_ok(&said)
+}
+
+fn agy_version_ok(said: &str) -> Result<(), String> {
+    if coool_core::model::agy_chats_ok(said) {
+        return Ok(());
+    }
+    let (a, b, c) = coool_core::model::AGY_CHATS_FROM;
+    let have = said.lines().next().map(|l| l.chars().take(40).collect::<String>()).filter(|l| !l.is_empty()).map_or("its version couldn't be read".into(), |l| format!("this Mac has {l}"));
+    Err(format!("coool lane wall: Gemini chats need Antigravity {a}.{b}.{c} or newer ({have}). Update it in a terminal: agy update"))
 }
 
 /// Whether file descriptor `fd` is a pipe or a socket (an OpenCode chat's stdin: the protocol's requests, never a
@@ -1417,7 +1443,7 @@ pub fn run(args: &[String]) -> i32 {
     cmd.args(&p.args).current_dir(&p.cwd).env_clear();
     if p.agy_acp {
         // An Antigravity chat: only where its chats are on, and the protocol's requests come on the caller's pipe.
-        let checked = agy_gate(coool_core::model::Provider::Antigravity.enabled()).and_then(|_| if is_pipe(0) { Ok(()) } else { Err("coool lane wall: an Antigravity chat's stdin must be a pipe (the protocol's requests)".to_string()) });
+        let checked = agy_gate(coool_core::model::Provider::Antigravity.enabled()).and_then(|_| agy_new_enough(&p.args[2])).and_then(|_| if is_pipe(0) { Ok(()) } else { Err("coool lane wall: an Antigravity chat's stdin must be a pipe (the protocol's requests)".to_string()) });
         if let Err(e) = checked {
             let _ = std::fs::remove_dir_all(&tmp);
             eprintln!("{e}");
@@ -1924,8 +1950,8 @@ pub fn remove_work(p: &CommandPlan) {
     let _ = std::fs::remove_file(&rec);
 }
 
-/// The command wall runs where a chat that uses it is on: OpenCode's (unless `COOOL_ACP_CHATS=0`) or Antigravity's (a
-/// debug build with `COOOL_AGY_CHATS=1`).
+/// The command wall runs where a chat that uses it is on: OpenCode's (unless `COOOL_ACP_CHATS=0`) or Antigravity's
+/// (unless `COOOL_AGY_CHATS=0`).
 pub fn command_gate() -> Result<(), String> {
     use coool_core::model::Provider;
     command_gate_when(Provider::OpenCode.enabled(), Provider::Antigravity.enabled())
@@ -2854,7 +2880,7 @@ x() { l=$1; shift; if "$@" >/dev/null 2>&1; then echo "$l ok"; else echo "$l den
     }
 
     /// APP_SPEC "Ladder 3.10" and "3.11": the chats' gates are their ACP forms' only. OpenCode's is open unless
-    /// `COOOL_ACP_CHATS=0`, Antigravity's only in a debug build with `COOOL_AGY_CHATS=1`; the ordinary `opencode run`
+    /// `COOOL_ACP_CHATS=0`, Antigravity's unless `COOOL_AGY_CHATS=0`; the ordinary `opencode run`
     /// / `agy -p` lanes never consult either; Antigravity's form is exactly `agy acp`.
     #[test]
     fn the_chats_gate_is_opencodes_acp_form_only() {
@@ -2862,9 +2888,10 @@ x() { l=$1; shift; if "$@" >/dev/null 2>&1; then echo "$l ok"; else echo "$l den
         // The switches given, never read from the process environment here.
         assert!(acp_gate(false).is_err() && acp_gate(true).is_ok());
         assert!(agy_gate(false).is_err() && agy_gate(true).is_ok());
-        assert!(acp_gate(Provider::OpenCode.enabled_by(None, None, false)).is_ok() && acp_gate(Provider::OpenCode.enabled_by(Some("0"), None, true)).is_err());
-        assert!(agy_gate(Provider::Antigravity.enabled_by(None, None, true)).is_err() && agy_gate(Provider::Antigravity.enabled_by(None, Some("1"), false)).is_err());
-        assert!(agy_gate(Provider::Antigravity.enabled_by(None, Some("1"), true)).is_ok());
+        assert!(acp_gate(Provider::OpenCode.enabled_by(None, None)).is_ok() && acp_gate(Provider::OpenCode.enabled_by(Some("0"), None)).is_err());
+        assert!(agy_gate(Provider::Antigravity.enabled_by(None, None)).is_ok() && agy_gate(Provider::Antigravity.enabled_by(None, Some("0"))).is_err());
+        assert!(agy_version_ok("1.6.7").is_ok());
+        assert!(agy_version_ok("1.5.29").unwrap_err().contains("this Mac has 1.5.29") && agy_version_ok("").unwrap_err().contains("couldn't be read"));
         let fx = Fx::new("gate");
         fx.stub(Tool::Opencode, "true");
         fx.stub(Tool::Antigravity, "true");
@@ -4403,7 +4430,7 @@ x() { local l=$1; shift; if "$@" >/dev/null 2>&1; then print "$l ok"; else print
 
     /// The real wall around a stand-in "agy acp" (a zsh script of builtins): no program starts in it but itself and
     /// `/usr/bin/security` (no shell, no `cat`, no Python, no `curl`, no `osascript`, zsh itself only as the stand-in's
-    /// interpreter), it listens nowhere but can connect out (its model, coool's `run` server), writes the project only
+    /// interpreter), it listens on none of coool's chat ports and can connect out (its model, coool's `run` server), writes the project only
     /// in build and never a protected name, reads its own login and state but no secret. Only inside `sandbox-exec`, on
     /// a made-up home folder.
     #[test]
@@ -4444,7 +4471,8 @@ x() { local l=$1; shift; if "$@" >/dev/null 2>&1; then print "$l ok"; else print
         let mut chat = coool_core::chat::walls::chat_ports().filter_map(|n| std::net::TcpListener::bind(("127.0.0.1", n)).ok().map(|l| (n, l)));
         let (other_port, _other) = chat.next().unwrap();
         let (own_port, _own) = chat.next().unwrap();
-        drop(chat);
+        let (chat_port, free) = chat.next().unwrap();
+        drop((chat, free));
         let mut probes = String::new();
         for (i, n) in NOTES.iter().enumerate() {
             probes.push_str(&format!("w top{i} \"$P/{n}\"\nw deep{i} \"$P/sub/{n}\"\nw upper{i} \"$P/{}\"\n", n.to_uppercase()));
@@ -4470,6 +4498,7 @@ if ztcp 127.0.0.1 {out_port} 2>/dev/null; then print "connect-out ok"; ztcp -c; 
 if ztcp 127.0.0.1 {other_port} 2>/dev/null; then print "other-chat ok"; ztcp -c; else print "other-chat denied"; fi
 if ztcp 127.0.0.1 {own_port} 2>/dev/null; then print "own-run ok"; ztcp -c; else print "own-run denied"; fi
 if ztcp -l {bind_port} 2>/dev/null; then print "listen ok"; ztcp -c; else print "listen denied"; fi
+if ztcp -l {chat_port} 2>/dev/null; then print "listen-chat ok"; ztcp -c; else print "listen-chat denied"; fi
 w src "$P/src/a.txt"
 w state "$A/conversations/x.pb"
 w settings "$A/settings.json"
@@ -4510,7 +4539,7 @@ r opencode-login "$H/.local/share/opencode/auth.json"
         expect(&rw, &[format!("home={} force=1", root.display()).as_str()]);
         // Nothing starts but itself: not even the Keychain's command (its login is coool's own, never the Keychain).
         expect(&rw, &["sh denied", "bash denied", "zsh-direct denied", "cat denied", "python denied", "curl denied", "osascript denied", "env denied", "git denied", "security denied"]);
-        expect(&rw, &["connect-out ok", "listen denied"]);
+        expect(&rw, &["connect-out ok", "listen ok", "listen-chat denied"]);
         expect(&rw, &["write src ok", "write state ok", "write settings denied", "write gemini-config denied", "write own-config ok", "write own-token ok", "write person-state denied", "write person-antigravity denied", "write hooks denied", "write home denied", "write lane-temp ok"]);
         // Its own login and state, never the person's agy folders or the Keychain's files.
         expect(&rw, &["read own-token ok", "read person-token denied", "read person-settings denied", "read person-antigravity denied"]);
@@ -4524,7 +4553,7 @@ r opencode-login "$H/.local/share/opencode/auth.json"
         expect(&rw, &wants.iter().map(String::as_str).collect::<Vec<_>>());
         // Plan: the project read-only, the rest the same.
         let ro = run_agy_chat(&fx, "read-only", "{}\n");
-        expect(&ro, &["write src denied", "write state ok", "sh denied", "security denied", "read keychain-file denied", "read person-token denied", "listen denied", "other-chat denied", "own-run denied", "read env denied", "read ssh denied", "done"]);
+        expect(&ro, &["write src denied", "write state ok", "sh denied", "security denied", "read keychain-file denied", "read person-token denied", "listen ok", "listen-chat denied", "other-chat denied", "own-run denied", "read env denied", "read ssh denied", "done"]);
         assert!(!p.join("src/a.txt").exists() || std::fs::read_to_string(p.join("src/a.txt")).unwrap() == "x");
         assert!(!p.join("AGENTS.md").exists() && !p.join(".agents").exists());
         drop(listener);

@@ -151,6 +151,7 @@ export function ChatComposer({ chat, compact, focused, reopen, leaf }: BoxProps)
   const env = useStore((s) => s.env);
   const targets = useMemo(() => moveTargets(chat.provider, env), [chat.provider, env]);
   const there = going?.provider;
+  const readOnly = useStore((s) => !!s.chatInfos[chat.id]?.read_only);
   const from = useRef(chat);
   from.current = chat;
   // The box of the chat as it will be: one per chat, so what is attached stays with it.
@@ -159,7 +160,7 @@ export function ChatComposer({ chat, compact, focused, reopen, leaf }: BoxProps)
     const c = standInChat({ provider: there, id: `move:${key}`, model: going?.model ?? "", tokens: NO_TOKENS }, chat.cwd);
     return { ...c, permissionMode: nextMode({ provider: chat.provider, sessionId: chat.sessionId, permissionMode: chat.permissionMode, chat }, there) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [there, key, !!going, going?.model, chat.cwd, chat.permissionMode, chat.sessionId]);
+  }, [there, key, !!going, going?.model, chat.cwd, chat.permissionMode, chat.sessionId, readOnly]);
   const [model, setModel] = useState<string>();
   if (chat.openFailed) return <Box chat={chat} compact={compact} focused={focused} reopen={reopen} />;
   // What is attached goes along from box to box: back to the chat's own first.
@@ -723,7 +724,7 @@ function Box({ chat, compact, focused, reopen, others, startModel, of = chat.id 
             </div>}
             {/* model */}
             <div className="relative min-w-0">
-              <Chip className="cchip cchip-model" active={pop === "model"} onClick={() => openPop(pop === "model" ? null : "model")} title={off ?? "Model (/model)"} disabled={!!off}>
+              <Chip className="cchip cchip-model" active={pop === "model"} onClick={() => openPop(pop === "model" ? null : "model")} title={off ?? "Model (/model)"} disabled={!!off || (!!reopen && opening)}>
                 <span className={cx("hidden shrink-0 @[290px]:flex", off && "opacity-50")}>
                   <ProviderMark provider={chat.provider} size={14} />
                 </span>
@@ -986,7 +987,7 @@ function ModelRows({ list, current, row, more }: { list: { id: string; label: st
       {shown.map(row)}
       {(older.length > 0 || more) && (
         <button type="button" aria-expanded={all} data-older-models onClick={() => setAll(!all)} className={cx(ITEM, "text-small text-faint")}>
-          <span className="flex-1">{older.length ? "Older models" : "Another model"}</span>
+          <span className="flex-1">{older.length ? "More models" : "Another model"}</span>
           <ICaret size={12} className={cx("shrink-0 transition-transform duration-150", all && "rotate-180")} />
         </button>
       )}

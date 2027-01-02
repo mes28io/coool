@@ -409,16 +409,28 @@ export function Popover({
   // In a chat pane it stays inside the pane: a narrow one has little room beside the button.
   const [fit, setFit] = useState({ x: 0, max: undefined as number | undefined, tall: undefined as number | undefined });
   useLayoutEffect(() => {
+    const host = ref.current?.closest("[data-chat-pane]");
+    const size = () => {
     const box = ref.current?.parentElement?.getBoundingClientRect();
-    const pane = ref.current?.closest("[data-chat-pane]")?.getBoundingClientRect();
-    if (!open || !box) return;
+    const pane = host?.getBoundingClientRect();
+    if (!box) return;
     // A long one scrolls inside itself, below the pane's header (without a pane: the window's).
-    const tall = Math.max(160, Math.round(side === "top" ? box.top - Math.max(0, pane?.top ?? 0) - 64 : Math.min(window.innerHeight, pane?.bottom ?? Infinity) - box.bottom - 16));
+    const tall = Math.max(72, Math.round(side === "top" ? box.top - Math.max(0, pane?.top ?? 0) - 64 : Math.min(window.innerHeight, pane?.bottom ?? Infinity) - box.bottom - 16));
     if (!pane) return setFit({ x: 0, max: undefined, tall });
     const max = pane.width - 16;
     const w = Math.min(ref.current?.offsetWidth ?? 0, max);
     const left = align === "start" ? box.left : box.right - w;
     setFit({ x: Math.round(Math.max(pane.left + 8, Math.min(left, pane.right - 8 - w)) - left), max, tall });
+    };
+    if (!open) return;
+    size();
+    const seen = new ResizeObserver(size);
+    if (host) seen.observe(host);
+    window.addEventListener("resize", size);
+    return () => {
+      seen.disconnect();
+      window.removeEventListener("resize", size);
+    };
   }, [open, align, side]);
   const y = side === "bottom" ? -6 : 6;
   return (

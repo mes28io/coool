@@ -439,6 +439,7 @@ impl Acp {
             models: self.models.clone(),
             agents: Vec::new(),
             context_window: self.context_window,
+            read_only: false,
         };
         if self.last_ready.as_ref() != Some(&r) {
             self.last_ready = Some(r.clone());

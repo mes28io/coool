@@ -1893,7 +1893,7 @@ export function mockBackend(): Backend {
     async environment() {
       // `?env=nocodex` / `?env=noclaude` / `?env=none`: a CLI not installed (the onboarding's and the new-session sheet's lines).
       const e = /[?&]env=(\w+)/.exec(location.search)?.[1] ?? "";
-      return { home: HOME, claude: e === "noclaude" || e === "none" ? null : "/usr/local/bin/claude", codex: e === "nocodex" || e === "none" ? null : "/opt/homebrew/bin/codex", chat_providers: /[?&]agents=all\b/.test(location.search) ? ["claude", "codex", "opencode"] : ["claude", "codex"] };
+      return { home: HOME, claude: e === "noclaude" || e === "none" ? null : "/usr/local/bin/claude", codex: e === "nocodex" || e === "none" ? null : "/opt/homebrew/bin/codex", chat_providers: /[?&]agents=all\b/.test(location.search) ? ["claude", "codex", "opencode", "antigravity"] : ["claude", "codex"] };
     },
     async quit() {
       ptys.forEach((p) => endPty(p.id));
@@ -1973,8 +1973,8 @@ export function mockBackend(): Backend {
           { id: "opencode-go/glm-5.4", label: "" },
         ],
         opencode_spend: { days: 30, cost_usd: 1.2, sessions: 4, messages: 38, input_tokens: 412_000, output_tokens: 61_000 },
-        antigravity: { installed: true, version: "1.6.3", logged_in: !signedOut || mockAgy.signedIn },
-        antigravity_models: [],
+        antigravity: { installed: true, version: "1.6.7", logged_in: !signedOut || mockAgy.signedIn },
+        antigravity_models: ["Neon", "Carbon", "Hydrogen"].flatMap((m) => ["High", "Medium", "Low"].map((e) => ({ id: `gemini-4-${m}-${e}`.toLowerCase(), label: `Gemini ${m} (${e})` }))),
         antigravity_usage: null,
         // OpenCode Go's limits as opencode.ai answers them (`?opencode=refused` shows a failed reading instead).
         ...mockGoLimits(location.search),

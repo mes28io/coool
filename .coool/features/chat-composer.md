@@ -31,7 +31,7 @@ Open any chat from the sidebar, or start one.
 5. Type / in the composer. See: the list of slash commands, filtered as you type.
 6. Switch to another chat with text left unsent and come back. See: the text is still there, and only in that chat.
 7. Make the pane narrow. See: the composer's chips stay on one line and Send stays reachable.
-8. In a chat that isn't working, open the model menu, pick a GPT model (from a GPT chat: a Claude one) and send a message. See: the same tab, the earlier messages still above, "Now working with GPT" before the new message, one row for the chat in the sidebar. Ask it about something from the start of the chat: it finds it.
+8. In a chat that isn't working, open the model menu, open another provider's row (GPT, Claude, OpenCode or Gemini), pick a model and send a message. See: the same tab, the earlier messages still above, "Now working with GPT" before the new message, one row for the chat in the sidebar. Ask it about something from the start of the chat: it finds it.
 
 ## What usually lies
 

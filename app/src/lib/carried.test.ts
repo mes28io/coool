@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { carryWithNext, sendCarrying, splitCarried, withCarried } from "./carried.ts";
 import { stripPreamble, stripTitleTag } from "./design/chatContext.ts";
-import { currentOf, joinRows, leftBehind, modeOn, sessionOn } from "./threadRules.ts";
+import { currentOf, joinRows, leftBehind, modeOn, sessionOn, spokenWith } from "./threadRules.ts";
 import type { Activity } from "./types";
 
 // The same cases as crates/core/src/tags.rs.
@@ -58,8 +58,14 @@ test("the other model never gets more freedom than the one before", () => {
   // Back where it came from: what the person had chosen there, unless it was changed meanwhile.
   const left = { was: "acceptEdits", became: "on-request" };
   assert.deepEqual([modeOn("codex", "claude", "on-request", false, left), modeOn("codex", "claude", "untrusted", false, left), modeOn("codex", "claude", "on-request", true, left)], ["acceptEdits", "default", "plan"]);
+  assert.deepEqual([modeOn("opencode", "claude", null), modeOn("opencode", "codex", null)], ["plan", "read-only"]);
   // OpenCode and Gemini never ask: they may edit only where the chat already could without asking.
   assert.deepEqual(["default", "acceptEdits", "plan", "bypassPermissions", null].map((m) => modeOn("claude", "opencode", m)), ["plan", "build", "plan", "build", "plan"]);
   assert.deepEqual([modeOn("codex", "antigravity", "on-request"), modeOn("codex", "antigravity", "on-request", true), modeOn("codex", "antigravity", "untrusted")], ["default", "plan", "plan"]);
   assert.deepEqual([modeOn("opencode", "claude", "build"), modeOn("opencode", "codex", "build"), modeOn("opencode", "codex", "plan"), modeOn("antigravity", "opencode", "default")], ["default", "untrusted", "read-only", "build"]);
+});
+
+test("whose rows are whose, in a chat that moved twice", () => {
+  const to = (p: "codex" | "opencode") => withCarried("go on", p, "the chat so far")!;
+  assert.deepEqual(spokenWith(["hi", null, to("codex"), null, to("opencode"), null], "claude"), ["claude", "claude", "codex", "codex", "opencode", "opencode"]);
 });

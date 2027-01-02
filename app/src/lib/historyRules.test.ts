@@ -78,9 +78,9 @@ test("labels", () => {
   assert.equal(spanLabel(0, 3 * DAY), "3 days");
 });
 
-test("historyProviders: OpenCode while its chats are on, never Antigravity", () => {
+test("historyProviders: OpenCode and Gemini while their chats are on", () => {
   assert.deepEqual(historyProviders(["claude", "codex", "opencode"]), { providers: ["claude", "codex", "opencode"], all: "All" });
   assert.deepEqual(historyProviders(["claude", "codex"]), { providers: ["claude", "codex"], all: "Both" });
-  assert.deepEqual(historyProviders(["claude", "codex", "opencode", "antigravity"]).providers, ["claude", "codex", "opencode"]);
+  assert.deepEqual(historyProviders(["claude", "codex", "opencode", "antigravity"]).providers, ["claude", "codex", "opencode", "antigravity"]);
   assert.deepEqual(toQuery({ ...NO_FILTERS, provider: "opencode" }, NOW).providers, ["opencode"]);
 });

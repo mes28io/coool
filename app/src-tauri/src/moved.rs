@@ -151,29 +151,36 @@ pub fn thread_words(from: String, back: Option<String>) -> Result<Told, String> 
     let mut keys = last_used(&lock(&app.threads), &from);
     keys.retain(|k| Some(k) != back.as_ref());
     let room = if back.is_some() { MEANWHILE_CHARS } else { WORDS_CHARS };
+    // The chat's own session has the newest words: without all of it the page tells what it shows instead.
+    let own = find(&from).ok_or("That conversation isn't on disk.")?;
+    if coool_core::chat::acp_store::root().is_some_and(|r| coool_core::chat::acp_store::lookup(r, own.provider, from.split_once(':').map_or("", |k| k.1)).is_some_and(|r| r.log_full)) {
+        return Err("coool's record of that conversation is full.".into());
+    }
+    let lost = keys.iter().any(|k| find(k).is_none());
     let parts = keys.iter().filter_map(|k| {
         // Turns a rewind took back: the agent forgot them, its transcript still has them.
         let gone: Vec<_> = core.changes.rewound(k).iter().filter(|r| !r.files_only).map(|r| (r.from as i64, r.to as i64)).collect();
         find(k).map(|p| (p, gone))
     });
-    told(parts.collect(), after, room)
+    told(parts.collect(), after, room).map(|t| Told { more: t.more || lost, ..t })
 }
 
 /// `parts`: the one used last at the end.
-fn told(parts: Vec<(Part, Vec<(i64, i64)>)>, after: u64, mut room: usize) -> Result<Told, String> {
+fn told(parts: Vec<(Part, Vec<(i64, i64)>)>, after: u64, room: usize) -> Result<Told, String> {
     let mut out = Told::default();
-    let (mut read, mut failed) = (false, None);
-    for (p, gone) in parts.iter().rev() {
+    if parts.is_empty() {
+        return Err("That conversation isn't on disk.".into());
+    }
+    for (i, (p, gone)) in parts.iter().rev().enumerate() {
+        // Each with all the room: which words are the newest shows only once they are in order.
         let w = match talk::words(p.provider, &p.path, after, gone, room) {
             Ok(w) => w,
-            Err(e) => {
-                failed = Some(e.to_string());
+            Err(e) if i == 0 => return Err(e.to_string()),
+            Err(_) => {
                 out.more = true;
                 continue;
             }
         };
-        read = true;
-        room = room.saturating_sub(w.said.iter().map(|l| l.text.len() + 60).sum());
         let by = p.provider;
         out.said.extend(w.said.into_iter().map(|line| Said { by, line }));
         out.short.extend(w.short.into_iter().map(|line| Said { by, line }));
@@ -183,11 +190,13 @@ fn told(parts: Vec<(Part, Vec<(i64, i64)>)>, after: u64, mut room: usize) -> Res
             out.summaries.extend(w.summary.map(|s| (by, s)));
         }
     }
-    if !read {
-        return Err(failed.unwrap_or_else(|| "That conversation isn't on disk.".into()));
-    }
     // A chat can have gone back and forth: by time, each session's own order kept.
     out.said.sort_by_key(|s| s.line.ms);
+    let mut left = room;
+    let keep = out.said.iter().rev().take_while(|s| left.checked_sub(talk::cost(&s.line)).map(|l| left = l).is_some()).count();
+    let older: Vec<Said> = out.said.drain(..out.said.len() - keep).collect();
+    out.more |= !older.is_empty();
+    out.short.extend(older.into_iter().filter(|s| s.line.who == Who::Person).map(|s| Said { by: s.by, line: talk::short(s.line) }));
     out.short.sort_by_key(|s| s.line.ms);
     out.short.drain(..out.short.len().saturating_sub(SHORT_LINES));
     out.summaries.sort_by_key(|s| s.1.ms);
@@ -490,6 +499,14 @@ mod tests {
         assert_eq!(said(&all), [("claude", "one".into()), ("opencode", "two".into()), ("claude", "three".into())], "in the order it happened");
         assert_eq!(said(&told(parts(), ms, 1000).unwrap()), [("claude", "three".to_string())], "after the last word of the one it returns to");
         assert!(told(vec![], 0, 1000).is_err());
+        // Little room: the newest words of all sessions, not all of one; the person's older ones shortened.
+        let t = told(parts(), 0, 2 * 65 + 3).unwrap();
+        assert_eq!(said(&t), [("opencode", "two".into()), ("claude", "three".to_string())]);
+        assert_eq!((t.short.iter().map(|s| s.line.text.as_str()).collect::<Vec<_>>(), t.more), (vec!["one"], true));
+        // The session the chat is in must be readable; an older one that isn't is only missed.
+        let gone = || (Part { provider: Provider::Claude, path: d.join("gone.jsonl") }, vec![]);
+        assert!(told(vec![parts().remove(0), gone()], 0, 1000).is_err());
+        assert!(told(vec![gone(), parts().remove(0)], 0, 1000).unwrap().more);
         let t = [keys(&["claude:a", "codex:b", "claude:a", "opencode:c"])];
         assert_eq!(last_used(&t, "opencode:c"), keys(&["codex:b", "claude:a", "opencode:c"]));
         assert_eq!(last_used(&t, "claude:z"), keys(&["claude:z"]));

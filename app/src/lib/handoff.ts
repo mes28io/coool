@@ -55,6 +55,8 @@ export interface HandoffTurn {
   texts: string[];
   steps: HandoffStep[];
   end: "done" | "failed" | "stopped" | "limit" | "running" | "unknown";
+  /** Whose answer it is, in a chat that moved between providers; absent: the one it is with now. */
+  by?: Provider;
 }
 
 export interface HandoffFile {
@@ -407,8 +409,10 @@ function planBlock(plan: PlanLine[] | null): string {
 /** The same from what the chat shows: when its transcript can't be read, or holds turns a rewind took back. */
 export function wordsFromTurns(turns: readonly HandoffTurn[], room: number): Words {
   const all: Said[] = [];
-  const add = (who: Said["who"], text: string) => text.trim() && all.push({ at: "", who, text: text.slice(0, SAID_CHARS), chars: [...text].length });
+  let by: Provider | undefined;
+  const add = (who: Said["who"], text: string) => text.trim() && all.push({ ...(by ? { by } : {}), at: "", who, text: text.slice(0, SAID_CHARS), chars: [...text].length });
   for (const t of turns) {
+    by = t.by;
     add("person", t.byCoool ? `${FROM_COOOL}${withoutCoool(t.prompt)}` : t.prompt);
     for (let i = 0; i <= t.texts.length; i++) {
       t.notes.forEach((n, k) => (t.noteAt?.[k] ?? 0) === i && add("person", n));

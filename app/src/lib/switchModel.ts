@@ -82,8 +82,32 @@ async function closed(provider: Provider, id: string): Promise<boolean> {
 
 const toast = (t: string) => useStore.getState().toast(t, "error");
 
+// The chats being moved now, with the chat each goes on as (null: not started yet): one move at a time, until that one
+// has opened or failed.
+const moving = new Map<string, number | null>();
+
+function onTheMove(key: string): boolean {
+  const id = moving.get(key);
+  if (id === undefined || id === null) return id === null;
+  const c = useChats.getState().chats[id];
+  return !!c && c.running && !c.openFailed && !(c.sessionId && c.ready);
+}
+
 /** Moves the chat to `to`'s CLI, in the same pane; the id it goes on with, undefined when it stays (the reason was said). */
 export async function moveChat(src: CarrySource, to: Provider, pick: ReopenPick, leaf?: string): Promise<number | undefined> {
+  const key = src.sessionId ? `${src.provider}:${src.sessionId}` : `chat:${src.chat?.id}`;
+  if (onTheMove(key)) return void toast("This chat is being moved already. One moment.");
+  moving.set(key, null);
+  let id: number | undefined;
+  try {
+    return (id = await move(src, to, pick, leaf));
+  } finally {
+    if (id === undefined) moving.delete(key);
+    else moving.set(key, id);
+  }
+}
+
+async function move(src: CarrySource, to: Provider, pick: ReopenPick, leaf?: string): Promise<number | undefined> {
   const was = FAMILY[src.provider];
   const name = FAMILY[to];
   const can = moveReady(to, ladderStatusNow(), useStore.getState().usage);

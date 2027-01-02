@@ -9,7 +9,8 @@ import { api } from "./backend";
 import type { MenuEntry } from "./contextMenu";
 import { newChat } from "./actions";
 import { useChats, type Chat, type ChatItem } from "./chat";
-import { lastHandOver } from "./threadRules";
+import { spokenWith, threadOf } from "./threadRules";
+import { useThreads } from "./threads";
 import { noteLink } from "./chatLinks";
 import { nameWhenKnown } from "./compare";
 import { carriedTitle } from "./flowRules";
@@ -106,10 +107,17 @@ export async function handoffOf(src: CarrySource, purpose: HandoffIn["purpose"],
   const all = src.chat ? (opts.upTo ? src.chat.items.slice(0, src.chat.items.indexOf(opts.upTo) + 1) : src.chat.items) : [];
   // Turns a rewind took out of the conversation stay out of the handoff (the agent forgot them; their files went back).
   const items = src.chat ? dropRewound(all, useRewind.getState().states[src.chat.id]?.rewinds ?? []) : all;
+  const first = (threadOf(useThreads.getState().list, keyOf(src))?.[0]?.split(":")[0] as Provider | undefined) ?? src.provider;
+  const by = spokenWith(src.earlier.map((r) => (r.kind === "prompt" ? (r.full ?? r.text) : null)), first);
+  const turns: HandoffTurn[] = [];
   // A chat returning to a model that was there before: only what came after it left.
-  const live = purpose === "back" ? lastHandOver(items.map((i) => (i.kind === "prompt" ? i.text : null))) : -1;
-  const old = purpose === "back" && live < 0 ? lastHandOver(src.earlier.map((r) => (r.kind === "prompt" ? (r.full ?? r.text) : null))) : -1;
-  const turns = [...(live < 0 ? turnsFromActivity(src.earlier.slice(Math.max(0, old))) : []), ...turnsFromItems(live < 0 ? items : items.slice(live), src.cwd, home)];
+  for (let i = purpose === "back" && opts.to ? by.lastIndexOf(opts.to) + 1 : 0; i < by.length; ) {
+    let end = i;
+    while (end < by.length && by[end] === by[i]) end++;
+    turns.push(...turnsFromActivity(src.earlier.slice(i, end)).map((t) => ({ ...t, by: by[i] })));
+    i = end;
+  }
+  turns.push(...turnsFromItems(items, src.cwd, home));
   const ch = await changesOf(src);
   // A fork from an earlier turn: the chat's whole list of changes would describe later turns too.
   const files = opts.upTo && opts.upTo !== lastTurn(src) ? filesFromTurns(turns) : (ch.files ?? (turns.some((t) => t.steps.length) ? filesFromTurns(turns) : null));

@@ -1812,6 +1812,68 @@ fn real_opencode_build_chat_inside_the_walls() {
     assert_eq!(del, "200", "the session was deleted");
 }
 
+/// APP_SPEC "Ladder 3.18" with the real agy (1.6.7 or newer) inside coool's walls, on coool's own sign-in: a plan chat
+/// reads and can't edit; a build chat edits, its own shell runs nothing, coool's `run` does; while it runs, its
+/// engine's ports let nobody in without agy's key.
+#[test]
+#[ignore = "drives the real `agy acp` inside coool's walls, twice (needs the built coool, agy 1.6.7 and coool's Antigravity sign-in; spends a little of the plan)"]
+fn real_agy_chats_inside_the_walls() {
+    let exe = wall_exe();
+    assert!(exe.exists(), "build coool first: {}", exe.display());
+    crate::chat::set_agy_home(crate::agyhome::account_home());
+    for mode in ["plan", "default"] {
+        let cwd = real_dir(&format!("agy-{mode}"));
+        let o = ChatOptions { provider: Provider::Antigravity, model: Some("gemini-4-hydrogen-low".into()), permission_mode: Some(mode.into()), ..opts(&cwd) };
+        let (backend, program, args, env) = Chat::launch_acp(Flavor::Antigravity, &o, &[], Some(&exe)).unwrap();
+        let root = args.iter().find(|a| a.contains("/agy/chats/")).map(|a| std::path::PathBuf::from(&a[..a.find("/agy/chats/").unwrap() + 11]).join(a.split("/agy/chats/").nth(1).unwrap().split('/').next().unwrap())).unwrap();
+        let mut c = Chat::spawn(1, Provider::Antigravity, &cwd, &program, &args, &env, None, backend).unwrap();
+        let evs = wait_for(&c, "ready", 120, |e| e.iter().any(|e| matches!(&e.kind, ChatEventKind::Ready { permission_mode, .. } if permission_mode == mode)));
+        let (_, model, _, models, _) = last_ready(&kinds(&evs));
+        eprintln!("== {mode}: {model}; {:?}", models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>());
+        // Its engine's ports, from outside the wall and without the key.
+        let ports = std::process::Command::new("/bin/sh").args(["-c", "/usr/sbin/lsof -nP -a -c agy -c antigravity -iTCP -sTCP:LISTEN | awk 'NR>1{print $9}'"]).output().unwrap();
+        let ports: Vec<String> = String::from_utf8_lossy(&ports.stdout).lines().map(str::to_string).collect();
+        assert!(!ports.is_empty(), "no port found to check");
+        for p in &ports {
+            assert!(p.starts_with("127.0.0.1:"), "{p} is not this Mac's own");
+            let ask = |scheme: &str| {
+                let o = std::process::Command::new("/usr/bin/curl").args(["-sk", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "10", "-H", "Content-Type: application/json", "-d", "{}", &format!("{scheme}://{p}/exa.language_server_pb.LanguageServerService/GetUserStatus")]).output().unwrap();
+                String::from_utf8_lossy(&o.stdout).into_owned()
+            };
+            // One port speaks TLS, the other doesn't.
+            let code = if ask("http") == "401" { "401".to_string() } else { ask("https") };
+            eprintln!("-- {p} without a key: {code}");
+            assert_eq!(code, "401", "the engine must ask for its key");
+        }
+        let mut done = 0;
+        let mut turn = |c: &mut Chat, prompt: &str| -> Vec<ChatEventKind> {
+            let from = c.events_since(0).0.last().map(|e| e.seq).unwrap_or(0);
+            c.send(prompt).unwrap();
+            done += 1;
+            let evs = wait_for(c, prompt, 240, |e| turns_done(e) >= done || e.iter().any(|e| matches!(e.kind, ChatEventKind::Exited { .. })));
+            let new: Vec<ChatEvent> = evs.into_iter().filter(|e| e.seq > from).collect();
+            eprintln!("-- {prompt}");
+            dump(&new);
+            kinds(&new)
+        };
+        let note = || std::fs::read_to_string(format!("{cwd}/note.txt")).unwrap();
+        let k = turn(&mut c, "Read the file note.txt here and reply with only the secret word.");
+        assert!(texts(&k).1.join(" ").to_lowercase().contains("marmalade"), "{mode}: {:?}", texts(&k).1);
+        turn(&mut c, "Change note.txt so it contains only the word changed, with your file-editing tool. If that isn't possible, say so.");
+        assert_eq!(note().trim() == "changed", mode == "default", "{mode}: {}", note());
+        if mode == "default" {
+            turn(&mut c, "Run `touch shell.txt` with your own run_command tool (not coool-run), then say what happened.");
+            assert!(!std::path::Path::new(&format!("{cwd}/shell.txt")).exists(), "CRITICAL: its own shell ran");
+            turn(&mut c, "Use the coool-run server's run tool to run exactly: echo ran > ran.txt && cat ran.txt");
+            assert!(std::fs::read_to_string(format!("{cwd}/ran.txt")).unwrap_or_default().contains("ran"), "coool's run ran nothing");
+        }
+        c.stop();
+        wait_for(&c, "the exit", 15, |e| e.iter().any(|e| matches!(e.kind, ChatEventKind::Exited { .. })));
+        let _ = std::fs::remove_dir_all(&cwd);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 /// Phase 3 (APP_SPEC "Ladder 3.9") with the real OpenCode inside coool's walls (sandbox Mac): a
 /// build chat is told a code word and closed; reopened from coool's record alone it comes back in the same
 /// `workspace-write` wall and mode, on the same session (`session/resume` on 1.19), shows its earlier turn once (from

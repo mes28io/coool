@@ -28,10 +28,10 @@ export const sessionOn = (t: Thread | null, to: Provider): string | null => to =
 
 const handsOver = (r: Activity) => r.kind === "prompt" && carriedTo(r.full ?? r.text) !== null;
 
-/** Where the last hand-over in `texts` is (-1: none). */
-export function lastHandOver(texts: readonly (string | null)[]): number {
-  for (let i = texts.length - 1; i >= 0; i--) if (texts[i] !== null && carriedTo(texts[i]!) !== null) return i;
-  return -1;
+/** Whose each row is: `texts` are the person's messages (null: another row), `first` the one the chat began with. */
+export function spokenWith(texts: readonly (string | null)[], first: Provider): Provider[] {
+  let p = first;
+  return texts.map((t) => (p = (t !== null && carriedTo(t)) || p));
 }
 
 /** One session's rows, cut where the chat came to it; `head`: those before the first hand-over. */
@@ -77,11 +77,12 @@ export interface LeftMode {
  * The mode the other CLI goes on in. To GPT: the nearest one (Claude's Bypass has no sandbox, Codex's "never ask" keeps
  * one). To Claude: Ask, since the others' modes don't say whether it may edit without asking, unless the chat left Claude
  * in Accept edits and its mode wasn't touched since (`left`). To OpenCode or Gemini, which never ask: Build (inside coool's
- * walls) only where the chat could edit without asking already, else Plan. One set to read only stays so.
+ * walls) only where the chat could edit without asking already, else Plan. One set to read only stays so, and so does an
+ * OpenCode or Gemini chat whose mode isn't known (it ended): it may have been in Plan.
  */
 export function modeOn(from: Provider, to: Provider, mode: string | null, readOnly = false, left?: LeftMode | null): string {
   const walled = (p: Provider) => p === "opencode" || p === "antigravity";
-  const plan = readOnly || mode === "plan" || mode === "read-only";
+  const plan = readOnly || mode === "plan" || mode === "read-only" || (walled(from) && !mode);
   const edits = !plan && (walled(from) ? mode === "build" || (from === "antigravity" && mode === "default") : from === "codex" ? mode === "on-request" || mode === "never" : mode === "acceptEdits" || mode === "bypassPermissions");
   if (walled(to)) return !edits ? "plan" : to === "opencode" ? "build" : "default";
   if (to === "codex") return plan ? "read-only" : from === "claude" && mode === "acceptEdits" ? "on-request" : from === "claude" && mode === "bypassPermissions" ? "never" : "untrusted";
