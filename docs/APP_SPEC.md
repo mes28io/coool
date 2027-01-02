@@ -83,6 +83,8 @@ Global:
 
 A chat's menu (sidebar row, header title) has **Continue in Codex / Continue in Claude Code** and **Fork chat** (in a new worktree, first in a git repository, or in this folder); a finished turn has a quiet **Fork** on hover ("Fork from here"); the usage-limit notice has **Continue in …** when the other agent is installed, signed in and has room. Continue opens a new chat on the other agent in the same folder with a handoff coool wrote from the chat in its composer, not sent; a fork is the CLI's own fork when it has one for that point, else the same handoff on the same agent, and says "(starts from a summary)". A chat that is working is refused ("stop it first"). Both chats carry a line at the top ("Continued from …", "Forked into …") that opens the other, kept across restarts; in the sidebar they are ordinary rows. Details, the handoff's budget and what each CLI offers: CHAT_SPEC "Carrying a chat on".
 
+To go on in the *same* chat with the other provider's model, pick it in the chat's model menu: CHAT_SPEC "Moving a chat between Claude and GPT".
+
 ## Look and motion
 
 Aim: calm, dense, precise; the motion is what makes it feel alive. Reference points the owner gave: inspora.design (curated modern product UI) and affectUI's "AI answer" and "thinking state" components (steps appearing one by one, live timer, streamed text, citation-style chips). Take the spirit, write our own code.

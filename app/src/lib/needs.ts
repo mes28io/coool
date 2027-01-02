@@ -2,6 +2,7 @@
 // context that explains why (the person's prompt, what the agent said or thought just before, the steps that led
 // there, the subagent asking). Pure: unit-tested in needs.test.ts.
 
+import { stripPreamble } from "./design/chatContext.ts";
 import type { ChatItem } from "./chat";
 import type { Activity, Session } from "./types";
 import { patchFiles } from "./patch.ts";
@@ -56,7 +57,7 @@ export function chatContext(items: ChatItem[], at: number, tool?: string | null)
       start = i;
       break;
     }
-  const prompt = items[start]?.kind === "prompt" ? (items[start] as Extract<ChatItem, { kind: "prompt" }>).text : null;
+  const prompt = items[start]?.kind === "prompt" ? stripPreamble((items[start] as Extract<ChatItem, { kind: "prompt" }>).text) : null;
   // The request's own call: the newest open call of that tool.
   let own: Tool | null = null;
   if (tool)
@@ -113,7 +114,7 @@ export function sessionContext(s: Pick<Session, "activity" | "last_prompt">): Ne
   const said = [...after].reverse().find((a) => a.kind === "text");
   const steps = after.filter((a) => a.kind === "tool").slice(-STEPS);
   const prompt = start >= 0 ? (rows[start].full ?? rows[start].text) : s.last_prompt;
-  return { prompt: prompt || null, said: said ? (said.full ?? said.text) : null, thought: null, steps: steps.map((a) => ({ kind: "activity", a })), agent: null };
+  return { prompt: (prompt && stripPreamble(prompt)) || null, said: said ? (said.full ?? said.text) : null, thought: null, steps: steps.map((a) => ({ kind: "activity", a })), agent: null };
 }
 
 /**

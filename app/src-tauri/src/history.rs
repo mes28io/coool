@@ -64,6 +64,11 @@ impl HistoryState {
         dirs::data_dir().map(|d| d.join("coool").join("history"))
     }
 
+    /// A session's transcript, also of one too old for the list.
+    pub fn path_of(&self, provider: Provider, id: &str) -> Option<PathBuf> {
+        self.index.lock().unwrap().path_of(provider, id)
+    }
+
     pub fn dir(&self) -> Option<PathBuf> {
         self.index.lock().unwrap().dir().map(Path::to_path_buf)
     }

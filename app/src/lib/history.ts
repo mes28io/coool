@@ -6,6 +6,7 @@
 // `historyQuery` is the one query: the History page, the palette's "in your history" rows and the New session
 // sheet's recent sessions per folder (`recentInFolder`) all ask it.
 
+import { currentKey } from "./threads";
 import type { Activity, ActivityKind, Provider } from "./types";
 import { api } from "./backend";
 import { useEffect, useReducer } from "react";
@@ -145,6 +146,12 @@ export interface HistoryBackend {
   historyStatus(): Promise<HistoryStatus>;
   /** Lists a past session in the app; resolves with its key once it is in the sessions payload. */
   historyOpen(provider: Provider, id: string): Promise<string>;
+  /** Chats that moved between Claude and GPT: each one's sessions (`provider:id`) in order (lib/threads.ts). */
+  threadList(): Promise<string[][]>;
+  /** The chat of session `from` goes on in session `to`. */
+  threadAdd(from: string, to: string): Promise<string[][]>;
+  /** Claude Code's saved notes for a project (the index), for a chat moving to GPT. */
+  threadNotes(cwd: string): Promise<string | null>;
   /** The part of a long session's history before what its timeline holds. */
   historyEarlier(a: { provider: Provider; sessionId: string; keep: number; before?: number | null; first?: { ts: string; kind: ActivityKind; text: string } | null; limit: number }): Promise<HistoryEarlier>;
   historyFolder(cwd: string): Promise<HistoryFolder>;
@@ -163,7 +170,10 @@ export function recentInFolder(cwd: string, limit = 5): Promise<HistoryRow[]> {
  * Opens a past session in the focused pane: at once when the sidebar already lists it, else after the backend has
  * listed it (a session older than a day). The History page closes.
  */
-export async function openHistoryRow(r: Pick<HistoryRow, "key" | "provider" | "id">, opts?: { newTab?: boolean }): Promise<boolean> {
+export async function openHistoryRow(row: Pick<HistoryRow, "key" | "provider" | "id">, opts?: { newTab?: boolean }): Promise<boolean> {
+  // A chat that moved between Claude and GPT opens where it is now, with all of it.
+  const now = currentKey(row.key);
+  const r = { key: now, provider: now.slice(0, now.indexOf(":")) as Provider, id: now.slice(now.indexOf(":") + 1) };
   const st = useStore.getState();
   const known = st.sessions.some((s) => `${s.provider}:${s.id}` === r.key);
   try {

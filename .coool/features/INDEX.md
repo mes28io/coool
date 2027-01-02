@@ -7,7 +7,7 @@ Made by coool from the files beside it: don't edit.
 | [approvals](approvals.md) | Approvals and Needs you | browser | 6 | http://localhost:1420/?needs=demo (the browser mock) |
 | [browser-panel](browser-panel.md) | Browser panel and artifacts | mac | 5 | coool.app (the panel's page is a native view: the browser mock only stands in for it) |
 | [changes-checkpoints](changes-checkpoints.md) | Changes, review and checkpoints | browser | 5 | http://localhost:1420/?changes=demo (the browser mock) |
-| [chat-composer](chat-composer.md) | Chat and composer | browser | 7 | http://localhost:1420/ (run `pnpm dev` in app/: the browser mock) |
+| [chat-composer](chat-composer.md) | Chat and composer | browser | 8 | http://localhost:1420/ (run `pnpm dev` in app/: the browser mock) |
 | [design-mode](design-mode.md) | Design mode | browser | 6 | http://localhost:1420/ (run `pnpm dev` in app/: the browser mock) |
 | [history](history.md) | History | browser | 4 | http://localhost:1420/ (run `pnpm dev` in app/: the browser mock) |
 | [home](home.md) | Home (mission control) | browser | 5 | http://localhost:1420/ (run `pnpm dev` in app/: the browser mock) |

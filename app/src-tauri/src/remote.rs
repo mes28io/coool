@@ -164,10 +164,12 @@ fn remote_cli(p: coool_core::model::Provider) -> Option<Cli> {
 pub(crate) fn on_sessions(core: &Core, rows: &[(String, coool_core::model::Session, Option<coool_core::insights::Insight>)], waiting: &[usize]) {
     use coool_core::model::Status as S;
     let mut timelines = HashMap::new();
+    // A chat that moved between Claude and GPT is listed once (moved.rs).
+    let behind = crate::moved::left_behind();
     let mut out: Vec<(SessionInfo, String, String)> = rows
         .iter()
         .filter(|(_, s, _)| core.selftest.as_ref().is_none_or(|t| t.owns(&s.cwd)))
-        .filter(|(_, s, _)| s.parent.is_none())
+        .filter(|(key, s, _)| s.parent.is_none() && !behind.contains(key))
         // The phone's protocol knows Claude Code and Codex only (`rules::Cli`): other providers' sessions aren't sent.
         .filter_map(|(key, s, i)| Some((key, s, i, remote_cli(s.provider)?)))
         .map(|(key, s, _, cli)| {
@@ -404,11 +406,12 @@ impl AppHost {
         if let Some(n) = session.strip_prefix("chat:").and_then(|n| n.parse().ok()) {
             return core.chats.lock().unwrap().contains_key(&n).then_some(n);
         }
-        if let Some(id) = core.chats.lock().unwrap().iter().find(|(_, c)| c.key.as_deref() == Some(session)).map(|(id, _)| *id) {
-            return Some(id);
-        }
+        let known: Vec<usize> = core.chats.lock().unwrap().iter().filter(|(_, c)| c.key.as_deref() == Some(session)).map(|(id, _)| *id).collect();
         let sid = session.split_once(':').map(|(_, s)| s)?;
-        core.hub.lock().unwrap().chats().into_iter().find(|c| c.session_id.as_deref() == Some(sid)).map(|c| c.id)
+        // A conversation reopened shortly after its chat ended has two: the running one, else the newest.
+        let chats = core.hub.lock().unwrap().chats();
+        let of = |id: &usize| chats.iter().find(|c| c.id == *id).is_some_and(|c| c.running);
+        known.iter().copied().max_by_key(|id| (of(id), *id)).or_else(|| chats.iter().filter(|c| c.session_id.as_deref() == Some(sid)).max_by_key(|c| (c.running, c.id)).map(|c| c.id))
     }
 
     fn note(&self, core: &Core, chat: usize, text: &str) {

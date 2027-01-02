@@ -13,6 +13,7 @@ import { useDraftSync } from "../../lib/useDraftSync";
 import { addFiles, htmlDrop, pickFiles, readyAttachments, useAttach, useDrafts, type Draft } from "../../lib/attach";
 import { api } from "../../lib/backend";
 import { pendingPermission, pendingQuestion, useChatShell, type Chat, type ChatItem } from "../../lib/chat";
+import { stay } from "../../lib/switchModel";
 import { attachmentCount, fileChip, layerChip, pinChip, snapshotName, snapshotTarget, stripPreamble, withDesignContext, type CtxNode } from "../../lib/design/chatContext";
 import { assetsFor, renderNodePng } from "../../lib/design/render";
 import { clampFloat, defaultFloat, homeFloat, type Size } from "../../lib/design/modeRules";
@@ -81,6 +82,8 @@ export function FloatingChat({ chatId, rel, doc, page, selection, pins, onOpenCo
   // Chips removed for the next message only.
   const [skip, setSkip] = useState({ selection: false, pins: false });
   const [drag, setDrag] = useState<{ x: number; y: number } | null>(null);
+  // A move to the other provider's model picked in Code mode is off here: this box has no such menu.
+  useLayoutEffect(() => stay(chatId), [chatId]);
   const drafts = useDrafts(chatId);
   const over = useAttach((s) => s.over?.chat === chatId);
   // The selection the snapshot chip was removed for (a new selection brings the chip back).

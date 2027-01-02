@@ -46,6 +46,7 @@ pub mod pty;
 pub mod shells;
 mod subagents;
 pub mod tags;
+pub mod talk;
 pub mod tail;
 pub mod titles;
 pub mod usage;

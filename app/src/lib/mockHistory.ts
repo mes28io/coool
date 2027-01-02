@@ -172,6 +172,7 @@ export function mockHistory(home: string, open: (r: HistoryRow, activity: Activi
     }
     return out;
   };
+  let threads: string[][] = [];
   const full = new Map<string, Activity[]>();
   return {
     async historyQuery(q: HistoryQuery): Promise<HistoryPage> {
@@ -256,6 +257,17 @@ export function mockHistory(home: string, open: (r: HistoryRow, activity: Activi
       const end = before ?? Math.max(0, all.length - keep);
       const start = Math.max(0, end - limit);
       return { entries: all.slice(start, end), start, total: all.length };
+    },
+    async threadList() {
+      return threads;
+    },
+    async threadAdd(from, to) {
+      const t = threads.find((x) => x.includes(from)) ?? [from];
+      threads = [...threads.filter((x) => x !== t && !x.includes(to)), [...t, to]];
+      return threads;
+    },
+    async threadNotes() {
+      return "- [Buttons](buttons.md): round, one colour";
     },
     async historyFolder(cwd) {
       const name = cwd.split("/").pop() ?? "";

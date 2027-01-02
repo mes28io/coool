@@ -18,6 +18,7 @@ import { FillBar, Handoff } from "./AgentFill";
 import { LadderTally, TierTag, tierWord, useChatTiers } from "./LadderTally";
 import { LiveTurnBar, TurnBar, useTurnBreakdown, Waterfall } from "./TurnBreakdown";
 import { modelLabel } from "../lib/models";
+import { carriedTo } from "../lib/carried";
 import type { Activity, Provider, RememberOption } from "../lib/types";
 import { ArtifactCard } from "./ArtifactCard";
 import { AwayCard, useChatAway } from "./Away";
@@ -185,6 +186,11 @@ export function ChatTimeline({
   const gone = useChatAway(chat);
   const awayAt = gone ? blocks.findIndex((b) => blockAfter(b, gone.away.left)) : -1;
   const earlier = useChats((s) => s.earlier[chat.id]);
+  // The chat came here from the other provider's model: its first message says so, nothing was resumed.
+  const movedHere = useMemo(() => {
+    const p = chat.items.find((i) => i.kind === "prompt");
+    return p?.kind === "prompt" && carriedTo(p.text) !== null;
+  }, [chat.items]);
   const scroller = useRef<HTMLDivElement>(null);
   const win = useRef<WindowApi | null>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -490,7 +496,7 @@ export function ChatTimeline({
         )}
         <div className={cx("mx-auto flex max-w-[700px] flex-col pb-[40px]", showCps ? "pt-3" : "pt-6", compact ? "gap-3 px-4" : "gap-4 px-8")}>
         <ChatLinksLine chat={chat} />
-        {earlier && earlier.length > 0 && <Earlier rows={earlier} />}
+        {earlier && earlier.length > 0 && <Earlier rows={earlier} moved={movedHere} />}
         {!chat.ready && blocks.length === 0 && (
           <div className="flex min-h-[40vh] items-center justify-center">
             <ThinkingRow since={chat.lastTs} label={`Starting ${chat.provider} in ${folderName(chat.cwd)}`} mood="start" big />
@@ -687,7 +693,7 @@ function ItemView({ item, chat, reaction, onOpenTerminal, onResume }: { item: Ch
           reaction={reaction}
           attachments={item.attachments}
           scope={item.key}
-          onRewind={chat.sessionId && !item.unsent && canRewind(chat.provider) ? () => void openRewind(chat.id, item.ts, item.text) : undefined}
+          onRewind={chat.sessionId && !item.unsent && canRewind(chat.provider) ? () => void openRewind(chat.id, item.ts, promptText(item.text)) : undefined}
         />
       );
     case "note":
@@ -1830,7 +1836,8 @@ function OpenFailedCard({ item, chat }: { item: Extract<ChatItem, { kind: "open_
   // The raw error is secondary when we could say it plainly; the only thing to read when we couldn't.
   const [raw, setRaw] = useKept(`open-failed:${item.key}`, item.reason === "other");
   const [copied, setCopied] = useState<number | null>(null);
-  const draft = item.unsent.map((u) => u.text).join("\n\n");
+  const unsent = item.unsent.map((u) => ({ ...u, text: promptText(u.text) }));
+  const draft = unsent.map((u) => u.text).join("\n\n");
   const copy = (i: number, t: string) =>
     void navigator.clipboard?.writeText(t).then(() => {
       setCopied(i);
@@ -1850,7 +1857,7 @@ function OpenFailedCard({ item, chat }: { item: Extract<ChatItem, { kind: "open_
       {item.unsent.length > 0 && (
         <div className="flex flex-col gap-1.5 pl-[27px]" data-open-failed-unsent={item.unsent.length}>
           <div className="text-small font-medium text-dim">{item.unsent.length === 1 ? "Not sent" : `Not sent (${item.unsent.length})`}</div>
-          {item.unsent.map((u, i) => (
+          {unsent.map((u, i) => (
             <div key={u.id} className="flex items-start gap-2 rounded-[8px] border border-hairline bg-raised px-2.5 py-1.5">
               <span className="selectable min-w-0 flex-1 whitespace-pre-wrap break-words text-base text-fg">{u.text}</span>
               <button type="button" onClick={() => copy(i, u.text)} className="shrink-0 rounded-[6px] px-1.5 text-small text-dim hover:bg-hover hover:text-fg" title="Copy this message">
@@ -1923,7 +1930,7 @@ function Welcome({ chat, onSuggest }: { chat: Chat; onSuggest: (t: string) => vo
 /** The CLI shortens a long conversation before it can go on. */
 const COMPACTING = "a long chat, 2 to 3 min";
 
-function Earlier({ rows }: { rows: Activity[] }) {
+function Earlier({ rows, moved }: { rows: Activity[]; moved?: boolean }) {
   const [all, setAll] = useState(false);
   // Turn starts (prompts); show from the second-to-last one unless expanded.
   const starts = rows.map((r, i) => (r.kind === "prompt" ? i : -1)).filter((i) => i >= 0);
@@ -1941,11 +1948,13 @@ function Earlier({ rows }: { rows: Activity[] }) {
       <div className="opacity-[0.82]">
         <HistoryBlocks rows={shownRows} />
       </div>
-      <div className="flex items-center gap-3 font-mono text-micro font-medium uppercase tracking-[0.06em] text-faint">
-        <span className="h-px flex-1 bg-hairline" />
-        Resumed here
-        <span className="h-px flex-1 bg-hairline" />
-      </div>
+      {!moved && (
+        <div className="flex items-center gap-3 font-mono text-micro font-medium uppercase tracking-[0.06em] text-faint">
+          <span className="h-px flex-1 bg-hairline" />
+          Resumed here
+          <span className="h-px flex-1 bg-hairline" />
+        </div>
+      )}
     </div>
   );
 }

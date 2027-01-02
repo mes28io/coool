@@ -1,6 +1,7 @@
 //! The one-line tags coool puts before a person's words, so the agent knows where they are: `[Code mode]` (plus the open
 //! panel) and `[Design mode · …]` from the Mac's composers (app/src/lib/design/chatContext.ts), `[From iPhone]` from
-//! coool Remote. They are for the agent only: bubbles and titles, on the Mac and on the phone, never show them.
+//! coool Remote. A model that takes a chat over gets what came before it after the words
+//! (`<coool-carried …>`, app/src/lib/carried.ts). They are for the agent only: bubbles and titles, on the Mac and on the phone, never show them.
 //! Only the exact tags coool writes, at the very start, are taken off; the same words anywhere else are the person's.
 
 /// Before a message sent from the phone.
@@ -15,6 +16,31 @@ pub fn by_coool(t: &str) -> Option<&str> {
     t.strip_prefix(FROM_COOOL)?.strip_prefix("\n\n")
 }
 
+/// After a person's message to a model that just took the chat over from another (CHAT_SPEC "Changing the model's
+/// company"): what coool tells it about the chat so far. At the end, so a message cut short still starts with the
+/// person's words. Written by app/src/lib/carried.ts; the same words are looked for here and there.
+const CARRIED: &str = "<coool-carried to=\"";
+const CARRIED_SAYS: &str = "Added by coool, not typed by the person.";
+
+/// Where coool's carried block starts in a message (also one joined into one line), and who the chat went to.
+fn carried(t: &str) -> Option<(usize, &str)> {
+    let at = t.rfind(CARRIED)?;
+    let (to, rest) = t[at + CARRIED.len()..].split_once("\">")?;
+    let ours = ["claude", "codex"].contains(&to) && rest.starts_with(char::is_whitespace) && rest.trim_start().starts_with(CARRIED_SAYS);
+    let before = &t[..at];
+    (ours && (before.ends_with("\n\n") || before.ends_with(' '))).then(|| (before.trim_end_matches([' ', '\n']).len(), to))
+}
+
+/// A message without what coool carried over after it; the tag before it stays.
+pub fn without_carried(t: &str) -> &str {
+    carried(t).map_or(t, |(end, _)| &t[..end])
+}
+
+/// The provider a message handed the chat to.
+pub fn carried_to(t: &str) -> Option<&str> {
+    carried(t).map(|c| c.1)
+}
+
 const CODE: &[&str] = &["[Code mode]", "[Code mode · Browser panel open]", "[Code mode · iPhone panel open]", "[Code mode · Mac panel open]", "[Code mode · 3D panel open]"];
 
 /// A message from the phone as the agent gets it. A slash command must stay the first thing in the message, and an empty
@@ -25,6 +51,12 @@ pub fn from_phone(text: &str) -> String {
 
 /// A sent message without coool's tag: the person's own words.
 pub fn message(t: &str) -> &str {
+    let t = match carried(t) {
+        // Only attachments were sent: nothing but the tag is left.
+        Some((end, _)) if CODE.contains(&&t[..end]) => return "",
+        Some((end, _)) => &t[..end],
+        None => t,
+    };
     // coool writes one tag: what follows the phone's, a tag's words too, is what the person typed there.
     if let Some(r) = t.strip_prefix(FROM_PHONE).and_then(|r| r.strip_prefix("\n\n")) {
         return r;
@@ -48,6 +80,7 @@ pub fn message(t: &str) -> &str {
 /// stays.
 pub fn title(t: &str) -> &str {
     let s = t.trim_start();
+    let s = carried(s).map_or(s, |(end, _)| &s[..end]);
     let m = message(s);
     if m.len() != s.len() {
         return m.trim_start();
@@ -100,6 +133,20 @@ mod tests {
             assert_eq!(title(joined), want);
         }
         assert_eq!(message("[Code mode]\n\n[From iPhone]\n\nDo X"), "[From iPhone]\n\nDo X");
+    }
+
+    /// The same cases as app/src/lib/carried.test.ts.
+    #[test]
+    fn what_was_carried_over_is_not_the_persons() {
+        let block = "<coool-carried to=\"codex\">\nAdded by coool, not typed by the person. x\n\n> quoted\n</coool-carried>";
+        let m = format!("[Code mode]\n\nGo on\n\n{block}");
+        assert_eq!((message(&m), carried_to(&m)), ("Go on", Some("codex")));
+        let joined = m.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!((title(&joined), carried_to(&joined)), ("Go on", Some("codex")));
+        assert_eq!(message(&format!("[Code mode]\n\n{block}")), "", "attachments only");
+        for typed in ["why <coool-carried to=\"codex\"> here", "a\n\n<coool-carried to=\"x\">\nAdded by coool, not typed by the person."] {
+            assert_eq!((message(typed), carried_to(typed)), (typed, None));
+        }
     }
 
     #[test]

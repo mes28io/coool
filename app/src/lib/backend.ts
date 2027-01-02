@@ -3,6 +3,7 @@
 
 import { type DeltaWire, type FullWire, SessionsMerge, type Trace } from "./sessionsMerge";
 import type { ExplainReply, ExplainRequest } from "./explain";
+import { sendCarrying } from "./carried";
 import type { ChatEvent, ChatOptions, ContextMap, Environment, GitTrail, InsightsStatus, PlatformStatus, Provider, ResetOutcome, Snapshot } from "./types";
 import type { MotionHints } from "./motion";
 import type { SettingsBackend } from "./settingsTypes";
@@ -928,6 +929,9 @@ async function tauriBackend(): Promise<Backend> {
     historyStatus: () => soft("history_status"),
     historyOpen: (provider, id) => soft("history_open", { provider, id }),
     historyEarlier: (a) => soft("history_earlier", { provider: a.provider, sessionId: a.sessionId, keep: a.keep, before: a.before ?? null, first: a.first ?? null, limit: a.limit }),
+    threadList: () => soft("thread_list"),
+    threadAdd: (from, to) => soft("thread_add", { from, to }),
+    threadNotes: (cwd) => soft("thread_notes", { cwd }),
     historyFolder: (cwd) => soft("history_folder", { cwd }),
     historyMakeFolder: (cwd) => soft("history_make_folder", { cwd }),
     simErase: (udid) => soft("sim_erase", { udid }),
@@ -1140,6 +1144,9 @@ let starting: Promise<Backend> | null = null;
 export function initBackend(): Promise<Backend> {
   starting ??= (async () => {
     backend = isTauri ? await tauriBackend() : (await import("./mock")).mockBackend();
+    // What a model taking a chat over is told goes with the first message, wherever that is sent from.
+    const send = backend.chatSend;
+    backend.chatSend = (id, text, attachments) => sendCarrying(id, text, (t) => send(id, t, attachments));
     return backend;
   })();
   return starting;

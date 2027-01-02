@@ -16,8 +16,9 @@ import { draftOf, setDraft } from "./drafts";
 import { onItsWay } from "./keep";
 import { startMode } from "./startModes";
 import { reopensFromOwnRecord } from "./providers";
-import type { Provider, RememberOption, ResetOutcome, Session } from "./types";
+import type { Activity, Provider, RememberOption, ResetOutcome, Session } from "./types";
 import { sessionKey } from "./types";
+import { inThread, threadRows } from "./threads";
 import type { Attachment } from "./attachRules";
 
 const toast = (t: string, tone: "info" | "error" = "info") => useStore.getState().toast(t, tone);
@@ -83,7 +84,7 @@ const reopening = new Map<string, Promise<number>>();
 const liveChat = (s: Session) => Object.values(useChats.getState().chats).find((c) => c.running && c.provider === s.provider && c.sessionId === s.id)?.id;
 
 /** Resume an ended (or external, stopped) session as a chat; terminal as fallback or on request. */
-export async function resumeSession(s: Session, leaf?: string, opts?: { terminal?: boolean; permissionMode?: string | null; /** Started where it is shown already, if anywhere: nothing opens or comes to the front. */ quiet?: boolean }): Promise<number | undefined> {
+export async function resumeSession(s: Session, leaf?: string, opts?: { terminal?: boolean; permissionMode?: string | null; /** Started where it is shown already, if anywhere: nothing opens or comes to the front. */ quiet?: boolean; /** Its earlier messages come from the caller (lib/switchModel.ts). */ rows?: Activity[] }): Promise<number | undefined> {
   const st = useStore.getState();
   try {
     if (!opts?.terminal) {
@@ -107,7 +108,9 @@ export async function resumeSession(s: Session, leaf?: string, opts?: { terminal
         noteContextLaunched(id, !!context);
         useChats.getState().ensure({ id, provider: s.provider, cwd: s.cwd, session_id: s.id, model: s.model || null, state: "idle", running: true });
         // A reopened OpenCode chat's earlier turns come first in its own events (coool's record): no Earlier of its own.
-        if (!reopensFromOwnRecord(s.provider)) useChats.getState().setEarlier(id, s.activity);
+        if (!reopensFromOwnRecord(s.provider)) useChats.getState().setEarlier(id, opts?.rows ?? s.activity);
+        // A chat that moved between Claude and GPT shows all of it (lib/threads.ts).
+        if (!opts?.rows && inThread(key)) void threadRows(key).then((rows) => rows.length && useChats.getState().setEarlier(id, rows));
         if (!opts?.quiet) st.setMode({ kind: "session", key: sessionKey(s) }, "activity");
         // Its Code / Design mode: resumed from the screen, what is on screen stays; from elsewhere, what it was left in.
         const now = useStore.getState();

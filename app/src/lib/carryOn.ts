@@ -9,11 +9,12 @@ import { api } from "./backend";
 import type { MenuEntry } from "./contextMenu";
 import { newChat } from "./actions";
 import { useChats, type Chat, type ChatItem } from "./chat";
+import { lastHandOver } from "./threadRules";
 import { noteLink } from "./chatLinks";
 import { nameWhenKnown } from "./compare";
 import { carriedTitle } from "./flowRules";
 import { displayTitle } from "./format";
-import { buildHandoff, carryReady, filesFromTurns, otherProvider, planOf, PROVIDER_NAME, turnsFromActivity, turnsFromItems, waitingOf, type HandoffFile } from "./handoff";
+import { buildHandoff, carryReady, filesFromTurns, otherProvider, planOf, PROVIDER_NAME, turnsFromActivity, turnsFromItems, waitingOf, type HandoffFile, type HandoffIn } from "./handoff";
 import { ladderStatusNow } from "./ladder";
 import { PROVIDER_CAPS, planUsage } from "./providers";
 import { withSetupNote } from "./projectFileRules";
@@ -66,12 +67,13 @@ export function sourceOfSession(s: Session): CarrySource {
 
 const keyOf = (src: CarrySource) => (src.sessionId ? sessionKey({ provider: src.provider, id: src.sessionId }) : null);
 
-/** Whether the other agent can take this chat now ("Continue in Codex"): the same readings as Ladder's `budget`. */
-export function continueTarget(provider: Provider): { to: Provider; ok: boolean; why: string } | null {
+/** Whether the other agent can take this chat now ("Continue in Codex"): the same readings as Ladder's `budget`, and its
+ *  reserve unless the person picked the model themselves. */
+export function continueTarget(provider: Provider, reserve?: number): { to: Provider; ok: boolean; why: string } | null {
   const to = otherProvider(provider);
   if (!to) return null;
   const st = ladderStatusNow();
-  const r = carryReady(to, st?.[to], planUsage(useStore.getState().usage, to), Date.now());
+  const r = carryReady(to, st?.[to], planUsage(useStore.getState().usage, to), Date.now(), reserve);
   return { to, ...r };
 }
 
@@ -93,12 +95,15 @@ async function changesOf(src: CarrySource): Promise<{ files: HandoffFile[] | nul
 }
 
 /** The handoff for `src`, up to and including `upTo` (a turn item of its chat) when given. */
-async function handoffOf(src: CarrySource, purpose: "continue" | "fork", opts: { upTo?: TurnItem; why?: string | null; newCwd?: string | null }) {
+export async function handoffOf(src: CarrySource, purpose: HandoffIn["purpose"], opts: { upTo?: TurnItem; why?: string | null; newCwd?: string | null }) {
   const home = src.cwd.match(/^\/Users\/[^/]+/)?.[0] ?? null;
   const all = src.chat ? (opts.upTo ? src.chat.items.slice(0, src.chat.items.indexOf(opts.upTo) + 1) : src.chat.items) : [];
   // Turns a rewind took out of the conversation stay out of the handoff (the agent forgot them; their files went back).
   const items = src.chat ? dropRewound(all, useRewind.getState().states[src.chat.id]?.rewinds ?? []) : all;
-  const turns = [...turnsFromActivity(src.earlier), ...turnsFromItems(items, src.cwd, home)];
+  // A chat returning to a model that was there before: only what came after it left.
+  const live = purpose === "back" ? lastHandOver(items.map((i) => (i.kind === "prompt" ? i.text : null))) : -1;
+  const old = purpose === "back" && live < 0 ? lastHandOver(src.earlier.map((r) => (r.kind === "prompt" ? (r.full ?? r.text) : null))) : -1;
+  const turns = [...(live < 0 ? turnsFromActivity(src.earlier.slice(Math.max(0, old))) : []), ...turnsFromItems(live < 0 ? items : items.slice(live), src.cwd, home)];
   const ch = await changesOf(src);
   // A fork from an earlier turn: the chat's whole list of changes would describe later turns too.
   const files = opts.upTo && opts.upTo !== lastTurn(src) ? filesFromTurns(turns) : (ch.files ?? (turns.some((t) => t.steps.length) ? filesFromTurns(turns) : null));

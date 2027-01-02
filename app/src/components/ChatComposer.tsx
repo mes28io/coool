@@ -14,7 +14,7 @@ import { effortChip } from "../lib/effort";
 import { score } from "../lib/fuzzy";
 import { fmtTokens } from "../lib/format";
 import { modelLabel, tokTotal } from "../lib/models";
-import type { CommandKind, Provider } from "../lib/types";
+import type { Session, CommandKind, Provider } from "../lib/types";
 import { IArrowUp, IBolt, ICaret, ICheck, IList, IPencil, IShield, ITerminal } from "./icons";
 import { EffortBars, EffortMenu } from "./EffortMenu";
 import { InfoPanel, type InfoTab } from "./InfoPanel";
@@ -39,8 +39,8 @@ import { clearPick, useView3dPicks } from "../lib/view3d";
 import { EMPTY_PICK, withContext } from "../lib/view3dRules";
 import { useLadderStatus } from "../lib/ladder";
 import { useSeenModels } from "../lib/prefs";
-import { chatModels } from "../lib/providers";
-import type { Reopen, ReopenPick } from "../lib/reopen";
+import { chatModels, planUsage } from "../lib/providers";
+import { standInChat, type Reopen, type ReopenPick } from "../lib/reopen";
 import { useStore } from "../store";
 import { withCodeHeader } from "../lib/design/chatContext";
 import { chatPanelKey } from "../lib/browserAgent";
@@ -51,6 +51,10 @@ import { ReviewChips } from "./ReviewNotes";
 import { goNextAfterSend } from "../lib/flow";
 import { PROVIDER_NAME, PROVIDER_SHORT } from "../lib/providers";
 import { PERMISSION_MODES } from "../lib/startModes";
+import { goTo, moveChat, nextMode, useGoingTo } from "../lib/switchModel";
+import { FAMILY } from "../lib/threadRules";
+import { sourceOfChat, sourceOfSession } from "../lib/carryOn";
+import { carryReady, otherProvider } from "../lib/handoff";
 
 type Native = "model" | "effort" | "clear" | "context" | "status" | "usage" | "mode" | "changes" | "restart";
 /** Handled here and never sent (CHAT_SPEC "Slash commands"). `only`: for one provider. */
@@ -127,10 +131,88 @@ function rankItem(it: MenuItem, q: string): number {
 /** What works before an ended chat is open again; the rest of coool's own commands need it running. */
 const BEFORE_OPEN: Native[] = ["model", "mode", "clear"];
 
-/** `reopen`: the chat has ended (lib/reopen.ts). The box works all the same, and the first message opens the chat again. */
-export function ChatComposer({ chat, compact, focused, reopen }: { chat: Chat; compact?: boolean; focused?: boolean; reopen?: Reopen }) {
+interface BoxProps {
+  chat: Chat;
+  compact?: boolean;
+  focused?: boolean;
+  /** The chat has ended (lib/reopen.ts). The box works all the same, and the first message opens the chat again. */
+  reopen?: Reopen;
+  /** The pane it is in: a chat that moves to the other provider's model stays there. */
+  leaf?: string;
+}
+
+/**
+ * The chat's message box. The model menu also lists the other provider's models (CHAT_SPEC "Moving a chat between Claude
+ * and GPT"): picking one draws the box as that provider's, and the next message moves the chat there (lib/switchModel.ts).
+ */
+export function ChatComposer({ chat, compact, focused, reopen, leaf }: BoxProps) {
   const key = reopen?.key ?? chat.id;
-  const [picked, setPicked] = useState<ReopenPick>({});
+  const going = useGoingTo(key);
+  const other = otherProvider(chat.provider);
+  const there = going?.provider ?? other;
+  const from = useRef(chat);
+  from.current = chat;
+  // The box of the chat as it will be: one per chat, so what is attached stays with it.
+  const standIn = useMemo<Chat | null>(() => {
+    if (!there) return null;
+    const c = standInChat({ provider: there, id: `move:${key}`, model: going?.model ?? "", tokens: NO_TOKENS }, chat.cwd);
+    return { ...c, permissionMode: nextMode({ provider: chat.provider, sessionId: chat.sessionId, permissionMode: chat.permissionMode, chat }, there) };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [there, key, !!going, going?.model, chat.cwd, chat.permissionMode, chat.sessionId]);
+  const [model, setModel] = useState<string>();
+  if (!there || !standIn || chat.openFailed) return <Box chat={chat} compact={compact} focused={focused} reopen={reopen} />;
+  const source = () => {
+    const c = from.current;
+    if (c.id >= 0) return sourceOfChat(c.id);
+    const s = useStore.getState().sessions.find((x) => x.provider === c.provider && x.id === c.sessionId);
+    return s ? sourceOfSession(s) : null;
+  };
+  if (going)
+    return (
+      <Box
+        key="moving"
+        of={chat.id}
+        chat={standIn}
+        compact={compact}
+        focused
+        reopen={{
+          key,
+          placeholder: `Message ${FAMILY[going.provider]}… (it gets this whole chat)`,
+          open: async (pick) => {
+            const src = source();
+            const id = src ? await moveChat(src, going.provider, { ...pick, model: pick.model ?? going.model }, leaf) : undefined;
+            if (id !== undefined) goTo(key, null, chat.id, chat.id);
+            return id;
+          },
+        }}
+        other={{
+          provider: chat.provider,
+          stay: true,
+          onPick: (m) => {
+            goTo(key, null, standIn.id, chat.id);
+            if (!m || m === chat.model) return;
+            if (reopen) setModel(m);
+            else void chatCall(chat.id, () => api().chatSetModel(chat.id, m));
+          },
+        }}
+      />
+    );
+  return <Box key="here" chat={chat} compact={compact} focused={focused} reopen={reopen} startModel={model} other={{ provider: there, onPick: (m) => goTo(key, { provider: there, model: m }, chat.id, standIn.id) }} />;
+}
+
+const NO_TOKENS = { context: 0 } as Session["tokens"];
+
+/** The other provider's models in the menu. `stay`: they are this chat's own (a move was picked, not made yet). */
+interface OtherModels {
+  provider: Provider;
+  stay?: boolean;
+  onPick: (model: string) => void;
+}
+
+/** `of`: the chat a box stands for while it is drawn as another (its 3D picks and side panel are that one's). */
+function Box({ chat, compact, focused, reopen, other, startModel, of = chat.id }: Omit<BoxProps, "leaf"> & { other?: OtherModels; startModel?: string; of?: number }) {
+  const key = reopen?.key ?? chat.id;
+  const [picked, setPicked] = useState<ReopenPick>(startModel ? { model: startModel } : {});
   const [opening, setOpening] = useState(false);
   // Starts with what was typed here before and not sent (kept across project and chat switches: lib/drafts.ts).
   const [text, setText] = useState(() => draftOf(key));
@@ -275,12 +357,12 @@ export function ChatComposer({ chat, compact, focused, reopen }: { chat: Chat; c
     const native = m && !atts.length ? nativeByKey.get(m[1].toLowerCase()) : undefined;
     if (native) return runNative(native);
     // What the person picked in the 3D panel goes with this message (not with a slash command), then the chips clear.
-    const pick = t.startsWith("/") ? undefined : useView3dPicks.getState().byChat[chat.id];
+    const pick = t.startsWith("/") ? undefined : useView3dPicks.getState().byChat[of];
     const said = withReviewNotes(t, notes);
-    const out = withCodeHeader(withContext(said, pick ?? EMPTY_PICK), useStore.getState().rightPanel[chatPanelKey(chat.id)]);
+    const out = withCodeHeader(withContext(said, pick ?? EMPTY_PICK), useStore.getState().rightPanel[chatPanelKey(of)]);
     // The chips clear once the message went (a refused or failed send keeps them), unless the pick changed meanwhile.
     const sentOk = () => {
-      if (pick && out !== said && useView3dPicks.getState().byChat[chat.id] === pick) clearPick(chat.id);
+      if (pick && out !== said && useView3dPicks.getState().byChat[of] === pick) clearPick(of);
       if (notes.length) clearNotes(key, notes.map((n) => n.id));
     };
     if (reopen) {
@@ -541,7 +623,7 @@ export function ChatComposer({ chat, compact, focused, reopen }: { chat: Chat; c
           <SteerStrip chat={chat} />
           <VoiceStrip target={voiceId} compact={compact} />
           <AttachTray chat={chat.id} />
-          <View3dChips chat={chat.id} />
+          <View3dChips chat={of} />
           <ReviewChips k={key} empty={!text.trim()} canSend={can && !text.trim().startsWith("/")} onSend={() => send()} />
           <div className="relative">
           <FixLayer target={voiceId} ta={ta} text={text} />
@@ -643,6 +725,7 @@ export function ChatComposer({ chat, compact, focused, reopen }: { chat: Chat; c
                 <ModelPicker
                   chat={chat}
                   current={model}
+                  other={other && { ...other, onPick: (m) => (setPop(null), other.onPick(m)) }}
                   onPick={(m) => {
                     setPop(null);
                     if (reopen) return setPicked((p) => ({ ...p, model: m }));
@@ -846,23 +929,46 @@ export function ModeGlyph({ id, chip }: { id: string | null; chip?: boolean }) {
   return <Icon size={15} aria-hidden className={cx("shrink-0", free ? "text-err-text" : !chip && "text-dim")} />;
 }
 
-function ModelPicker({ chat, current, onPick }: { chat: Chat; current: string | null; onPick: (m: string) => void }) {
+function ModelPicker({ chat, current, onPick, other }: { chat: Chat; current: string | null; onPick: (m: string) => void; other?: OtherModels }) {
   const seen = useSeenModels()[chat.provider];
   const status = useLadderStatus();
   // A chat that isn't open yet: the models this CLI reported before.
   const listed = chat.modelOptions.length || chat.id >= 0 ? chat.modelOptions : chatModels(chat.provider, seen, status);
-  return <ModelMenu provider={chat.provider} listed={listed} used={chat.models} ready={chat.ready} current={current} onPick={onPick} />;
+  return <ModelMenu provider={chat.provider} listed={listed} used={chat.models} ready={chat.ready} current={current} onPick={onPick} title={other ? FAMILY[chat.provider] : undefined} after={other && <OtherGroup other={other} busy={chat.running && chat.state !== "idle"} />} />;
+}
+
+function OtherGroup({ other, busy }: { other: OtherModels; busy: boolean }) {
+  const status = useLadderStatus();
+  const seen = useSeenModels()[other.provider];
+  const usage = useStore((s) => planUsage(s.usage, other.provider));
+  const name = FAMILY[other.provider];
+  const can = other.stay ? { ok: true, why: "" } : carryReady(other.provider, status?.[other.provider as "claude" | "codex"], usage, Date.now(), 0);
+  const why = busy && !other.stay ? "Once this answer is done or stopped" : can.ok ? null : `${can.why[0].toUpperCase()}${can.why.slice(1)}`;
+  const listed = chatModels(other.provider, seen, status);
+  return (
+    <div data-other-models={other.provider} className="mt-1.5 border-t border-hairline pt-1">
+      <div className="flex items-baseline gap-2 px-3 pb-1.5 pt-2 text-small font-medium text-faint">
+        {name}
+        <span className="min-w-0 truncate font-normal">{why ?? (other.stay ? "Stay with it" : "Goes on here, with this whole chat")}</span>
+      </div>
+      {(listed.length ? listed : [{ id: "", label: `${name}’s default` }]).map((o) => (
+        <button key={o.id} type="button" disabled={!!why} data-other-model={o.id} title={why ?? o.id} onClick={() => other.onPick(o.id)} className="flex h-[40px] w-full items-center gap-2.5 rounded-[14px] px-3 text-left transition-colors duration-150 hover:bg-hover disabled:pointer-events-none disabled:opacity-45">
+          <span className="min-w-0 truncate text-base font-medium text-fg">{o.label}</span>
+        </button>
+      ))}
+    </div>
+  );
 }
 
 /** The model menu (the composer's chip, and the New session sheet before a chat exists: `ready` false, `listed` the models this CLI reported before). */
-export function ModelMenu({ provider, listed, used = {}, ready, current, onPick, before }: { provider: Provider; listed: { id: string; label: string }[]; used?: Chat["models"]; ready: boolean; current: string | null; onPick: (m: string) => void; before?: React.ReactNode }) {
+export function ModelMenu({ provider, listed, used = {}, ready, current, onPick, before, title = "Model", after }: { provider: Provider; listed: { id: string; label: string }[]; used?: Chat["models"]; ready: boolean; current: string | null; onPick: (m: string) => void; before?: React.ReactNode; title?: string; after?: React.ReactNode }) {
   const [custom, setCustom] = useState("");
   const chat = { provider, ready, modelOptions: listed };
   const options = listed.length ? listed : current ? [{ id: current, label: modelLabel(current) }] : [];
   const total = Object.values(used).reduce((n, u) => n + tokTotal(u), 0);
   return (
     <div className="p-1.5">
-      <div className="px-3 pb-1.5 pt-2 text-small font-medium text-faint">Model</div>
+      <div className="px-3 pb-1.5 pt-2 text-small font-medium text-faint">{title}</div>
       {before}
       {options.map((o) => {
         const u = used[o.id];
@@ -898,6 +1004,7 @@ export function ModelMenu({ provider, listed, used = {}, ready, current, onPick,
           className="h-[38px] w-full rounded-[14px] bg-hover px-3 font-mono text-mono-small outline-none transition-colors duration-150 placeholder:font-sans placeholder:text-faint focus:bg-press"
         />
       </form>
+      {after}
     </div>
   );
 }

@@ -3,7 +3,7 @@ import { MessageAttachments } from "./Attachments";
 import { ShownMedia } from "./Media";
 import type { Attachment } from "../lib/attachRules";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { Activity, Agent, ArtifactInfo, Session } from "../lib/types";
+import type { Activity, Agent, ArtifactInfo, Provider, Session } from "../lib/types";
 import { fmtElapsed, fmtTokens, homeShort, isThinking, shortDetail, splitTool, tsToMs } from "../lib/format";
 import { MOODS, moodOfCurrent, toolMood, type Mood } from "../lib/activityMood";
 import { useFold } from "../lib/cardFold";
@@ -20,10 +20,13 @@ import { liveJobs } from "../lib/live";
 import { IAlert, IChevron, ICheck, ICube, toolIcon } from "./icons";
 import { splitContext } from "../lib/view3dRules";
 import { stripPreamble } from "../lib/design/chatContext";
+import { carriedTo } from "../lib/carried";
+import { FAMILY } from "../lib/threadRules";
+import { useThreadRows } from "../lib/threads";
 import { groupOf, toolRowFromText } from "../lib/toolNames";
 import { agentFill, handoffLine } from "../lib/agentFill";
 import { FillBar, Handoff } from "./AgentFill";
-import { Elapsed, JumpToBottom, LiveClock, TokenCount, cx, ease } from "./primitives";
+import { Elapsed, JumpToBottom, LiveClock, TokenCount, cx, ease, ProviderMark } from "./primitives";
 import { ThinkingDots, ThinkingWord } from "./ThinkingWord";
 import { Markdown } from "./Markdown";
 import { ModelTag } from "./Models";
@@ -168,7 +171,8 @@ export const liveTime = (since: Since | undefined, fallback: number, activity?: 
 export function Timeline({ session, compact, live }: { session: Session; compact?: boolean; live?: LiveTime }) {
   countRender("Activity.Timeline");
   const earlier = useEarlier(session);
-  const list = useMemo(() => (earlier.entries.length ? [...earlier.entries, ...session.activity] : session.activity), [earlier.entries, session.activity]);
+  const own = useMemo(() => (earlier.entries.length ? [...earlier.entries, ...session.activity] : session.activity), [earlier.entries, session.activity]);
+  const list = useThreadRows(session, own);
   const blocks = useBlocks(list);
   const groupAgents = useGroupAgents(blocks, session.agents);
   const initial = useRef<Set<string> | null>(null);
@@ -496,7 +500,8 @@ function PromptBlock({ a }: { a: Activity }) {
 export function PromptBubble({ text: sent, stamp, shortened, unsent, reaction, attachments, scope, onRewind }: { text: string; stamp?: string; shortened?: boolean; unsent?: boolean; /** The agent's one-emoji reply, shown as a badge on the bubble (lib/reaction.ts). */ reaction?: string; attachments?: Attachment[]; scope?: string; onRewind?: () => void }) {
   // What the person picked in the 3D panel rode along as a `<view3d …/>` line: shown as its chips, not as text.
   const { text, chips } = useMemo(() => splitContext(stripPreamble(sent)), [sent]);
-  return (
+  const to = useMemo(() => carriedTo(sent), [sent]);
+  const bubble = (
     <div className="group/prompt flex flex-col items-end gap-1 pt-1" data-prompt-unsent={unsent || undefined}>
       {!!attachments?.length && <MessageAttachments atts={attachments} scope={scope ?? stamp ?? ""} />}
       {chips.length > 0 && (
@@ -535,6 +540,27 @@ export function PromptBubble({ text: sent, stamp, shortened, unsent, reaction, a
           {stamp && <span className="font-mono text-mono-small text-faint tnum">{stamp}</span>}
         </span>
       )}
+    </div>
+  );
+  if (!to) return bubble;
+  return (
+    <div className="flex flex-col gap-4">
+      <NowWith provider={to} />
+      {bubble}
+    </div>
+  );
+}
+
+/** Where the chat went on with the other provider's model. */
+function NowWith({ provider }: { provider: Provider }) {
+  return (
+    <div className="flex items-center gap-3 pt-1 text-small text-faint" data-now-with={provider}>
+      <span className="h-px flex-1 bg-hairline" />
+      <span className="flex items-center gap-1.5">
+        <ProviderMark provider={provider} size={13} />
+        Now working with {FAMILY[provider]}
+      </span>
+      <span className="h-px flex-1 bg-hairline" />
     </div>
   );
 }

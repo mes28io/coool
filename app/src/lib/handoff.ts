@@ -70,8 +70,9 @@ export interface PlanLine {
 }
 
 export interface HandoffIn {
-  /** continue: on the other agent; fork: on the same agent, from a summary. */
-  purpose: "continue" | "fork";
+  /** continue: on the other agent; fork: on the same agent, from a summary; switch: the same chat goes on with the other
+   *  provider's model; back: it returns to one that was there before, which hears what happened meanwhile. */
+  purpose: "continue" | "fork" | "switch" | "back";
   from: { provider: Provider; model: string | null; title: string | null; cwd: string; branch?: string | null };
   /** Where the new chat runs, when not the same folder (a fork's new worktree). */
   newCwd?: string | null;
@@ -377,7 +378,11 @@ function header(h: HandoffIn): string {
   const branch = h.from.branch ? ` (branch ${h.from.branch})` : "";
   const where = h.newCwd && h.newCwd !== h.from.cwd ? `- Folder: you are in ${shortPath(h.newCwd, "", h.home)}, a new worktree of ${folder}${branch}; the other chat ran in ${folder}.` : `- Folder: ${folder}${branch}, the folder you are in.`;
   const top =
-    h.purpose === "continue"
+    h.purpose === "switch"
+      ? ["# This chat so far", "", `The person worked with ${src} in this chat and now goes on with you. To them it is one chat: carry on naturally, without introducing yourself or summing this up. \`earlier_chat\` looks up everything said and done before (each message, step and result): use it whenever this summary isn't enough, rather than guessing or asking again.`]
+      : h.purpose === "back"
+      ? ["# What happened meanwhile", "", `This chat went on with ${src} after your last answer and is now back with you. To the person it is one chat: carry on naturally. \`earlier_chat\` looks up the details of what was said and done meanwhile.`]
+      : h.purpose === "continue"
       ? ["# Handoff from coool: carry on another agent's chat", "", `This message was written by coool (the app this chat runs in), not typed by the person. It sums up the person's chat with ${src} so you can carry on where it stopped.`]
       : ["# Handoff from coool: a fork of a chat (starts from a summary)", "", `This message was written by coool (the app this chat runs in), not typed by the person. The person forked their chat with ${src} here; coool couldn't copy the conversation itself at that point, so this summary stands in for it.`];
   return [
@@ -392,6 +397,7 @@ function header(h: HandoffIn): string {
 }
 
 function closing(h: HandoffIn): string {
+  if (h.purpose === "switch" || h.purpose === "back") return "## What to do now\n\nAnswer the person's message above. Files may have changed since you last saw them: read them again before you edit.";
   return h.purpose === "continue"
     ? "## What to do now\n\nCheck the files first, then carry on from the latest state: finish what the last turn was doing, or what the person asked for last. If it isn't clear what they want next, ask them before making big changes."
     : "## What to do now\n\nThis chat is a separate copy: carry on from here as the person asks next.";

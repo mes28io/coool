@@ -31,6 +31,7 @@ mod media;
 mod login;
 mod menubar;
 mod motion;
+mod moved;
 mod notify;
 mod perf;
 mod power;
@@ -353,6 +354,8 @@ struct ChatRow {
     helper: Option<ladder::HelperRow>,
     /// The chat host runs it (APP_SPEC "Chats that outlive the app").
     hosted: bool,
+    /// The person set it to read only (a Codex sandbox mode, which its approval policy doesn't show).
+    read_only: bool,
     /// It keeps running when coool quits (hosted, and "Keep chats running when coool quits" is on).
     kept: bool,
     /// APP_SPEC "Claude Platform": the id of the API key it is billed to; None: the subscription.
@@ -432,6 +435,7 @@ impl Core {
                 .map(|c| ChatRow {
                     pid: hub.chat(c.id).and_then(|x| x.pid),
                     hosted: hub.chat(c.id).is_some_and(|x| x.is_hosted()),
+                    read_only: hub.chat(c.id).is_some_and(|x| x.read_only()),
                     kept: keep && c.running && hub.chat(c.id).is_some_and(|x| x.is_hosted()),
                     id: c.id,
                     provider: c.provider,
@@ -2903,6 +2907,9 @@ pub fn run() {
             history::history_status,
             history::history_open,
             history::history_earlier,
+            moved::thread_list,
+            moved::thread_add,
+            moved::thread_notes,
             history::history_folder,
             history::history_make_folder,
             sim_erase,
@@ -3092,6 +3099,7 @@ pub fn run() {
                 None => handle.path().app_local_data_dir().ok(),
             } {
                 projectfile::set_dir(dir.clone());
+                moved::start(&c, handle.state::<Arc<history::HistoryState>>().inner().clone(), &dir);
                 projectbook::start(&c, dir);
             }
             // The approvals' HMAC key: coool's Keychain item, or for the self-test a file in its own folder.

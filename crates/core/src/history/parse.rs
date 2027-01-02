@@ -87,7 +87,8 @@ impl Meta {
 
     fn prompt(&mut self, s: &str, sink: &mut Sink) {
         let (clean, atts) = crate::attach::split_markers(s);
-        let t = clean.trim();
+        // Not what coool told a model that took the chat over.
+        let t = crate::tags::without_carried(clean.trim());
         // The CLI's own text (commands, reminders, environment), and interrupt markers, are not the person's words.
         if (t.is_empty() && atts.is_empty()) || t.starts_with('<') || t.starts_with("[Request interrupted") {
             return;

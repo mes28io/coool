@@ -101,6 +101,12 @@ pub fn text(cli: Cli, c: &AgentContext, helpers: bool) -> String {
     if c.project {
         s.push_str("\n\nThe project book (the person sees it on Home): before asking about taste, priorities or what is allowed, look in `decisions`; keep a new answer with `decision_add`. After changing what a user can do, `features_touched` names what to click through; record what you saw. Corrected twice on the same thing: `rule_add`. Where landing is set up, a branch gets into the main branch only through `land_submit`.");
     }
+    if c.project {
+        s.push_str("\n\n`earlier_chat` looks up anything said or done earlier in this chat, also before it was summarized or moved between Claude and GPT.");
+        if cli == Cli::Codex {
+            s.push_str(" `project_notes` has what Claude Code remembers about this project and the person: read it before work that depends on either.");
+        }
+    }
     if !c.decisions.is_empty() {
         s.push_str("\n\n");
         s.push_str(c.decisions.trim());
@@ -173,8 +179,8 @@ mod tests {
         let bare = text(Cli::Claude, &AgentContext::default(), false);
         // The project book's paragraph is about 100 (only with the device server). 340 until the `show` sentence (about 15 tokens, only with the device server); the 3D paragraph about 70 more
         // (only while Davids is installed); the phone line about 20 more (only while a phone is paired).
-        assert!(approx_tokens(&full) < 610, "{} tokens", approx_tokens(&full));
-        assert!(approx_tokens(&text(Cli::Claude, &all().without_view3d(), true)) < 530);
+        assert!(approx_tokens(&full) < 650, "{} tokens", approx_tokens(&full));
+        assert!(approx_tokens(&text(Cli::Claude, &all().without_view3d(), true)) < 570);
         assert!(approx_tokens(&bare) < 190, "{} tokens", approx_tokens(&bare));
     }
 

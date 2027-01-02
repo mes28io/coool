@@ -1328,6 +1328,7 @@ export function mockBackend(): Backend {
       emitSessions();
     }, 60);
   }
+  const willFail = new Set<number>();
   const newChat = (provider: Provider, cwd: string, o: { model?: string | null; mode?: string | null; resume?: string | null } = {}, readyIn = 450) => {
     // `?needs=none`: nothing waits on the person (the Needs you page's empty state): chats never ask.
     const c = new MockChat(chats.length, provider, cwd, host, flushChat, noNeeds ? { ...o, mode: "bypassPermissions" } : o);
@@ -2083,6 +2084,12 @@ export function mockBackend(): Backend {
           l.s.pid = 52000 + c.id;
           l.s.updated = Date.now();
         }
+      } else if (provider === "codex" && location.search.includes("move=fail")) {
+        // `?move=fail`: a Codex chat started from here never opens (a chat moving to GPT stays with Claude).
+        const c = new MockChat(chats.length, provider, cwd, host, flushChat, { model, mode: permission_mode });
+        chats.push(c);
+        chatReady.set(c.id, Promise.resolve());
+        willFail.add(c.id);
       } else newChat(provider, cwd, { model, mode: permission_mode });
       emitSessions();
       return chats.length - 1;
@@ -2090,6 +2097,7 @@ export function mockBackend(): Backend {
     async chatSend(id, text, attachments) {
       const c = chats[id];
       if (!c) throw new Error("no such chat");
+      if (willFail.has(id)) return void c.failOpen(text);
       await chatReady.get(id);
       c.send(text, attachments);
     },

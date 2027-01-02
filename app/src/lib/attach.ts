@@ -38,7 +38,12 @@ export const useAttach = create<AttachStore>((set) => ({
   over: null,
   setOver: (o) => set((s) => (s.over?.chat === o?.chat && s.over?.count === o?.count ? s : { over: o })),
   put: (chat, d) => set((s) => ({ drafts: { ...s.drafts, [chat]: [...(s.drafts[chat] ?? []), d] } })),
-  patch: (chat, id, p) => set((s) => ({ drafts: { ...s.drafts, [chat]: (s.drafts[chat] ?? []).map((d) => (d.id === id ? { ...d, ...p } : d)) } })),
+  // One still being read may have gone to another box meanwhile (the chat is moving to another model).
+  patch: (chat, id, p) =>
+    set((s) => {
+      const at = s.drafts[chat]?.some((d) => d.id === id) ? chat : Number(Object.keys(s.drafts).find((k) => s.drafts[Number(k)].some((d) => d.id === id)) ?? chat);
+      return { drafts: { ...s.drafts, [at]: (s.drafts[at] ?? []).map((d) => (d.id === id ? { ...d, ...p } : d)) } };
+    }),
   remove: (chat, id) =>
     set((s) => {
       const d = (s.drafts[chat] ?? []).find((x) => x.id === id);
@@ -52,6 +57,10 @@ let seq = 0;
 const nextId = () => `d${++seq}`;
 const EMPTY: Draft[] = [];
 export const useDrafts = (chat: number) => useAttach((s) => s.drafts[chat] ?? EMPTY);
+
+/** Chats whose box is drawn as another one (the other provider's, lib/switchModel.ts): files dropped on them go there. */
+const standsFor = new Map<number, number>();
+export const attachTo = (chat: number, box: number | null) => void (box === null ? standsFor.delete(chat) : standsFor.set(chat, box));
 
 /** Refused items show briefly with their reason, then go. */
 function refuse(chat: number, name: string, size: number, mime: string, reason: string) {
@@ -70,7 +79,8 @@ function toBase64(buf: ArrayBuffer): string {
 }
 
 /** Pasted or (in the browser demo) dropped files: read here, stored by the core. */
-export async function addFiles(chat: number, files: File[]) {
+export async function addFiles(to: number, files: File[]) {
+  const chat = standsFor.get(to) ?? to;
   const inc: Incoming[] = files.map((f) => ({ name: f.name || "pasted", size: f.size, mime: f.type || "application/octet-stream" }));
   const { ok, refused } = admit(live(chat), inc);
   for (const r of refused) refuse(chat, inc[r.i].name, inc[r.i].size, inc[r.i].mime, r.reason);
@@ -93,7 +103,8 @@ export async function addFiles(chat: number, files: File[]) {
 }
 
 /** Dropped or picked paths (the app): checked and stored by the core. */
-export async function addPaths(chat: number, paths: string[]) {
+export async function addPaths(to: number, paths: string[]) {
+  const chat = standsFor.get(to) ?? to;
   const names = paths.map((p) => p.split("/").pop() || p);
   const inc: Incoming[] = names.map((n, i) => ({ name: n, size: 0, mime: "", path: paths[i] }));
   // Sizes are unknown until the core looks; count and duplicates are checked now, sizes by the core.

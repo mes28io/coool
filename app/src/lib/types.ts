@@ -290,6 +290,8 @@ export interface ChatInfo {
   helper?: import("./ladderHelpers").HelperInfo | null;
   /** coool's chat host runs it (APP_SPEC "Chats that outlive the app"). */
   hosted?: boolean;
+  /** The person set it to read only (a Codex sandbox mode: its approval policy doesn't show it). */
+  read_only?: boolean;
   /** It keeps running when coool quits (hosted, with "Keep chats running when coool quits" on). */
   kept?: boolean;
   /** Claude Platform: the id of the API key it is billed to; absent: the subscription. */

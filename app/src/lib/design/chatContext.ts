@@ -1,3 +1,5 @@
+import { splitCarried } from "../carried.ts";
+
 // What the floating chat (components/design/FloatingChat.tsx) tells the agent about the canvas: one compact line in
 // front of the person's text, so "make this bigger" needs no explanation. Pure, so node can test it.
 
@@ -154,7 +156,7 @@ const TITLE = new RegExp(String.raw`^(?:\[From iPhone\]|${CODE_TAG})(?:\s+|$)`);
  * side of Remote puts before a message from the phone, crates/core/src/tags.rs). Only one of those tags, at the very start: coool
  * writes one, so a tag after it is the person's own words.
  */
-export const stripPreamble = (t: string) => t.replace(PREAMBLE, "");
+export const stripPreamble = (t: string) => splitCarried(t).text.replace(PREAMBLE, "");
 
 /** Before a message coool itself sends the agent (crates/core/src/tags.rs): the chat shows it as sent by coool. */
 export const FROM_COOOL = "[From coool]\n\n";
@@ -162,6 +164,7 @@ export const withoutCoool = (t: string) => (t.startsWith(FROM_COOOL) ? t.slice(F
 
 /** A title without the tag: a CLI that names a chat after its first message joins the lines. */
 export const stripTitleTag = (t: string) => {
-  const m = stripPreamble(t);
-  return m === t ? t.replace(TITLE, "") : m;
+  const s = splitCarried(t).text;
+  const m = stripPreamble(s);
+  return m === s ? s.replace(TITLE, "") : m;
 };

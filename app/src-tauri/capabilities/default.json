@@ -62,7 +62,7 @@
     "allow-login-status", "allow-login-set", "allow-apps-installed", "allow-open-path", "allow-open-system-settings",
     "allow-onboarding-seen", "allow-onboarding-set-seen", "allow-cli-status", "allow-connections",
     "allow-open-config-file", "allow-worktrees-list", "allow-worktree-remove", "allow-project-book", "allow-project-decision-save", "allow-project-decision-retire", "allow-project-land-now", "allow-project-land-remove", "allow-project-rule-retire", "allow-project-file-status", "allow-project-file-approve", "allow-project-file-revoke", "allow-worktree-prepare", "allow-worktree-clean","allow-storage-status",
-    "allow-storage-clear", "allow-history-query", "allow-history-status", "allow-history-open", "allow-history-earlier",
+    "allow-storage-clear", "allow-history-query", "allow-history-status", "allow-history-open", "allow-history-earlier", "allow-thread-list", "allow-thread-add", "allow-thread-notes",
     "allow-history-folder", "allow-history-make-folder", "allow-sim-erase", "allow-trace-sessions", "allow-motion-hints", "allow-ladder-status", "allow-ladder-refresh", "allow-agy-signed-in", "allow-agy-sign-in", "allow-ladder-usage-opened", "allow-lane-helpers", "allow-lane-helper-log", "allow-lane-helper-stop", "allow-ladder-caps", "allow-ladder-caps-set", "allow-ladder-caps-test","allow-glass-set",
     "allow-artifact-status", "allow-artifact-window",
     "allow-browser-open", "allow-browser-bounds", "allow-browser-navigate", "allow-browser-go", "allow-browser-poll",

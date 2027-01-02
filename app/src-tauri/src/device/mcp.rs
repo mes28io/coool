@@ -605,6 +605,10 @@ impl Session {
         if crate::projectbook::has(name) {
             return crate::projectbook::call(&self.devices, self.chat, name, a);
         }
+        // What was said earlier in this chat, and the project's notes (moved.rs): no device involved.
+        if crate::moved::has(name) {
+            return crate::moved::call(&self.devices, self.chat, name, a);
+        }
         // The chat's Browser panel: no simulator involved.
         if name.starts_with("browser_") {
             return super::web::Browser::new(&self.devices, self.chat).call(name, a);
@@ -1208,6 +1212,7 @@ fn tools() -> Value {
     all.push(show_tool());
     all.extend(crate::design::tools::tools());
     all.extend(crate::projectbook::tools());
+    all.extend(crate::moved::tools());
     Value::Array(all)
 }
 
@@ -1416,7 +1421,7 @@ mod tests {
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
         assert_eq!(&names[..10], ["pilot_run", "observe", "tap", "type", "swipe", "press", "batch", "wait_for", "app", "device"]);
         assert!(init["result"]["instructions"].as_str().unwrap().contains("pilot_run"));
-        assert!(names[24..37].iter().all(|n| n.starts_with("mac_")) && names.len() == 61 && names[37] == "show", "{names:?}");
+        assert!(names[24..37].iter().all(|n| n.starts_with("mac_")) && names.len() == 63 && names[37] == "show", "{names:?}");
         assert_eq!(&names[38..47], ["design_read", "design_apply", "design_render", "design_context", "design_export", "design_import_html", "design_comments", "design_point", "design_fonts"]);
         assert!(init["result"]["instructions"].as_str().unwrap().contains("design_apply"));
         assert!(init["result"]["instructions"].as_str().unwrap().contains("mac_observe"));

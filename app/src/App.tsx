@@ -14,6 +14,7 @@ import { keysCaptured } from "./lib/macKeys";
 import { useMotion } from "./lib/motion";
 import { coverOf, useUpdates, watchUpdates } from "./lib/update";
 import { watchLife } from "./lib/life";
+import { loadThreads } from "./lib/threads";
 import { LifeNotice } from "./components/LifeNotice";
 import { UpdateScreen } from "./components/UpdateScreen";
 import { designOwnsKey, matchShortcut } from "./lib/shortcuts";
@@ -194,6 +195,7 @@ function useBackendEvents() {
         .catch((e) => st.toast(String(e), "error"));
     ask();
     openAgentsDemo();
+    void loadThreads();
     b.environment()
       .then((env) => {
         setHome(env.home);

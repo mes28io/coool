@@ -352,6 +352,11 @@ interface State {
   setRevealed(project: string, n: number): void;
 
   setSnapshot(s: Snapshot): void;
+  /** Sessions whose chat goes on in another one (lib/threads.ts): not listed. */
+  behind: ReadonlySet<string>;
+  setBehind(keys: ReadonlySet<string>): void;
+  /** The side panels open beside chat `from` stay open beside `to`, which carries it on. */
+  handPanels(from: string, to: string): void;
   setEnv(e: Environment): void;
   markExited(id: number): void;
   open(t: Target, opts?: { newTab?: boolean }): void;
@@ -482,7 +487,9 @@ const selfNeeds = (s: Session) => (s.status !== "ended" ? (s.waiting_for ? `Wait
  * setting is on, when one needs the person, or when it is a child run of a
  * listed session (then shown nested under that session, never on its own).
  */
-function visibleSessions(all: Session[], showAutomation: boolean): { sessions: Session[]; hidden: number } {
+function visibleSessions(every: Session[], showAutomation: boolean, behind: ReadonlySet<string>): { sessions: Session[]; hidden: number } {
+  // A chat that moved between Claude and GPT is listed once, as the session it is in now (lib/threads.ts).
+  const all = behind.size ? every.filter((s) => !behind.has(sessionKey(s))) : every;
   const top = all.filter((s) => !byAgent(s) || showAutomation || !!selfNeeds(s));
   const ids = new Set(top.filter((s) => !s.parent).map((s) => s.id));
   const isChild = (s: Session) => !!s.parent && ids.has(s.parent) && s.parent !== s.id;
@@ -557,10 +564,20 @@ export const useStore = create<State>((set, get) => ({
   sessions: [],
   allSessions: [],
   hiddenAutomation: 0,
+  behind: new Set<string>(),
+  setBehind(behind) {
+    const { sessions, hidden } = visibleSessions(get().allSessions, get().showAutomation, behind);
+    set((st) => ({ behind, sessions: keepList(st.sessions, sessions), hiddenAutomation: hidden }));
+  },
+  handPanels(from, to) {
+    const panels = movePanels(get(), [[from, to]]);
+    if (panels.browser?.[to] || panels.lastBrowser?.[to] || panels.rightPanel?.[to]) rekeyListeners.forEach((f) => f(from, to));
+    set(panels);
+  },
   showAutomation: false,
   setShowAutomation(v) {
     showAutomationSetAt = Date.now();
-    const { sessions, hidden } = visibleSessions(get().allSessions, v);
+    const { sessions, hidden } = visibleSessions(get().allSessions, v, get().behind);
     set({ showAutomation: v, sessions, hiddenAutomation: hidden });
     api()
       .setShowAutomation(v)
@@ -840,7 +857,7 @@ export const useStore = create<State>((set, get) => ({
     const helpers: Record<number, HelperInfo | null | undefined> = {};
     for (const c of Object.values(chatInfos)) if (c.helper) helpers[c.id] = c.helper;
     const sessionsIn = markHelpers(snap.sessions, helpers, (c) => chatOwner[c]?.split(":").slice(1).join(":") || null);
-    const vis = visibleSessions(sessionsIn, showAutomation);
+    const vis = visibleSessions(sessionsIn, showAutomation, st.behind);
     const usage = { claude: snap.usage?.claude ?? null, codex: snap.usage?.codex ?? null };
     const keptPtyOwner = keepRecord(st.ptyOwner, ptyOwner);
     const keptChatOwner = keepRecord(st.chatOwner, chatOwner);

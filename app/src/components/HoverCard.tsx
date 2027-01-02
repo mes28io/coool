@@ -8,6 +8,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useChats } from "../lib/chat";
+import { stripTitleTag } from "../lib/design/chatContext";
 import { displayTitle, fmtTokens, folderName, isThinking, projectOf, shortDetail } from "../lib/format";
 import { useAttention } from "../lib/live";
 import { contextWindow, modelLabel } from "../lib/models";
@@ -152,7 +153,7 @@ function Card({ shown }: { shown: Shown }) {
   const w = contextWindow(s.model, null);
   const ctxPct = s.tokens.context > 0 ? Math.round((s.tokens.context / w.tokens) * 100) : null;
   const tokens = turnOut ?? s.tokens.turn_output ?? 0;
-  const prompt = firstLine(s.last_prompt);
+  const prompt = firstLine(s.last_prompt && stripTitleTag(s.last_prompt));
   const agents = att.agents.length;
   const kids = s.live_children ?? 0;
   const children = [agents > 0 && `${agents} ${agents === 1 ? "agent" : "agents"} working`, kids > 0 && `${kids} child ${kids === 1 ? "run" : "runs"} live`, (s.shells?.length ?? 0) > 0 && `${s.shells!.length} ${s.shells!.length === 1 ? "job" : "jobs"}`].filter(Boolean).join(" · ");

@@ -9,7 +9,7 @@ import { useChats, type Chat } from "./chat";
 import { allDrafts, draftOf, onDraftChange, setDraft } from "./drafts";
 import { isItsChat, joinText, KEEP_KEY, KEEP_MAX, type Kept, type KeptBox, type KeptSend, notArrived, packKept, parseKept, placeFor, SHEET_KEY } from "./keepRules";
 import { useReview } from "./reviewNotes";
-import { standInId, standInKey } from "./standIn";
+import { movingIds, standInId, standInKey } from "./standIn";
 
 /** How long after a change it is written: also while the person keeps typing. */
 const SAVE_MS = 250;
@@ -50,7 +50,8 @@ function attachId(key: string): number | null {
 
 const attsOf = (key: string): Attachment[] => {
   const id = attachId(key);
-  return id === null ? [] : (useAttach.getState().drafts[id] ?? []).flatMap((d) => (d.state === "ready" && d.att ? [d.att] : []));
+  const at = [...(id === null ? [] : [id]), ...movingIds(key)];
+  return at.flatMap((n) => useAttach.getState().drafts[n] ?? []).flatMap((d) => (d.state === "ready" && d.att ? [d.att] : []));
 };
 
 const changed = new Map<string, { sig: string; at: number }>();

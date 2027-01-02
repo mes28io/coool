@@ -771,7 +771,7 @@ export function SessionView({
           ) : chat ? (
             <>
               <PrNotices chat={chat} />
-              <ChatComposer
+              <ChatComposer leaf={leaf}
                 key={chat.id}
                 chat={chat}
                 compact={compact}
@@ -915,7 +915,7 @@ function ExternalNotice({ session, leaf, compact, focused }: { session: Session;
   if (canType) {
     const cli = PROVIDER_SHORT[session.provider];
     return (
-      <ChatComposer
+      <ChatComposer leaf={leaf}
         key={standInId(session.provider, session.id)}
         chat={standIn}
         compact={compact}
