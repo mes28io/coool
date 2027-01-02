@@ -51,7 +51,7 @@ import {
 } from "../lib/triage";
 import { doingOf, type Mood } from "../lib/activityMood";
 import { stepParts } from "../lib/toolNames";
-import { CellMark, type MarkMood } from "./CellMark";
+import { CellMark } from "./CellMark";
 import { AutoTag, CompareTag, ModelTag, cx, ease, ProviderMark, statusLabel, type UiStatus } from "./primitives";
 import { childItems, disclosure, OtherToolsLine, OverlapMark, Slot, useSelectedKey, type Item } from "./Sidebar";
 import { laneKey, lanesOf } from "../lib/laneHelpers";
@@ -61,6 +61,7 @@ import { SidebarSkeleton } from "./Skeletons";
 import { reducedMotion } from "./StepRail";
 import { TitleInput, useTitleEdit } from "./TitleEdit";
 import { PROVIDER_NAME } from "../lib/providers";
+import { chatMood } from "../lib/markMood";
 
 // ---------- the store's part ----------
 
@@ -562,7 +563,7 @@ function RecentRow({
   const name = folderName(project);
   const cmp = splitCompareTitle(title);
   const quickLabel = quick?.kind === "back" ? "Move back to Recent" : "Settle: done with this chat (E)";
-  const mood: MarkMood = status === "needs" ? "needs" : status === "busy" || status === "starting" ? "working" : status === "idle" ? "new" : awake ? "waiting" : "asleep";
+  const mood = chatMood({ status, awake });
   return (
     <button
       type="button"

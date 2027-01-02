@@ -45,9 +45,9 @@
 }
 @keyframes cm-type-bob {
   0%, 10%, 20%, 30%, 40%, 50%, 100% { transform: scale(1, 1); }
-  6%, 16%, 26%, 36%, 46%, 56% { transform: translateY(calc(2.5% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.02 * var(--cm-sx)), calc(1 - 0.04 * var(--cm-s))); }
-  66%, 74% { transform: scale(calc(1 - 0.02 * var(--cm-sx)), calc(1 + 0.04 * var(--cm-s))); }
-  86% { transform: translateY(calc(5% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.06 * var(--cm-sx)), calc(1 - 0.1 * var(--cm-s))); }
+  6%, 16%, 26%, 36%, 46%, 56% { transform: translateY(calc(2.5% * var(--cm-k))) scale(calc(1 + 0.02 * var(--cm-s)), calc(1 - 0.04 * var(--cm-s))); }
+  66%, 74% { transform: scale(calc(1 - 0.02 * var(--cm-s)), calc(1 + 0.04 * var(--cm-s))); }
+  86% { transform: translateY(calc(5% * var(--cm-k))) scale(calc(1 + 0.06 * var(--cm-s)), calc(1 - 0.1 * var(--cm-s))); }
   93% { transform: scale(1, calc(1 + 0.03 * var(--cm-s))); }
 }
 @keyframes cm-type-gaze {

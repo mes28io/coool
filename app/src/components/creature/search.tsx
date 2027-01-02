@@ -24,7 +24,7 @@ export const search: Act = {
         {/* Seen through the glass, held up: one very big eye. */}
         <Layer size={size} className="cm-search-big cm-fx">
           <circle cx={X} cy={Y} r={0.66} fill="var(--mark-paw)" />
-          <ellipse cx={X} cy={Y} rx={0.5} ry={0.6} fill="var(--mark-eye)" />
+          <ellipse cx={X} cy={Y} rx={0.5} ry={0.6} fill="var(--mark-line)" />
           <circle cx={X + 0.17} cy={Y - 0.24} r={0.19} fill="#fff" fillOpacity={0.95} />
           {size >= 24 && <circle cx={X - 0.18} cy={Y + 0.26} r={0.08} fill="#fff" fillOpacity={0.8} />}
         </Layer>

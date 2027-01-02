@@ -11,6 +11,7 @@ import { useStore } from "../store";
 import { CellMark } from "./CellMark";
 import { cx, ExtraMark, StatusDot } from "./primitives";
 import type { Item } from "./Sidebar";
+import { jobMood } from "../lib/markMood";
 
 /** Finished lane helpers shown under the lead (the rest stay in its Jobs panel). */
 const LANES_ENDED = 3;
@@ -46,7 +47,7 @@ const LaneRow = memo(function LaneRow({ family, r, selected }: { family: string;
     >
       {/* In the indent, so the title lines up with the lead's other helpers. */}
       <span className="absolute left-[31px] top-1/2 flex -translate-y-1/2">
-        <CellMark project={family} kid={laneKey(r.id)} size={17} mood={r.state === "running" ? "working" : r.state === "stopped" ? "asleep" : r.state} />
+        <CellMark project={family} kid={laneKey(r.id)} size={17} mood={jobMood({ running: r.state === "running", end: r.state })} />
       </span>
       <span className="min-w-0 flex-1 truncate">{r.title}</span>
       {/* Its creature shows that it works; without motion the ring does. */}

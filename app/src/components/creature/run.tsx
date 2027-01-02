@@ -3,14 +3,6 @@ import "./run.css";
 
 export const run: Act = {
   eyesUpTo: 2.8,
-  noLegs: true,
-  // A round belly, where its legs would begin.
-  Behind: ({ size, legs }) =>
-    legs && (
-      <Layer size={size}>
-        <rect x={0.75} y={3.2} width={3.5} height={1.25} rx={0.42} fill="var(--mark)" />
-      </Layer>
-    ),
   Front: ({ size }) => (
     <>
       <Layer size={size}>

@@ -16,12 +16,12 @@
 }
 @keyframes cm-joy-squash {
   0%, 100% { transform: scale(1, 1); }
-  11% { transform: translateY(calc(6% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.12 * var(--cm-sx)), calc(1 - 0.16 * var(--cm-s))); }
-  24% { transform: scale(calc(1 - 0.06 * var(--cm-sx)), calc(1 + 0.08 * var(--cm-s))); }
-  47% { transform: translateY(calc(5% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.1 * var(--cm-sx)), calc(1 - 0.14 * var(--cm-s))); }
-  60% { transform: scale(calc(1 - 0.05 * var(--cm-sx)), calc(1 + 0.06 * var(--cm-s))); }
-  80% { transform: translateY(calc(3% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.06 * var(--cm-sx)), calc(1 - 0.08 * var(--cm-s))); }
-  90% { transform: scale(calc(1 - 0.02 * var(--cm-sx)), calc(1 + 0.02 * var(--cm-s))); }
+  11% { transform: translateY(calc(6% * var(--cm-k))) scale(calc(1 + 0.12 * var(--cm-s)), calc(1 - 0.16 * var(--cm-s))); }
+  24% { transform: scale(calc(1 - 0.06 * var(--cm-s)), calc(1 + 0.08 * var(--cm-s))); }
+  47% { transform: translateY(calc(5% * var(--cm-k))) scale(calc(1 + 0.1 * var(--cm-s)), calc(1 - 0.14 * var(--cm-s))); }
+  60% { transform: scale(calc(1 - 0.05 * var(--cm-s)), calc(1 + 0.06 * var(--cm-s))); }
+  80% { transform: translateY(calc(3% * var(--cm-k))) scale(calc(1 + 0.06 * var(--cm-s)), calc(1 - 0.08 * var(--cm-s))); }
+  90% { transform: scale(calc(1 - 0.02 * var(--cm-s)), calc(1 + 0.02 * var(--cm-s))); }
 }
 .cm-fist {
   opacity: 0;
@@ -72,7 +72,7 @@
 }
 @keyframes cm-no-sink {
   0%, 100% { transform: translateY(0); }
-  14%, 82% { transform: translateY(calc(5% * var(--cm-k) * var(--cm-sink))); }
+  14%, 82% { transform: translateY(calc(5% * var(--cm-k))); }
 }
 @keyframes cm-no-gaze {
   0%, 14%, 82%, 100% { transform: translateX(0); }
@@ -120,10 +120,10 @@
 }
 @keyframes cm-call-squash {
   0%, 52%, 100% { transform: scale(1, 1); }
-  8% { transform: translateY(calc(5% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.08 * var(--cm-sx)), calc(1 - 0.13 * var(--cm-s))); }
-  19% { transform: scale(calc(1 - 0.05 * var(--cm-sx)), calc(1 + 0.08 * var(--cm-s))); }
-  35% { transform: translateY(calc(4% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.07 * var(--cm-sx)), calc(1 - 0.1 * var(--cm-s))); }
-  44% { transform: scale(calc(1 - 0.02 * var(--cm-sx)), calc(1 + 0.03 * var(--cm-s))); }
+  8% { transform: translateY(calc(5% * var(--cm-k))) scale(calc(1 + 0.08 * var(--cm-s)), calc(1 - 0.13 * var(--cm-s))); }
+  19% { transform: scale(calc(1 - 0.05 * var(--cm-s)), calc(1 + 0.08 * var(--cm-s))); }
+  35% { transform: translateY(calc(4% * var(--cm-k))) scale(calc(1 + 0.07 * var(--cm-s)), calc(1 - 0.1 * var(--cm-s))); }
+  44% { transform: scale(calc(1 - 0.02 * var(--cm-s)), calc(1 + 0.03 * var(--cm-s))); }
 }
 @keyframes cm-wave {
   0%, 9% { transform: translateY(52%); }
@@ -137,19 +137,19 @@
 
 /* Asleep: a yawn, sinks down, two small breaths of sleep float up. It stays sunk. */
 .cm[data-mood="asleep"] .cm-body {
-  transform: translateY(calc(5% * var(--cm-sink))) scale(calc(1 + 0.03 * var(--cm-sx)), 0.93);
+  transform: translateY(calc(5%)) scale(calc(1 + 0.03 * var(--cm-s)), 0.93);
 }
 .cm-doze .cm-body {
   animation: cm-doze 1.5s ease-in-out;
 }
 @keyframes cm-doze {
   0% { transform: scale(1, 1); }
-  32%, 48% { transform: scale(calc(1 - 0.05 * var(--cm-sx)), calc(1 + 0.09 * var(--cm-s))); }
-  76% { transform: translateY(calc(7% * var(--cm-sink))) scale(calc(1 + 0.05 * var(--cm-sx)), 0.88); }
-  100% { transform: translateY(calc(5% * var(--cm-sink))) scale(calc(1 + 0.03 * var(--cm-sx)), 0.93); }
+  32%, 48% { transform: scale(calc(1 - 0.05 * var(--cm-s)), calc(1 + 0.09 * var(--cm-s))); }
+  76% { transform: translateY(calc(7%)) scale(calc(1 + 0.05 * var(--cm-s)), 0.88); }
+  100% { transform: translateY(calc(5%)) scale(calc(1 + 0.03 * var(--cm-s)), 0.93); }
 }
 .cm-bit.cm-z {
-  background: var(--mark-eye);
+  background: var(--mark);
   left: 78%;
   top: 6%;
   width: 13%;

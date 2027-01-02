@@ -70,6 +70,7 @@ import { bringNear, KeepScope, useKept, Windowed, type WindowApi } from "./Windo
 import { useKeepReadingPlace } from "../lib/layoutAnchor";
 import { canRewind, PROVIDER_CAPS, PROVIDER_NAME, PROVIDER_SHORT } from "../lib/providers";
 import { sameKindOfChat } from "../lib/startModes";
+import { jobMood } from "../lib/markMood";
 
 type Perm = Extract<ChatItem, { kind: "permission" }>;
 type Ask = Extract<ChatItem, { kind: "question" }>;
@@ -1174,7 +1175,7 @@ function AgentCard({ tool, chat, kids }: { tool: Tool; chat: Chat; kids: ChatIte
   return (
     <div className="flex gap-2.5 py-1">
       <span className="relative z-[1] mt-[7px] flex size-[18px] shrink-0 items-center justify-center rounded-full bg-bg text-dim">
-        <CellMark kid={tool.id} size={18} mood={running ? "working" : end === "stopped" ? "asleep" : end === "failed" ? "failed" : "done"} doing={now ? toolMood(now.name) : "think"} />
+        <CellMark kid={tool.id} size={18} mood={jobMood({ running, end })} doing={now ? toolMood(now.name) : "think"} />
       </span>
       <div
         ref={card}

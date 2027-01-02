@@ -35,9 +35,9 @@
 }
 @keyframes cm-read-nod {
   0%, 56%, 76%, 100% { transform: scale(1, 1); }
-  60% { transform: scale(calc(1 + 0.02 * var(--cm-sx)), calc(1 - 0.05 * var(--cm-s))); }
-  64% { transform: scale(calc(1 - 0.03 * var(--cm-sx)), calc(1 + 0.08 * var(--cm-s))); }
-  67.5%, 72% { transform: translateY(calc(5% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.05 * var(--cm-sx)), calc(1 - 0.09 * var(--cm-s))); }
+  60% { transform: scale(calc(1 + 0.02 * var(--cm-s)), calc(1 - 0.05 * var(--cm-s))); }
+  64% { transform: scale(calc(1 - 0.03 * var(--cm-s)), calc(1 + 0.08 * var(--cm-s))); }
+  67.5%, 72% { transform: translateY(calc(5% * var(--cm-k))) scale(calc(1 + 0.05 * var(--cm-s)), calc(1 - 0.09 * var(--cm-s))); }
   70%, 74% { transform: scale(1, calc(1 + 0.02 * var(--cm-s))); }
 }
 /* The page: lifts off the right side, stands, and lands on the left, where it is the left page. */

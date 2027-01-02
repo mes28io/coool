@@ -40,6 +40,7 @@ import { agentMenu, messageMenu, stepMenu } from "../lib/menus/chatWired";
 import { sessionKey } from "../lib/types";
 import { bringNear, KeepScope, useKept, Windowed, type WindowApi } from "./Windowed";
 import { useKeepReadingPlace } from "../lib/layoutAnchor";
+import { jobMood } from "../lib/markMood";
 
 type Block =
   | { type: "prompt" | "text" | "error"; key: string; a: Activity }
@@ -1076,7 +1077,7 @@ function AgentStep({ a, agents, active, live }: { a: Activity; agents: Agent[]; 
   return (
     <div className="flex gap-2.5 py-1">
       <span className="relative z-[1] mt-[7px] flex size-[18px] shrink-0 items-center justify-center rounded-full bg-bg text-dim">
-        <CellMark kid={agent?.id ?? a.text} size={18} mood={running ? "working" : end === "stopped" || end === "quiet" ? "asleep" : end === "failed" ? "failed" : "done"} doing={last?.kind === "tool" || last?.kind === "agent" ? toolMood(splitTool(last.text).name) : "think"} />
+        <CellMark kid={agent?.id ?? a.text} size={18} mood={jobMood({ running, end })} doing={last?.kind === "tool" || last?.kind === "agent" ? toolMood(splitTool(last.text).name) : "think"} />
       </span>
       <div
         ref={card}

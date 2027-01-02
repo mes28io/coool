@@ -34,6 +34,7 @@ import { countRender, markOnce } from "../lib/perfCount";
 import { byAgent, useHistoryCounts } from "../lib/history";
 import { useHiddenKeys, useTriageKeys } from "../lib/triage";
 import { PROVIDER_NAME } from "../lib/providers";
+import { chatMood, topMood } from "../lib/markMood";
 
 export interface Project {
   cwd: string;
@@ -528,7 +529,7 @@ const ProjectGroup = memo(function ProjectGroup({ p: all, selected, digest, froz
           aria-label={collapsed ? summaryLabel(p) : p.name}
           className="absolute inset-0 rounded-[9px]"
         />
-        <CellMark project={p.cwd} size={20} mood={p.needs ? "needs" : p.working ? "working" : onlyEnded ? "asleep" : "waiting"} className="pointer-events-none mr-2.5" />
+        <CellMark project={p.cwd} size={20} mood={topMood([p.needs ? "needs" : "asleep", p.working ? "working" : "asleep", onlyEnded ? "asleep" : "waiting"])} className="pointer-events-none mr-2.5" />
         <span className={cx("pointer-events-none relative min-w-0 flex-1 truncate text-base font-medium", onlyEnded ? "text-dim" : "text-fg")}>{p.name}</span>
         {collapsed && <Summary p={p} />}
         <button
@@ -780,7 +781,7 @@ const SessionRow = memo(function SessionRow({ s, att, selected, auto, nested, ne
       dim={att.status === "ended"}
       auto={auto}
       nested={!!nested}
-      kid={nested ? <CellMark project={nested} kid={sessionKey(s)} size={17} mood={att.needs ? "needs" : att.status === "busy" ? "working" : att.status === "idle" ? "waiting" : "asleep"} doing={moodOfCurrent(s.current).mood} /> : undefined}
+      kid={nested ? <CellMark project={nested} kid={sessionKey(s)} size={17} mood={chatMood({ status: att.status === "idle" || att.status === "busy" ? att.status : "ended", needs: !!att.needs, seen: true })} doing={moodOfCurrent(s.current).mood} /> : undefined}
       nest={nest ? { open: nest === "open", onToggle: () => setKidsOpen(sessionKey(s), nest !== "open") } : undefined}
       tip={tip}
       mark={<OverlapMark sessionKey={sessionKey(s)} />}

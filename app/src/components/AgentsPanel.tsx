@@ -24,6 +24,7 @@ import { useStore } from "../store";
 import { rootOf, treeOrder } from "../lib/ladderHelpers";
 import { shellLaneText } from "../lib/laneHelpers";
 import { internalLine } from "../lib/internalRows";
+import { jobMood } from "../lib/markMood";
 
 /** Finished cards shown before "Show N more". */
 const DONE_CAP = 6;
@@ -175,7 +176,7 @@ function Card({ card, role, onOpen, onStop }: { card: AgentCardData; role?: stri
         <CellMark
           kid={card.ref}
           size={26}
-          mood={card.state === "running" ? "working" : card.state === "needs" ? "needs" : card.stopped ? "asleep" : card.state === "failed" ? "failed" : "done"}
+          mood={jobMood({ running: card.state === "running", needs: card.state === "needs", end: card.stopped ? "stopped" : card.state })}
           doing={card.labelTool ? toolMood(card.labelTool) : card.cli ? "other" : "think"}
           className="mr-0.5 mt-[4px]"
         />

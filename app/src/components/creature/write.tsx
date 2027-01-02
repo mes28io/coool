@@ -3,13 +3,6 @@ import "./write.css";
 
 export const write: Act = {
   eyesUpTo: 2.65,
-  // Behind the keyboard its legs would leave holes to see through.
-  Behind: ({ size, legs }) =>
-    legs && (
-      <Layer size={size}>
-        <rect x={0.95} y={3.6} width={3.1} height={1.1} fill="var(--mark)" />
-      </Layer>
-    ),
   Front: ({ size }) => (
     <>
       <Layer size={size}>

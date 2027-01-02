@@ -175,10 +175,10 @@
 }
 @keyframes cm-delegate-bob {
   0%, 16.7%, 33.3%, 66%, 83.3%, 100% { transform: scale(1, 1); }
-  8%, 25%, 41%, 91.7% { transform: translateY(calc(2% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.02 * var(--cm-sx)), calc(1 - 0.035 * var(--cm-s))); }
-  48% { transform: translateY(calc(6% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.07 * var(--cm-sx)), calc(1 - 0.11 * var(--cm-s))); }
-  55%, 63% { transform: scale(calc(1 - 0.04 * var(--cm-sx)), calc(1 + 0.07 * var(--cm-s))); }
-  73% { transform: translateY(calc(4% * var(--cm-k) * var(--cm-sink))) scale(calc(1 + 0.05 * var(--cm-sx)), calc(1 - 0.08 * var(--cm-s))); }
+  8%, 25%, 41%, 91.7% { transform: translateY(calc(2% * var(--cm-k))) scale(calc(1 + 0.02 * var(--cm-s)), calc(1 - 0.035 * var(--cm-s))); }
+  48% { transform: translateY(calc(6% * var(--cm-k))) scale(calc(1 + 0.07 * var(--cm-s)), calc(1 - 0.11 * var(--cm-s))); }
+  55%, 63% { transform: scale(calc(1 - 0.04 * var(--cm-s)), calc(1 + 0.07 * var(--cm-s))); }
+  73% { transform: translateY(calc(4% * var(--cm-k))) scale(calc(1 + 0.05 * var(--cm-s)), calc(1 - 0.08 * var(--cm-s))); }
   78% { transform: scale(1, calc(1 + 0.02 * var(--cm-s))); }
 }
 @keyframes cm-delegate-gaze {

@@ -1,19 +1,41 @@
 /* How a creature moves (CellMark.tsx). Every loop starts and ends at rest, moves transform or opacity on a whole
-   element (docs/PERF.md), and runs at the creature's own pace (--cm-t). .cm-act: the whole creature. .cm-body:
-   the body with its eyes, squashing down onto the legs: the feet stay on the floor (--cm-sink is 0 without legs). .cm-gaze: where it looks, always further than the body turns. .cm-eyes: blinking.
-   Small creatures move more (--cm-k for moves, --cm-s for squash; `strengthOf`; --cm-sx is
-   its width, 0 on legs, which would stick out), or their moves would be under a pixel. */
+   element (docs/PERF.md), and runs at the creature's own pace (--cm-t). .cm-disc: the circle, which stands still and
+   cuts the body off. .cm-act: the whole creature. .cm-body: the body with its eyes. .cm-gaze: where it looks, always
+   further than the body turns. .cm-eyes: blinking. Small creatures move more (--cm-k for moves, --cm-s for squash;
+   `strengthOf`), or their moves would be under a pixel. */
+.cm-disc {
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--mark-disc);
+}
+/* The first time it is seen it comes up into its circle, a little too far, and settles. */
+.cm-rise {
+  animation: cm-rise 0.7s linear calc(var(--cm-b, 0s) * -0.06) backwards;
+}
+@keyframes cm-rise {
+  0% { transform: translateY(95%) rotate(16deg); animation-timing-function: cubic-bezier(0.2, 0.7, 0.3, 1); }
+  52% { transform: translateY(-9%) rotate(-5deg); animation-timing-function: ease-in-out; }
+  78% { transform: translateY(3%) rotate(2deg); animation-timing-function: ease-in-out; }
+  100% { transform: none; }
+}
 .cm-act {
   transform-origin: 50% 96%;
 }
 .cm-body {
-  transform-origin: 50% var(--cm-waist, 95%);
+  transform-origin: 50% 95%;
 }
 .cm-eyes {
   transform-origin: 50% var(--cm-eye-y, 50%);
 }
 .cm-gaze {
   transition: transform 0.28s cubic-bezier(0.3, 0.7, 0.2, 1);
+}
+/* At rest, with the pointer on its row, it comes up a little to see who is there. */
+.cm-disc .cm-act {
+  transition: transform 0.32s cubic-bezier(0.3, 1.4, 0.5, 1);
+}
+.group:hover .cm:not(.cm-live):not([data-mood="asleep"]) .cm-disc .cm-act {
+  transform: translateY(-7%) rotate(-3deg);
 }
 /* At rest it only glances at the row's title when the pointer is on the row. */
 .group:hover .cm:not(.cm-live):not([data-mood="asleep"]) .cm-gaze {
@@ -49,7 +71,35 @@
 }
 @keyframes cm-breathe {
   0%, 100% { transform: none; }
-  50% { transform: scale(calc(1 + 0.025 * var(--cm-sx, 1)), calc(1 - 0.05 * var(--cm-s, 1))); }
+  50% { transform: scale(calc(1 + 0.025 * var(--cm-s, 1)), calc(1 - 0.05 * var(--cm-s, 1))); }
+}
+
+/* A change of what it does: it ducks under the rim and comes back up with the next thing, which arrives as it does. */
+.cm-duck {
+  animation: cm-duck 0.52s linear;
+}
+@keyframes cm-duck {
+  0% { transform: none; animation-timing-function: cubic-bezier(0.5, 0, 0.9, 0.5); }
+  36% { transform: translateY(62%) rotate(-7deg); animation-timing-function: cubic-bezier(0.2, 0.7, 0.3, 1); }
+  74% { transform: translateY(-6%) rotate(2deg); animation-timing-function: ease-in-out; }
+  100% { transform: none; }
+}
+.cm-bring {
+  animation: cm-bring 0.52s linear;
+}
+@keyframes cm-bring {
+  0%, 36% { opacity: 0; transform: translateY(34%) scale(0.8); animation-timing-function: cubic-bezier(0.2, 0.7, 0.3, 1); }
+  74% { opacity: 1; transform: translateY(-4%) scale(1.03); animation-timing-function: ease-in-out; }
+  100% { opacity: 1; transform: none; }
+}
+/* A new state: its badge pops in. */
+.cm-badge {
+  animation: cm-badge 0.42s linear;
+}
+@keyframes cm-badge {
+  0% { transform: scale(0); animation-timing-function: cubic-bezier(0.2, 0.7, 0.3, 1); }
+  60% { transform: scale(1.22); animation-timing-function: ease-in-out; }
+  100% { transform: none; }
 }
 
 .cm-bit {

@@ -368,7 +368,7 @@ body {
 .reduce-motion .room {
   transition: none;
 }
-/* A project's creature (components/CellMark.tsx): one lightness for every hue, so no project shouts louder. */
+/* A project's creature (components/CellMark.tsx), painted in its own pair of colours (`PAIRS` in lib/cellMark.ts). */
 [data-row-selected] .cm,
 [data-card] .cm {
   --mark-ground: var(--bg);
@@ -377,24 +377,22 @@ aside .cm {
   --mark-ground: var(--panel);
 }
 .cm {
-  --mark: oklch(calc(0.7 + var(--mark-l, 0)) 0.145 var(--mark-h));
-  --mark-paw: oklch(0.86 0.085 var(--mark-h));
-  --mark-desk: oklch(0.43 0.08 var(--mark-h));
-  --mark-eye: oklch(0.24 0.06 var(--mark-h));
+  --mark-disc: var(--cm-disc);
+  --mark: var(--cm-skin);
+  --mark-eye: var(--cm-ink);
+  --mark-line: #1b1240;
+  --mark-paw: color-mix(in oklab, var(--cm-skin) 36%, white);
+  --mark-rim: color-mix(in oklab, var(--cm-skin) 58%, #1b1240);
+  --mark-desk: color-mix(in oklab, var(--cm-disc) 35%, #1b1240);
 }
 :root[data-theme="dark"] .cm {
-  --mark: oklch(calc(0.76 + var(--mark-l, 0)) 0.125 var(--mark-h));
-  --mark-paw: oklch(0.9 0.07 var(--mark-h));
-  --mark-desk: oklch(0.5 0.075 var(--mark-h));
-  --mark-eye: oklch(0.2 0.05 var(--mark-h));
+  --mark-desk: color-mix(in oklab, var(--cm-disc) 55%, #1b1240);
 }
+/* Ended: the same colours, faded into the page. */
 .cm[data-mood="asleep"] {
-  --mark: oklch(0.86 0.055 var(--mark-h));
-  --mark-eye: oklch(0.5 0.07 var(--mark-h));
-}
-:root[data-theme="dark"] .cm[data-mood="asleep"] {
-  --mark: oklch(0.44 0.05 var(--mark-h));
-  --mark-eye: oklch(0.78 0.04 var(--mark-h));
+  --mark-disc: color-mix(in oklab, var(--cm-disc) 38%, var(--mark-ground, var(--bg)));
+  --mark: color-mix(in oklab, var(--cm-skin) 46%, var(--mark-ground, var(--bg)));
+  --mark-eye: color-mix(in oklab, var(--cm-ink) 70%, var(--mark));
 }
 button {
   cursor: default;

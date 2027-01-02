@@ -8,9 +8,10 @@ import { MOODS, type Mood } from "../lib/activityMood";
 import { Ledger, type LedgerChange } from "./Ledger";
 import { PlanCard, type PlanPhase, type PlanStep } from "./PlanCard";
 import { AgentMark } from "./AgentMark";
-import { CellMark, type MarkMood } from "./CellMark";
-import { BODY_COUNT, HUES, markOf } from "../lib/cellMark";
+import { CellMark } from "./CellMark";
+import { BODY_COUNT, markOf, PAIRS } from "../lib/cellMark";
 import { MoodGlyph, MoodSvg } from "./MoodGlyph";
+import { STATES } from "../lib/markMood";
 
 const m = (n: number) => Date.now() - n * 60_000;
 
@@ -193,13 +194,13 @@ export function GlyphsDemo() {
   );
 }
 
-const FACES: [MarkMood, string][] = [["waiting", "waiting"], ["needs", "needs you"], ["new", "new"], ["done", "finished"], ["failed", "failed"], ["asleep", "ended"]];
+const FACES = (["waiting", "needs", "new", "done", "failed", "asleep"] as const).map((m) => [m, STATES[m].word] as const);
 
-/** One project for each body, going round the hues. */
+/** One project for each body, going round the colours. */
 const EVERY_BODY = Array.from({ length: BODY_COUNT }, (_, body) => {
   for (let i = 0; ; i++) {
     const m = markOf(`/demo/p-${i}`);
-    if (m.body === body && m.hue === HUES[body % HUES.length]) return `/demo/p-${i}`;
+    if (m.body === body && m.pair === body % PAIRS.length) return `/demo/p-${i}`;
   }
 });
 

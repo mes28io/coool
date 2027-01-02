@@ -39,6 +39,7 @@ import { RecentSkeleton, Skel } from "./Skeletons";
 import { Wordmark } from "./Wordmark";
 import { countRender } from "../lib/perfCount";
 import { PROVIDER_NAME } from "../lib/providers";
+import { chatMood, topMood } from "../lib/markMood";
 
 interface Project {
   path: string;
@@ -226,7 +227,7 @@ function ProjectTabs({ projects, current, onPick }: { projects: Project[]; curre
                 on ? "bg-raised font-medium text-fg" : "text-dim hover:bg-hover hover:text-fg",
               )}
             >
-              <CellMark project={p.path} size={18} mood={tone === "needs" ? "needs" : tone === "busy" ? "working" : "waiting"} still />
+              <CellMark project={p.path} size={18} mood={chatMood({ status: tone, seen: true })} still />
               <span className="max-w-[180px] truncate">{folderName(p.path)}</span>
               <span className={cx("text-small tnum", tone === "needs" ? "text-needs-text" : "text-faint")}>{n}</span>
             </button>
@@ -248,7 +249,7 @@ function Hero({ p }: { p: Project }) {
   const rest = [p.needs && working && `${working} at work`, waiting && `${waiting} waiting for your next message`].filter(Boolean).join(", ");
   return (
     <div className="mb-8 flex items-center gap-5" data-mc-hero>
-      <CellMark project={p.path} size={60} mood={p.needs ? "needs" : working ? "working" : "waiting"} />
+      <CellMark project={p.path} size={60} mood={topMood(["waiting", p.needs ? "needs" : "waiting", working ? "working" : "waiting"])} />
       <div className="min-w-0 flex-1">
         <h1 className="truncate text-[calc(28px*var(--text-scale,1))] font-semibold leading-[1.2] tracking-[-0.02em] text-fg">
           {head} <span className="text-faint">in {name}</span>

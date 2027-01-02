@@ -1,48 +1,57 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BODY_COUNT, bodyPath, END_MS, eyesOf, hasLegs, HUES, justEnded, kidOf, markOf, paceOf, strengthOf } from "./cellMark.ts";
+import { BODY_COUNT, bodyOf, coloursOf, contrast, END_MS, eyesOf, HOLD_MS, holdLeft, justEnded, PAIRS, kidOf, markOf, paceOf, strengthOf } from "./cellMark.ts";
 
 test("a project keeps its mark, with or without a trailing slash", () => {
   assert.deepEqual(markOf("/Users/you/code/atlas"), markOf("/Users/you/code/atlas/"));
 });
 
-test("neighbouring folders spread over bodies and hues", () => {
+test("neighbouring folders spread over bodies and colours", () => {
   const seen = new Set<string>();
   const bodies = new Set<number>();
-  const hues = new Set<number>();
+  const pairs = new Set<number>();
   for (let i = 0; i < 200; i++) {
     const m = markOf(`/Users/you/code/app-${i}`);
     assert.ok(m.body >= 0 && m.body < BODY_COUNT);
-    assert.ok((HUES as readonly number[]).includes(m.hue));
-    seen.add(`${m.body}:${m.hue}`);
+    assert.equal(m.hue, PAIRS[m.pair].hue);
+    seen.add(`${m.body}:${m.pair}`);
     bodies.add(m.body);
-    hues.add(m.hue);
+    pairs.add(m.pair);
   }
   assert.equal(bodies.size, BODY_COUNT);
-  assert.equal(hues.size, HUES.length);
-  assert.ok(seen.size > 60, `${seen.size} different marks`);
+  assert.equal(pairs.size, PAIRS.length);
+  assert.ok(seen.size > 100, `${seen.size} different marks`);
 });
 
-test("every body has two eyes on one row, mirrored, and a drawable path", () => {
+test("every body has a drawable outline that goes on below the circle, and two eyes well inside it", () => {
   for (let i = 0; i < BODY_COUNT; i++) {
-    const e = eyesOf(i);
-    assert.equal(e.length, 2, `body ${i}`);
-    assert.equal(e[0][1], e[1][1]);
-    assert.equal(e[0][0] + e[1][0], 5);
-    // Lifted to look over something, they still stay inside the head.
-    const up = eyesOf(i, 0)[0][1];
-    assert.ok(up <= e[0][1] && up > 0.5, `body ${i}`);
-    assert.ok(!/NaN|undefined/.test(bodyPath(i)));
+    const { d } = bodyOf(i);
+    assert.ok(!/NaN|undefined/.test(d) && /(V| )10/.test(d), `body ${i}`);
+    for (const upTo of [undefined, 2.35]) {
+      const { at, y } = eyesOf(i, upTo);
+      assert.equal(at.length, 2);
+      assert.ok(y <= (upTo ?? 5), `body ${i}`);
+      for (const [ex, ey] of at) assert.ok(Math.hypot(ex - 2.5, ey - 2.5) < 1.9, `body ${i}`);
+    }
   }
 });
 
-test("a sub-agent wears its parent's colour, keeps its creature, and siblings differ", () => {
+test("a creature stands out from its circle, and its eyes from the creature, in every variant", () => {
+  for (let pair = 0; pair < PAIRS.length; pair++)
+    for (const shade of [-1, 0, 1]) {
+      const { disc, skin, eye } = coloursOf({ pair, shade });
+      assert.ok(contrast(disc, skin) >= 1.9, `pair ${pair} shade ${shade}: ${contrast(disc, skin).toFixed(2)}`);
+      assert.ok(contrast(eye, skin) >= 4, `pair ${pair} shade ${shade}: eyes ${contrast(eye, skin).toFixed(2)}`);
+    }
+});
+
+test("a sub-agent wears its parent's colours, keeps its creature, and siblings differ", () => {
   const home = "/Users/you/code/atlas";
   assert.deepEqual(kidOf(home, "toolu_1"), kidOf(`${home}/`, "toolu_1"));
   const seen = new Set<string>();
-  for (let i = 0; i < 300; i++) {
+  for (let i = 0; i < 2000; i++) {
     const k = kidOf(home, `toolu_${i}`);
-    assert.equal(k.hue, markOf(home).hue);
+    assert.equal(k.pair, markOf(home).pair);
     seen.add(`${k.body}:${k.shade}`);
   }
   assert.equal(seen.size, BODY_COUNT * 3);
@@ -74,19 +83,14 @@ test("a creature shows its ending once, in all its places, only when seen at wor
   assert.ok(seen.size <= 401);
 });
 
-test("the body and the legs together are the whole creature; bodies without legs have no gap to stand on", () => {
-  const cells = (d: string) => (d.match(/M/g) ?? []).length;
-  let legged = 0;
-  for (let i = 0; i < BODY_COUNT; i++) {
-    if (!hasLegs(i)) continue;
-    legged++;
-    assert.ok(cells(bodyPath(i, 0.42, 0.2, "top")) < cells(bodyPath(i)));
-    assert.ok(bodyPath(i, 0.42, 0.2, "legs").length > 0);
-  }
-  assert.ok(legged > 4 && legged < BODY_COUNT);
-});
-
 test("small creatures move more, so no move is lost under a pixel", () => {
   // The breath's 4% sink, on the sizes in use.
   for (const size of [17, 18, 22, 26, 40, 60]) assert.ok(size * 0.04 * strengthOf(size).move >= 1, `${size}px`);
+});
+
+test("an activity stays on show for a while before the next one takes over", () => {
+  assert.equal(holdLeft(0, 50_000), 0, "the first one shows at once");
+  assert.equal(holdLeft(50_000, 50_300), HOLD_MS - 300);
+  assert.equal(holdLeft(50_000, 50_000 + HOLD_MS), 0);
+  assert.equal(holdLeft(60_000, 50_000), HOLD_MS, "a clock set back never makes it wait longer");
 });

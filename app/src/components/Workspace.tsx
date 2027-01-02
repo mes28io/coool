@@ -9,7 +9,7 @@ import { sessionKey } from "../lib/types";
 import { leaves, resolveTarget, useStore, type Leaf, type Node, type Tab } from "../store";
 import { ICheck, IClose, ISearch, ISingle, ISplitDown, ISplitRight } from "./icons";
 import { doingOf } from "../lib/activityMood";
-import { CellMark, type MarkMood } from "./CellMark";
+import { CellMark } from "./CellMark";
 import { MissionControl } from "./MissionControl";
 import { cx, ease, IconButton, Kbd, Popover, ProviderMark, spring, StatusDot, type UiStatus } from "./primitives";
 import { SessionView } from "./SessionView";
@@ -24,6 +24,7 @@ import { SHORTCUTS } from "../lib/shortcuts";
 import { onContext } from "../lib/contextMenu";
 import { tabMenu } from "../lib/menus/chatWired";
 import { PROVIDER_NAME } from "../lib/providers";
+import { chatMood } from "../lib/markMood";
 
 export function Workspace() {
   countRender("Workspace");
@@ -317,7 +318,7 @@ const TabChip = memo(function TabChip({ tab, active, index, mode, width }: { tab
 const TITLE_FADE = "[mask-image:linear-gradient(to_right,#000_calc(100%-24px),transparent_calc(100%-18px))]";
 const TITLE_FADE_HOVER = "group-hover:[mask-image:linear-gradient(to_right,#000_calc(100%-24px),transparent_calc(100%-18px))]";
 
-const tabMood = (status: string, needs: boolean, awake: boolean): MarkMood => (needs || status === "needs" ? "needs" : status === "busy" || status === "starting" ? "working" : status === "idle" ? "new" : awake ? "waiting" : "asleep");
+const tabMood = (status: string, needs: boolean, awake: boolean) => chatMood({ status, needs, awake });
 
 function TabChipBody({ tab, active, index, mode }: { tab: Tab; active: boolean; index: number; mode: TabMode }) {
   const closeTab = useStore((s) => s.closeTab);

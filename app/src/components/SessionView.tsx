@@ -62,6 +62,7 @@ import { useLayout, useLayoutMode } from "../lib/layout";
 import { BESIDE_CHAT_MIN, defaultFrac, fracOf, panelAxis, stackHeight, type Axis } from "../lib/layoutRules";
 import { PlatformBadge } from "./Platform";
 import { PROVIDER_NAME, PROVIDER_SHORT } from "../lib/providers";
+import { chatMood } from "../lib/markMood";
 
 // xterm.js is only needed once a terminal is shown: keep it out of the main chunk.
 const TerminalView = lazy(() => import("./TerminalView").then((m) => ({ default: m.TerminalView })));
@@ -584,7 +585,7 @@ export function SessionView({
     <div ref={setRoot} className="flex h-full min-w-0 flex-col" data-chat-pane={chat && mode !== "terminal" ? chat.id : undefined}>
       {/* header */}
       <div className={cx("flex shrink-0 items-center gap-3 ", compact ? "h-[52px] px-3" : "h-[64px] px-5")}>
-        {cwd && <CellMark project={session ? projectOf(session) || cwd : cwd} size={compact ? 24 : 30} doing={doingOf(session, !!att?.background, !session && !chat)} mood={att?.needs ? "needs" : att?.status === "busy" || (!att && !!chat?.running && chat.state !== "idle") ? "working" : att?.status === "ended" ? "asleep" : "waiting"} />}
+        {cwd && <CellMark project={session ? projectOf(session) || cwd : cwd} size={compact ? 24 : 30} doing={doingOf(session, !!att?.background, !session && !chat)} mood={chatMood({ status: att ? att.status : chat?.running && chat.state !== "idle" ? "busy" : null, needs: !!att?.needs, seen: true })} />}
         {/* No provider logo here: the model can change mid-chat, so the logo sits on the model chip instead. */}
         <div className="min-w-0 flex-1">
           <div className="relative flex min-w-0 items-center gap-2 overflow-hidden" onDoubleClick={titleEdit.start} onContextMenu={titleEdit.onContextMenu}>

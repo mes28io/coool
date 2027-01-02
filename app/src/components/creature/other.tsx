@@ -3,13 +3,6 @@ import "./other.css";
 
 export const other: Act = {
   eyesUpTo: 2.4,
-  // Its legs would leave holes to see through behind the gear.
-  Behind: ({ size, legs }) =>
-    legs && (
-      <Layer size={size}>
-        <rect x={0.95} y={3.6} width={3.1} height={1.1} fill="var(--mark)" />
-      </Layer>
-    ),
   Front: ({ size }) => (
     <>
       {/* It ends each loop a full turn on, where it began. */}
